@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ func palaceCommandIO(ctx context.Context, args []string, out, diagnostic io.Writ
 	flags.Usage = usage
 	home := flags.String("home", defaultHome(), "agent home")
 	output := flags.String("out", "", "output HTML file (default <home>/memory-palace.html)")
-	open := flags.Bool("open", false, "open the file with macOS open")
+	open := flags.Bool("open", false, "open the file in a browser (macOS open, Linux xdg-open)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -77,10 +78,18 @@ func palaceCommandIO(ctx context.Context, args []string, out, diagnostic io.Writ
 		return err
 	}
 	fmt.Fprintln(out, path)
-	if *open {
-		return exec.CommandContext(ctx, "open", path).Run()
+	if !*open {
+		return nil
 	}
-	return nil
+	opener := "open"
+	if runtime.GOOS == "linux" {
+		opener = "xdg-open"
+		if _, err = exec.LookPath(opener); err != nil || os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			_, err = fmt.Fprintln(diagnostic, "No browser launcher or display; open the file printed above in a browser.")
+			return err
+		}
+	}
+	return exec.CommandContext(ctx, opener, path).Run()
 }
 
 // checkPalaceOut keeps --out from replacing agent state: the file must be

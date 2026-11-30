@@ -360,7 +360,10 @@ func TestHostServesProfilesWithIsolatedFailures(t *testing.T) {
 	if _, err := service.Acquire(filepath.Join(root, "agents", "kira")); !errors.Is(err, service.ErrOwned) {
 		t.Fatalf("profile lock: %v", err)
 	}
-	if _, err := service.Request(ctx, root, "stop"); err != nil {
+	// The host cancels its own ctx while stopping, so the request needs its own.
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stopCancel()
+	if _, err := service.Request(stopCtx, root, "stop"); err != nil {
 		t.Fatal(err)
 	}
 	select {

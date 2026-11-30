@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { complete, listModels, validateModel, validateAuthorization, BridgeError, MAX_FRAME_BYTES, publicError } from "./core.mjs";
 import { parseAuthArgs } from "./auth.mjs";
@@ -55,7 +56,8 @@ export async function serve(input, output, adapter) {
     throw error;
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves symlinks in import.meta.url, so compare against the real path of argv[1].
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort());
   process.once("SIGTERM", () => controller.abort());

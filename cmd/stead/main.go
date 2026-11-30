@@ -61,17 +61,31 @@ func maxSteps(configured int) int {
 
 func main() {
 	err := run()
+	code := 0
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
+		code = 1
+		var exit exitError
+		if errors.As(err, &exit) {
+			code, err = exit.code, exit.err
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stead:", err)
+		}
 	}
 	if stderrDone != nil {
 		stderrDone()
 	}
-	if err != nil {
-		os.Exit(1)
+	if code != 0 {
+		os.Exit(code)
 	}
 }
 func run() error {
+	// stead --agent ID COMMAND ... is stead COMMAND --agent ID ...
+	if len(os.Args) > 3 && os.Args[1] == "--agent" {
+		os.Args = append([]string{os.Args[0], os.Args[3], os.Args[1], os.Args[2]}, os.Args[4:]...)
+	} else if len(os.Args) > 2 && strings.HasPrefix(os.Args[1], "--agent=") {
+		os.Args = append([]string{os.Args[0], os.Args[2], os.Args[1]}, os.Args[3:]...)
+	}
 	if len(os.Args) < 2 || os.Args[1] == "help" || os.Args[1] == "--help" || os.Args[1] == "-h" {
 		fmt.Println(usage)
 		return nil
@@ -93,6 +107,12 @@ func run() error {
 			return errors.New("process-monitor requires root and ID")
 		}
 		return processes.RunMonitor(context.Background(), args[0], args[1])
+	case "ask":
+		return askCommand(context.Background(), args, os.Stdin, os.Stdout)
+	case "events":
+		return eventsCommand(context.Background(), args, os.Stdout)
+	case "tasks":
+		return tasksCommand(context.Background(), args, os.Stdout)
 	case "context":
 		return contextStatusCommand(args)
 	case "goals":

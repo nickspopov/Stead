@@ -32,6 +32,10 @@ func hostError(err error) error {
 		return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, err.Error())
 	case errors.Is(err, engine.ErrDefaultNotSaved):
 		return apiError(http.StatusServiceUnavailable, localapi.CodeUnavailable, err.Error())
+	case errors.Is(err, host.ErrChanging):
+		e := apiError(http.StatusServiceUnavailable, localapi.CodeUnavailable, err.Error())
+		e.Body.Details = map[string]string{"reason": "changing"}
+		return e
 	case errors.Is(err, host.ErrUnknown):
 		// The command may have committed: the client resolves it by request ID.
 		e := apiError(http.StatusServiceUnavailable, localapi.CodeUnavailable, err.Error())
@@ -69,7 +73,7 @@ func (s *server) submit(ctx context.Context, requestID, conversation string, p l
 }
 
 func (s *server) stop(ctx context.Context, requestID, conversation string, p localapi.StopPayload) (localapi.Receipt, error) {
-	return receipt(s.Host.Stop(ctx, host.StopRequest{RequestID: requestID, ConversationID: conversation, ExpectedRunID: p.ExpectedRunID}))
+	return receipt(s.Host.Stop(ctx, host.StopRequest{RequestID: requestID, ConversationID: conversation, ExpectedRunID: p.ExpectedRunID, Subtree: p.Scope == localapi.StopScopeSubtree}))
 }
 
 func (s *server) setModel(ctx context.Context, requestID, conversation string, p localapi.ModelSetPayload) (localapi.Receipt, error) {

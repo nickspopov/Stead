@@ -110,6 +110,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations/{id}/snapshot":             s.snapshot,
 		"GET /conversations/{id}/history":              s.history,
 		"GET /conversations/{id}/work":                 s.work,
+		"GET /conversations/{id}/settled":              s.settled,
 		"GET /conversations/{id}/shells":               s.shells,
 		"GET /conversations/{id}/shells/{shell}/tail":  s.shellTail,
 		"GET /conversations/{id}/kernel":               s.kernel,

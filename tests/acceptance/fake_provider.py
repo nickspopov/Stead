@@ -39,6 +39,8 @@ def main():
     if "You are the background reflector for conversation" in text:
         payload = reflector(text, messages[last_user + 1:])
     else:
+        # A subagent's kickoff carries the task label before the parent's prompt.
+        text = text.removeprefix("[task from parent]\n\n")
         try:
             # Slack inputs start with a one-line location header before the owner's text.
             payload = json.loads(text.split("\n", 1)[1] if text.startswith("[Slack:") and "\n" in text else text)

@@ -305,6 +305,13 @@ func (c *Client) Stop(ctx context.Context, requestID, conv, expectedRunID string
 	return c.command(ctx, requestID, localapi.CommandConversationStop, conv, localapi.StopPayload{ExpectedRunID: expectedRunID, Scope: localapi.StopScopeConversation})
 }
 
+// StopSubtree stops the conversation and its working subagents at any depth
+// (localapi.StopScopeSubtree); on a settled subtree it changes nothing and
+// the receipt has an empty Scope.
+func (c *Client) StopSubtree(ctx context.Context, requestID, conv string) (localapi.Receipt, error) {
+	return c.command(ctx, requestID, localapi.CommandConversationStop, conv, localapi.StopPayload{Scope: localapi.StopScopeSubtree})
+}
+
 func (c *Client) SetModel(ctx context.Context, requestID, conv, provider, model, thinking string) (localapi.Receipt, error) {
 	return c.command(ctx, requestID, localapi.CommandModelSet, conv, localapi.ModelSetPayload{Provider: provider, Model: model, Thinking: thinking})
 }

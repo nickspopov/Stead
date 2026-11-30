@@ -2,6 +2,7 @@
 """Compiled-CLI acceptance journeys; stdlib only, no live credentials."""
 import argparse
 import ast
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -468,6 +469,273 @@ class CLIAcceptance(unittest.TestCase):
         self.assertEqual(process.returncode, 0, stderr)
         diagnostics = json.dumps(listed) + json.dumps(root_status) + stderr + "".join(path.read_text() for path in root.glob("**/service/status.json"))
         self.assertNotIn(marker, diagnostics)
+
+
+    def start_coder_host(self):
+        """A stead host with agents default and coder; returns ask/events runners for --agent coder."""
+        import hashlib
+
+        root = self.root / "stead-root"
+        for profile in ("default", "coder"):
+            result = subprocess.run([self.binary, "init", "--home", str(root / "agents" / profile), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+        self.env["STEAD_ROOT"] = str(root)
+        host_log = (self.root / "host.log").open("w")
+        self.addCleanup(host_log.close)
+        process = subprocess.Popen([self.binary, "host", "--root", str(root)], stdout=host_log, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
+
+        def clean_process_group():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+        self.addCleanup(clean_process_group)
+        socket_path = f"/tmp/stead-{os.getuid()}/{hashlib.sha256(str(root.resolve()).encode()).hexdigest()}/control.sock"
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            self.assertIsNone(process.poll(), "host exited")
+            if os.path.exists(socket_path):
+                status, body = self.host_request(socket_path, "GET", "/v1/profiles")
+                if status == 200 and [p.get("state") for p in body["profiles"]] == ["running", "running"]:
+                    break
+            time.sleep(0.05)
+        return lambda *args, input=None: subprocess.run([self.binary, "--agent", "coder", *args], input=input, text=True, capture_output=True, env=self.env, timeout=30)
+
+    def test_ask_follow_amend_and_events_after(self):
+        stead = self.start_coder_host()
+        untimed = lambda text: re.sub(r"(?m)^\[\d\d:\d\d:\d\d\] ", "", text).splitlines()
+        work = self.root / "work"
+        work.mkdir()
+        ready, release = self.root / "tool-ready", self.root / "tool-release"
+        code = f"import pathlib, time, os\npathlib.Path({str(ready)!r}).write_text(os.getcwd())\nwhile not pathlib.Path({str(release)!r}).exists():\n    time.sleep(0.05)\n40 + 2"
+        log_path = self.root / "follow.log"
+        log = log_path.open("w")
+        self.addCleanup(log.close)
+        follower = subprocess.Popen([self.binary, "ask", "--agent", "coder", "--name", "task-1", "--cwd", str(work), "--follow", "-v", json.dumps({"mode": "tool", "code": code})], text=True, stdout=log, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
+        self.addCleanup(lambda: follower.poll() is None and follower.kill())
+        deadline = time.monotonic() + 15
+        while not ready.exists() and follower.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists(), log_path.read_text())
+        self.assertEqual(ready.read_text(), str(work))
+        # A second ask to the working conversation is delivered mid-run and returns at once with one line.
+        amend = stead("ask", "--name", "task-1", "-", input=json.dumps({"mode": "echo"}))
+        self.assertEqual(amend.returncode, 0, amend.stdout + amend.stderr)
+        self.assertEqual(len(amend.stdout.splitlines()), 1, amend.stdout)
+        self.assertIn("mode steer", amend.stdout)
+        release.write_text("go")
+        self.assertEqual(follower.wait(timeout=30), 0)
+        timed = log_path.read_text().splitlines()
+        self.assertTrue(all(re.match(r"\[\d\d:\d\d:\d\d\] ", line) for line in timed if not line.startswith("  ")), timed)
+        lines = untimed(log_path.read_text())
+        self.assertEqual(lines[-1], "DONE", lines)
+        self.assertTrue(lines[0].startswith("accepted: conversation "), lines)
+        kinds = [m[1] for line in lines if (m := re.match(r"(input|tool|coder): ", line))]
+        self.assertEqual(kinds, ["input", "tool", "input", "coder"], lines)
+        # The steered input reached the same run: the echo counts both user messages.
+        self.assertIn('"userCount": 2', [line for line in lines if line.startswith("coder: ")][-1])
+        cursor = int(lines[-2].removeprefix("cursor: "))
+        # Reattach: everything after cursor 0 as JSON lines, then nothing after the last cursor.
+        replay = stead("events", "--name", "task-1", "--after", "0", "--json")
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        events = [json.loads(line) for line in replay.stdout.splitlines()]
+        self.assertTrue(all({"type", "time", "cursor", "text"} <= e.keys() for e in events), events)
+        self.assertEqual([e["type"] for e in events], ["agent", "end"])
+        self.assertEqual((events[-1]["state"], events[-1]["cursor"], events[-1]["text"]), ("done", cursor, "DONE"))
+        self.assertIn('"fixture": "echo"', events[-1]["answer"])
+        tail = stead("events", "--name", "task-1", "--after", str(cursor))
+        self.assertEqual((tail.returncode, untimed(tail.stdout)), (0, [f"cursor: {cursor}", "DONE"]))
+        # Follow waits for a subagent and the root turn its completion wakes.
+        spawn = "import stead\nstead.call('agents.spawn', name='helper', prompt='{\"mode\":\"echo\"}')"
+        child = stead("ask", "--name", "task-1", "--follow", json.dumps({"mode": "tool", "code": spawn}))
+        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+        lines = untimed(child.stdout)
+        self.assertIn("child helper started", lines)
+        self.assertLess(lines.index("child helper done"), max(i for i, line in enumerate(lines) if line.startswith("coder: ")), lines)
+        self.assertEqual(lines[-1], "DONE")
+        failed = stead("ask", "--name", "task-2", "--follow", json.dumps({"mode": "error"}))
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertTrue(untimed(failed.stdout)[-1].startswith("FAILED: last run failed: "), failed.stdout)
+        self.assertIn("controlled provider failure", failed.stdout)
+        usage = stead("ask", "--name", "a", "--conversation", "b", "hi")
+        self.assertEqual(usage.returncode, 2, usage.stderr)
+        # A follower stopped by a signal still ends with FAILED; --stop cancels the run.
+        ready = self.root / "provider-ready"
+        waiting = subprocess.Popen([self.binary, "--agent", "coder", "ask", "--name", "task-3", "--follow", json.dumps({"mode": "wait", "ready": str(ready)})], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
+        self.addCleanup(lambda: waiting.poll() is None and waiting.kill())
+        deadline = time.monotonic() + 15
+        while not ready.exists() and waiting.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists())
+        self.assertEqual(stead("tasks", "--name", "task-3").stdout.splitlines()[1].split()[0], "working")
+        waiting.terminate()
+        output, _ = waiting.communicate(timeout=10)
+        self.assertEqual(waiting.returncode, 1, output)
+        self.assertTrue(untimed(output)[-1].startswith("FAILED: follower stopped by a signal"), output)
+        stop = stead("ask", "--stop", "--name", "task-3")
+        self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+        self.assertTrue(stop.stdout.startswith("stopped: active_run, "), stop.stdout)
+        after_stop = stead("events", "--name", "task-3")
+        self.assertEqual((after_stop.returncode, untimed(after_stop.stdout)[-1]), (1, "FAILED: stopped"))
+        listed = [json.loads(line) for line in stead("tasks", "--json").stdout.splitlines()]
+        self.assertEqual({t["name"]: t["state"] for t in listed}, {"task-1": "idle", "task-2": "failed", "task-3": "failed"})
+        self.assertEqual(listed[0]["name"], "task-3")
+
+    def test_follow_ends_only_when_the_daemon_reports_the_subtree_settled(self):
+        stead = self.start_coder_host()
+        untimed = lambda text: re.sub(r"(?m)^\[\d\d:\d\d:\d\d\] ", "", text).splitlines()
+        coder = self.root / "stead-root/agents/coder"
+
+        def follow(name, payload, *flags):
+            log = (self.root / f"{name}.log").open("w+")
+            self.addCleanup(log.close)
+            process = subprocess.Popen([self.binary, "--agent", "coder", "ask", "--name", name, "--follow", *flags, json.dumps(payload)], text=True, stdout=log, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
+            self.addCleanup(lambda: process.poll() is None and process.kill())
+            return process, log
+
+        def output(log):
+            log.seek(0)
+            return untimed(log.read())
+
+        def wait_for(condition, message):
+            deadline = time.monotonic() + 20
+            while not condition():
+                self.assertLess(time.monotonic(), deadline, message)
+                time.sleep(0.05)
+
+        def executions(status):
+            with contextlib.closing(sqlite3.connect(coder / "processes/processes.sqlite")) as db:
+                return [row[0] for row in db.execute("SELECT command FROM executions WHERE status=? ORDER BY created_ns", (status,))]
+
+        # A subagent's completion notice held back past any client pause: no DONE until it is admitted.
+        tasks_db = sqlite3.connect(coder / "tasks.sqlite", isolation_level=None)
+        self.addCleanup(tasks_db.close)
+        tasks_db.execute("CREATE TRIGGER hold_notice BEFORE INSERT ON work WHEN NEW.dedup_key LIKE 'completion:%' BEGIN SELECT RAISE(ABORT, 'held by test'); END")
+        spawn = "import stead\nstead.call('agents.spawn', name='helper', prompt='{\"mode\":\"echo\"}')"
+        process, log = follow("held", {"mode": "tool", "code": spawn})
+        wait_for(lambda: "child helper done" in output(log), "subagent never finished")
+        time.sleep(3)
+        self.assertIsNone(process.poll(), output(log))
+        tasks_db.execute("DROP TRIGGER hold_notice")
+        self.assertEqual(process.wait(timeout=20), 0, output(log))
+        lines = output(log)
+        self.assertEqual(lines[-1], "DONE")
+        answers = [i for i, line in enumerate(lines) if line.startswith("coder: ")]
+        self.assertGreater(answers[-1], lines.index("child helper done"), lines)  # the woken turn is in the log
+        # A descendant's shell still running holds the follow; its completion wakes the subagent and the root.
+        started = time.monotonic()
+        nested = json.dumps({"mode": "tool", "code": "bash('sleep 4')"})
+        spawn = f"import stead\nstead.call('agents.spawn', name='builder', prompt={nested!r})"
+        process, log = follow("nested", {"mode": "tool", "code": spawn}, "-v")
+        self.assertEqual(process.wait(timeout=30), 0, output(log))
+        self.assertGreaterEqual(time.monotonic() - started, 4, output(log))
+        self.assertEqual(executions("running"), [])
+        self.assertEqual(stead("tasks", "--name", "nested").stdout.splitlines()[1].split()[0], "idle")
+        # An answer past the transcript bound arrives whole.
+        process, log = follow("long", {"mode": "tool", "code": "'x' * 20000 + 'END-OF-ANSWER'"}, "--json")
+        self.assertEqual(process.wait(timeout=20), 0, output(log))
+        events = [json.loads(line) for line in output(log)]
+        agent = [e for e in events if e["type"] == "agent"][-1]
+        self.assertIn("END-OF-ANSWER", agent["text"])
+        self.assertIn("END-OF-ANSWER", events[-1]["answer"])
+        # Every row carries its own cursor: reattaching after it never shows it again.
+        replay = stead("events", "--name", "long", "--after", str(agent["cursor"]), "--json")
+        self.assertEqual([e["type"] for e in map(json.loads, replay.stdout.splitlines())], ["end"])
+        # --cwd must match on every reuse path, symlinks resolved.
+        work = self.root / "work"
+        work.mkdir()
+        link = self.root / "work-link"
+        link.symlink_to(work)
+        created = stead("ask", "--name", "dir", "--cwd", str(link), json.dumps({"mode": "echo"}))
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertEqual(stead("ask", "--name", "dir", "--cwd", str(work), json.dumps({"mode": "echo"})).returncode, 0)
+        conversation = created.stdout.split("conversation ", 1)[1].split()[0]
+        wrong = stead("ask", "--conversation", conversation, "--cwd", str(self.root), json.dumps({"mode": "echo"}))
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("works in", wrong.stderr)
+        # --stop of background work: an ordinary shell after the turn ended; a persistent one survives.
+        code = "bash('sleep 30 # ordinary')\nbash('sleep 31 # persistent', persistent=True)"
+        process, log = follow("background", {"mode": "tool", "code": code}, "-v")
+        wait_for(lambda: "status: working (shells)" in output(log), "background phase never reached")
+        stop = stead("ask", "--stop", "--name", "background")
+        self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+        self.assertEqual(process.wait(timeout=20), 1, output(log))
+        self.assertEqual(output(log)[-1], "FAILED: stopped")
+        self.assertEqual(executions("running"), ["sleep 31 # persistent"])
+        # --stop of a subagent still running after its parent's turn ended.
+        spawn = "import stead\nstead.call('agents.spawn', name='slow', prompt='{\"mode\":\"wait\"}')"
+        process, log = follow("child-running", {"mode": "tool", "code": spawn})
+        wait_for(lambda: "child slow started" in output(log) and any(line.startswith("coder: ") for line in output(log)), "parent turn never ended")
+        stop = stead("ask", "--stop", "--name", "child-running")
+        self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+        self.assertIn("subagents", stop.stdout)
+        self.assertEqual(process.wait(timeout=20), 1, output(log))
+        self.assertEqual(output(log)[-2:], ["cursor: " + output(log)[-2].removeprefix("cursor: "), "FAILED: stopped"])
+        self.assertEqual(stead("tasks", "--name", "child-running").stdout.splitlines()[1].split()[0], "failed")
+        # A settled task: nothing to stop, nothing changed (its finished subagent keeps its status).
+        process, log = follow("settled", {"mode": "tool", "code": "import stead\nstead.call('agents.spawn', name='finished', prompt='{\"mode\":\"echo\"}')"})
+        self.assertEqual(process.wait(timeout=20), 0, output(log))
+        before = stead("events", "--name", "settled", "--after", "0", "--json").stdout
+        nothing = stead("ask", "--stop", "--name", "settled")
+        self.assertEqual((nothing.returncode, nothing.stdout), (0, "nothing to stop\n"), nothing.stderr)
+        self.assertEqual(stead("tasks", "--name", "settled").stdout.splitlines()[1].split()[0], "idle")
+        after = stead("events", "--name", "settled", "--after", "0", "--json").stdout
+        self.assertEqual(len(before.splitlines()), len(after.splitlines()))
+        with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
+            self.assertEqual(db.execute("SELECT status FROM agents WHERE name='finished'").fetchall(), [("completed",)])
+        done_after_stop = stead("events", "--name", "settled")
+        self.assertEqual((done_after_stop.returncode, untimed(done_after_stop.stdout)[-1]), (0, "DONE"))
+        # Unrelated writes during the stop make observations inconclusive: never a state change.
+        import threading
+        noise_stop = threading.Event()
+
+        def noise():
+            with contextlib.closing(sqlite3.connect(coder / "state.sqlite", timeout=10, isolation_level=None)) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS test_noise(n INTEGER)")
+                while not noise_stop.wait(0.002):
+                    db.execute("INSERT INTO test_noise VALUES (1)")
+        writer = threading.Thread(target=noise)
+        writer.start()
+        try:
+            noisy = stead("ask", "--stop", "--name", "settled")
+        finally:
+            noise_stop.set()
+            writer.join()
+        self.assertIn(noisy.returncode, (0, 1), noisy.stdout + noisy.stderr)
+        if noisy.returncode:
+            self.assertIn("stop: state changing, retry", noisy.stderr, (self.root / "host.log").read_text()[-3000:])
+        else:
+            self.assertEqual(noisy.stdout, "nothing to stop\n")
+        still_done = stead("events", "--name", "settled")
+        self.assertEqual((still_done.returncode, untimed(still_done.stdout)[-1]), (0, "DONE"))
+        with contextlib.closing(sqlite3.connect(coder / "state.sqlite")) as db:
+            settled_id = output(log)[0].split("conversation ", 1)[1].split()[0]
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM state WHERE key=?", ("host/v1/stopped/" + settled_id,)).fetchone()[0], 0)
+        # A running grandchild under a finished child, behind more finished children than any listing bound.
+        grand = json.dumps({"mode": "tool", "code": "import stead\nstead.call('agents.spawn', name='grand', prompt='{\"mode\":\"wait\"}')"})
+        spawn = f"import stead\nstead.call('agents.spawn', name='middle', prompt={grand!r})"
+        process, log = follow("deep", {"mode": "tool", "code": spawn})
+        wait_for(lambda: "child middle done" in output(log), "middle never finished")
+        root_id = output(log)[0].split("conversation ", 1)[1].split()[0]
+        with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
+            db.executemany("INSERT INTO agents(id,parent_id,name,status,result) VALUES(?,?,?,'completed','old result')", [(f"old-{i:03}", root_id, f"old-{i:03}") for i in range(300)])
+        def grand_status():
+            with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
+                return db.execute("SELECT status FROM agents WHERE name='grand'").fetchone()
+        wait_for(lambda: grand_status() == ("running",), "grandchild never ran")
+        stop = stead("ask", "--stop", "--name", "deep")
+        self.assertEqual(stop.returncode, 0, stop.stdout + stop.stderr)
+        self.assertIn("subagents", stop.stdout)
+        self.assertEqual(process.wait(timeout=20), 1, output(log))  # the attached follower
+        self.assertEqual(output(log)[-1], "FAILED: stopped")
+        with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
+            statuses = dict(db.execute("SELECT name, status FROM agents WHERE name IN ('middle','grand')").fetchall())
+            untouched = db.execute("SELECT COUNT(*) FROM agents WHERE parent_id=? AND status='completed' AND result='old result'", (root_id,)).fetchone()[0]
+        self.assertEqual((statuses, untouched), ({"middle": "completed", "grand": "cancelled"}, 300))
+        after_stop = stead("events", "--name", "deep")
+        self.assertEqual((after_stop.returncode, untimed(after_stop.stdout)[-1]), (1, "FAILED: stopped"))
 
 
 def main():

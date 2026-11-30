@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -970,5 +971,50 @@ func TestDefaultModelChangeWaitsForTheNextRun(t *testing.T) {
 	defer mu.Unlock()
 	if len(seen) != 3 || seen[0] != "fast user first" || !strings.HasPrefix(seen[1], "fast tool") || !strings.Contains(seen[1], "fast") || strings.Contains(seen[1], "big") || seen[2] != "big user second" {
 		t.Fatalf("requests %q", seen)
+	}
+}
+
+// Unrelated commits during a subtree stop of a finished task make every
+// observation inconclusive; the stop must then change nothing.
+func TestSubtreeStopOfASettledTaskNeverActsOnAnInconclusiveObservation(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, &scripted{}, "")
+	conversation := f.create(t, "create", "finished")
+	if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: "i1", ConversationID: conversation, Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	waitWork(t, f.h, "i1", "completed")
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for n := 0; ; n++ {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := f.e.Store.PutState(ctx, "test/noise", []byte(strconv.Itoa(n))); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	r, err := f.h.Stop(ctx, host.StopRequest{RequestID: "s1", ConversationID: conversation, Subtree: true})
+	close(done)
+	wg.Wait()
+	if err != nil && !errors.Is(err, host.ErrChanging) || err == nil && len(r.Scope) != 0 {
+		t.Fatalf("stop of a finished task under unrelated writes: %+v %v", r, err)
+	}
+	if raw, err := f.e.Store.GetState(ctx, "host/v1/stopped/"+conversation); err != nil || raw != nil {
+		t.Fatalf("stop record written: %s %v", raw, err)
+	}
+	s, err := f.h.Settlement(ctx, conversation)
+	if err != nil || len(s.Reasons) != 0 || s.Stopped {
+		t.Fatalf("finished task changed: %+v %v", s, err)
+	}
+	if r, err = f.h.Stop(ctx, host.StopRequest{RequestID: "s2", ConversationID: conversation, Subtree: true}); err != nil || len(r.Scope) != 0 {
+		t.Fatalf("quiet stop of a finished task: %+v %v", r, err)
 	}
 }

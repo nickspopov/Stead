@@ -79,19 +79,16 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 		if err = decodeStrict(payload, &p); err != nil {
 			return err
 		}
-		if p.Scope != localapi.StopScopeConversation {
-			return invalid(`stop requires scope "conversation"`)
+		if p.Scope != localapi.StopScopeConversation && p.Scope != localapi.StopScopeSubtree {
+			return invalid(`stop requires scope "conversation" or "subtree"`)
 		}
 		origin, originErr := s.origin(ctx, command.ConversationID)
 		if originErr != nil {
 			return originErr
 		}
-		switch {
-		case origin == localapi.OriginChild:
+		// Without expected_run_id a local stop is conversation-wide, as for Slack.
+		if origin == localapi.OriginChild {
 			return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, "stopping a child conversation is not supported in this slice")
-		// Slack's own stop cannot be fenced by a run, so Slack takes no expectation.
-		case origin == localapi.OriginLocal && p.ExpectedRunID == "":
-			return invalid("stop of a local conversation requires expected_run_id")
 		}
 		receipt, err = s.stop(ctx, command.RequestID, command.ConversationID, p)
 	case localapi.CommandModelSet:

@@ -87,15 +87,67 @@ class ServiceScriptTest(unittest.TestCase):
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
         args = ["stead-service", "run", "--home", str(self.home), "--binary", str(binary)]
-        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.os, "execv") as execute:
-            service.main()  # No persisted intent is stopped by default.
-            execute.assert_not_called()
-            service.write_intent(self.home, "stopped")
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", platform), mock.patch.object(service.os, "execv") as execute:
+                (self.home / "service/status.json").unlink(missing_ok=True)
+                service.main()  # No persisted intent is stopped by default.
+                execute.assert_not_called()
+                service.write_intent(self.home, "stopped")
+                service.main()
+                execute.assert_not_called()
+                service.write_intent(self.home, "running")
+                service.main()
+                execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "slack", "--home", str(self.home.resolve())])
+
+    def test_linux_install_writes_an_enabled_systemd_user_unit_without_starting(self):
+        (self.home / "host.json").write_text("{}")
+        binary = Path(self.directory.name) / "stead binary"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o700)
+        args = ["stead-service", "install", "--root", str(self.home), "--binary", str(binary)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "linux"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), mock.patch.object(service, "systemctl") as systemctl, contextlib.redirect_stdout(io.StringIO()):
+            systemctl.return_value.returncode = 3
             service.main()
-            execute.assert_not_called()
-            service.write_intent(self.home, "running")
+        self.assertEqual([c.args[0] for c in systemctl.call_args_list], ["show", "daemon-reload", "enable"])
+        unit = next((Path(self.directory.name) / ".config/systemd/user").glob("dev.stead.*.service"))
+        self.assertEqual(systemctl.call_args.args, ("enable", unit.name))
+        self.assertEqual(unit.stat().st_mode & 0o777, 0o600)
+        home, text = self.home.resolve(), unit.read_text()
+        self.assertIn(f'ExecStart="{Path(service.sys.executable).resolve()}" "{SCRIPT.resolve()}" "run" "--root" "{home}" "--binary" "{binary.resolve()}"\n', text)
+        self.assertIn(f"StandardError=append:{home}/service/stderr.log\n", text)
+        self.assertIn("Restart=on-failure\n", text)
+        self.assertIn("MemoryMax=4G\n", text)
+        self.assertIn("KillMode=process\n", text)
+        self.assertIn("OOMPolicy=continue\n", text)
+        self.assertIn("WantedBy=default.target\n", text)
+        with mock.patch.object(service.sys, "argv", ["stead-service", "switch", "--root", str(self.home), "--to", "x"]), mock.patch.object(service.sys, "platform", "linux"), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             service.main()
-            execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "slack", "--home", str(self.home.resolve())])
+
+    def test_linux_install_refuses_paths_systemd_would_reinterpret_and_warns_on_open_env(self):
+        (self.home / "host.json").write_text("{}")
+        (self.home / "service").mkdir()
+        (self.home / "service/env").write_text("KEY=value\n")
+        (self.home / "service/env").chmod(0o640)
+        for name in ("stead$HOME", "stead\\x", 'stead"x', "stead\nx"):
+            binary = Path(self.directory.name) / name
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o700)
+            args = ["stead-service", "install", "--root", str(self.home), "--binary", str(binary)]
+            with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "linux"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), \
+                    mock.patch.object(service, "systemctl", return_value=mock.Mock(returncode=3, stdout="inactive\n")), self.assertRaisesRegex(RuntimeError, "unsupported character"):
+                service.main()
+        binary = Path(self.directory.name) / "stead 100%"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o700)
+        args = ["stead-service", "install", "--root", str(self.home), "--binary", str(binary)]
+        stderr = io.StringIO()
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "linux"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), \
+                mock.patch.object(service, "systemctl", return_value=mock.Mock(returncode=3, stdout="inactive\n")), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            service.main()
+        unit = next((Path(self.directory.name) / ".config/systemd/user").glob("dev.stead.*.service"))
+        self.assertIn('"--binary" "' + str(binary.resolve()).replace("%", "%%") + '"', unit.read_text())
+        self.assertIn("accessible to group or others", stderr.getvalue())
 
     def test_root_install_and_run_serve_stead_host(self):
         (self.home / "host.json").write_text("{}")
@@ -143,14 +195,15 @@ class ServiceScriptTest(unittest.TestCase):
             return {}
         raise ConnectionRefusedError()
 
-    def run_service(self, command, launchctl):
-        (Path(self.directory.name) / "Library/LaunchAgents").mkdir(parents=True, exist_ok=True)
+    def run_service(self, command, launchctl, platform="darwin"):
         label = "dev.stead." + service.hashlib.sha256(str(self.home.resolve()).encode()).hexdigest()[:16]
-        (Path(self.directory.name) / "Library/LaunchAgents" / f"{label}.plist").write_bytes(b"")
+        job = Path(self.directory.name) / ("Library/LaunchAgents" if platform == "darwin" else ".config/systemd/user")
+        job.mkdir(parents=True, exist_ok=True)
+        (job / (f"{label}.plist" if platform == "darwin" else f"{label}.service")).write_bytes(b"")
         args = ["stead-service", command, "--home", str(self.home)]
-        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), \
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", platform), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), \
                 mock.patch.object(service, "control", side_effect=self.control), \
-                mock.patch.object(service, "launchctl", side_effect=launchctl), mock.patch.object(service, "STOP_WAIT", 0.3), \
+                mock.patch.object(service, "launchctl" if platform == "darwin" else "systemctl", side_effect=launchctl), mock.patch.object(service, "STOP_WAIT", 0.3), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as diagnostics:
             try:
                 service.main()
@@ -171,6 +224,23 @@ class ServiceScriptTest(unittest.TestCase):
         self.assertIn(("kill", "SIGTERM"), calls)
         self.assertNotIn(("kill", "SIGKILL"), calls)
         self.assertEqual([c[0] for c in calls if c[0] in ("bootout", "bootstrap")], ["bootout", "bootstrap"])
+        self.assertIn("sent SIGTERM", self.diagnostics)
+        self.assertEqual(json.loads((self.home / "service/status.json").read_text())["intent"], "running")
+
+    def test_linux_restart_escalates_a_hung_daemon_through_systemd_and_starts_again(self):
+        owner = self.stuck_owner()
+        calls = []
+
+        def systemctl(*arguments, check=True):
+            calls.append(arguments)
+            if arguments[0] == "kill" and "--signal=SIGTERM" in arguments:
+                owner.terminate()
+            # Still stopping when escalated: deactivating counts as running.
+            return mock.Mock(returncode=0, stdout="deactivating\n")
+
+        self.run_service("restart", systemctl, platform="linux")
+        self.assertEqual([c[0] for c in calls], ["show", "kill", "stop", "start"])
+        self.assertIn(("kill", "--kill-who=main", "--signal=SIGTERM"), [c[:3] for c in calls])
         self.assertIn("sent SIGTERM", self.diagnostics)
         self.assertEqual(json.loads((self.home / "service/status.json").read_text())["intent"], "running")
 
@@ -276,9 +346,9 @@ class SwitchTest(unittest.TestCase):
         for command in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m"]):
             subprocess.run(["git", "-C", str(memory), *command], check=True)
         self.addCleanup(self.stop_stub)
-        patcher = mock.patch.object(service.Path, "home", return_value=self.root)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(service.Path, "home", return_value=self.root), mock.patch.object(service.sys, "platform", "darwin")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def bundle(self, name, tag):
         bundle = self.root / "releases" / name

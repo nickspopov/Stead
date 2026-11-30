@@ -209,6 +209,33 @@ func TestMCPBrowserCommandHasNoShellAndSafeURLs(t *testing.T) {
 	}
 }
 
+func TestMCPShowURLNotToACharacterDeviceThatIsNoTerminal(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if err = mcpShowURL("https://example.invalid/authorize?state=synthetic", null); err == nil {
+		t.Fatal("URL shown to /dev/null")
+	}
+}
+
+func TestMCPShowURLOnlyToATerminal(t *testing.T) {
+	captured, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer captured.Close()
+	raw := "https://example.invalid/authorize?state=synthetic"
+	if err = mcpShowURL(raw, captured); err == nil {
+		t.Fatal("URL shown to a non-terminal")
+	}
+	data, _ := os.ReadFile(captured.Name())
+	if strings.Contains(string(data), "synthetic") || !strings.Contains(string(data), "--device") {
+		t.Fatalf("unsafe or unhelpful headless message %q", data)
+	}
+}
+
 func TestMCPCLIDevicePresentationUsesOnlySafeFields(t *testing.T) {
 	prompt := mcp.DevicePrompt{UserCode: "ABCD-EFGH", VerificationURI: "https://example.invalid/device", VerificationURIComplete: "https://example.invalid/device?user_code=ABCD-EFGH", ExpiresIn: 300}
 	var out, diag bytes.Buffer

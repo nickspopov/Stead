@@ -15,6 +15,11 @@ func (c *Client) ProfileWork(ctx context.Context) (localapi.ProfileWork, error) 
 	return get[localapi.ProfileWork](c, ctx, c.scoped("/work"), nil)
 }
 
+// Settled reports whether the work of conv and its whole subtree is finished.
+func (c *Client) Settled(ctx context.Context, conv string) (localapi.Settlement, error) {
+	return get[localapi.Settlement](c, ctx, c.conversationPath(conv, "/settled"), nil)
+}
+
 // ProfileShells lists shells of every conversation, running first.
 func (c *Client) ProfileShells(ctx context.Context) (localapi.ShellList, error) {
 	return get[localapi.ShellList](c, ctx, c.scoped("/shells"), nil)

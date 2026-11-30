@@ -496,6 +496,38 @@ func (s *Service) List(ctx context.Context, owner string) ([]Handle, error) {
 	return result, rows.Err()
 }
 
+// Unsettled reports work of owner that will still wake it: a running ordinary
+// (non-persistent) process, or a finished process of the current generation
+// whose completion notice is not delivered yet. Persistent processes may run
+// indefinitely and count only once finished.
+func (s *Service) Unsettled(ctx context.Context, owner string, generation int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, errors.New("processes: service closed")
+	}
+	var unsettled bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM executions WHERE owner=? AND ((persistent=0 AND status IN ('starting','running')) OR (status NOT IN ('starting','running','cancelled') AND notified=0 AND generation=?)))`, owner, generation).Scan(&unsettled)
+	return unsettled, err
+}
+
+// Version changes whenever the database commits a change. The service uses
+// one connection, so total_changes() counts its own writes and data_version
+// counts commits by other connections or processes. Equal versions around a
+// series of reads mean no commit happened in between.
+func (s *Service) Version(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var changes, version int64
+	if err := s.db.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
+		return "", err
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d.%d", changes, version), nil
+}
+
 // ListAll lists executions of every owner, running ones first, then newest
 // first, at most limit rows. Owner views use it for the profile-wide shell list.
 func (s *Service) ListAll(ctx context.Context, limit int) ([]Handle, error) {

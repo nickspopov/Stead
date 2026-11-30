@@ -81,9 +81,14 @@ const (
 	ReceiptRejected = "rejected" // nothing admitted; POST answers 400, GET returns this receipt
 )
 
-// StopScopeConversation is the only stop scope in this slice. It is the
-// truthful label for Engine.Cancel: see StopPayload.
-const StopScopeConversation = "conversation"
+// Stop scopes. StopScopeConversation is the truthful label for Engine.Cancel:
+// see StopPayload. StopScopeSubtree also stops the working subagents at any
+// depth (engine.StopSubtree); on a settled subtree it changes nothing and its
+// receipt has an empty Scope.
+const (
+	StopScopeConversation = "conversation"
+	StopScopeSubtree      = "subtree"
+)
 
 // Effects reported in Receipt.Scope for conversation.stop, one per step of
 // Engine.Cancel (internal/engine/engine.go).
@@ -92,6 +97,7 @@ const (
 	StopQueuedWork          = "queued_work"           // tasks.CancelConversation: pending/running work fenced
 	StopGoal                = "goal"                  // engine.SuspendGoal "stopped by owner"
 	StopNonPersistentShells = "non_persistent_shells" // processes.CancelOwner; persistent shells survive
+	StopSubagents           = "subagents"             // subtree scope: working subagents were cancelled
 )
 
 // Event kinds on GET /v1/events.
@@ -404,9 +410,12 @@ type InputPayload struct {
 // fences all queued work of the conversation, suspends the goal, and stops non-persistent shells. Persistent shells,
 // schedules and other conversations (including children) are not touched.
 // Scope must equal StopScopeConversation so the client proves it showed this
-// label. For a local conversation ExpectedRunID must be the running run, else
-// CodeStaleTarget. For a Slack conversation it must be empty (Slack stop cannot
-// be run-fenced); a non-empty value there is CodeUnsupported.
+// label (or StopScopeSubtree, which takes no ExpectedRunID). For a local
+// conversation a non-empty ExpectedRunID must be the running
+// run, else CodeStaleTarget; an empty one stops whatever runs, and with no run
+// still fences the queue and stops non-persistent shells. For a Slack
+// conversation it must be empty (Slack stop cannot be run-fenced); a non-empty
+// value there is CodeUnsupported.
 type StopPayload struct {
 	ExpectedRunID string `json:"expected_run_id"`
 	Scope         string `json:"scope"`
@@ -467,6 +476,28 @@ type WorkTree struct {
 	RootID    string      `json:"root_id"`
 	Agents    []WorkAgent `json:"agents"`
 	Truncated bool        `json:"truncated,omitempty"` // MaxWorkAgents reached
+}
+
+// Settlement is GET /v1/conversations/{id}/settled: whether the work of a root
+// and its whole subtree is finished, one coherent observation by the daemon
+// (host.Settlement, engine.Settlement). Reasons lists what is still going on:
+// run (an active run in the subtree), work (admitted input, task work or a
+// pending subagent notice), shells (a running ordinary process or a pending
+// completion notice), stopping (a stop in progress) or changing (stores kept
+// changing during the observation); it is empty when Settled. HighWater is the
+// conversation's newest message id and LastRun its newest run, from the same
+// observation. LastWorkStatus and LastWorkError describe its most recently
+// finished input (tasks work). Stopped is true when a stop of unfinished work
+// was applied at or after the start of the newest run.
+type Settlement struct {
+	ConversationID string    `json:"conversation_id"`
+	Settled        bool      `json:"settled"`
+	Reasons        []string  `json:"reasons"`
+	HighWater      int64     `json:"high_water"`
+	LastRun        *RunState `json:"last_run,omitempty"`
+	LastWorkStatus string    `json:"last_work_status,omitempty"`
+	LastWorkError  string    `json:"last_work_error,omitempty"`
+	Stopped        bool      `json:"stopped"`
 }
 
 // Job mirrors tasks.Job without Destination (a transport route). NEW: LastOccurrence.

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ var (
 	ErrStaleRun    = errors.New("host: expected run is not the active run")
 	// ErrUnknown means admission may have committed: resolve or retry the same request ID.
 	ErrUnknown = errors.New("host: admission outcome unknown; retry with the same request_id")
+	// ErrChanging: the stores kept changing during every observation; nothing was done, retry.
+	ErrChanging = errors.New("host: state changing; retry")
 	// ErrTransportDisabled keeps a Slack delivery pending until Slack is enabled.
 	ErrTransportDisabled = errors.New("host: Slack transport disabled")
 )
@@ -75,6 +78,9 @@ const (
 // StopScope is Engine.Cancel's actual effect on one conversation. Children,
 // schedules and persistent shells are not stopped.
 var StopScope = []string{"active_run", "queued_work", "goal", "non_persistent_shells"}
+
+// StopSubagents is added to a subtree stop's scope when it cancelled working subagents.
+const StopSubagents = "subagents"
 
 // StaleRunError details a rejected stop; it matches ErrStaleRun.
 type StaleRunError struct{ ExpectedRunID, CurrentRunID, CurrentStatus string }
@@ -600,7 +606,12 @@ func (h *Host) accept(ctx context.Context, r Receipt, a tasks.Admission) Receipt
 	return r
 }
 
-type StopRequest struct{ RequestID, ConversationID, ExpectedRunID string }
+type StopRequest struct {
+	RequestID, ConversationID, ExpectedRunID string
+	// Subtree stops the conversation and its subagents (Engine.StopSubtree);
+	// on a settled subtree it changes nothing and the receipt has no scope.
+	Subtree bool
+}
 
 // Stop is a conversation stop with Engine.Cancel semantics (StopScope), not a
 // run-only cancel. A nonempty ExpectedRunID that is not the active run is
@@ -611,6 +622,9 @@ type StopRequest struct{ RequestID, ConversationID, ExpectedRunID string }
 // ExpectedRunID is refused with ErrUnsupported because Slack cannot fence it.
 func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 	sum := digest(CommandStop, req.ConversationID, req.ExpectedRunID)
+	if req.Subtree {
+		sum = digest(CommandStop, req.ConversationID, req.ExpectedRunID, "subtree")
+	}
 	h.mu.Lock()
 	r, err := h.prior(ctx, req.RequestID, CommandStop, sum)
 	h.mu.Unlock()
@@ -625,18 +639,53 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
-	var runID string
-	var active bool
-	var stopErr error
 	switch {
 	case origin == OriginChild:
 		return Receipt{}, fmt.Errorf("%w: stop a subagent through its parent", ErrUnsupported)
-	case origin == OriginSlack && h.SlackStop != nil:
+	case origin == OriginSlack && h.SlackStop != nil && req.ExpectedRunID != "":
 		// Slack's own stop cancels whichever Slack turn is active; it cannot be
 		// fenced to a run, so a run expectation is refused rather than implied.
-		if req.ExpectedRunID != "" {
-			return Receipt{}, fmt.Errorf("%w: Slack conversations stop conversation-wide; omit expected_run_id", ErrUnsupported)
+		return Receipt{}, fmt.Errorf("%w: Slack conversations stop conversation-wide; omit expected_run_id", ErrUnsupported)
+	case req.Subtree && req.ExpectedRunID != "":
+		return Receipt{}, fmt.Errorf("%w: a subtree stop takes no expected_run_id", ErrInvalid)
+	}
+	settlement, err := h.Settlement(ctx, req.ConversationID)
+	// An inconclusive observation must not decide a subtree stop: a settled
+	// task would be recorded as stopped. Retry; then give up with no effect.
+	for attempt := 1; err == nil && req.Subtree && slices.Equal(settlement.Reasons, []string{"changing"}); attempt++ {
+		if attempt == changingAttempts {
+			return Receipt{}, ErrChanging
 		}
+		time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
+		settlement, err = h.Settlement(ctx, req.ConversationID)
+	}
+	if err != nil {
+		return Receipt{}, err
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandStop, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	// Only a stop of unfinished work is recorded: a follower of that work then
+	// ends "stopped", and a finished task stays finished. The record is
+	// written before the first effect and keeps the subtree unsettled until applied.
+	working := len(settlement.Reasons) > 0
+	if req.Subtree && !working {
+		return receipt, h.saveStop(ctx, receipt) // nothing to stop: no scope, no effect
+	}
+	var previous *stopRecord
+	record := stopRecord{At: receipt.CreatedAt, Instance: instance}
+	if working {
+		if previous, err = h.readStop(ctx, req.ConversationID); err != nil {
+			return Receipt{}, err
+		}
+		if err = h.writeStop(ctx, req.ConversationID, record); err != nil {
+			return Receipt{}, err
+		}
+	}
+	var runID string
+	var active bool
+	var cancelled int
+	var stopErr error
+	switch {
+	case origin == OriginSlack && h.SlackStop != nil:
 		var status string
 		if runID, status, err = h.Store.LatestRun(ctx, req.ConversationID); err != nil {
 			return Receipt{}, err
@@ -644,11 +693,29 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 		active = status == "running"
 		// Without an attached Slack service a local turn still stops here.
 		if stopErr = h.SlackStop(req.ConversationID); errors.Is(stopErr, ErrTransportDisabled) {
-			runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, "")
+			stopErr = nil
+			if !req.Subtree {
+				runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, "")
+			}
 		}
+		if req.Subtree {
+			var subtreeErr error
+			_, _, cancelled, subtreeErr = h.Engine.StopSubtree(ctx, req.ConversationID)
+			stopErr = errors.Join(stopErr, subtreeErr)
+		}
+	case req.Subtree:
+		runID, active, cancelled, stopErr = h.Engine.StopSubtree(ctx, req.ConversationID)
 	default:
 		runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, req.ExpectedRunID)
 		if errors.Is(stopErr, engine.ErrStaleRun) {
+			if working {
+				if previous == nil {
+					previous = &stopRecord{Applied: true} // no stop: a zero time never counts
+				}
+				if err = h.writeStop(ctx, req.ConversationID, *previous); err != nil {
+					return Receipt{}, err
+				}
+			}
 			status := "none"
 			if runID != "" {
 				if status, err = h.Store.RunStatus(ctx, runID); err != nil {
@@ -658,21 +725,105 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 			return Receipt{}, &StaleRunError{req.ExpectedRunID, runID, status}
 		}
 	}
-	scope := StopScope
-	if !active {
-		scope, runID = StopScope[1:], ""
+	if working {
+		record.Applied = true
+		if err = h.writeStop(ctx, req.ConversationID, record); err != nil {
+			return Receipt{}, err
+		}
 	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandStop, ConversationID: req.ConversationID, Status: ReceiptSettled, RunID: runID, Scope: scope, Digest: sum, CreatedAt: time.Now().UTC()}
+	receipt.RunID, receipt.Scope = runID, StopScope
+	if !active {
+		receipt.Scope, receipt.RunID = StopScope[1:], ""
+	}
+	if cancelled > 0 {
+		receipt.Scope = append(slices.Clone(receipt.Scope), StopSubagents)
+	}
 	if stopErr != nil {
 		receipt.Detail = "stop partially failed: " + stopErr.Error()
 	}
+	return receipt, h.saveStop(ctx, receipt)
+}
+
+// changingAttempts bounds the observations of a subtree stop (about 1 s).
+const changingAttempts = 10
+
+func (h *Host) saveStop(ctx context.Context, receipt Receipt) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
-		return Receipt{}, err
+	if err := h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
+		return err
 	}
-	h.emit(req.ConversationID, "snapshot", "shells", "kernel")
-	return receipt, nil
+	h.emit(receipt.ConversationID, "snapshot", "shells", "kernel", "work")
+	return nil
+}
+
+func stoppedKey(conversation string) string { return "host/v1/stopped/" + conversation }
+
+// instance tells this host process apart: a stop record left in progress by
+// an earlier process was interrupted with it, and every run of the subtree
+// with it.
+var instance = newID()
+
+// stopRecord is the latest owner stop of a conversation. It is written before
+// the first effect and marked applied after the last one.
+type stopRecord struct {
+	At       time.Time `json:"at"`
+	Instance string    `json:"instance"`
+	Applied  bool      `json:"applied"`
+}
+
+func (h *Host) writeStop(ctx context.Context, conversation string, record stopRecord) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return h.Store.PutState(context.WithoutCancel(ctx), stoppedKey(conversation), raw)
+}
+
+func (h *Host) readStop(ctx context.Context, conversation string) (*stopRecord, error) {
+	raw, err := h.Store.GetState(ctx, stoppedKey(conversation))
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var record stopRecord
+	if err = json.Unmarshal(raw, &record); err != nil {
+		return nil, fmt.Errorf("host: invalid stop record of %s: %w", conversation, err)
+	}
+	return &record, nil
+}
+
+// Settlement is engine.Settlement plus the host's stop record and the last
+// finished input, read in the same coherent observation. A stop in progress
+// keeps the subtree unsettled ("stopping"); Stopped is true when an applied
+// stop happened at or after the start of the newest run.
+type Settlement struct {
+	engine.Settlement
+	LastWorkStatus, LastWorkError string
+	Stopped                       bool
+}
+
+func (h *Host) Settlement(ctx context.Context, conversation string) (Settlement, error) {
+	var out Settlement
+	var record *stopRecord
+	observed, err := h.Engine.Settlement(ctx, conversation, func(ctx context.Context) (err error) {
+		if record, err = h.readStop(ctx, conversation); err != nil || h.Tasks == nil {
+			return err
+		}
+		out.LastWorkStatus, out.LastWorkError, err = h.Tasks.LastWorkError(ctx, conversation)
+		return err
+	})
+	if err != nil {
+		return Settlement{}, err
+	}
+	out.Settlement = observed
+	if record != nil {
+		if !record.Applied && record.Instance == instance {
+			out.Reasons = append(out.Reasons, "stopping")
+			slices.Sort(out.Reasons)
+		}
+		out.Stopped = !record.At.IsZero() && (record.Applied || record.Instance != instance) && (observed.View.RunID == "" || observed.View.RunStartedNS <= record.At.UnixNano())
+	}
+	return out, nil
 }
 
 type ModelRequest struct{ RequestID, ConversationID, Provider, Model, Thinking string }

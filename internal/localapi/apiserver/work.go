@@ -113,3 +113,22 @@ func (s *server) queueItems(ctx context.Context, conversation string) ([]localap
 	}
 	return items, nil
 }
+
+func (s *server) settled(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := s.conversationView(ctx, id); err != nil {
+		return err
+	}
+	observed, err := s.Host.Settlement(ctx, id)
+	if err != nil {
+		return err
+	}
+	view := observed.View
+	out := localapi.Settlement{ConversationID: id, Settled: len(observed.Reasons) == 0, Reasons: append([]string{}, observed.Reasons...),
+		HighWater: view.LastMessageID, LastWorkStatus: observed.LastWorkStatus, LastWorkError: observed.LastWorkError, Stopped: observed.Stopped}
+	if view.RunID != "" {
+		out.LastRun = &localapi.RunState{ID: view.RunID, Status: view.RunStatus, StartedAt: nsTime(view.RunStartedNS), FinishedAt: nsTime(view.RunFinishedNS)}
+	}
+	return writeJSON(w, http.StatusOK, out)
+}

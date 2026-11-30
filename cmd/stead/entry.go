@@ -26,6 +26,9 @@ Run:
   tui                open the terminal UI attached to the running daemon
   web token          create|list|revoke device tokens of the web gateway (config "web")
   chat               interactive console chat (stopped runtime only)
+  ask                send a message to the running agent; --follow streams until done; --stop
+  tasks              list conversations with their state (working, failed, idle)
+  events             print or follow a conversation's progress (--after CURSOR), and its state
   daemon | slack     run the runtime in the foreground (slack adds Slack)
   host               run every agent under a root in one daemon (--root, $STEAD_ROOT)
   agent              create|list|switch|rename|stop|start|delete agents of the root
@@ -51,7 +54,7 @@ Memory & admin:
   memory, palace, goals, skills, mcp, context, timing
 
 Every command except host and agent takes --home PATH or --agent ID (an agent under the root:
-$STEAD_ROOT, else ~/.stead). Without them: $STEAD_AGENT, $STEAD_HOME, the agent chosen by
+$STEAD_ROOT, else ~/.stead; also as stead --agent ID COMMAND). Without them: $STEAD_AGENT, $STEAD_HOME, the agent chosen by
 stead agent switch, else <root>/agents/default. Under a host root, stead status and stead logs
 without a selection cover all agents.`
 

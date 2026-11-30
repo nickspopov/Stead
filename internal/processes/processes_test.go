@@ -736,3 +736,29 @@ func TestWrongMonitorExecutableReportsIntegrationDiagnostic(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestUnsettledUntilCompletionIsDelivered(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, Config{})
+	check := func(generation int64, want bool) {
+		t.Helper()
+		if got, err := s.Unsettled(ctx, "owner", generation); err != nil || got != want {
+			t.Fatalf("unsettled=%v %v, want %v", got, err, want)
+		}
+	}
+	check(0, false)
+	persistent := startTest(t, s, "/bin/sleep 30", Options{Persistent: true})
+	check(0, false) // a running persistent process never holds the owner
+	h := startTest(t, s, "/bin/sleep 0.2", Options{})
+	check(0, true)
+	awaitTest(t, s, h)
+	check(0, true)  // finished, completion notice pending
+	check(1, false) // a notice of an older generation is never delivered
+	if err := s.Observe(ctx, "owner", h.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(0, false)
+	if _, err := s.Kill(ctx, "owner", persistent.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+}

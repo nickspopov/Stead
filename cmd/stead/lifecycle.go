@@ -44,7 +44,7 @@ func timestampStderr() {
 	}
 }
 
-// startService starts home's launchd service through the stead-service of the
+// startService starts home's launchd (macOS) or systemd user (Linux) service through the stead-service of the
 // home's release (config "repository"; stead-service switch keeps it current).
 func startService(home string, out, diagnostic io.Writer) error {
 	data, err := os.ReadFile(filepath.Join(home, "config.json"))
@@ -66,7 +66,7 @@ func startService(home string, out, diagnostic io.Writer) error {
 
 // serviceCommand is stead start|stop|restart. A hosted agent goes through its
 // host's API. Restart and start of a home whose daemon is down start its
-// launchd service.
+// launchd or systemd service.
 func serviceCommand(command, home string, out, diagnostic io.Writer) error {
 	ctx := context.Background()
 	action := command

@@ -2,7 +2,7 @@
 
 Stead is a personal, stateful agent that lives on your machine. It keeps one long-running home: a Git repository of memory, a searchable history of every conversation, its skills, its schedules and its running work. You give it coding and research tasks from a desktop app, a terminal, a browser or Slack; it does the work in a persistent Python environment, delegates to subagents, remembers what it learned, and comes back with results. Over weeks it gets better at *your* work because the facts, conventions and procedures it needs are already in its home.
 
-> **Status: alpha.** Stead is developed and used daily on macOS. Expect breaking changes to configuration and storage between versions. Linux is untested; Windows is not supported.
+> **Status: alpha.** Stead is developed and used daily on macOS. Expect breaking changes to configuration and storage between versions. On Linux the daemon, `stead host`, the TUI and the background service run headless (tested on arm64 Debian 12 in containers, see [Headless Linux](#headless-linux-raspberry-pi)); the desktop app is macOS-only. Windows is not supported.
 
 <p align="center">
   <img src="docs/screenshots/conversation.png" alt="A conversation: the agent ran tests, searched memory, edited a file, spawned a reviewer subagent and reported the fix" width="900">
@@ -62,7 +62,7 @@ flowchart LR
 
 ## Requirements
 
-- macOS (developed on Apple Silicon)
+- macOS (developed on Apple Silicon), or Linux for headless use
 - Go (version in `go.mod`), Python 3.13, Node 22.19 or newer, Git
 - Credentials for at least one provider
 - Optional: Wails CLI v2.17.1 to build the desktop app; a Slack workspace where you can install an app
@@ -119,6 +119,52 @@ Add a listen address to the home's `config.json` (for a host root, to `host.json
 
 Restart the daemon and open `http://127.0.0.1:8787`. A non-loopback address outside the Tailscale range prints a warning: tokens travel over plain HTTP.
 
+To drive an agent from a script or another program, see [Driving an agent from another program](docs/agent-api.md).
+
+### Headless Linux (Raspberry Pi)
+
+Stead runs without a desktop on 64-bit Linux, for example Raspberry Pi OS (Debian 12) on a Raspberry Pi 5. Use `stead tui` over SSH or the web gateway as the interface.
+
+**Requirements on the device.** Git; Python 3.13 (Debian 12 ships 3.11): `uv python install 3.13`, then `uv python find 3.13` prints its path; Node 22.19 or newer from the nodejs.org `linux-arm64` tarball (Debian 12 apt has Node 18). Go is needed only to build on the device.
+
+**Build.** Stead is pure Go, so cross-build on another machine or build on the device:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o bin/ ./cmd/stead ./cmd/stead-tui
+```
+
+**Install a release directory.** Copy the checkout's tracked files (`git archive`) plus `bin/` to `~/.local/share/stead/releases/<revision>` on the device, then install the bridge dependencies there:
+
+```sh
+REL=~/.local/share/stead/releases/<revision>
+(cd "$REL/provider" && npm ci --ignore-scripts)
+```
+
+Create the root and its agents with absolute interpreter paths:
+
+```sh
+PY=$(uv python find 3.13); NODE=$(command -v node)
+mkdir -p ~/.stead/agents
+printf '{"python":"%s","node":"%s","repository":"%s"}\n' "$PY" "$NODE" "$REL" > ~/.stead/host.json
+"$REL/bin/stead" init --home ~/.stead/agents/default --repo "$REL" --python "$PY" --node "$NODE" \
+  --provider anthropic --model claude-opus-5-5
+"$REL/bin/stead" agent create Coder --model anthropic/claude-opus-5-5
+```
+
+**Credentials.** Put API keys (`ANTHROPIC_API_KEY`, `KIMI_API_KEY`, and `SLACK_BOT_TOKEN`/`SLACK_APP_TOKEN` for the default profile) as `KEY=value` lines in `~/.stead/service/env` with mode 0600; the service reads it. Or log in over SSH: `stead auth login --provider anthropic` prints a URL and accepts the pasted redirect URL or code; `stead auth login` (Codex) uses a device code. When copying a home or its `auth/` files from another machine, keep their modes (`rsync -a`): the auth store refuses a directory that is not 0700 or a file that is not 0600, owned by the user. `stead mcp login` prints the authorization URL only in an interactive terminal when no display is available (its callback goes to 127.0.0.1 on the device: forward the port with `ssh -L`); `--device` avoids the callback.
+
+**Service.** `scripts/stead-service` writes a systemd user unit on Linux, enables it and controls it through `systemctl --user`:
+
+```sh
+"$PY" "$REL/scripts/stead-service" install --root ~/.stead --binary "$REL/bin/stead"
+"$PY" "$REL/scripts/stead-service" start --root ~/.stead       # also: status, stop, restart
+sudo loginctl enable-linger "$USER"                           # start at boot without a login
+```
+
+The unit (`~/.config/systemd/user/dev.stead.<hash>.service`, the name is printed) runs `stead host`, restarts it 10 seconds after a crash or `stead restart`, logs to `~/.stead/service/stdout.log` and `stderr.log` (`stead logs`), and honours an intentional stop across reboots. The unit caps memory at `MemoryHigh=3G` and `MemoryMax=4G`, sized for an 8 GB device shared with other programs. Stead itself is small (about 30 MB for the host plus about 30 MB per live Python kernel; each child agent adds a kernel), so the real load is the builds and tests the agent runs. Change the limits with `systemctl --user edit <unit>`; they take effect only where the memory cgroup controller is delegated to user services. Check with `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`; if `memory` is missing, add `cgroup_enable=memory` to the kernel command line (on Raspberry Pi OS, `/boot/firmware/cmdline.txt`) and reboot. With `OOMPolicy=continue` an out-of-memory kill ends only the offending process. Stop and restart signal only the host (`KillMode=process`): it ends its ordinary shells itself, and persistent shells keep running across a restart. Paths with `"`, `\`, `$` or control characters are refused by `install`; it warns when `service/env` is readable by group or others.
+
+**Update and rollback.** Install the new release directory as above, then stop the service, set `repository` in `host.json` and each agent's `config.json` to it, rerun `install` with the new release's `stead-service` and `bin/stead`, and `start`. Rolling back is the same with the previous directory. Optionally point a `~/.local/share/stead/current` symlink at the active release for your shell; `stead status` shows the release name. `stead-service switch`, which automates this with backups on macOS, is not available on Linux.
+
 ## Configuration
 
 **Agent home.** `stead` acts on `$STEAD_HOME`, else on the current agent under the root (`$STEAD_ROOT`, else `~/.stead`), else `~/.stead/agents/default`. Most commands accept `--home PATH` or `--agent ID`. A home holds `config.json`, `memory/` (Git), the SQLite stores, `skills/` and an optional `mcp.json`.
@@ -155,12 +201,13 @@ Stead connects to Slack in Socket Mode, one Slack app per agent. Under a host ro
 3. Set `ownerUserId` and `workspaceId` (your Slack user and team IDs) in the agent's `config.json`.
 4. Run `./bin/stead host`.
 
-The agent answers the owner's DMs and mentions, follows threads, and accepts `/stead help | status | stop | new | model`. A single home without a host can run `stead slack` with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the environment. `scripts/stead-service` installs that as a launchd agent (`install --home … --binary …`, then `stead start`).
+The agent answers the owner's DMs and mentions, follows threads, and accepts `/stead help | status | stop | new | model`. A single home without a host can run `stead slack` with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the environment. `scripts/stead-service` installs that as a launchd agent or, on Linux, a systemd user unit (`install --home … --binary …`, then `stead start`).
 
 ## Known limitations
 
-- The background service (`scripts/stead-service`, macOS launchd) currently runs the Slack transport (`stead slack`), so it needs a configured Slack app. Without Slack, run `stead daemon` or `stead host` in a terminal.
-- Slack tokens for `stead host` are read from the macOS Keychain; the desktop app is built and tested on macOS only.
+- The background service for a single home (`scripts/stead-service --home`) runs the Slack transport (`stead slack`), so it needs a configured Slack app. For a host root (`--root`) it runs `stead host`, which does not.
+- Slack tokens for non-default profiles of `stead host` are read from the macOS Keychain. On Linux only the default profile has Slack, with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in its environment.
+- The desktop app is built and tested on macOS only.
 - There are no prebuilt releases or packages yet.
 
 ## Development

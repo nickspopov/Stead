@@ -170,6 +170,11 @@ func mcpOpenBrowser(ctx context.Context, raw string) error {
 	if err != nil {
 		return err
 	}
+	if runtime.GOOS == "linux" {
+		if _, err = exec.LookPath(command); err != nil || os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return mcpShowURL(raw, os.Stderr)
+		}
+	}
 	cmd := exec.CommandContext(ctx, command, args...)
 	// Give the native launcher desktop settings, not arbitrary service secrets.
 	allowed := map[string]bool{"PATH": true, "HOME": true, "LANG": true, "LC_ALL": true, "TMPDIR": true, "DISPLAY": true, "WAYLAND_DISPLAY": true, "XDG_RUNTIME_DIR": true, "XDG_CURRENT_DESKTOP": true, "DBUS_SESSION_BUS_ADDRESS": true}
@@ -185,6 +190,17 @@ func mcpOpenBrowser(ctx context.Context, raw string) error {
 		return errors.New("cannot open MCP authorization in the owner browser")
 	}
 	return nil
+}
+
+// mcpShowURL shows the authorization URL on a headless machine, only to an
+// interactive owner terminal: a program capturing the output gets an error.
+func mcpShowURL(raw string, terminal *os.File) error {
+	if !isTerminal(terminal) {
+		fmt.Fprintln(terminal, "No browser launcher or display: run stead mcp login from a terminal to see the authorization URL, or use --device.")
+		return errors.New("no browser launcher or display")
+	}
+	_, err := fmt.Fprintf(terminal, "No browser launcher or display. Open this URL in a browser; its callback goes to 127.0.0.1 on this machine (forward the port with ssh -L from another computer):\n%s\n", raw)
+	return err
 }
 
 // Only the explicitly safe owner prompt fields are displayed. Browser launch

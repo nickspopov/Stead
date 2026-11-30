@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manage the current user's launchd agent. No credentials are read or stored."""
+"""Manage the current user's launchd agent (macOS) or systemd user unit (Linux). No credentials are read or stored."""
 import argparse
 import contextlib
 import fcntl
@@ -117,12 +117,12 @@ def wait_unowned(home, seconds):
             time.sleep(0.1)
 
 
-def escalate(home, target):
-    """Signal the home's launchd job, whose PID launchd itself tracks (never a persisted PID)."""
+def escalate(home, manager):
+    """Signal the home's service job, whose PID the service manager itself tracks (never a persisted PID)."""
     for name in ("SIGTERM", "SIGKILL"):
-        if launchctl("kill", name, target, check=False).returncode:
-            raise RuntimeError(f"service did not stop within {STOP_WAIT} seconds and launchd has no running process for {target}; no signal sent")
-        print(f"Service did not stop within {STOP_WAIT} seconds; sent {name} to {target}.", file=sys.stderr)
+        if not manager.kill(name):
+            raise RuntimeError(f"service did not stop within {STOP_WAIT} seconds and {manager.name} has no running process for {manager.target}; no signal sent")
+        print(f"Service did not stop within {STOP_WAIT} seconds; sent {name} to {manager.target}.", file=sys.stderr)
         if wait_unowned(home, SIGNAL_WAIT):
             return
     raise RuntimeError(f"service still owns {home} after SIGKILL")
@@ -133,6 +133,137 @@ def launchctl(*arguments, check=True):
     if check and result.returncode:
         raise RuntimeError(f"launchctl {arguments[0]} failed: {result.stderr.strip()}")
     return result
+
+
+def write_private(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(prefix=".stead-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+class Launchd:
+    name = "launchd"
+
+    def __init__(self, label):
+        self.domain = f"gui/{os.getuid()}"
+        self.target = f"{self.domain}/{label}"
+        self.path = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+
+    def loaded(self):
+        return launchctl("print", self.target, check=False).returncode == 0
+
+    def kill(self, signal):
+        return launchctl("kill", signal, self.target, check=False).returncode == 0
+
+    def unload(self):
+        if self.loaded():
+            launchctl("bootout", self.target)
+
+    def start(self):
+        if not self.loaded():
+            launchctl("bootstrap", self.domain, str(self.path))
+        else:
+            launchctl("kickstart", self.target)
+
+    def write(self, arguments, home):
+        configuration = {
+            "Label": self.path.stem,
+            "ProgramArguments": arguments,
+            "WorkingDirectory": str(home),
+            "RunAtLoad": True,
+            "KeepAlive": {"SuccessfulExit": False},
+            "ThrottleInterval": 10,
+            "ProcessType": "Interactive",
+            "StandardOutPath": str(home / "service/stdout.log"),
+            "StandardErrorPath": str(home / "service/stderr.log"),
+            "Umask": 0o077,
+        }
+        write_private(self.path, plistlib.dumps(configuration))
+
+
+def systemctl(*arguments, check=True):
+    result = subprocess.run(["systemctl", "--user", *arguments], capture_output=True, text=True)
+    if check and result.returncode:
+        raise RuntimeError(f"systemctl --user {arguments[0]} failed: {result.stderr.strip()}")
+    return result
+
+
+class Systemd:
+    name = "systemd"
+
+    def __init__(self, label):
+        self.target = f"{label}.service"
+        self.path = Path.home() / ".config/systemd/user" / self.target
+
+    def loaded(self):
+        """The unit has a process: active, starting, reloading or still stopping."""
+        state = systemctl("show", "--property=ActiveState", "--value", self.target, check=False).stdout
+        return str(state).strip() in ("active", "activating", "deactivating", "reloading")
+
+    def kill(self, signal):
+        # Only the daemon: persistent shells in the unit's cgroup outlive it (KillMode=process).
+        return self.loaded() and systemctl("kill", "--kill-who=main", f"--signal={signal}", self.target, check=False).returncode == 0
+
+    def unload(self):
+        if self.path.is_file():
+            systemctl("stop", self.target)
+
+    def start(self):
+        systemctl("start", self.target)
+
+    def write(self, arguments, home):
+        def value(text):
+            text = str(text)
+            # Unit files expand $ and backslash escapes and cannot hold a line break: refuse them.
+            if any(c in text for c in '"\\$') or any(ord(c) < 32 or ord(c) == 127 for c in text):
+                raise RuntimeError(f"unsupported character in {text!r} for a systemd unit: \", \\, $ or a control character")
+            return text.replace("%", "%%")
+
+        command = " ".join(f'"{value(a)}"' for a in arguments)
+        # EnvironmentFile is optional: a private (0600) KEY=value file for provider and Slack credentials.
+        unit = f"""[Unit]
+Description=Stead {value(home)}
+
+[Service]
+ExecStart={command}
+WorkingDirectory={value(home)}
+EnvironmentFile=-{value(home / "service/env")}
+Restart=on-failure
+RestartSec=10
+UMask=0077
+# Stop and restart signal only the daemon. On shutdown it cancels and reaps its ordinary
+# shells, kernels and bridges itself, and an ordinary shell's monitor ends when the daemon's
+# liveness pipe closes; persistent shells are meant to outlive a restart and are collected
+# by the next start. The default control-group mode would kill them.
+KillMode=process
+# Sized for an 8 GB device shared with other programs; builds and tests the agent runs count here.
+# Change with systemctl --user edit; ignored where the memory controller is not delegated.
+MemoryHigh=3G
+MemoryMax=4G
+# An out-of-memory kill of one build process fails that command, not the whole service.
+OOMPolicy=continue
+StandardOutput=append:{value(home / "service/stdout.log")}
+StandardError=append:{value(home / "service/stderr.log")}
+
+[Install]
+WantedBy=default.target
+"""
+        write_private(self.path, unit.encode())
+        systemctl("daemon-reload")
+        systemctl("enable", self.target)
+
+
+def warn_private_env(home):
+    """The env file holds credentials; systemd reads it whatever its mode."""
+    path = home / "service/env"
+    if path.exists() and path.stat().st_mode & 0o077:
+        print(f"warning: {path} is accessible to group or others; chmod 600 it (it holds credentials)", file=sys.stderr)
 
 
 def build_info(binary):
@@ -262,6 +393,8 @@ def install_entry_points(release):
             point_symlink(link, target)
     else:
         warnings.append(f"{link} is not our symlink; left unchanged")
+    if sys.platform != "darwin":
+        return warnings
     source, app = release / "Stead.app", Path.home() / "Applications/Stead.app"
     if app_identifier(source) != APP_ID:
         warnings.append(f"{source} is missing or not {APP_ID}; {app} not updated")
@@ -539,8 +672,8 @@ def main():
     parser.add_argument("--bin-sha256", help="switch: expected build digest of bin/stead")
     parser.add_argument("--dry-run", action="store_true", help="switch: validate preconditions only")
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("this wrapper requires macOS launchd")
+    if sys.platform != "darwin" and (sys.platform != "linux" or args.command == "switch"):
+        parser.error("switch requires macOS" if sys.platform == "linux" else "this wrapper requires macOS launchd or Linux systemd")
     if args.command == "switch":
         if args.to is None:
             parser.error("switch requires --to")
@@ -548,14 +681,12 @@ def main():
         return
     home = (args.root or args.home).expanduser().resolve()
     label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
-    domain = f"gui/{os.getuid()}"
-    target = f"{domain}/{label}"
-    plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    manager = (Launchd if sys.platform == "darwin" else Systemd)(label)
     if args.command == "run":
         if args.binary is None:
             parser.error("run requires --binary")
         binary = args.binary.expanduser().resolve(strict=True)
-        # launchd can invoke RunAtLoad after login; never resurrect a stopped home.
+        # The service manager starts run at login or boot; never resurrect a stopped home.
         with unlocked_home(home):
             path = home / "service/status.json"
             status = json.loads(path.read_text()) if path.exists() else {}
@@ -578,30 +709,12 @@ def main():
         if args.home and not (home / "config.json").is_file():
             parser.error("initialize the clean agent home with stead init before install")
         with unlocked_home(home):
-            if launchctl("print", target, check=False).returncode == 0:
-                raise RuntimeError("stop and unload the existing launchd job before replacing its configuration")
-            configuration = {
-                "Label": label,
-                "ProgramArguments": [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--root" if args.root else "--home", str(home), "--binary", str(binary)],
-                "WorkingDirectory": str(home),
-                "RunAtLoad": True,
-                "KeepAlive": {"SuccessfulExit": False},
-                "ThrottleInterval": 10,
-                "ProcessType": "Interactive",
-                "StandardOutPath": str(home / "service/stdout.log"),
-                "StandardErrorPath": str(home / "service/stderr.log"),
-                "Umask": 0o077,
-            }
-            plist.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, name = tempfile.mkstemp(prefix=".stead-", dir=plist.parent)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    plistlib.dump(configuration, stream)
-                os.replace(name, plist)
-            finally:
-                if os.path.exists(name):
-                    os.unlink(name)
-        print(f"Installed {plist}; not started. Run start with the same --home or --root.")
+            if manager.loaded():
+                raise RuntimeError(f"stop and unload the existing {manager.name} job before replacing its configuration")
+            manager.write([str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--root" if args.root else "--home", str(home), "--binary", str(binary)], home)
+        if isinstance(manager, Systemd):
+            warn_private_env(home)
+        print(f"Installed {manager.path}; not started. Run start with the same --home or --root.")
         # Only for the active release bundle's bin/stead, never for a launcher.
         bundle = binary.parent.parent
         if binary.name == "stead" and binary.parent.name == "bin" and (Path.home() / ".local/share/stead/current").resolve() == bundle:
@@ -638,16 +751,15 @@ def main():
             except RuntimeError:
                 unpersisted = True  # owned, control unreachable: escalate, persist once free
         if not wait_unowned(home, STOP_WAIT):
-            escalate(home, target)
-        # Unload only our exact home-derived launchd label, never another process.
-        if launchctl("print", target, check=False).returncode == 0:
-            launchctl("bootout", target)
+            escalate(home, manager)
+        # Unload only our exact home-derived job, never another process.
+        manager.unload()
         if unpersisted:
             write_intent(home, "stopped")
         if args.command == "stop":
             print("Stopped; intentional stop is persisted.")
             return
-    if not plist.is_file():
+    if not manager.path.is_file():
         raise RuntimeError("service is not installed; run install first")
     try:
         status = control(home, "status")
@@ -658,11 +770,10 @@ def main():
             raise RuntimeError("service is still stopping; wait for stop before start")
         print("Service already running.")
         return
+    if isinstance(manager, Systemd):
+        warn_private_env(home)
     write_intent(home, "running")
-    if launchctl("print", target, check=False).returncode != 0:
-        launchctl("bootstrap", domain, str(plist))
-    else:
-        launchctl("kickstart", target)
+    manager.start()
     print("Start requested. Use status to confirm readiness.")
 
 
