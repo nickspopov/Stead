@@ -33,6 +33,83 @@ test("runtime templates: questionnaire sends partial answers with recommended de
   vi.useRealTimers();
 });
 
+test("actions sends the button choice with its label and keeps it; a rejected send re-enables the buttons", () => {
+  vi.useFakeTimers();
+  const sent = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+  const reply = (m: Record<string, unknown>) => window.dispatchEvent(new MessageEvent("message", { source: window, data: { steadBoard: 1, ...m } }));
+  document.body.innerHTML = '<div id="a"></div>';
+  const data = { prompt: "Deploy now?", context: "Tests passed.", buttons: [{ id: "yes", label: "Deploy", style: "primary" }, { id: "no", label: "Not now", style: "danger" }] };
+  SteadBoard().templates.actions(document.getElementById("a")!, data);
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`#a [data-choice="${id}"]`)!;
+  expect(button("yes").className).toBe("stead-primary");
+  expect(button("no").className).toBe("stead-danger");
+  button("no").click();
+  expect(sent).toHaveBeenCalledWith({ steadBoard: 1, type: "send", label: "Not now", payload: { choice: "no" } }, "*");
+  expect(button("yes").disabled).toBe(true);
+  reply({ type: "rejected", reason: "no click" });
+  expect(button("yes").disabled).toBe(false);
+  expect(document.querySelector("#a .stead-status")!.textContent).toBe("Not sent: no click");
+  button("yes").click();
+  reply({ type: "sent" });
+  expect(document.querySelector("#a .stead-chosen")!.textContent).toBe("Chosen: Deploy");
+  expect([button("yes").disabled, button("no").disabled, button("yes").getAttribute("aria-pressed")]).toEqual([true, true, "true"]);
+  vi.advanceTimersByTime(300);
+  expect(sent).toHaveBeenLastCalledWith({ steadBoard: 1, type: "state", state: expect.objectContaining({ choice: "yes" }) }, "*");
+  // A re-render from the persisted state shows the choice.
+  SteadBoard().templates.actions(document.getElementById("a")!, data);
+  expect(document.querySelector("#a .stead-chosen")!.textContent).toBe("Chosen: Deploy");
+  sent.mockRestore();
+  vi.useRealTimers();
+});
+
+test("options lists recommended first and sends the pick with the note", () => {
+  vi.useFakeTimers();
+  const sent = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+  document.body.innerHTML = '<div id="o"></div>';
+  const items = [{ id: "a", title: "Rewrite", text: "Two weeks" }, { id: "b", title: "Patch", text: "Two days", recommended: true }];
+  SteadBoard().templates.options(document.getElementById("o")!, { prompt: "Which way?", items });
+  expect([...document.querySelectorAll("#o [data-option]")].map((n) => n.getAttribute("data-option"))).toEqual(["b", "a"]);
+  expect(document.querySelector('#o [data-option="b"] em')!.textContent).toBe("Recommended");
+  const note = document.querySelector<HTMLTextAreaElement>("#o textarea")!;
+  note.value = " after the release ";
+  note.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('#o [data-option="a"] button')!.click();
+  expect(sent).toHaveBeenCalledWith({ steadBoard: 1, type: "send", label: "Rewrite", payload: { choice: "a", note: "after the release" } }, "*");
+  expect(note.disabled).toBe(true);
+  window.dispatchEvent(new MessageEvent("message", { source: window, data: { steadBoard: 1, type: "sent" } }));
+  expect(document.querySelector("#o .stead-chosen")!.textContent).toBe("Picked: Rewrite");
+  expect([...document.querySelectorAll<HTMLButtonElement>("#o button")].every((b) => b.disabled)).toBe(true);
+  vi.advanceTimersByTime(300);
+  expect(sent).toHaveBeenLastCalledWith({ steadBoard: 1, type: "state", state: expect.objectContaining({ choice: "a", note: " after the release " }) }, "*");
+  sent.mockRestore();
+  vi.useRealTimers();
+});
+
+test("options without free text sends no note, also with a persisted draft", () => {
+  const sent = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+  (SteadBoard() as unknown as { state: { set(s: object): void } }).state.set({ note: "stale draft" });
+  document.body.innerHTML = '<div id="o"></div>';
+  SteadBoard().templates.options(document.getElementById("o")!, { free_text: false, items: [{ id: "a", title: "A" }] });
+  expect(document.querySelector("#o textarea")).toBeNull();
+  document.querySelector<HTMLButtonElement>('#o [data-option="a"] button')!.click();
+  expect(sent).toHaveBeenCalledWith({ steadBoard: 1, type: "send", label: "A", payload: { choice: "a", note: "" } }, "*");
+  sent.mockRestore();
+});
+
+test("kanban columns collapse and the collapse persists", () => {
+  vi.useFakeTimers();
+  const sent = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+  document.body.innerHTML = '<div id="k"></div>';
+  SteadBoard().templates.kanban(document.getElementById("k")!, { columns: [{ id: "c1", title: "One", cards: [{ id: "k1", title: "Card" }] }] });
+  document.querySelector<HTMLButtonElement>("#k .stead-col-toggle")!.click();
+  expect(document.querySelector('#k [data-column="c1"]')!.classList.contains("collapsed")).toBe(true);
+  expect(document.querySelector("#k .stead-col-toggle")!.getAttribute("aria-expanded")).toBe("false");
+  vi.advanceTimersByTime(300);
+  expect(sent).toHaveBeenLastCalledWith({ steadBoard: 1, type: "state", state: expect.objectContaining({ collapsed: { c1: true } }) }, "*");
+  sent.mockRestore();
+  vi.useRealTimers();
+});
+
 test("nested frames are removed with captured DOM methods, also inside shadow roots", async () => {
   vi.spyOn(window, "postMessage").mockImplementation(() => {});
   document.body.innerHTML = "";

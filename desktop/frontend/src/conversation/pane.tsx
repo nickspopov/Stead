@@ -133,7 +133,7 @@ function ConversationMenu({ conversation, onClose, anchor }: { conversation: Con
     { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
     { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },
     ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
-    ...(conversation.writable && available("compact", caps) ? [{ id: "compact", label: "Compact…", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
+    ...(conversation.writable && available("compact", caps) ? [{ id: "compact", label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
     { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
   ];
   return <Menu label="Conversation" items={items} anchor={anchor} align="end" onClose={onClose} />;

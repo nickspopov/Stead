@@ -244,7 +244,7 @@ window.__preview = {
 };
 
 async function run() {
-  await until(() => daemon.calls.done.has("Conversations"), "the conversation list");
+  await until(() => daemon.calls.done.has(scenario.known ? "KnownHomes" : "Conversations"), scenario.known ? "the known homes" : "the conversation list");
   await quiet();
   if (selected) {
     await select(selected);

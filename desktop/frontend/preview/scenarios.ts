@@ -1,7 +1,7 @@
 // Scenarios selected by ?scenario=: each builds the fixture daemon, the
 // conversation to open and an optional stream of appends.
 
-import type { Conversation, Job, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
+import type { Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
 import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
 import { bt, Daemon, type Spec } from "./fixture";
 import type { Phase } from "./host";
@@ -30,6 +30,8 @@ export interface Scenario {
   boards?: Record<string, Board>;
   /** Profiles of a host root; absent = a single home serving "default". */
   profiles?: Profile[];
+  /** No home attached yet: the launcher lists these roots and homes (KnownHomes). */
+  known?: KnownHome[];
   /** after runs once the preview is ready (e.g. drop the connection). */
   after?(): void;
 }
@@ -208,6 +210,15 @@ function firstRunScenario(): Scenario {
   return { daemon: new Daemon(), selected: "", interval: 0, tick: () => {}, work: [] };
 }
 
+/** no-home: first launch, nothing remembered; the launcher offers the homes it found. */
+function noHomeScenario(): Scenario {
+  const known: KnownHome[] = [
+    { path: "/home/owner/.stead/agents/default" },
+    { path: "/home/owner/.stead/agents/research" },
+  ];
+  return { daemon: new Daemon(), selected: "", interval: 0, tick: () => {}, work: [], known };
+}
+
 function longContentScenario(): Scenario {
   const d = new Daemon();
   const id = "c-long";
@@ -341,6 +352,7 @@ export const scenarios: Record<string, () => Scenario> = {
   "panel-subagent": panelScenario,
   reconnect: reconnectScenario,
   "first-run": firstRunScenario,
+  "no-home": noHomeScenario,
   "long-content": longContentScenario,
   resources: resourcesScenario,
   "deep-anchor": deepAnchorScenario,

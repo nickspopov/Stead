@@ -33,14 +33,14 @@ const (
 func init() {
 	scope := "optional conversation (default; a subagent reads its root conversation's board) or global"
 	registerCapabilities(
-		Capability{"board.write", "Replace a board shown to the owner beside the chat (desktop Board tab; global: Board page) with your own HTML document (sandboxed, inline CSS/JS only, no network) or a template with data; never blocks. Inside the board, window.SteadBoard offers templates.{kanban,todo,questionnaire,table,chart}(el, data), state.get()/set(obj) persisted per board, and send(payload, {label}) which arrives later as a [board action: label] input. Forwarded only after an owner click or key in the board (sends within the next few seconds also pass); at most one action per second and 10 per minute. Keeps the persisted state unless reset_state. Arguments at most 1 MiB encoded. Root conversations only (any origin; the owner answers in the desktop app); returns {scope, revision}.", map[string]string{"html": "complete HTML document or fragment, or use template", "template": "kanban, todo, questionnaire, table or chart, or use html", "data": "template data object (see board.templates)", "title": "optional board title", "scope": scope, "reset_state": "optional bool, default false: clear the persisted SteadBoard.state"}},
+		Capability{"board.write", "Replace a board shown to the owner beside the chat (desktop Board tab, a narrow strip; global: Board page) with your own HTML document (sandboxed, inline CSS/JS only, no network) or a template with data; never blocks. Recipes: todo for checklists, actions for a yes/no confirmation, options for choosing a direction, questionnaire for several open questions. Inside the board, window.SteadBoard offers templates.{todo,actions,options,questionnaire,kanban,table,chart}(el, data), state.get()/set(obj) persisted per board, and send(payload, {label}) which arrives later as a [board action: label] input. Forwarded only after an owner click or key in the board (sends within the next few seconds also pass); at most one action per second and 10 per minute. Keeps the persisted state unless reset_state (always reset for actions and options). Arguments at most 1 MiB encoded. Root conversations only (any origin; the owner answers in the desktop app); returns {scope, revision}.", map[string]string{"html": "complete HTML document or fragment, or use template", "template": "todo, actions, options, questionnaire, kanban, table or chart, or use html", "data": "template data object (see board.templates)", "title": "optional board title", "scope": scope, "reset_state": "optional bool, default false: clear the persisted SteadBoard.state"}},
 		Capability{"board.read", "Read a board: title, html or template+data, revision, updated_at and the owner's persisted SteadBoard.state (ticked todos, moved cards, draft answers).", map[string]string{"scope": scope}},
 		Capability{"board.clear", "Clear a board and its persisted state (root conversations only).", map[string]string{"scope": scope}},
-		Capability{"board.templates", "Data shapes of the board templates: kanban {columns:[{id,title,cards:[{id,title,text}]}]}; todo {groups:[{title,items:[{id,text,done}]}]}; questionnaire {submit_label, topics:[{title,questions:[{id,prompt,context,options:[str],recommended:str,free_text:bool}]}]} sends {answers:{id:value}}; table {columns:[str],rows:[[cell]]}; chart {kind:bar|line,labels:[str],series:[{name,values:[num]}]}. State keys used: kanban {columns:{cardId:columnId}}, todo {done:{itemId:bool}}, questionnaire {answers}.", map[string]string{}},
+		Capability{"board.templates", "Data shapes of the board templates (plain text everywhere): todo {groups:[{title,items:[{id,text,done,note}]}]}; actions {prompt,context,buttons:[{id,label,style:primary|secondary|danger}]} sends {choice:id} labelled with the button label, then shows the choice and disables the buttons; options {prompt,context,items:[{id,title,text,recommended:bool}],free_text:bool (default true: one optional note)} sends {choice:id,note} labelled with the item title, recommended items first; questionnaire {submit_label, topics:[{title,questions:[{id,prompt,context,options:[str],recommended:str,free_text:bool}]}]} sends {answers:{id:value}}; kanban {columns:[{id,title,cards:[{id,title,text}]}]} (stacked collapsible columns in the narrow strip); table {columns:[str],rows:[[cell]]}; chart {kind:bar|line,labels:[str],series:[{name,values:[num]}]}. State keys used: todo {done:{itemId:bool}}, actions {choice}, options {choice,note}, questionnaire {answers}, kanban {columns:{cardId:columnId},collapsed:{columnId:bool}}.", map[string]string{}},
 	)
 }
 
-var boardTemplates = map[string]bool{"kanban": true, "todo": true, "questionnaire": true, "table": true, "chart": true}
+var boardTemplates = map[string]bool{"todo": true, "actions": true, "options": true, "questionnaire": true, "kanban": true, "table": true, "chart": true}
 
 // Board is the stored board; ConversationID is the board's conversation, or for
 // the global board the conversation that wrote it last (board actions go there).
@@ -232,7 +232,7 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 			return nil, errors.New("board.write: exactly one of html or template is required")
 		}
 		if template != "" && !boardTemplates[template] {
-			return nil, fmt.Errorf("board.write: unknown template %q; use kanban, todo, questionnaire, table or chart", template)
+			return nil, fmt.Errorf("board.write: unknown template %q; use todo, actions, options, questionnaire, kanban, table or chart", template)
 		}
 		if template != "" && len(a.Data) > 0 && !json.Valid(a.Data) {
 			return nil, errors.New("board.write: data must be JSON")
@@ -259,7 +259,8 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 		return nil, err
 	}
 	values := map[string]json.RawMessage{boardKey(conversation): value}
-	if method == "board.clear" || a.ResetState {
+	// A new actions or options board is a new question: a kept choice would show it answered.
+	if method == "board.clear" || a.ResetState || next.Template == "actions" || next.Template == "options" {
 		values[boardKey(conversation)+"/state"] = json.RawMessage(`{}`)
 	}
 	if err := e.Store.PutStates(ctx, values); err != nil {

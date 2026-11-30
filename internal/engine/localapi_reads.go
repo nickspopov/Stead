@@ -100,7 +100,7 @@ func (e *Engine) ContextInspection(ctx context.Context, id string) (contextmanag
 }
 
 // RequestCompaction is context.compact: it records intent only; compaction
-// runs at the conversation's next model request.
+// runs at the next model request or through CompactPending.
 func (e *Engine) RequestCompaction(ctx context.Context, id, instructions string) (CompactionStatus, error) {
 	if e.Context == nil {
 		return CompactionStatus{}, ErrUnavailable

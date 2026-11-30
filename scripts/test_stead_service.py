@@ -97,6 +97,23 @@ class ServiceScriptTest(unittest.TestCase):
             service.main()
             execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "slack", "--home", str(self.home.resolve())])
 
+    def test_root_install_and_run_serve_stead_host(self):
+        (self.home / "host.json").write_text("{}")
+        binary = Path(self.directory.name) / "stead binary"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o700)
+        args = ["stead-service", "install", "--root", str(self.home), "--binary", str(binary)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), mock.patch.object(service, "launchctl") as launchctl, contextlib.redirect_stdout(io.StringIO()):
+            launchctl.return_value.returncode = 1
+            service.main()
+        plist = next((Path(self.directory.name) / "Library/LaunchAgents").glob("*.plist"))
+        self.assertEqual(plistlib.loads(plist.read_bytes())["ProgramArguments"][2:], ["run", "--root", str(self.home.resolve()), "--binary", str(binary.resolve())])
+        service.write_intent(self.home, "running")
+        args = ["stead-service", "run", "--root", str(self.home), "--binary", str(binary)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.os, "execv") as execute:
+            service.main()
+        execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "host", "--root", str(self.home.resolve())])
+
     def test_offline_status_never_trusts_persisted_pid(self):
         service.write_intent(self.home, "running")
         path = self.home / "service/status.json"
@@ -200,14 +217,21 @@ if action == "start":
     if (bundle / "refuse-once").exists():
         (bundle / "refuse-once").unlink()
         sys.exit(1)
-    child = subprocess.Popen([str(bundle / "bin/stead"), "slack", "--home", str(home)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    command = ["host", "--root"] if sys.argv[2] == "--root" else ["slack", "--home"]
+    child = subprocess.Popen([str(bundle / "bin/stead"), *command, str(home)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pid_file.write_text(str(child.pid))
 elif action == "stop":
     if pid_file.exists():
         os.kill(int(pid_file.read_text()), signal.SIGTERM)
         pid_file.unlink()
 elif action == "status":
-    print(json.dumps({"running": pid_file.exists(), "pid": int(pid_file.read_text()) if pid_file.exists() else 0, "state": "running"}))
+    status = {"running": pid_file.exists(), "pid": int(pid_file.read_text()) if pid_file.exists() else 0, "state": "running"}
+    if sys.argv[2] == "--root":
+        # A bundle's profiles.json overrides what its host reports; default: every profile running.
+        listed = bundle / "profiles.json"
+        profiles = json.loads(listed.read_text()) if listed.exists() else [{"id": p.name, "state": "running"} for p in sorted((home / "agents").iterdir())]
+        status["details"] = {"mode": "host", "profiles": profiles}
+    print(json.dumps(status))
 """
 
 
@@ -371,6 +395,55 @@ class SwitchTest(unittest.TestCase):
         copy = sqlite3.connect(backup / "home/state.sqlite")
         self.assertEqual(copy.execute("select count(*) from messages").fetchone()[0], 2)
         copy.close()
+
+    def host_root(self):
+        """Turn the fixture home into profile default of a running root, plus a never-started profile fresh."""
+        root = self.root / ".stead"  # Path.home() is self.root: backups land inside the root
+        (root / "agents").mkdir(parents=True)
+        self.home.rename(root / "agents/default")
+        (root / "agents/fresh").mkdir()  # never started: no state.sqlite
+        (root / "agents/fresh/config.json").write_text("{}")
+        (root / "service").mkdir()
+        (root / "service/owner.lock").touch()
+        (root / "host.json").write_text(json.dumps({"repository": str(self.old), "python": "p", "node": "n"}))
+        launcher = root / "run-host.zsh"
+        launcher.write_text(f"exec {self.old}/bin/stead host --root {root}\n")
+        self.home = root
+        self.start_stub(self.old)
+        return root, launcher
+
+    def start_stub(self, bundle):
+        subprocess.run([service.sys.executable, str(bundle / "scripts/stead-service"), "start", "--root", str(self.home)], check=True)
+        (self.home / "calls.log").unlink()
+
+    def test_root_switch_updates_host_json_and_checks_every_profile(self):
+        root, launcher = self.host_root()
+        with contextlib.redirect_stdout(io.StringIO()):
+            service.Switch(root, self.new, launcher=launcher, delay=0, wait=3, root=True).run()
+        self.assertEqual(self.calls(), ["old1 status", "old1 stop", "new2 start", "new2 status"])
+        self.assertEqual(json.loads((root / "host.json").read_text())["repository"], str(self.new))
+        self.assertEqual(launcher.read_text(), f"exec {self.new}/bin/stead host --root {root}\n")
+        receipt = json.loads((root / "service/v0.0.2-release.json").read_text())
+        self.assertEqual(receipt["result"], "ok")
+        self.assertEqual(receipt["pre_digests"]["default/state.sqlite:messages"]["rows"], 2)
+        self.assertTrue(receipt["digests_equal"]["default/memory_head"])
+        self.assertFalse(any(key.startswith("fresh/") for key in receipt["pre_digests"]))
+        backup = Path(receipt["backup"])
+        self.assertEqual(backup.parent, root / "backups")
+        self.assertTrue((backup / "home/agents/default/state.sqlite").is_file())
+        self.assertFalse((backup / "home/backups").exists())
+        self.assertEqual(receipt["expected_profiles"], {"default": "running", "fresh": "running"})
+
+    def test_root_switch_reverts_when_a_profile_is_missing_or_failed(self):
+        root, launcher = self.host_root()
+        for profiles in ([{"id": "default", "state": "running"}], [{"id": "default", "state": "running"}, {"id": "fresh", "state": "failed"}]):
+            with self.subTest(profiles=profiles):
+                (self.new / "profiles.json").write_text(json.dumps(profiles))
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "every pre-stop profile"):
+                    service.Switch(root, self.new, launcher=launcher, delay=0, wait=2, root=True).run()
+                self.assertEqual(json.loads((root / "host.json").read_text())["repository"], str(self.old))
+                self.assertEqual(self.calls()[:3] + self.calls()[-2:], ["old1 status", "old1 stop", "new2 start", "new2 stop", "old1 start"])
+                (root / "calls.log").unlink()
 
     def test_failure_after_stop_reverts_and_starts_old(self):
         (self.new / "fail-start").touch()

@@ -149,14 +149,23 @@ export function boardRuntime(boot: BoardBoot): void {
         board.state.set(next);
         render();
       };
+      // Collapsing applies only where the columns stack (narrow strip, see .stead-kanban in document.ts).
+      const collapsed: Record<string, boolean> = board.state.get().collapsed ?? {};
+      const toggle = (column: string) => {
+        const next = board.state.get();
+        next.collapsed = { ...(next.collapsed ?? {}), [column]: !collapsed[column] };
+        board.state.set(next);
+        render();
+      };
       el.replaceChildren(h("div", { class: "stead-kanban" }, columns.map((c, ci) => {
         const ids = Object.keys(cards).filter((id) => where(id) === str(c.id));
         return h("section", {
-          class: "stead-col", "data-column": str(c.id),
+          class: collapsed[str(c.id)] ? "stead-col collapsed" : "stead-col", "data-column": str(c.id),
           ondragover: (e: DragEvent) => { e.preventDefault(); (e.currentTarget as HTMLElement).classList.add("over"); },
           ondragleave: (e: DragEvent) => (e.currentTarget as HTMLElement).classList.remove("over"),
           ondrop: (e: DragEvent) => { e.preventDefault(); const id = e.dataTransfer?.getData("text/plain"); if (id) move(id, str(c.id)); },
-        }, h("h3", {}, str(c.title || c.id), h("span", { class: "count" }, String(ids.length))),
+        }, h("h3", {}, h("button", { type: "button", class: "stead-col-toggle", "aria-expanded": String(!collapsed[str(c.id)]), onclick: () => toggle(str(c.id)) },
+          str(c.title || c.id), h("span", { class: "count" }, String(ids.length)))),
         ids.map((id) => h("article", { class: "stead-card", draggable: "true", "data-card": id, ondragstart: (e: DragEvent) => e.dataTransfer?.setData("text/plain", id) },
           h("b", {}, str(cards[id].title)), cards[id].text ? h("p", {}, str(cards[id].text)) : null,
           h("div", { class: "stead-moves" },
@@ -202,6 +211,77 @@ export function boardRuntime(boot: BoardBoot): void {
         }))),
       h("div", { class: "stead-submit" }, submit, status),
     );
+  };
+
+  /** sender sends one choice at a time from a template and calls done(true) when Stead took it, done(false) when not. */
+  const sender = (status: HTMLElement, done: (sent: boolean) => void) => {
+    let pending = false;
+    board.onResult((m) => {
+      if (!pending) return;
+      pending = false;
+      status.textContent = m.type === "sent" ? "" : `Not sent: ${str(m.reason)}`;
+      done(m.type === "sent");
+    });
+    return {
+      busy: () => pending,
+      send(payload: unknown, label: string) {
+        pending = true;
+        status.textContent = "Sending…";
+        board.send(payload, { label });
+      },
+    };
+  };
+  const head = (data: any) => [data?.prompt ? h("h2", { class: "stead-prompt" }, str(data.prompt)) : null, data?.context ? h("p", { class: "stead-context" }, str(data.context)) : null];
+
+  board.templates.actions = (el, data) => {
+    const buttons = arr(data?.buttons);
+    const label = (b: any) => str(b.label || b.id);
+    const status = h("span", { class: "stead-status", role: "status" });
+    let picking = "";
+    const out = sender(status, (sent) => {
+      if (sent) board.state.set({ ...board.state.get(), choice: picking });
+      render();
+    });
+    const render = () => {
+      const chosen = buttons.find((b) => str(b.id) === str(board.state.get().choice));
+      el.replaceChildren(h("section", { class: "stead-actions" }, head(data),
+        h("div", { class: "stead-buttons" }, buttons.map((b) => {
+          const id = str(b.id);
+          const style = ["primary", "danger"].includes(b.style) ? `stead-${b.style}` : undefined;
+          return h("button", { type: "button", class: style, "data-choice": id, "aria-pressed": chosen ? String(chosen === b) : undefined, disabled: !!chosen || out.busy(),
+            onclick: () => ((picking = id), out.send({ choice: id }, label(b)), render()) }, label(b));
+        })),
+        chosen ? h("p", { class: "stead-chosen" }, `Chosen: ${label(chosen)}`) : status));
+    };
+    render();
+  };
+
+  board.templates.options = (el, data) => {
+    const items = arr(data?.items);
+    const ordered = [...items.filter((it) => it.recommended), ...items.filter((it) => !it.recommended)];
+    const status = h("span", { class: "stead-status", role: "status" });
+    let picking = "";
+    const out = sender(status, (sent) => {
+      if (sent) board.state.set({ ...board.state.get(), choice: picking });
+      render();
+    });
+    const note = h("textarea", { rows: 2, placeholder: "Note (optional), sent with your pick", oninput: (e: Event) => board.state.set({ ...board.state.get(), note: (e.target as HTMLTextAreaElement).value }) }, str(board.state.get().note)) as HTMLTextAreaElement;
+    const render = () => {
+      const chosen = items.find((it) => str(it.id) === str(board.state.get().choice));
+      note.disabled = !!chosen || out.busy();
+      el.replaceChildren(h("section", { class: "stead-options" }, head(data),
+        data?.free_text === false ? null : note,
+        ordered.map((it) => {
+          const id = str(it.id);
+          return h("article", { class: chosen === it ? "stead-option chosen" : "stead-option", "data-option": id },
+            h("div", { class: "stead-option-head" }, h("b", {}, str(it.title || it.id)), it.recommended ? h("em", {}, "Recommended") : null),
+            it.text ? h("p", {}, str(it.text)) : null,
+            h("button", { type: "button", class: it.recommended ? "stead-primary" : undefined, disabled: !!chosen || out.busy(),
+              onclick: () => ((picking = id), out.send({ choice: id, note: data?.free_text === false ? "" : note.value.trim() }, str(it.title || it.id)), render()) }, chosen === it ? "Picked" : "Pick"));
+        }),
+        chosen ? h("p", { class: "stead-chosen" }, `Picked: ${str(chosen.title || chosen.id)}`) : status));
+    };
+    render();
   };
 
   // Defence in depth for nested frames; the sound guard is the patched native

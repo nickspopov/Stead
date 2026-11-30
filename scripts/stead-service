@@ -189,13 +189,14 @@ def digests(home, original=None):
     return out
 
 
-def backup(home, destination):
+def backup(home, destination, root=False):
+    """Copy home, or a whole root except its backups/ (~/.stead/backups holds destination), and check every SQLite copy."""
     destination.mkdir(mode=0o700, parents=True)
-    shutil.copytree(home, destination / "home", symlinks=True)
+    shutil.copytree(home, destination / "home", symlinks=True, ignore=lambda directory, names: ["backups"] if root and Path(directory) == home else [])
     integrity = {}
-    for source in sorted(home.rglob("*.sqlite")):
-        relative = source.relative_to(home)
-        target = destination / "home" / relative
+    for target in sorted((destination / "home").rglob("*.sqlite")):
+        relative = target.relative_to(destination / "home")
+        source = home / relative
         for suffix in ("-wal", "-shm"):
             Path(str(target) + suffix).unlink(missing_ok=True)
         source_db, target_db = sqlite3.connect(source), sqlite3.connect(target)
@@ -294,17 +295,18 @@ def install_entry_points(release):
 
 
 class Switch:
-    """Cutover of a stopped home from the configured bundle to a new one, reverting on any failure."""
+    """Cutover of a stopped home (or host root) from the configured bundle to a new one, reverting on any failure."""
 
-    def __init__(self, home, new, launcher=None, set_config=(), delay=15, wait=60, bin_sha256=None):
+    def __init__(self, home, new, launcher=None, set_config=(), delay=15, wait=60, bin_sha256=None, root=False):
         self.home, self.new, self.launcher, self.delay, self.wait, self.bin_sha256 = home, new, launcher, delay, wait, bin_sha256
+        self.root = root
         self.edits = {}
         for item in set_config:
             key, separator, value = item.partition("=")
             if not separator or not key:
                 raise ValueError(f"--set-config expects KEY=JSON, got {item!r}")
             self.edits[key] = json.loads(value)
-        self.config_path = home / "config.json"
+        self.config_path = home / ("host.json" if root else "config.json")
         self.config_text = self.config_path.read_text()
         self.old = Path(json.loads(self.config_text)["repository"])
         self.current = Path.home() / ".local/share/stead/current"
@@ -333,7 +335,7 @@ class Switch:
         print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), *parts, flush=True)
 
     def service(self, bundle, action, check=True):
-        result = subprocess.run([sys.executable, str(bundle / "scripts/stead-service"), action, "--home", str(self.home)], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(bundle / "scripts/stead-service"), action, "--root" if self.root else "--home", str(self.home)], capture_output=True, text=True)
         self.log(f"{bundle.name} stead-service {action} -> {result.returncode}", (result.stdout + result.stderr).strip()[-600:])
         if check and result.returncode:
             raise RuntimeError(f"{bundle}/scripts/stead-service {action} failed")
@@ -385,22 +387,49 @@ class Switch:
                 status = json.loads(result.stdout)
             except ValueError:
                 status = None
-            if result.returncode == 0 and status and status.get("running") and "control" not in status:
+            if result.returncode == 0 and status and status.get("running") and "control" not in status and self.profiles_back(status):
                 pid = status.get("pid")
-                found = subprocess.run(["pgrep", "-f", f"{self.new}/bin/stead slack"], capture_output=True, text=True).stdout.split()
+                found = subprocess.run(["pgrep", "-f", f"{self.new}/bin/stead {'host' if self.root else 'slack'}"], capture_output=True, text=True).stdout.split()
                 if str(pid) in found:
                     break
             time.sleep(1)
         else:
-            raise RuntimeError(f"new service did not answer status within {self.wait} s (pid {pid})")
+            raise RuntimeError(f"new service did not answer status with every pre-stop profile back within {self.wait} s (pid {pid}, expected {self.expected})")
         self.receipt.update(pid=pid, started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), status_output=status)
-        post = digests(self.home)
-        kept = digests(self.home, original=original)
+        post = self.digests()
+        kept = self.digests(original)
         equal = {key: kept[key] == pre[key] for key in kept}
-        equal["memory_head"] = subprocess.run(["git", "-C", str(self.home / "memory"), "merge-base", "--is-ancestor", pre["memory_head"], post["memory_head"]]).returncode == 0
+        for prefix, home in self.pre_homes.items():
+            key = prefix + "memory_head"
+            equal[key] = subprocess.run(["git", "-C", str(home / "memory"), "merge-base", "--is-ancestor", pre[key], post[key]]).returncode == 0
         self.receipt.update(post_digests=post, digests_equal=equal)
         if not all(equal.values()):
             raise RuntimeError(f"pre-stop rows or memory HEAD changed: {equal}")
+
+    def profile_states(self, status):
+        """Profile id -> state from a root's status (details.profiles)."""
+        return {p["id"]: p.get("state") for p in status["details"]["profiles"]}
+
+    def profiles_back(self, status):
+        """Root: every pre-stop profile is listed again and every one that ran runs again."""
+        if not self.root:
+            return True
+        states = self.profile_states(status)
+        return all(id in states and (state != "running" or states[id] == "running") for id, state in self.expected.items())
+
+    def homes(self):
+        """Key prefix -> agent home: the home itself, or each profile of a root that has run (state.sqlite)."""
+        if not self.root:
+            return {"": self.home}
+        return {f"{home.name}/": home for home in sorted((self.home / "agents").iterdir()) if (home / "state.sqlite").is_file()}
+
+    def digests(self, original=None):
+        """digests() of every pre-stop home (a vanished one fails); original is the backup copy of self.home."""
+        out = {}
+        for prefix, home in self.pre_homes.items():
+            copy = None if original is None else original / home.relative_to(self.home)
+            out.update({prefix + key: value for key, value in digests(home, copy).items()})
+        return out
 
     def run(self):
         self.receipt = {"result": "failed", "tag": self.tag, "revision": self.info["revision"], "go": self.info["go"],
@@ -413,15 +442,20 @@ class Switch:
         started = False
         try:
             self.check()
+            self.expected = {}
+            if self.root:
+                self.expected = self.profile_states(json.loads(self.service(self.old, "status").stdout))
+                self.receipt["expected_profiles"] = self.expected
             self.service(self.old, "stop")
             descriptor = os.open(self.home / "service/owner.lock", os.O_RDWR | os.O_NOFOLLOW)
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.log("owner.lock held")
-                pre = digests(self.home)
+                self.pre_homes = self.homes()
+                pre = self.digests()
                 self.receipt["pre_digests"] = pre
                 destination = Path.home() / ".stead/backups" / f"pre-{self.tag}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
-                integrity = backup(self.home, destination)
+                integrity = backup(self.home, destination, self.root)
                 self.receipt.update(backup=str(destination), sqlite_backup_integrity=integrity)
                 self.log("backup", destination, json.dumps(integrity))
                 if not all(value["integrity"] == "ok" and value["fk_violations"] == 0 for value in integrity.values()):
@@ -465,9 +499,9 @@ class Switch:
 
 def switch_command(args):
     """Validate, then detach so the cutover survives the service that launched it."""
-    home = args.home.expanduser().resolve()
+    home = (args.root or args.home).expanduser().resolve()
     job = Switch(home, args.to.expanduser().resolve(), args.launcher and args.launcher.expanduser().resolve(),
-                 args.set_config, args.delay, args.wait, args.bin_sha256)
+                 args.set_config, args.delay, args.wait, args.bin_sha256, root=args.root is not None)
     job.check()
     if args.dry_run:
         print(json.dumps({"ok": True, "tag": job.tag, "old": str(job.old), "new": str(job.new), "set_config": sorted(job.edits),
@@ -493,7 +527,9 @@ def switch_command(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch"])
-    parser.add_argument("--home", required=True, type=Path)
+    target_group = parser.add_mutually_exclusive_group(required=True)
+    target_group.add_argument("--home", type=Path, help="agent home served by stead slack")
+    target_group.add_argument("--root", type=Path, help="host root (host.json) served by stead host")
     parser.add_argument("--binary", type=Path, help="absolute stead executable or private launcher (install/run only)")
     parser.add_argument("--to", type=Path, help="switch: new release bundle")
     parser.add_argument("--launcher", type=Path, help="switch: private launcher whose old bin/stead path is replaced")
@@ -510,7 +546,7 @@ def main():
             parser.error("switch requires --to")
         switch_command(args)
         return
-    home = args.home.expanduser().resolve()
+    home = (args.root or args.home).expanduser().resolve()
     label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
     domain = f"gui/{os.getuid()}"
     target = f"{domain}/{label}"
@@ -528,7 +564,8 @@ def main():
                 return
             if intent != "running":
                 raise RuntimeError("invalid persisted service intent")
-        os.execv(str(binary), [str(binary), "slack", "--home", str(home)])
+        command = ["host", "--root"] if args.root else ["slack", "--home"]
+        os.execv(str(binary), [str(binary), *command, str(home)])
         return
     if args.command == "install":
         if args.binary is None:
@@ -536,14 +573,16 @@ def main():
         binary = args.binary.expanduser().resolve(strict=True)
         if not binary.is_file() or not os.access(binary, os.X_OK):
             parser.error("--binary must be an executable file")
-        if not (home / "config.json").is_file():
+        if args.root and not (home / "host.json").is_file():
+            parser.error("--root needs a host root with host.json")
+        if args.home and not (home / "config.json").is_file():
             parser.error("initialize the clean agent home with stead init before install")
         with unlocked_home(home):
             if launchctl("print", target, check=False).returncode == 0:
                 raise RuntimeError("stop and unload the existing launchd job before replacing its configuration")
             configuration = {
                 "Label": label,
-                "ProgramArguments": [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--home", str(home), "--binary", str(binary)],
+                "ProgramArguments": [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--root" if args.root else "--home", str(home), "--binary", str(binary)],
                 "WorkingDirectory": str(home),
                 "RunAtLoad": True,
                 "KeepAlive": {"SuccessfulExit": False},
@@ -562,7 +601,7 @@ def main():
             finally:
                 if os.path.exists(name):
                     os.unlink(name)
-        print(f"Installed {plist}; not started. Run start with the same --home.")
+        print(f"Installed {plist}; not started. Run start with the same --home or --root.")
         # Only for the active release bundle's bin/stead, never for a launcher.
         bundle = binary.parent.parent
         if binary.name == "stead" and binary.parent.name == "bin" and (Path.home() / ".local/share/stead/current").resolve() == bundle:

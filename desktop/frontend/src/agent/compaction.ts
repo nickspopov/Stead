@@ -1,10 +1,11 @@
-// Requested compaction (spec §3.4, API-6d). context.compact only records
-// intent; it applies at the next model request. The UI therefore shows
-// "Pending" after a request until the context route reports a completed_at
-// newer than the request, and never shows success on the receipt alone.
+// Requested compaction (spec §3.4, API-6d). context.compact records the
+// request and the daemon starts it at once, or when the active run ends. The
+// UI shows "Compacting" after a request until the context route reports the
+// request resolved (finished_at, completed or failed) after it was first sent,
+// and never shows success on the receipt alone.
 
 import { signal, type Signal } from "@preact/signals";
-import type { CompactionAttempt, ContextState } from "../bridge/capabilities";
+import type { ContextState } from "../bridge/capabilities";
 import { RequestCompaction } from "../bridge/capabilities";
 import type { ApiError } from "../bridge/types";
 import { requestID } from "../bridge/wails";
@@ -14,12 +15,11 @@ import type { ProfileStore } from "../state/profile";
 export interface Requested {
   /** When the request was sent (local clock, same host as the daemon). */
   at: number;
-  /** The last attempt as shown when the request was sent. */
-  before: string;
 }
 
 const requested = new Map<string, Signal<Requested | null>>();
-const attempts = new Map<string, string>();
+/** A request whose outcome is unknown; a retry resends it unchanged and keeps its time. */
+const attempts = new Map<string, { rid: string; focus: string; at: number }>();
 
 const keyOf = (store: ProfileStore, conversationID: string) => `${store.generation}/${store.profileId}/${conversationID}`;
 
@@ -33,28 +33,18 @@ export function requestedFor(store: ProfileStore, conversationID: string): Signa
   return s;
 }
 
-/** The confirm form the /compact command opens in the Context tab, keyed like requestedFor. */
-export const compactDraft = signal<{ key: string; focus: string } | null>(null);
-
-export function openCompact(store: ProfileStore, conversationID: string, focus: string): void {
-  compactDraft.value = { key: keyOf(store, conversationID), focus };
-}
-
-export function draftFor(store: ProfileStore, conversationID: string): string | null {
-  const d = compactDraft.value;
-  return d && d.key === keyOf(store, conversationID) ? d.focus : null;
-}
-
-export type CompactionView = { kind: "pending" } | { kind: "attempt"; state: ContextState } | { kind: "none" };
+export type CompactionView = { kind: "pending" } | { kind: "attempt"; state: ContextState } | { kind: "failed" } | { kind: "none" };
 
 /** compactionView decides what the status line may claim. */
 export function compactionView(state: ContextState | null, req: Requested | null): CompactionView {
-  const last = state?.last_attempt;
-  const done = last?.completed_at ? Date.parse(last.completed_at) : null;
-  // A failure has no time; it answers the request only if the attempt changed since.
-  const failedSince = !!last && last.status === "failed" && JSON.stringify(last) !== req?.before;
-  if (state?.pending || (req && !(done !== null && done > req.at) && !failedSince)) {
+  const finished = state?.finished_at;
+  if (state?.pending || (req && !(finished && Date.parse(finished) >= req.at))) {
     return { kind: "pending" };
+  }
+  // A request can fail before the context records an attempt; the attempt shown is then older.
+  const attempted = state?.last_attempt?.finished_at;
+  if (req && state?.status === "failed" && !(attempted && Date.parse(attempted) >= req.at)) {
+    return { kind: "failed" };
   }
   return state?.last_attempt ? { kind: "attempt", state } : { kind: "none" };
 }
@@ -69,14 +59,12 @@ export async function requestCompaction(
   store: ProfileStore,
   conversationID: string,
   focus: string,
-  before: CompactionAttempt | null | undefined,
 ): Promise<CompactResult> {
   const key = keyOf(store, conversationID);
-  const sent: Requested = { at: Date.now(), before: JSON.stringify(before ?? null) };
-  const rid = attempts.get(key) ?? requestID();
-  attempts.set(key, rid);
+  const attempt = attempts.get(key) ?? { rid: requestID(), focus, at: Date.now() };
+  attempts.set(key, attempt);
   try {
-    const receipt = await settle(() => RequestCompaction(store.profileId, rid, conversationID, focus));
+    const receipt = await settle(() => RequestCompaction(store.profileId, attempt.rid, conversationID, attempt.focus));
     if (receipt.status === "pending") {
       return { unknown: true };
     }
@@ -91,9 +79,13 @@ export async function requestCompaction(
     }
     return { error: error.message };
   }
-  requestedFor(store, conversationID).value = sent;
-  if (compactDraft.value?.key === key) {
-    compactDraft.value = null;
-  }
+  requestedFor(store, conversationID).value = { at: attempt.at };
   return { ok: true };
+}
+
+export function resultNote(result: CompactResult): string {
+  if ("ok" in result) {
+    return "Compacting context…";
+  }
+  return "unknown" in result ? "Outcome unknown. Request again — the same request id will not run twice." : result.error;
 }

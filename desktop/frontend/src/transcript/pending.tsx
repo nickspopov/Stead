@@ -1,0 +1,93 @@
+// Pending owner messages at the transcript tail (composer/outbox.ts): sent but
+// not yet in history, queued behind the running run, or failed. Each looks like
+// the owner bubble it will become, dimmed, with a marker and its actions.
+
+import { useEffect } from "preact/hooks";
+import type { Conversation } from "../bridge/types";
+import { runActive } from "../composer/live";
+import { actions, bubbles, claimed, outboxKey, put, reconcile, sentFor, type Bubble } from "../composer/outbox";
+import { profileStore } from "../state/profile";
+import { transcript } from "../state/transcript";
+import { Button, IconButton } from "../ui";
+import { openQueueCancel } from "../work/cancel-queued";
+import { workData } from "../work/state";
+
+function marker(b: Bubble): string {
+  switch (b.state) {
+    case "sending":
+      return "Sending…";
+    case "queued":
+      return b.mode === "steer" ? "Steer queued" : "Queued";
+    case "unknown":
+      return b.error ? `Not confirmed: ${b.error}` : "Not confirmed";
+    case "failed":
+      return `Not sent: ${b.error || "rejected"}`;
+  }
+}
+
+export function PendingMessages({ profileId, conversation }: { profileId: string; conversation: Conversation }) {
+  const key = outboxKey(profileId, conversation.id);
+  const list = sentFor(key);
+  const items = transcript(profileId, conversation.id).items.value;
+  const queue = workData(profileStore(profileId)).value.queues[conversation.id] ?? [];
+  const running = runActive(profileId, conversation);
+  const taken = claimed.get(key) ?? new Set<number>();
+  const { pending } = reconcile(list, items, queue, running, taken);
+  useEffect(() => {
+    const current = sentFor(key);
+    const next = reconcile(current, items, queue, running, taken);
+    next.rows.forEach((id) => taken.add(id));
+    claimed.set(key, taken);
+    if (next.pending !== current) {
+      put(key, next.pending);
+    }
+  });
+  const shown = bubbles(pending, queue);
+  if (!shown.length) {
+    return null;
+  }
+  const act = actions.get(key);
+  return (
+    <div class="pending-msgs" data-probe="pending-messages">
+      {shown.map((b) => (
+        <div key={b.key} class="item pending" data-pending={b.state}>
+          <div class="owner">
+          <div class="bubble">{b.text || "Attachments"}</div>
+          <span class="cap pending-cap" role="status">
+            <span class={b.state === "failed" ? "err" : b.state === "unknown" ? "warn" : ""}>{marker(b)}</span>
+            {b.state === "queued" && b.item && (
+              <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, conversation.id, conversation.title, [b.item!])} />
+            )}
+            {b.state === "unknown" && b.sent && act && (
+              <>
+                {act.resolvable(b.sent) && (
+                  <>
+                    <Button variant="ghost" size="sm" onClick={() => act.check(b.sent!)}>
+                      Check status
+                    </Button>
+                    <Button variant="ghost" size="sm" tip="The same request id will not run twice" onClick={() => act.retry(b.sent!)}>
+                      Send again
+                    </Button>
+                  </>
+                )}
+                <IconButton icon="x" dense label="Dismiss — the message may still run" onClick={() => act.dismiss(b.sent!)} />
+              </>
+            )}
+            {b.state === "failed" && b.sent && act && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => act.retry(b.sent!)}>
+                  Retry
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => act.edit(b.sent!)}>
+                  Edit
+                </Button>
+                <IconButton icon="x" dense label="Remove" onClick={() => act.dismiss(b.sent!)} />
+              </>
+            )}
+          </span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

@@ -105,6 +105,8 @@ export interface CompactionAttempt {
   attempts: number;
   through: number;
   completed_at?: string;
+  /** When the attempt completed or failed; absent on attempts recorded before it existed. */
+  finished_at?: string;
   error?: string;
 }
 
@@ -114,6 +116,8 @@ export interface ContextState {
   current_manifest: { memory_sha: string; prompt_version: string; history_count: number; summary_through: number };
   pending: boolean;
   status: string;
+  /** When the last request was resolved, completed or failed. */
+  finished_at?: string;
   last_attempt: CompactionAttempt | null;
 }
 

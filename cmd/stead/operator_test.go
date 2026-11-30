@@ -127,6 +127,43 @@ printf 'arg:%s\n' "$@"
 		t.Fatalf("private auth directory: %v %v", info, err)
 	}
 }
+func TestOperatorLoginUnderHostRootUsesRootAuth(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "agents", "default")
+	if err = os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A hosted profile's config.json has no executables; stead host takes them from host.json.
+	operatorWriteConfig(t, home, config{Provider: "kimi-coding"})
+	fake := filepath.Join(t.TempDir(), "fake-node")
+	if err = os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'arg:%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	data, err := json.Marshal(hostConfig{Python: "python3", Node: fake, Repository: repo, ClaudeCommand: filepath.Join(repo, "no-claude")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "host.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	authFile := filepath.Join(root, "auth", "providers.json")
+	_, err, out, diagnostic := operatorCall("auth", "login", "--home", home)
+	if err != nil || !strings.Contains(out, "arg:--auth-file\narg:"+authFile+"\n") {
+		t.Fatalf("hosted login: %v %q %s", err, out, diagnostic)
+	}
+	if _, err = os.Stat(filepath.Join(home, "auth")); !os.IsNotExist(err) {
+		t.Fatalf("hosted login created a profile auth directory: %v", err)
+	}
+	_, err, out, _ = operatorCall("auth", "status", "--home", home)
+	if err != nil || !strings.Contains(out, "Auth file: "+authFile+"\n") {
+		t.Fatalf("hosted status: %v %s", err, out)
+	}
+}
+
 func TestOperatorAuthRefusesUnsafePaths(t *testing.T) {
 	for _, kind := range []string{"public-directory", "symlink-directory", "public-file", "symlink-file"} {
 		t.Run(kind, func(t *testing.T) {

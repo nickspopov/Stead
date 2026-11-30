@@ -83,7 +83,7 @@ async function until<T>(fn: () => T | null | undefined | false): Promise<T> {
   throw new Error("timed out");
 }
 
-async function mount() {
+async function mount(ready = ".conv-row") {
   const { slots } = await import("../src/shell/slots");
   slots.transcript = ({ conversation }) => (
     <div class="stand-in-transcript" style={{ height: "4000px" }}>
@@ -96,7 +96,7 @@ async function mount() {
   const root = document.createElement("div");
   document.body.appendChild(root);
   dispose = start(root);
-  await until(() => root.querySelector(".conv-row"));
+  await until(() => root.querySelector(ready));
   return root;
 }
 
@@ -178,6 +178,40 @@ test("the side panel docks from 1240 px and overlays main below", async () => {
   expect(root.querySelector(".panel-col")).toBeNull();
   root.querySelector<HTMLElement>(".scrim")!.click();
   await until(() => !root.querySelector(".stand-in-panel"));
+});
+
+test("with no home the launcher lists the known homes; one click attaches and the folder dialog stays a fallback", async () => {
+  installBridge(2);
+  let attached = "";
+  const connected = () => ({ home: attached, generation: 2, connection: "connected" });
+  Object.assign(window.go.main.App, {
+    Home: () => Promise.resolve(attached ? connected() : { home: "", generation: 1, error: "no Stead root or agent home directory selected" }),
+    KnownHomes: () => Promise.resolve([{ path: "/u/.stead/agents/default" }, { path: "/srv/stead", root: true }]),
+    AttachHome: (path: unknown) => (calls.push(`AttachHome:${path}`), (attached = path as string), Promise.resolve(connected())),
+  });
+  const root = await mount(".known-home");
+  const offered = [...root.querySelectorAll<HTMLButtonElement>(".known-home")].map((b) => b.textContent);
+  expect(offered).toEqual(["/u/.stead/agents/defaultagent home", "/srv/steadStead root"]);
+  expect(root.querySelector(".known-homes")!.textContent).toContain("Choose folder…");
+  expect(root.querySelector(".known-homes")!.textContent).toContain("press ⌘⇧. to show hidden folders");
+  root.querySelectorAll<HTMLButtonElement>(".known-home")[1].click();
+  await until(() => root.querySelector(".conv-row"));
+  expect(calls).toContain("AttachHome:/srv/stead");
+  expect(root.querySelector(".known-homes")).toBeNull();
+});
+
+test("a root whose daemon is down offers its own start command, path shell-quoted", async () => {
+  Object.assign(window.go.main.App, {
+    Home: () => Promise.resolve({ home: "/u/it's here/.stead", root: true, generation: 1, error: "could not connect to the agent" }),
+    KnownHomes: () => Promise.resolve([]),
+  });
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text: string) => (copied.push(text), Promise.resolve()) } });
+  const root = await mount(".known-homes");
+  const command = "stead-service start --root '/u/it'\\''s here/.stead'";
+  expect(root.querySelector(".empty p")!.textContent).toBe(`Start it with ${command}, then Reconnect.`);
+  [...root.querySelectorAll<HTMLButtonElement>(".empty button")].find((b) => b.textContent === "Copy command")!.click();
+  expect(copied).toEqual([command]);
 });
 
 test("reconnect keeps selection, draft and scroll; the tile says Offline; no banner", async () => {

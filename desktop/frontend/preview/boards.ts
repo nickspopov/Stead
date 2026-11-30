@@ -33,7 +33,7 @@ const kanban: Board = {
     { id: "doing", title: "In progress", cards: [{ id: "k3", title: "Questionnaire template", text: "Topics, recommended defaults, one Submit" }] },
     { id: "done", title: "Done", cards: [{ id: "k4", title: "Board storage" }] },
   ] },
-  state: { columns: { k2: "doing" } },
+  state: { columns: { k2: "doing" }, collapsed: { done: true } },
 };
 
 const todo: Board = {
@@ -43,6 +43,28 @@ const todo: Board = {
     { title: "Release", items: [{ id: "t4", text: "Backup the live home" }, { id: "t5", text: "stead-service switch" }, { id: "t6", text: "Write the receipt" }] },
   ] },
   state: { done: { t2: true } },
+};
+
+const actions: Board = {
+  scope: "conversation", title: "Release v0.0.25", revision: 4, updated_at: at, template: "actions",
+  data: {
+    prompt: "Deploy v0.0.25 to the live home?",
+    context: "All gates passed: go test -race, vitest, acceptance.\nThe switch backs up the home and restarts the service (about 20 s).",
+    buttons: [{ id: "deploy", label: "Deploy", style: "primary" }, { id: "wait", label: "Not now", style: "secondary" }, { id: "abort", label: "Drop release", style: "danger" }],
+  },
+};
+
+const options: Board = {
+  scope: "conversation", title: "Next direction", revision: 2, updated_at: at, template: "options",
+  data: {
+    prompt: "Which direction for the web gateway?",
+    context: "Three ways to reach Stead from the phone.",
+    items: [
+      { id: "tunnel", title: "Tailscale tunnel", text: "No public endpoint; works today with the local API." },
+      { id: "relay", title: "Hosted relay", text: "Public HTTPS relay with device pairing. Two weeks of work.", recommended: true },
+      { id: "slack", title: "Slack only", text: "Keep Slack as the only remote surface." },
+    ],
+  },
 };
 
 const html: Board = {
@@ -68,7 +90,7 @@ SteadBoard.templates.questionnaire(document.getElementById("q"),{submit_label:"S
 </script>`,
 };
 
-export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, html };
+export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html };
 
 function boardScenario(kind: string): Scenario {
   const d = new Daemon();
@@ -82,5 +104,5 @@ function boardScenario(kind: string): Scenario {
 }
 
 export const boardScenarios: Record<string, () => Scenario> = Object.fromEntries(
-  ["questionnaire", "kanban", "todo", "html", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
+  ["questionnaire", "kanban", "todo", "actions", "options", "html", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
 );

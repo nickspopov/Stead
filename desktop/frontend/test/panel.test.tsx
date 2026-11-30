@@ -153,7 +153,7 @@ test("context: one big number with the meter, the basis as body text, and the co
   expect(root.querySelector(".pbig")?.textContent).toMatch(/^\S+ of \S+ input · \d+%$/);
   expect(root.querySelector("[role=meter]")).not.toBeNull();
   expect(root.querySelector("p.pnote")?.textContent).toMatch(/^Estimate: /);
-  expect(button("Request compaction…")).toBeTruthy();
+  expect(button("Compact now")).toBeTruthy();
 });
 
 test("details: directory, requested vs effective model, instructions and skills", async () => {

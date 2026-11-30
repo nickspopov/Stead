@@ -171,7 +171,7 @@ func normalizeConfig(cfg Config) (Config, error) {
 		cfg.TailGroups = 2
 	}
 	if cfg.SummaryTokens == 0 {
-		cfg.SummaryTokens = 4096
+		cfg.SummaryTokens = 20480
 	}
 	if cfg.ImageTokens == 0 {
 		// Above what providers bill per image (Anthropic up to about 1.6k, OpenAI high detail about 1.1k).
@@ -536,6 +536,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 			attempt.Kind = invalid.Kind
 		}
 		attempt.Error = safeCompactionError(*attempt)
+		attempt.FinishedNS = time.Now().UnixNano()
 		if err := m.put(context.WithoutCancel(ctx), "context:compaction:"+id, attempt); err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("persist compaction receipt: %w", err))
 		}
@@ -625,6 +626,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 				} else {
 					attempt.Status, attempt.Kind, attempt.Error = "completed", "", ""
 					attempt.CompletedNS = time.Now().UnixNano()
+					attempt.FinishedNS = attempt.CompletedNS
 					attempt.Through = s.Through
 					projectionData, marshalErr := json.Marshal(next)
 					if marshalErr != nil {

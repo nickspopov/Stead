@@ -203,7 +203,7 @@ type Bound = (...args: unknown[]) => Promise<unknown>;
 export function install(daemon: Daemon, methods: Record<string, (...args: any[]) => unknown>): void {
   const reply = (data: unknown, profile: string) => Promise.resolve({ generation, profile_id: profile, data: structuredClone(data) });
   const daemonWide = new Set(["Profiles", "Info", "Models", "HostResources", "CreateProfile", "RenameProfile", "ProfileLifecycle", "ArchiveProfile"]);
-  const raw = new Set(["Home", "ChooseHome", "ChooseDirectory", "OpenURL"]);
+  const raw = new Set(["Home", "ChooseHome", "KnownHomes", "AttachHome", "ChooseDirectory", "OpenURL"]);
   const App = new Proxy({} as Record<string, Bound>, {
     get(_target, name: string): Bound {
       return async (...args: unknown[]) => {

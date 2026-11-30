@@ -16,7 +16,8 @@ import { Avatar, Button, Icon, Mark } from "../ui";
 import { bashDone, Body, firstLine, noticeText, Time, type Row, type RowContext } from "./body";
 import type { RowItem } from "./completeness";
 import { Rail, runOpen, RunEnd } from "./ledger";
-import { CompactionMarker, DayDivider, GapRow, hhmm, LoadEarlier } from "./markers";
+import { CompactionMarker, CompactionStatus, DayDivider, GapRow, hhmm, LoadEarlier } from "./markers";
+import { PendingMessages } from "./pending";
 import { reading, readingKey } from "./reading";
 import { parseBoardAction } from "../board/action";
 import { layout, ledgerSizes, role, type Block, type FlowKind } from "./runs";
@@ -295,6 +296,8 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   return (
     <div class="transcript-host" ref={host}>
       <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.summary_through ?? 0} freeze={freeze} />
+      <PendingMessages profileId={profile.profileId} conversation={conversation} />
+      <CompactionStatus store={profile} conversationId={conversation.id} state={context.data} />
     </div>
   );
 }

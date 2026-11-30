@@ -37,6 +37,9 @@ type CompactionAttempt struct {
 	// CompletedNS is set when a completed summary is committed; zero for
 	// failures and for receipts written before it existed.
 	CompletedNS int64 `json:"completedNs,omitempty"`
+	// FinishedNS is when the attempt completed or failed; zero for receipts
+	// written before it existed.
+	FinishedNS int64 `json:"finishedNs,omitempty"`
 }
 
 type StateReader interface {

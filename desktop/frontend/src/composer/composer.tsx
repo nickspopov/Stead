@@ -1,7 +1,8 @@
-// The composer (spec §5.5): live status line, pending tray, a native textarea
+// The composer (spec §5.5): live status line, a native textarea
 // that grows to min(40vh, 12 lines) in CSS (ui/composer.css), and the control row. Enter sends or
 // steers (with a soft keyboard Return is a newline and Send sends), ⌘Enter inserts a newline, slash commands go to the dispatcher, and
-// receipts with an unknown outcome stay in the tray until resolved.
+// sent messages show as pending bubbles at the transcript tail (outbox.ts) until their row arrives,
+// so delivery state never changes the composer's height.
 // The textarea is uncontrolled so live re-renders never touch its value,
 // caret or IME composition.
 
@@ -15,14 +16,14 @@ import { ModelChips, Picker } from "../picker/picker";
 import { commit, loadCatalog, pickerQuery } from "../picker/state";
 import { mutationBlock, softKeys } from "../shell/state";
 import { profileStore, type ProfileStore } from "../state/profile";
+import { newestRead } from "../state/transcript";
 import { reading, readingKey } from "../transcript/reading";
-import { Button, IconButton, Tooltip } from "../ui";
-import { openQueueCancel } from "../work/cancel-queued";
-import { workData } from "../work/state";
+import { Tooltip } from "../ui";
 import "../ui/composer.css";
 import { ContextGauge } from "./gauge";
 import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
 import { LiveLine, runActive } from "./live";
+import { actions, drop, outboxKey, sentFor, upsert, type Sent } from "./outbox";
 import * as receipts from "./receipts";
 import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
 
@@ -46,23 +47,22 @@ export interface ComposerProps {
   footer?: ComponentChildren;
 }
 
-type Caption = { tone: "ok" | "unknown" | "error"; text: string } | null;
+/** Caption is a local command note (paused commands, /cwd), not delivery state. */
+type Caption = { tone: "ok" | "error"; text: string } | null;
 
-function caption(result: receipts.SendResult, mode: InputMode): Caption {
+/** delivered applies a send result to the sent message. Work that already finished has its row in history. */
+function delivered(sent: Sent, result: receipts.SendResult): Sent {
   if ("error" in result) {
-    return result.keep
-      ? { tone: "unknown", text: `Outcome unknown: ${result.error.message}` }
-      : { tone: "error", text: result.error.message };
+    return { ...sent, state: result.keep ? "unknown" : "failed", error: result.error.message };
   }
   if (result.pending) {
-    return { tone: "unknown", text: "Pending: not admitted yet" };
+    return { ...sent, state: "unknown", error: "not admitted yet" };
   }
-  const { status, duplicate } = result.receipt;
-  if (status === "rejected") {
-    return { tone: "error", text: result.receipt.detail || "Rejected" };
+  if (result.receipt.status === "rejected") {
+    return { ...sent, state: "failed", error: result.receipt.detail || "rejected" };
   }
-  const what = mode === "steer" ? "Steer" : "Message";
-  return { tone: "ok", text: `${what} ${status}${duplicate ? " (duplicate request)" : ""}` };
+  const { work_id, work_status } = result.receipt;
+  return { ...sent, state: "accepted", error: undefined, workID: work_id, seen: !!work_status && work_status !== "pending" && work_status !== "running" };
 }
 
 export function Composer(props: ComposerProps) {
@@ -79,9 +79,8 @@ export function Composer(props: ComposerProps) {
   const pasted = useRef(false);
   const dismissedQuery = useRef<string | null>(null);
   const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [note, setNote] = useState<Caption>(() =>
-    receipts.pendingFor(c, id) ? { tone: "unknown", text: "A message from before may not have been admitted" } : null,
-  );
+  const key = outboxKey(profileId, id);
+  const [note, setNote] = useState<Caption>(null);
   const [popover, setPopover] = useState<{ items: SlashCommand[]; index: number } | null>(null);
   const [literal, setLiteral] = useState(false);
   const [writing, setWriting] = useState(false);
@@ -129,25 +128,69 @@ export function Composer(props: ComposerProps) {
       el.setAttribute(name, value);
     }
     el.value = receipts.draft(c, id);
+    const left = receipts.pendingFor(c, id);
+    if (left && !sentFor(key).some((s) => s.requestID === left.requestID)) {
+      upsert(key, { ...left, after: Infinity, state: "unknown", error: "a message from before may not have been admitted" });
+    }
   }, []);
 
   useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
   useEffect(() => () => clearTimeout(fade.current), []);
 
-  const track = (p: Promise<receipts.SendResult> | null, mode: InputMode) => {
+  // track shows the request as a pending message at once; a message from the textarea (no `sent`) also leaves it.
+  const track = (p: Promise<receipts.SendResult> | null, sent?: Sent) => {
     if (!p) {
       return;
+    }
+    const snapshot = receipts.pendingFor(c, id)!;
+    const base: Sent = { ...(sent ?? { after: newestRead(profileId, id) }), ...snapshot, state: "sending", error: undefined };
+    upsert(key, base);
+    if (!sent) {
+      setText("");
     }
     setInFlight(true);
     void p.then((result) => {
       setInFlight(false);
-      // Only a cleared draft is written back; text typed meanwhile stays.
-      if (area.current && area.current.value !== receipts.draft(c, id)) {
-        setText(receipts.draft(c, id));
+      // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
+      const current = sentFor(key).find((s) => s.requestID === base.requestID);
+      if (current) {
+        upsert(key, delivered(current, result));
       }
-      show(caption(result, mode));
     });
   };
+
+  actions.set(key, {
+    resolvable: (s) => receipts.pendingFor(c, id)?.requestID === s.requestID,
+    check: (s) => track(receipts.check(c, id, lookup), s),
+    retry: (s) => {
+      if (paused()) {
+        return;
+      }
+      follow();
+      if (s.state === "failed") {
+        const p = receipts.resend(c, id, s, submit);
+        if (p) {
+          drop(key, s.requestID);
+          track(p, s);
+        }
+      } else {
+        track(receipts.retry(c, id, submit), s);
+      }
+    },
+    dismiss: (s) => {
+      if (receipts.pendingFor(c, id)?.requestID === s.requestID) {
+        receipts.dismiss(c, id);
+      }
+      drop(key, s.requestID);
+    },
+    edit: (s) => {
+      drop(key, s.requestID);
+      const el = area.current!;
+      setText(el.value ? `${el.value}\n${s.text}` : s.text);
+      el.focus();
+    },
+  });
+  useEffect(() => () => void actions.delete(key), [key]);
 
   // Every submission returns the page to the bottom and FOLLOWING (spec §5.4 decision 5).
   const follow = () => reading(readingKey(profileId, id)).follow();
@@ -173,7 +216,7 @@ export function Composer(props: ComposerProps) {
         return;
       case "queue":
         follow();
-        track(receipts.send(c, id, "follow_up", submit, args), "follow_up");
+        track(receipts.send(c, id, "follow_up", submit, args));
         return;
       case "cwd":
         if (conversation.cwd) {
@@ -197,10 +240,8 @@ export function Composer(props: ComposerProps) {
     if (paused()) {
       return;
     }
-    // Images cannot steer: the daemon admits them only as a follow_up.
-    const effective: InputMode = c.attachments(id).length ? "follow_up" : mode;
     follow();
-    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty), effective);
+    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty));
   };
 
   const choose = (item: SlashCommand) => {
@@ -286,8 +327,6 @@ export function Composer(props: ComposerProps) {
     );
   }
 
-  const pending = receipts.pendingFor(c, id);
-  const queued = workData(profileStore(profileId)).value.queues[id] ?? [];
   const images = c.attachments(id).length > 0;
   const primary: InputMode = steers ? "steer" : "follow_up";
   const label = running ? (images || !steers ? "Queue" : "Steer") : "Send";
@@ -314,45 +353,6 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <LiveLine profileId={profileId} conversation={conversation} />
-      {(note || queued.length > 0) && (
-        <div class="tray">
-          {note && (
-            <div class={`tray-line receipt ${note.tone}`} role="status" aria-live="polite">
-              <span class="tray-text t1">{note.text}</span>
-              {note.tone === "unknown" && pending && !inFlight && (
-                <>
-                  <Button variant="ghost" size="sm" onClick={() => track(receipts.check(c, id, lookup), pending.mode)}>
-                    Check status
-                  </Button>
-                  <Button variant="ghost" size="sm" disabled={!!block} tip={block || "The same request id will not run twice"} onClick={() => paused() || (follow(), track(receipts.retry(c, id, submit), pending.mode))}>
-                    Send again
-                  </Button>
-                </>
-              )}
-              {note.tone !== "ok" && (
-              <IconButton
-                icon="x"
-                dense
-                label={note.tone === "unknown" && pending ? "Dismiss — the message may still run" : "Dismiss"}
-                onClick={() => {
-                  if (note.tone === "unknown" && pending) {
-                    receipts.dismiss(c, id);
-                  }
-                  show(null);
-                }}
-              />
-              )}
-            </div>
-          )}
-          {queued.map((q) => (
-            <div key={q.work_id} class="tray-line queued">
-              <span class="tray-kind">{q.mode === "steer" ? "Steer" : "Queued"}</span>
-              <span class="tray-text t1">{q.preview.text}</span>
-              <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, id, conversation.title, [q])} />
-            </div>
-          ))}
-        </div>
-      )}
       <textarea
         ref={area}
         rows={1}
@@ -366,6 +366,11 @@ export function Composer(props: ComposerProps) {
           pasted.current = true;
         }}
       />
+      {note && (
+        <p class={`composer-hint note ${note.tone}`} role="status" aria-live="polite">
+          {note.text}
+        </p>
+      )}
       {literal && <p class="composer-hint">Unknown command — it will be sent as text.</p>}
       {conversation.origin === "slack" && <p class="composer-hint">Slack conversation · replies here stay local</p>}
       {props.attachments}

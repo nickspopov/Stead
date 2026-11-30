@@ -8,7 +8,7 @@ import { agentOpen, announce } from "../shell/state";
 import { profileStore } from "../state/profile";
 import "../ui/agent.css";
 import { agentFocus, AgentSection, agentTab, type AgentTab, type DiagnosticsPart } from "./agent";
-import { openCompact } from "./compaction";
+import { requestCompaction, resultNote } from "./compaction";
 import { NewAgentOverlay } from "./lifecycle";
 
 /** openAgent opens the Agent sheet on a section (and a Diagnostics part). */
@@ -40,15 +40,14 @@ export function installAgent(): () => void {
     ...sheetCommands.map(({ tab, part, ...c }) => register({ ...c, run: () => openAgent(tab, part ?? null) })),
     register({
       id: "compact",
-      title: "Request compaction…",
+      title: "Compact now",
       capability: "context.compact",
-      run: (args, ctx) => {
+      run: async (args, ctx) => {
         if (!ctx.conversationId) {
-          announce("Open a conversation to request compaction.");
+          announce("Open a conversation to compact its context.");
           return;
         }
-        openCompact(profileStore(ctx.profileId), ctx.conversationId, args.trim());
-        openPanel({ kind: "context", conversationId: ctx.conversationId });
+        announce(resultNote(await requestCompaction(profileStore(ctx.profileId), ctx.conversationId, args.trim())));
       },
     }),
     register({

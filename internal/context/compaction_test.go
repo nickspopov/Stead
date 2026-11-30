@@ -266,7 +266,7 @@ func TestSummaryRequestsReserveProviderOutputAllowance(t *testing.T) {
 	}
 }
 
-func TestCompactionReceiptRecordsCompletionTime(t *testing.T) {
+func TestCompactionReceiptRecordsCompletionAndFinishTime(t *testing.T) {
 	ctx := context.Background()
 	before := time.Now().UnixNano()
 	state := &fakeState{messages: longHistory()}
@@ -275,7 +275,7 @@ func TestCompactionReceiptRecordsCompletionTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := ReadLastCompaction(ctx, state, "a")
-	if err != nil || receipt.Status != "completed" || receipt.CompletedNS < before || receipt.CompletedNS > time.Now().UnixNano() {
+	if err != nil || receipt.Status != "completed" || receipt.CompletedNS < before || receipt.CompletedNS > time.Now().UnixNano() || receipt.FinishedNS != receipt.CompletedNS {
 		t.Fatalf("completed receipt %#v %v", receipt, err)
 	}
 	state = &fakeState{messages: longHistory()}
@@ -283,7 +283,18 @@ func TestCompactionReceiptRecordsCompletionTime(t *testing.T) {
 	if _, err = failing.Compact(ctx, "a", "base"); err == nil {
 		t.Fatal("compaction with a failing provider succeeded")
 	}
-	if receipt, err = ReadLastCompaction(ctx, state, "a"); err != nil || receipt.Status != "failed" || receipt.CompletedNS != 0 {
+	if receipt, err = ReadLastCompaction(ctx, state, "a"); err != nil || receipt.Status != "failed" || receipt.CompletedNS != 0 || receipt.FinishedNS < before {
 		t.Fatalf("failed receipt %#v %v", receipt, err)
+	}
+}
+
+func TestDefaultSummaryLimitIs20KiB(t *testing.T) {
+	cfg, err := normalizeConfig(Config{ContextTokens: 200000})
+	if err != nil || cfg.SummaryTokens != 20480 {
+		t.Fatalf("summary limit %d %v", cfg.SummaryTokens, err)
+	}
+	prompt, err := summaryPrompt(summary{}, nil, cfg.SummaryTokens, "")
+	if err != nil || !strings.Contains(prompt, "at most 20480 UTF-8 bytes") {
+		t.Fatalf("prompt does not state the limit: %.80s %v", prompt, err)
 	}
 }

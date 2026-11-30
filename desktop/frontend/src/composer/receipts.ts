@@ -154,20 +154,20 @@ export function keepRequestID(err: ApiError | undefined): boolean {
 
 // finish applies a definitive receipt: the snapshot is resolved, and the draft
 // is cleared only when it still holds what was typed at send time.
-function finish(c: Composer, conversationID: string, sent: Pending, typed: string, receipt: Receipt): void {
+function finish(c: Composer, conversationID: string, sent: Pending, typed: string | null, receipt: Receipt): void {
   if (c.pending[conversationID] === sent) {
     delete c.pending[conversationID];
   }
   if (receipt?.status !== "rejected") {
     c.lastSent[conversationID] = sent.text;
-    if (c.drafts[conversationID] === typed) {
+    if (typed !== null && c.drafts[conversationID] === typed) {
       c.drafts[conversationID] = "";
     }
   }
   save(c, conversationID);
 }
 
-function post(c: Composer, conversationID: string, sent: Pending, typed: string, submit: SubmitFn): Promise<SendResult> {
+function post(c: Composer, conversationID: string, sent: Pending, typed: string | null, submit: SubmitFn): Promise<SendResult> {
   c.inFlight[conversationID] = true;
   return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments), c.sleep).then(
     (receipt): SendResult => {
@@ -225,6 +225,18 @@ export function retry(c: Composer, conversationID: string, submit: SubmitFn): Pr
     return null;
   }
   return post(c, conversationID, p, p.text, submit);
+}
+
+/** resend posts a copy of a failed snapshot under a fresh request id; the draft is never touched. */
+export function resend(c: Composer, conversationID: string, failed: Omit<Pending, "requestID">, submit: SubmitFn): Promise<SendResult> | null {
+  if (c.inFlight[conversationID]) {
+    return null;
+  }
+  load(c, conversationID);
+  const p: Pending = Object.freeze({ requestID: c.newID(), text: failed.text, mode: failed.mode, attachments: Object.freeze([...failed.attachments]) });
+  c.pending[conversationID] = p;
+  save(c, conversationID);
+  return post(c, conversationID, p, null, submit);
 }
 
 /** check asks the daemon for the receipt of the pending snapshot. */

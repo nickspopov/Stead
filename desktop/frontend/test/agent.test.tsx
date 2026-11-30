@@ -1,12 +1,13 @@
 // The Agent sheet and the side panel's Details/Context/Run views and
 // the Kernel checkpoint, fed by the local API fixtures (internal/localapi/fixtures).
 // Done checks: requested vs effective vs next-run model, the stale badge after
-// 10 min, a failed refresh keeps data, a requested compaction stays Pending,
+// 10 min, a failed refresh keeps data, a requested compaction stays Compacting,
 // the cache read share formula and "Not reported", and MCP tools fetched only on click.
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { agentTab, AgentSection } from "../src/agent/agent";
+import { requestedFor } from "../src/agent/compaction";
 import { installAgent } from "../src/agent/index";
 import { readShare } from "../src/agent/usage";
 import { adopt } from "../src/bridge/events";
@@ -18,6 +19,7 @@ import { openPanel, panelStack, type PanelTarget } from "../src/panel/state";
 import { pendingSelection, resetPicker } from "../src/picker/state";
 import { info } from "../src/shell/data";
 import { connection, home, profileStore } from "../src/state/profile";
+import { CompactionStatus } from "../src/transcript/markers";
 
 // The module name is a variable because the project carries no Node type declarations.
 const fsModule = "node:fs";
@@ -179,31 +181,32 @@ test("a failed refresh keeps the last data and says it failed", async () => {
   expect(text()).toContain("Refresh failed: daemon unreachable");
 });
 
-test("requested compaction shows Pending and never success until a newer completed_at", async () => {
+test("/compact requests compaction directly; the panel shows Compacting until a newer completed_at", async () => {
   vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z"), toFake: ["Date"] });
   const unregister = installAgent();
   try {
     await panel({ kind: "context", conversationId: conv.id });
     expect(root.querySelector(".compaction-attempt")?.textContent).toMatch(/^completed · 2 attempts · completed \d\d:\d\d$/);
+    const before = panelStack.value.length;
 
-    // /compact opens the confirm form prefilled with the focus.
+    // /compact sends the request at once with the focus; no form, no second click.
     const capabilities = info.value!.capabilities;
     await act(() => {
       expect(dispatch("compact", "keep the API-6 decisions", { profileId: "default", conversationId: conv.id }, capabilities)).toBe(true);
     });
     await flush();
-    expect(root.querySelector<HTMLTextAreaElement>(".insp-confirm textarea")!.value).toBe("keep the API-6 decisions");
-    await click(button("Request compaction"));
+    expect(app.RequestCompaction).toHaveBeenCalledTimes(1);
     expect(app.RequestCompaction).toHaveBeenCalledWith("default", expect.stringMatching(/^desktop-/), conv.id, "keep the API-6 decisions");
-    expect(text()).toContain("Requested; applies at the next model request.");
-    expect(root.querySelector(".compaction-pending")?.textContent).toBe("Pending — applies at the next model request");
+    expect(root.querySelector("textarea")).toBeNull();
+    expect(panelStack.value.length).toBe(before);
+    expect(root.querySelector(".compaction-pending")?.textContent).toBe("Compacting…");
 
-    // The daemon still reports the older completed attempt: still Pending.
+    // The daemon still reports the older completed attempt: still Compacting.
     await emit("run.finished");
     await flush();
     expect(root.querySelector(".compaction-pending")).not.toBeNull();
     expect(root.querySelector(".compaction-attempt")).toBeNull();
-    // pending:true from the daemon: Pending.
+    // pending:true from the daemon: Compacting.
     app.Context.mockImplementation(() => reply({ ...fixture("context"), pending: true, status: "pending" }));
     await emit("run.finished");
     await flush();
@@ -211,16 +214,89 @@ test("requested compaction shows Pending and never success until a newer complet
 
     // A completed_at newer than the request resolves it.
     const done = fixture("context");
-    done.last_attempt.completed_at = "2026-11-26T14:05:00Z";
+    done.finished_at = done.last_attempt.completed_at = done.last_attempt.finished_at = "2026-11-26T14:05:00Z";
     app.Context.mockImplementation(() => reply(done));
     await emit("run.finished");
     await flush();
-    expect(app.Context).toHaveBeenCalledTimes(4);
     expect(root.querySelector(".compaction-pending")).toBeNull();
     expect(root.querySelector(".compaction-attempt")?.textContent).toContain("completed");
   } finally {
     unregister();
   }
+});
+
+test("Compact now in the panel requests compaction in one click", async () => {
+  requestedFor(store(), conv.id).value = null;
+  await panel({ kind: "context", conversationId: conv.id });
+  await click(button("Compact now"));
+  expect(app.RequestCompaction).toHaveBeenCalledWith("default", expect.stringMatching(/^desktop-/), conv.id, "");
+  expect(root.querySelector(".compaction-pending")?.textContent).toBe("Compacting…");
+  expect(button("Compact now").disabled).toBe(true);
+});
+
+test("a retry that fails exactly like the previous attempt is shown as failed, keyed on finished_at", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z"), toFake: ["Date"] });
+  requestedFor(store(), conv.id).value = null;
+  const failure = (at: string) => ({ ...fixture("context"), status: "failed", finished_at: at, last_attempt: { status: "failed", kind: "oversized", attempts: 2, through: 9, error: "summary oversized", finished_at: at } });
+  app.Context.mockImplementation(() => reply(failure("2026-11-26T13:00:00Z")));
+  await panel({ kind: "context", conversationId: conv.id });
+  await click(button("Compact now"));
+  // The previous, identical failure does not answer the new request.
+  expect(root.querySelector(".compaction-pending")?.textContent).toBe("Compacting…");
+  app.Context.mockImplementation(() => reply(failure("2026-11-26T14:00:01Z")));
+  await emit("run.finished");
+  await flush();
+  expect(root.querySelector(".compaction-pending")).toBeNull();
+  expect(root.querySelector(".compaction-attempt")?.textContent).toContain("failed");
+});
+
+test("a same-ID retry of a request that already finished shows the result (original request time)", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z"), toFake: ["Date"] });
+  requestedFor(store(), conv.id).value = null;
+  await panel({ kind: "context", conversationId: conv.id });
+  // The first response is lost; a retryable error keeps the request id.
+  app.RequestCompaction.mockImplementationOnce(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true })));
+  await click(button("Compact now"));
+  expect(text()).toContain("connection lost");
+  // Meanwhile the daemon applied it; the retry later gets a duplicate receipt.
+  const done = fixture("context");
+  done.finished_at = done.last_attempt.completed_at = done.last_attempt.finished_at = "2026-11-26T14:00:01Z";
+  app.Context.mockImplementation(() => reply(done));
+  vi.setSystemTime(Date.parse("2026-11-26T14:00:30Z"));
+  app.RequestCompaction.mockImplementationOnce((_p, rid, c) => reply({ request_id: rid, command_id: "cmd-1", type: "context.compact", conversation_id: c, status: "settled", duplicate: true }));
+  await click(button("Compact now"));
+  await emit("run.finished");
+  await flush();
+  const [first, second] = app.RequestCompaction.mock.calls;
+  expect(second[1]).toBe(first[1]);
+  expect(root.querySelector(".compaction-pending")).toBeNull();
+  expect(root.querySelector(".compaction-attempt")?.textContent).toContain("completed");
+});
+
+test("a request that failed before any attempt is shown as failed", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z"), toFake: ["Date"] });
+  requestedFor(store(), conv.id).value = null;
+  await panel({ kind: "context", conversationId: conv.id });
+  await click(button("Compact now"));
+  app.Context.mockImplementation(() => reply({ ...fixture("context"), status: "failed", finished_at: "2026-11-26T14:00:01Z" }));
+  await emit("run.finished");
+  await flush();
+  expect(root.querySelector(".compaction-failed")?.textContent).toContain("failed before a summary attempt");
+  expect(button("Compact now").disabled).toBe(false);
+});
+
+test("the transcript tail shows a running compaction, then its failure", async () => {
+  const s = store();
+  const id = "c0ffee00000000000000000000000002";
+  requestedFor(s, id).value = { at: Date.parse("2026-11-26T14:00:00Z") };
+  await mount(<CompactionStatus store={s} conversationId={id} state={{ ...fixture("context"), pending: true, status: "pending" }} />);
+  expect(root.querySelector(".compaction-status")?.textContent).toBe("Compacting context…");
+  const failed = { ...fixture("context"), status: "failed", finished_at: "2026-11-26T14:00:02Z", last_attempt: { status: "failed", attempts: 1, through: 9, error: "summary oversized", finished_at: "2026-11-26T14:00:02Z" } };
+  await mount(<CompactionStatus store={s} conversationId={id} state={failed} />);
+  expect(root.querySelector(".compaction-status")?.textContent).toBe("Compaction failed: summary oversized");
+  requestedFor(s, id).value = null;
+  await flush();
+  expect(root.querySelector(".compaction-status")).toBeNull();
 });
 
 test("compact is hidden without the context.compact capability", async () => {

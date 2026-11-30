@@ -51,6 +51,10 @@
 .ctitle{flex:0 1 auto;min-width:3em;font-weight:600}
 .page-body{display:flex;flex-direction:column;min-height:0;overflow:auto}
 .rest{margin:auto}
+/* no home: roots and homes found on this machine, one click each */
+.known-homes{display:flex;flex-direction:column;align-items:center;gap:var(--s2);padding:0 var(--s5) var(--s5)}
+.known-home{max-width:100%}
+.known-home .mono{overflow:hidden;text-overflow:ellipsis}
 .transcript-scroll{min-height:0;overflow-x:hidden;overflow-y:auto}
 .measure{width:100%;max-width:calc(var(--measure) + 2 * var(--s5));margin:0 auto;padding:0 var(--s5)}
 /* page header: the first block of the transcript (spec §4.2) */

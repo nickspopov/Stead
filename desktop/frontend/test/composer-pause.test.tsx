@@ -72,7 +72,7 @@ test("while reconnecting, Enter, ⇧⌘Enter and /queue submit nothing and keep 
   expect(calls).toEqual([]);
   expect(ran).toEqual([]);
   expect(followed).toBe(0);
-  expect(root.querySelector(".receipt")!.textContent).toContain("Reconnecting to the daemon; commands are paused.");
+  expect(root.querySelector(".composer-hint.note")!.textContent).toContain("Reconnecting to the daemon; commands are paused.");
 });
 
 test("once connected, Enter submits the same draft", async () => {

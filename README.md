@@ -25,7 +25,7 @@ The screenshots are rendered from fixture data (`desktop/frontend/preview/readme
 - **Work that outlives a turn.** Cron jobs, interval heartbeats, watches and goals with budgets run inside the daemon. Missed runs coalesce; nothing runs while the machine sleeps.
 - **Providers.** Anthropic (API key or Claude Pro/Max login), OpenAI Codex (subscription login), Kimi (API key), and the official `claude` CLI as a backend. Switch the default model or one conversation's model while the daemon runs.
 - **Interfaces.** A macOS desktop app, a web gateway with the same interface for other devices (including a phone layout), a terminal UI, a console chat, a CLI for administration, and Slack (DMs, threads, channels, a slash command, canvases and Lists).
-- **Boards.** The agent can put HTML or ready-made templates (questionnaire, kanban, to-do, table, chart) next to a conversation. Your clicks and answers come back to it as input.
+- **Boards.** The agent can put HTML or ready-made templates (questionnaire, actions, options, to-do, kanban, table, chart) next to a conversation. Your clicks and answers come back to it as input.
 - **Several agents, one host.** `stead host` runs multiple agent profiles under one root. Each has its own home, memory, default model and Slack app.
 - **Skills and project instructions.** Skills are folders with a `SKILL.md` (optionally Python modules). `AGENTS.md` / `CLAUDE.md` files from the working directory up to the repository root are read as project instructions.
 

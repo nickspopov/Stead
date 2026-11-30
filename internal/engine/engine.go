@@ -63,6 +63,7 @@ type Engine struct {
 	kernelMu   sync.Mutex
 	reflectMu  sync.Mutex // the home's single reflection run, reflection.go
 	boardMu    sync.Mutex
+	compactMu  sync.Mutex             // compaction request state, compaction.go
 	boardActed map[string][]time.Time // accepted board actions per board in the last minute, board.go
 	closed     bool
 	sessions   map[string]*session

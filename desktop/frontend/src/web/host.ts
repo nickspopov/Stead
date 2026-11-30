@@ -196,6 +196,8 @@ export function createWebHost(deps: WebDeps) {
   const raw: Record<string, Bound> = {
     Home: home,
     ChooseHome: home,
+    KnownHomes: async () => [],
+    AttachHome: home,
     ChooseDirectory: async () => deps.prompt("Working directory on the agent's host (absolute path):")?.trim() ?? "",
     OpenURL: async (url: string) => (deps.open(url), true),
     OpenFile: async (p: string, c: string, s: string, m: number, i: number) => deps.open(fileURL(p, c, s, m, i)),

@@ -51,7 +51,14 @@ const receipt = (requestID: string, conversationID: string, type: string) => ({ 
 
 /** agents is the profile list: a host root's (scenario.profiles) or the single home's default. */
 const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead" }];
-const homeState = () => (scenario.profiles ? { home: "/home/owner/.stead", root: true, generation, connection: "connected" } : { home: "/home/owner/.stead", generation, connection: "connected" });
+/** attached is the home of the window; "" while a no-home scenario waits for a pick from scenario.known. */
+let attached = scenario.known ? "" : "/home/owner/.stead";
+const homeState = () =>
+  !attached
+    ? { home: "", generation, error: "no Stead root or agent home directory selected" }
+    : scenario.profiles
+      ? { home: attached, root: true, generation, connection: "connected" }
+      : { home: attached, generation, connection: "connected" };
 const agent = (id: string) => {
   const found = agents.find((a) => a.id === id);
   if (!found) {
@@ -70,6 +77,8 @@ const available = (id: string) => {
 install(daemon, {
   Home: homeState,
   ChooseHome: homeState,
+  KnownHomes: () => scenario.known ?? [],
+  AttachHome: (path: string) => ((attached = path), homeState()),
   CreateProfile: (id: string, name: string, _role: string, model: string) => {
     const created: Profile = { id: id || name.toLowerCase(), name, mode: "harness", state: "starting", model: model || "anthropic/claude-opus-5-5" };
     agents.push(created);

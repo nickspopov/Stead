@@ -163,7 +163,6 @@ test("a newer draft in the textarea survives an old receipt", async () => {
   d.resolve(accepted("req-1"));
   await flush();
   expect(m.area.value).toBe("typed while sending");
-  expect(m.root.querySelector(".receipt")?.textContent).toContain("Message accepted");
 });
 
 test("check status resolves a pending receipt from the daemon", async () => {
@@ -176,48 +175,4 @@ test("check status resolves a pending receipt from the daemon", async () => {
   expect(looked).toEqual(["req-1"]);
   expect(receipts.pendingFor(c, "c1")).toBe(undefined);
   expect(receipts.draft(c, "c1")).toBe("");
-});
-
-test("the composer keeps an unknown outcome visible with Check status and Send again", async () => {
-  let status: Receipt["status"] = "pending";
-  const m = await mount({ answer: (s) => Promise.resolve({ request_id: s.id, status } as Receipt) });
-  cleanup.push(m.unmount);
-  await m.type("ship it");
-  await m.key({ key: "Enter" });
-  await flush();
-  const buttons = () => Array.from(m.root.querySelectorAll(".receipt button"), (b) => b.getAttribute("aria-label") ?? b.textContent);
-  expect(buttons()).toEqual(["Check status", "Send again", "Dismiss — the message may still run"]);
-  expect(m.area.value).toBe("ship it");
-  status = "accepted";
-  await act(async () => {
-    (m.root.querySelectorAll(".receipt button")[1] as HTMLButtonElement).click();
-  });
-  await flush();
-  expect(m.sent.map((s) => s.id)).toEqual(Array(7).fill("req-1"));
-  expect(m.area.value).toBe("");
-  expect(buttons()).toEqual([]);
-});
-
-test("a pending receipt from a previous session shows on mount", async () => {
-  const before = receipts.create(ids(), noSleep, { storage: localStorage, profileId: "default" });
-  receipts.setDraft(before, "c1", "left over");
-  await receipts.send(before, "c1", "follow_up", (id) => Promise.resolve(pendingReceipt(id)));
-  const m = await mount({ composer: receipts.create(ids(), noSleep, { storage: localStorage, profileId: "default" }) });
-  cleanup.push(m.unmount);
-  expect(m.area.value).toBe("left over");
-  expect(m.root.querySelector(".receipt button")?.textContent).toBe("Check status");
-});
-
-test("an accepted caption fades after 5 s", async () => {
-  vi.useFakeTimers();
-  const m = await mount();
-  cleanup.push(m.unmount);
-  await m.type("hi");
-  await m.key({ key: "Enter" });
-  await act(() => Promise.resolve());
-  expect(m.root.querySelector(".receipt.ok")).not.toBe(null);
-  await act(() => {
-    vi.advanceTimersByTime(5000);
-  });
-  expect(m.root.querySelector(".receipt")).toBe(null);
 });

@@ -36,6 +36,24 @@ func (s *Store) PutStates(ctx context.Context, values map[string]json.RawMessage
 	return nil
 }
 
+// StateKeys returns every state key that starts with prefix.
+func (s *Store) StateKeys(ctx context.Context, prefix string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT key FROM state WHERE substr(key,1,?)=? ORDER BY key`, len(prefix), prefix)
+	if err != nil {
+		return nil, fmt.Errorf("state keys: %w", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err = rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
 // DeleteStatePrefix removes every state key that starts with prefix and
 // returns how many were removed.
 func (s *Store) DeleteStatePrefix(ctx context.Context, prefix string) (int64, error) {

@@ -58,7 +58,7 @@ func (c *Client) MCPTools(ctx context.Context, connection string) (localapi.MCPT
 	return get[localapi.MCPToolList](c, ctx, c.scoped("/mcp/connections/"+url.PathEscape(connection)+"/tools"), nil)
 }
 
-// Compact requests compaction at the next model request; settled means requested.
+// Compact requests compaction, which starts when the conversation is idle; settled means requested.
 func (c *Client) Compact(ctx context.Context, requestID, conv, instructions string) (localapi.Receipt, error) {
 	return c.command(ctx, requestID, localapi.CommandContextCompact, conv, localapi.CompactPayload{Instructions: instructions})
 }

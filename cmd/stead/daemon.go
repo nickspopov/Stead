@@ -395,6 +395,9 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 		return err
 	}
 	d.defer_("task scheduler (active runs)", func() { d.scheduler.Stop(context.Background()) })
+	if err := d.host.ResumeCompactions(ctx); err != nil {
+		return err
+	}
 	d.every(ctx, time.Minute, func(tickCtx context.Context) {
 		if _, err := d.engine.EvictIdleKernels(tickCtx); err != nil {
 			fmt.Fprintln(os.Stderr, "Kernel maintenance failed:", err)

@@ -127,14 +127,21 @@ func TestContextRouteAndCompactCommand(t *testing.T) {
 	if again, err := d.client.Compact(ctx, "compact-1", conv, "keep the API decisions"); err != nil || !again.Duplicate {
 		t.Fatalf("retry %+v err=%v", again, err)
 	}
-	state, err = d.client.Context(ctx, conv)
-	cli = cliStatus()
-	if err != nil || state.Status != "pending" || !state.Pending || state.Status != cli.Status || state.Pending != cli.Pending || state.LastAttempt != nil {
-		t.Fatalf("pending context %+v cli %+v err=%v", state, cli, err)
+	// The idle conversation compacts without a new input.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		state, err = d.client.Context(ctx, conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Pending || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	_, body := raw(t, d, http.MethodGet, "/v1/profiles/default/conversations/"+conv+"/context", "")
-	if strings.Contains(string(body), "completed_at") {
-		t.Fatalf("pending request shows a completion: %s", body)
+	cli = cliStatus()
+	if state.Status != "completed" || state.Pending || state.Status != cli.Status || state.Pending != cli.Pending || state.LastAttempt == nil || state.LastAttempt.FinishedAt == nil || state.FinishedAt == nil {
+		t.Fatalf("compacted context %+v cli %+v", state, cli)
 	}
 	// A completed receipt carries its time; an older one without it shows none.
 	completed := time.Date(2026, 11, 26, 13, 1, 0, 0, time.UTC)

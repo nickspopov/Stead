@@ -2,6 +2,10 @@
 // compaction boundary, history gaps and the "Load earlier" sentinel, plus the
 // time formats rows share.
 
+import { useEffect } from "preact/hooks";
+import { compactionView, requestedFor } from "../agent/compaction";
+import type { ContextState } from "../bridge/capabilities";
+import type { ProfileStore } from "../state/profile";
 import { Button } from "../ui";
 import type { GapItem } from "./completeness";
 
@@ -51,6 +55,37 @@ export function CompactionMarker({ through }: { through: number }) {
       <span class="t1">Context compacted here</span>
     </div>
   );
+}
+
+/** How long the outcome of a compaction requested here stays under the transcript. */
+const outcomeMs = 10_000;
+
+/** CompactionStatus is the tail line while a compaction runs and, briefly, the outcome of one requested here. */
+export function CompactionStatus({ store, conversationId, state }: { store: ProfileStore; conversationId: string; state: ContextState | null }) {
+  const requested = requestedFor(store, conversationId);
+  const view = compactionView(state, requested.value);
+  const outcome = requested.value && (view.kind === "attempt" || view.kind === "failed");
+  useEffect(() => {
+    if (!outcome) {
+      return;
+    }
+    const t = setTimeout(() => (requested.value = null), outcomeMs);
+    return () => clearTimeout(t);
+  }, [outcome, requested]);
+  let text = "";
+  if (view.kind === "pending") {
+    text = "Compacting context…";
+  } else if (view.kind === "failed" && outcome) {
+    text = "Compaction failed";
+  } else if (view.kind === "attempt" && outcome) {
+    const a = view.state.last_attempt!;
+    text = a.status === "failed" ? `Compaction failed: ${a.error || "no detail"}` : "Context compacted";
+  }
+  return text ? (
+    <div class={`event compaction-status compaction-${view.kind}`} role="status">
+      <span class="t1">{text}</span>
+    </div>
+  ) : null;
 }
 
 export function GapRow({ gap, onLoad }: { gap: GapItem; onLoad: (gap: GapItem) => void }) {

@@ -65,6 +65,19 @@ export async function ChooseHome(): Promise<api.HomeState> {
   }
 }
 
+export async function KnownHomes(): Promise<api.KnownHome[]> {
+  return (await window.go.main.App.KnownHomes()) as api.KnownHome[];
+}
+
+/** AttachHome attaches to one of KnownHomes and remembers it. */
+export async function AttachHome(path: string): Promise<api.HomeState> {
+  try {
+    return (await window.go.main.App.AttachHome(path)) as api.HomeState;
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
 /** OpenURL opens an http/https link in the browser; Go asks before a non-loopback host. Resolves whether it opened. */
 export async function OpenURL(url: string): Promise<boolean> {
   try {

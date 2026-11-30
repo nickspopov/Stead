@@ -1,4 +1,4 @@
-/* Composer card (spec §5.5), live status line (§5.3), pending tray, control
+/* Composer card (spec §5.5), live status line (§5.3), control
    row, slash popover and context popover. */
 .composer{position:relative;display:flex;flex-direction:column;border-radius:var(--r-lg);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line-strong);container-type:inline-size;transition:box-shadow var(--d-med) var(--ease)}
 .composer:focus-within{box-shadow:inset 0 0 0 1px var(--accent), 0 0 0 calc(var(--s3) / 4) var(--fill-accent)}
@@ -28,15 +28,8 @@
 .live-more{color:var(--text-3)}
 .live .btn.danger{background:none;box-shadow:none}
 .live .btn.danger:hover:not(:disabled){background:var(--fill-err)}
-/* pending tray: one row-high line per queued input or unresolved receipt */
-.tray{display:flex;flex-direction:column;padding:var(--s1) var(--s1) 0 var(--s3)}
-.tray-line{display:flex;align-items:center;gap:var(--s2);height:var(--row);min-width:0;color:var(--text-2);white-space:nowrap}
-.tray-text{flex:1 1 0}
-.tray-kind{flex:none;color:var(--text-3)}
-.receipt.ok{color:var(--ok)}
-.receipt.unknown{color:var(--warn)}
-.receipt.error{color:var(--err)}
 .composer-hint{margin:0;padding:0 var(--s3);color:var(--text-3)}
+.composer-hint.error{color:var(--err)}
 /* control row: never wraps; drops key hint, then the context number and the thinking chip */
 .composer-row{display:flex;align-items:center;gap:calc(var(--s1) / 2);height:calc(var(--s7) - var(--s2));padding:0 var(--s2) 0 calc(var(--s1) * 1.5);white-space:nowrap}
 .composer-keys{margin-left:auto;padding-right:var(--s2);color:var(--text-3);font:var(--t-caption)}

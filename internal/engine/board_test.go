@@ -174,6 +174,64 @@ func TestBoardActionFormatRevisionAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestBoardTemplatesAcceptedAndDescribed(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	raw, err := e.capability(ctx, parent, "board.templates", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shapes string
+	if err := json.Unmarshal(raw, &shapes); err != nil {
+		t.Fatal(err)
+	}
+	write := capabilityCatalog["board.write"]
+	for name := range boardTemplates {
+		if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"template":"`+name+`","data":{}}`)); err != nil {
+			t.Fatalf("template %s: %v", name, err)
+		}
+		if !strings.Contains(shapes, " "+name+" {") {
+			t.Fatalf("board.templates lacks the shape of %s", name)
+		}
+		if !strings.Contains(write.Description, name) || !strings.Contains(write.Arguments["template"], name) {
+			t.Fatalf("board.write does not name %s", name)
+		}
+	}
+	for _, recipe := range []string{"todo for checklists", "actions for a yes/no confirmation", "options for choosing a direction", "questionnaire for several open questions"} {
+		if !strings.Contains(write.Description, recipe) {
+			t.Fatalf("board.write lacks the recipe %q", recipe)
+		}
+	}
+}
+
+func TestBoardWriteOfActionsOrOptionsResetsTheChoice(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	for revision, template := range []string{"actions", "options"} {
+		if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"template":"`+template+`","data":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.SetBoardState(ctx, parent, int64(revision+1), json.RawMessage(`{"choice":"yes","note":"n"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"template":"options","data":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if board, _ := e.ReadBoard(ctx, parent); string(board.State) != `{}` {
+		t.Fatalf("a new options board kept %s", board.State)
+	}
+	if err := e.SetBoardState(ctx, parent, 3, json.RawMessage(`{"done":{"a":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"template":"todo","data":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if board, _ := e.ReadBoard(ctx, parent); string(board.State) != `{"done":{"a":true}}` {
+		t.Fatalf("other templates keep the state: %s", board.State)
+	}
+}
+
 func TestBoardReadKeepsMarkupUnescaped(t *testing.T) {
 	ctx := context.Background()
 	e, _, parent := roleEngine(t)

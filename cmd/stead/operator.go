@@ -29,7 +29,7 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 		return false, nil
 	}
 	usage := func() {
-		fmt.Fprintln(diagnostic, "Usage: stead auth login [--provider codex|anthropic] [--home PATH]\n       stead auth status [--home PATH]\nlogin starts interactive OAuth and saves it in this home's protected auth file.\ncodex (default) uses a device code; anthropic (Claude Pro/Max) prints a browser URL and also accepts a pasted redirect URL or code.\nstatus checks local protected storage only; it does not verify account access.")
+		fmt.Fprintln(diagnostic, "Usage: stead auth login [--provider codex|anthropic] [--home PATH]\n       stead auth status [--home PATH]\nlogin starts interactive OAuth and saves it in this home's protected auth file;\nfor an agent under a host root (host.json) in the root's, which every agent of the host uses.\ncodex (default) uses a device code; anthropic (Claude Pro/Max) prints a browser URL and also accepts a pasted redirect URL or code.\nstatus checks local protected storage only; it does not verify account access.")
 	}
 	if len(args) == 1 {
 		return true, errors.New("usage: stead auth login|status [--home PATH]")
@@ -72,7 +72,13 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 	if err != nil {
 		return true, err
 	}
-	data, err := os.ReadFile(filepath.Join(absolute, "config.json"))
+	// An agent under a host root runs with the root's logins and host.json's
+	// executables (stead host); a single home with its own.
+	base, configFile := absolute, "config.json"
+	if root, hosted := hostedRoot(absolute); hosted {
+		base, configFile = root, "host.json"
+	}
+	data, err := os.ReadFile(filepath.Join(base, configFile))
 	if err != nil {
 		return true, err
 	}
@@ -80,13 +86,14 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 	if err = json.Unmarshal(data, &c); err != nil {
 		return true, errors.New("invalid home configuration")
 	}
-	authDir := filepath.Join(absolute, "auth")
+	authDir := filepath.Join(base, "auth")
 	authFile := filepath.Join(authDir, "providers.json")
 	if args[1] == "status" {
 		stored, err := storedProviders(authDir, authFile)
 		if err != nil {
 			return true, err
 		}
+		fmt.Fprintln(out, "Auth file:", authFile)
 		for _, p := range []struct{ key, label, missing string }{
 			{"codex", "Codex", "Run stead auth login [--home PATH]."},
 			{"anthropic", "Anthropic", "Run stead auth login --provider anthropic [--home PATH]; otherwise ANTHROPIC_API_KEY (API billing) is used if set for the Stead process."},

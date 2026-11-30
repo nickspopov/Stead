@@ -15,6 +15,12 @@
 .owner:hover>.cap.quiet{opacity:1}
 .time{font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .owner>.cap>.time{font:inherit}
+/* pending owner messages (transcript/pending.tsx): dimmed until their row arrives */
+.pending-msgs{display:flex;flex-direction:column;gap:var(--s4);margin-top:calc(var(--s4) - var(--s5));padding-bottom:var(--s5)}
+.pending .bubble{opacity:.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.pending .owner>.cap{align-items:center;gap:var(--s1);height:auto;min-height:var(--s4)}
+.pending .cap .warn{color:var(--warn)}
+.pending .cap .err{color:var(--err)}
 .bubble-more,.excerpt-more{align-self:flex-end;height:var(--ctl);padding:0;border:0;background:none;font:var(--t-small);color:var(--text-2);white-space:nowrap;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
 .bubble-more:hover,.excerpt-more:hover{color:var(--text)}
 .agent-msg{min-width:0}

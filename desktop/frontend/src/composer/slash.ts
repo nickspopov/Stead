@@ -15,7 +15,7 @@ export const slashCommands: readonly SlashCommand[] = [
   { name: "stop", usage: "/stop", help: "Stop the current run" },
   { name: "queue", usage: "/queue <text>", help: "Send as the next turn, even while running" },
   { name: "cancel-queued", usage: "/cancel-queued", help: "Cancel queued input" },
-  { name: "compact", usage: "/compact [focus]", help: "Request compaction" },
+  { name: "compact", usage: "/compact [focus]", help: "Compact the context now" },
   { name: "context", usage: "/context", help: "Open the context inspector" },
   { name: "cwd", usage: "/cwd", help: "Copy the working directory" },
   { name: "rename", usage: "/rename <name>", help: "Rename this conversation" },

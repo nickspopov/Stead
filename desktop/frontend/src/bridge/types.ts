@@ -37,6 +37,14 @@ export interface HomeState {
   error?: string;
 }
 
+/** A root or home the launcher found on this machine (desktop/app.go KnownHomes). */
+export interface KnownHome {
+  path: string;
+  root?: boolean;
+  /** The owner's last choice, attached at launch. */
+  remembered?: boolean;
+}
+
 export type ProfileState = "starting" | "running" | "stopped" | "failed";
 
 /** ProfileSlack is a profile's Slack transport status; never carries tokens. */

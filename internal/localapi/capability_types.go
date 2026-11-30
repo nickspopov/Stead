@@ -2,8 +2,8 @@ package localapi
 
 import "time"
 
-// CommandContextCompact requests compaction at the next model request of the
-// conversation. A settled receipt means requested, not compacted.
+// CommandContextCompact requests compaction; it starts when the conversation
+// is idle. A settled receipt means requested, not compacted.
 const CommandContextCompact = "context.compact"
 
 // MaxCompactInstructionsBytes bounds CompactPayload.Instructions.
@@ -132,19 +132,21 @@ type ContextManifest struct {
 }
 
 // CompactionAttempt mirrors context.CompactionAttempt. CompletedAt is absent
-// for attempts recorded before completion times existed and for failures.
+// for attempts recorded before completion times existed and for failures;
+// FinishedAt (completed or failed) is absent for attempts recorded before it existed.
 type CompactionAttempt struct {
 	Status      string     `json:"status"`
 	Kind        string     `json:"kind,omitempty"`
 	Attempts    int        `json:"attempts"`
 	Through     int64      `json:"through"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
 }
 
 // ContextState is GET …/conversations/{id}/context. Pending and Status are
-// the same fields as `stead context status` (engine.CompactionStatus); a pending
-// request applies at the next model request.
+// the same fields as `stead context status` (engine.CompactionStatus); pending
+// means requested and not yet applied.
 type ContextState struct {
 	ConversationID  string             `json:"conversation_id"`
 	Budget          ContextBudget      `json:"budget"`
@@ -152,6 +154,7 @@ type ContextState struct {
 	Pending         bool               `json:"pending"`
 	Status          string             `json:"status"`
 	LastAttempt     *CompactionAttempt `json:"last_attempt"`
+	FinishedAt      *time.Time         `json:"finished_at,omitempty"` // last request resolved, completed or failed
 }
 
 // Usage is parsed from a model RunEvent detail. A nil cache field means the

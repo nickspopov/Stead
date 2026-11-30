@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
+	"github.com/nickspopov/stead/internal/service"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Every exported method of App is callable from page JavaScript. The list is
@@ -19,8 +23,8 @@ import (
 // RevealFile only files the daemon serves from its artifact directory.
 func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 	approved := []string{
-		"ArchiveProfile", "Board", "BoardAction", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome", "Content", "Context", "Conversations",
-		"CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info", "JobControl", "Jobs", "Kernel",
+		"ArchiveProfile", "AttachHome", "Board", "BoardAction", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome", "Content", "Context", "Conversations",
+		"CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info", "JobControl", "Jobs", "Kernel", "KnownHomes",
 		"MCPConnections", "MCPTools", "MemoryFile", "MemorySearch", "MemoryTree", "Model", "Models", "Occurrences",
 		"OpenFile", "OpenURL", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles", "Receipt", "RemoveAttachment", "RenameProfile", "RequestCompaction", "RevealArtifact", "RevealFile", "RunEvents",
 		"Runtime", "Search", "SetBoardState", "SetModel", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
@@ -84,6 +88,72 @@ func TestResolveHomeTellsRootsHomesAndProfileDirectories(t *testing.T) {
 		if got, err := resolveHome(c.dir); err != nil || got != c.want {
 			t.Fatalf("resolveHome(%s) = %+v, %v; want %+v", c.dir, got, err, c.want)
 		}
+	}
+}
+
+// KnownHomes offers the remembered choice, $STEAD_ROOT and the homes under
+// ~/.stead (no host.json there) once each; AttachHome takes only those, and
+// ChooseHome opens the dialog at ~/.stead with hidden files shown.
+func TestKnownHomesAttachAndChooseDialog(t *testing.T) {
+	write := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	stead := filepath.Join(user, ".stead")
+	write(filepath.Join(stead, "agents", "default", "config.json"))
+	write(filepath.Join(stead, "agents", "kira", "config.json"))
+	root := filepath.Join(t.TempDir(), "root")
+	write(filepath.Join(root, "host.json"))
+	t.Setenv("STEAD_ROOT", root)
+	remembered := filepath.Join(t.TempDir(), "remembered")
+	// Not canonical: "last used" compares resolved paths.
+	if err := os.WriteFile(remembered, []byte(stead+"/agents/./kira/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := newApp("", remembered)
+	app.ctx = context.Background()
+	app.emit = func(Update) {}
+	want := []KnownHome{
+		{Path: filepath.Join(stead, "agents", "kira"), Remembered: true},
+		{Path: root, Root: true},
+		{Path: filepath.Join(stead, "agents", "default")},
+	}
+	if got := app.KnownHomes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("KnownHomes() = %+v\nwant %+v", got, want)
+	}
+	if _, err := app.AttachHome(t.TempDir()); err == nil || !strings.Contains(err.Error(), localapi.CodeInvalidRequest) {
+		t.Fatalf("AttachHome(unknown) = %v", err)
+	}
+	// No daemon runs at root: attach fails, but the choice is remembered.
+	if state, err := app.AttachHome(root); err != nil || state.Home != root || !state.Root || state.Error == "" {
+		t.Fatalf("AttachHome(root) = %+v, %v", state, err)
+	}
+	if socket, err := service.SocketPath(root); err == nil {
+		t.Cleanup(func() { os.RemoveAll(filepath.Dir(socket)) })
+	}
+	if app.rememberedHome() != root {
+		t.Fatalf("remembered %q, want %q", app.rememberedHome(), root)
+	}
+
+	var asked runtime.OpenDialogOptions
+	previous := chooseDir
+	chooseDir = func(_ context.Context, options runtime.OpenDialogOptions) (string, error) {
+		asked = options
+		return "", nil
+	}
+	t.Cleanup(func() { chooseDir = previous })
+	if state, err := app.ChooseHome(); err != nil || state.Home != root {
+		t.Fatalf("cancelled ChooseHome = %+v, %v", state, err)
+	}
+	if asked.DefaultDirectory != stead || !asked.ShowHiddenFiles {
+		t.Fatalf("dialog options %+v", asked)
 	}
 }
 

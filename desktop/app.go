@@ -249,20 +249,84 @@ func (a *App) Profiles() (Reply[localapi.ProfileList], error) {
 	return call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.ProfileList, error) { return c.Profiles(ctx) })
 }
 
-// ChooseHome asks the owner for a home directory in a native dialog and
-// remembers the choice for the next launch. An empty result means cancelled.
+// KnownHome is a root or home the launcher offers without a dialog.
+type KnownHome struct {
+	Path       string `json:"path"`
+	Root       bool   `json:"root,omitempty"`
+	Remembered bool   `json:"remembered,omitempty"`
+}
+
+// KnownHomes lists the remembered choice, $STEAD_ROOT, and ~/.stead when it is
+// a host root, else the agent homes ~/.stead/agents/<id>; only directories that
+// resolve to a root or home, each once.
+func (a *App) KnownHomes() []KnownHome {
+	remembered := a.rememberedHome()
+	candidates := []string{remembered, os.Getenv("STEAD_ROOT")}
+	var last string // the remembered text resolved like each candidate
+	if t, err := resolveHome(remembered); err == nil {
+		last = t.dir
+	}
+	if dir, err := os.UserHomeDir(); err == nil {
+		stead := filepath.Join(dir, ".stead")
+		if exists(filepath.Join(stead, "host.json")) {
+			candidates = append(candidates, stead)
+		} else {
+			configs, _ := filepath.Glob(filepath.Join(stead, "agents", "*", "config.json"))
+			for _, config := range configs {
+				candidates = append(candidates, filepath.Dir(config))
+			}
+		}
+	}
+	known := []KnownHome{}
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		t, err := resolveHome(candidate)
+		if err != nil || seen[t.dir] {
+			continue
+		}
+		seen[t.dir] = true
+		known = append(known, KnownHome{Path: t.dir, Root: t.root, Remembered: t.dir == last})
+	}
+	return known
+}
+
+// AttachHome attaches to one of KnownHomes and remembers it for the next launch.
+func (a *App) AttachHome(path string) (HomeState, error) {
+	for _, known := range a.KnownHomes() {
+		if known.Path == path {
+			return a.attachAndRemember(path)
+		}
+	}
+	return a.Home(), pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: path + " is not a known Stead root or home"})
+}
+
+// ChooseHome asks the owner for a home directory in a native dialog, opened at
+// ~/.stead with hidden files shown, and remembers the choice for the next
+// launch. An empty result means cancelled.
 func (a *App) ChooseHome() (HomeState, error) {
-	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Stead root or agent home directory", CanCreateDirectories: false})
+	options := runtime.OpenDialogOptions{Title: "Stead root or agent home directory", ShowHiddenFiles: true}
+	if dir, err := os.UserHomeDir(); err == nil && exists(filepath.Join(dir, ".stead")) {
+		options.DefaultDirectory = filepath.Join(dir, ".stead")
+	}
+	dir, err := chooseDir(a.ctx, options)
 	if err != nil || dir == "" {
 		return a.Home(), err
 	}
-	if err := a.attach(dir); err != nil {
+	return a.attachAndRemember(dir)
+}
+
+// attachAndRemember remembers a valid root or home even while its daemon is
+// down: Home().Error tells the page, which shows how to start it.
+func (a *App) attachAndRemember(dir string) (HomeState, error) {
+	_ = a.attach(dir)
+	t, err := resolveHome(dir)
+	if err != nil {
 		return a.Home(), err
 	}
 	if err := os.MkdirAll(filepath.Dir(a.configPath), 0700); err != nil {
 		return a.Home(), err
 	}
-	return a.Home(), os.WriteFile(a.configPath, []byte(a.Home().Home+"\n"), 0600)
+	return a.Home(), os.WriteFile(a.configPath, []byte(t.dir+"\n"), 0600)
 }
 
 // call runs one client request scoped to profile ("" for daemon-wide calls)

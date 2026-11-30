@@ -19,10 +19,12 @@
   },
   "pending": false,
   "status": "completed",
+  "finished_at": "2026-11-26T13:01:00Z",
   "last_attempt": {
     "status": "completed",
     "attempts": 2,
     "through": 1832,
-    "completed_at": "2026-11-26T13:01:00Z"
+    "completed_at": "2026-11-26T13:01:00Z",
+    "finished_at": "2026-11-26T13:01:00Z"
   }
 }

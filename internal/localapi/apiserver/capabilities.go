@@ -149,12 +149,12 @@ func (s *server) contextState(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	current, budget := inspection.Current, inspection.Current.Budget
-	out := localapi.ContextState{ConversationID: id, Pending: status.Pending, Status: status.Status,
+	out := localapi.ContextState{ConversationID: id, Pending: status.Pending, Status: status.Status, FinishedAt: nsTime(status.FinishedNS),
 		Budget: localapi.ContextBudget{ContextTokens: budget.ContextTokens, ReservedOutputTokens: budget.ReservedOutputTokens, SafetyTokens: budget.SafetyTokens, InputLimit: budget.InputLimit,
 			EstimatedInputTokens: budget.EstimatedInputTokens, EstimateBasis: budget.EstimateBasis, ImageTokensPerImage: budget.ImageTokens, ImageBytes: budget.ImageBytes, ImageBytesLimit: budget.ImageBytesLimit},
 		CurrentManifest: localapi.ContextManifest{MemorySHA: current.MemorySHA, PromptVersion: current.PromptVersion, HistoryCount: len(current.HistoryIDs), SummaryThrough: current.SummaryThrough}}
 	if a := status.LastAttempt; a != nil {
-		out.LastAttempt = &localapi.CompactionAttempt{Status: a.Status, Kind: a.Kind, Attempts: a.Attempts, Through: a.Through, CompletedAt: nsTime(a.CompletedNS), Error: a.Error}
+		out.LastAttempt = &localapi.CompactionAttempt{Status: a.Status, Kind: a.Kind, Attempts: a.Attempts, Through: a.Through, CompletedAt: nsTime(a.CompletedNS), FinishedAt: nsTime(a.FinishedNS), Error: a.Error}
 	}
 	return writeJSON(w, http.StatusOK, out)
 }

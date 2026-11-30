@@ -4,7 +4,7 @@
 import { signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
-import type { ApiError, Conversation, Envelope, Info, Profile, WorkAgent, WorkTree } from "../bridge/types";
+import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
 import { observe, seen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
@@ -99,9 +99,20 @@ async function loadInfo(): Promise<void> {
   }
 }
 
-export async function chooseHome(): Promise<void> {
+/** Roots and homes found on this machine, offered while the window has no working home. */
+export const knownHomes = signal<KnownHome[]>([]);
+
+export async function loadKnownHomes(): Promise<void> {
   try {
-    const state = await bridge.ChooseHome();
+    knownHomes.value = await bridge.KnownHomes();
+  } catch (err) {
+    report(null, err);
+  }
+}
+
+async function switchHome(choose: () => Promise<HomeState>): Promise<void> {
+  try {
+    const state = await choose();
     adopt(state.generation);
     home.value = state;
     connection.value = state.connection ?? "";
@@ -112,6 +123,9 @@ export async function chooseHome(): Promise<void> {
     report(null, err);
   }
 }
+
+export const chooseHome = () => switchHome(bridge.ChooseHome);
+export const attachHome = (path: string) => switchHome(() => bridge.AttachHome(path));
 
 let previous: { profileId: string; id: string } | null = null;
 

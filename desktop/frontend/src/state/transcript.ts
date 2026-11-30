@@ -108,6 +108,12 @@ export function transcript(profileId: string, conversationId: string): Transcrip
   return s;
 }
 
+/** newestRead is the highest message id read for a conversation, Infinity while its store is absent or not loaded; it never creates one. */
+export function newestRead(profileId: string, conversationId: string): number {
+  const s = storesGeneration === generation.value ? stores.get(profileId + "/" + conversationId) : undefined;
+  return s?.loaded.value ? s.newest.value : Infinity;
+}
+
 function publish(s: Internal): void {
   s.items.value = sorted(s.book);
   s.newest.value = s.book.newest;

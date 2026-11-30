@@ -1,9 +1,9 @@
 // Context pieces shared by the side panel (src/panel/context.tsx) and the
 // Agent sheet: the compaction request, the estimate basis and the explainer.
 
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import * as cap from "../bridge/capabilities";
-import { compactDraft, compactionView, draftFor, openCompact, requestCompaction, requestedFor } from "../agent/compaction";
+import { compactionView, requestCompaction, requestedFor, resultNote } from "../agent/compaction";
 import { info } from "../shell/data";
 import type { ConversationProps } from "../shell/slots";
 import { mutationBlock } from "../shell/state";
@@ -11,30 +11,25 @@ import { hhmm } from "../shell/time";
 import { Button } from "../ui/Button";
 
 export const explainer =
-  "The model sees committed memory, a rolling summary and the most recent history. When the estimate exceeds the input limit, or when you request it, older history is replaced by a tool-free summary at the next safe model-request boundary. SQLite history is never deleted. A failed compaction leaves the previous projection intact.";
+  "The model sees committed memory, a rolling summary and the most recent history. When the estimate exceeds the input limit, older history is replaced by a tool-free summary at the next safe model-request boundary; Compact now does it at once, or when the active run ends. SQLite history is never deleted. A failed compaction leaves the previous projection intact.";
 
-/** Compaction is the last attempt, the request button and its confirm form (Context panel). */
+/** Compaction is the last attempt and the Compact now button (Context panel). */
 export function Compaction({ props, state }: { props: ConversationProps; state: cap.ContextState | null }) {
   const { store, conversation } = props;
   const req = requestedFor(store, conversation.id).value;
-  const draft = draftFor(store, conversation.id);
-  const [focus, setFocus] = useState(draft ?? "");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (draft !== null) {
-      setFocus(draft);
-    }
-  }, [draft]);
 
   const view = compactionView(state, req);
   let line: string;
   if (view.kind === "pending") {
-    line = "Pending — applies at the next model request";
+    line = "Compacting…";
   } else if (view.kind === "attempt") {
     const a = view.state.last_attempt!;
     const when = a.completed_at ? `completed ${hhmm(Date.parse(a.completed_at))}` : "time unknown";
     line = `${a.status} · ${a.attempts} attempt${a.attempts === 1 ? "" : "s"} · ${a.status === "failed" ? a.error || "no detail" : when}`;
+  } else if (view.kind === "failed") {
+    line = "failed before a summary attempt · see the daemon log";
   } else {
     line = state ? "none yet" : "";
   }
@@ -44,16 +39,10 @@ export function Compaction({ props, state }: { props: ConversationProps; state: 
   async function submit() {
     setBusy(true);
     setNote("");
-    const result = await requestCompaction(store, conversation.id, focus.trim(), state?.last_attempt);
+    const result = await requestCompaction(store, conversation.id, "");
     setBusy(false);
-    if ("ok" in result) {
-      setFocus("");
-      setNote("Requested; applies at the next model request.");
-    } else if ("unknown" in result) {
-      setNote("Outcome unknown. Request again — the same request id will not run twice.");
-    } else {
-      setNote(result.error);
-    }
+    // The status line above follows the request; only problems need a note.
+    setNote("ok" in result ? "" : resultNote(result));
   }
 
   return (
@@ -64,35 +53,12 @@ export function Compaction({ props, state }: { props: ConversationProps; state: 
       <p class="pnote">
         Last: <span class={`compaction-${view.kind}`}>{line}</span>
       </p>
-      {capable && draft === null && (
+      {capable && (
         <div class="sheet-actions">
-          <Button size="sm" disabled={!!blocked} tip={blocked || undefined} onClick={() => openCompact(store, conversation.id, "")}>
-            Request compaction…
+          <Button size="sm" disabled={busy || view.kind === "pending" || !!blocked} tip={blocked || undefined} onClick={() => void submit()}>
+            Compact now
           </Button>
         </div>
-      )}
-      {capable && draft !== null && (
-        <form
-          class="insp-confirm"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
-          <label class="form-label">
-            Focus for the summary (optional)
-            <textarea class="field" rows={2} maxLength={4096} value={focus} onInput={(e) => setFocus(e.currentTarget.value)} />
-          </label>
-          <p class="pnote">Compaction applies at the next model request, not now.</p>
-          <div class="sheet-actions">
-            <Button variant="ghost" size="sm" onClick={() => (setNote(""), (compactDraft.value = null))}>
-              Cancel
-            </Button>
-            <Button variant="primary" size="sm" type="submit" disabled={busy || !!blocked} tip={blocked || undefined}>
-              Request compaction
-            </Button>
-          </div>
-        </form>
       )}
       {note && (
         <p class="pnote" role="status">

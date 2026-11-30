@@ -1,13 +1,15 @@
 // Main column: the conversation page, the Now and Memory pages, and the
 // empty states (spec §3.7): rest, first run, no home / daemon not running.
 import type { ComponentChildren } from "preact";
+import type { HomeState } from "../bridge/types";
+import { useEffect } from "preact/hooks";
 import { ConversationPane } from "../conversation/pane";
 import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
-import { IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
-import { chooseHome, conversationTitle, info, listKey, listsLoaded, loadHome, runningTitles, selectConversation, shownConversation } from "./data";
+import { attachHome, chooseHome, conversationTitle, info, knownHomes, listKey, listsLoaded, loadHome, loadKnownHomes, runningTitles, selectConversation, shownConversation } from "./data";
 import { toggleSidebar } from "./keys";
 import { PhoneBack } from "./phone";
 import { slots } from "./slots";
@@ -29,14 +31,39 @@ function Page({ title, children }: { title?: string; children: ComponentChildren
   );
 }
 
-const startCommand = "stead-service start";
+/** startCommand starts the service of the attached root or home; the path is shell-quoted. */
+const startCommand = (state: HomeState) => `stead-service start ${state.root ? "--root" : "--home"} '${state.home.replaceAll("'", `'\\''`)}'`;
+
+/** KnownHomes: one click attaches a root or home found on this machine; the folder dialog is the fallback. */
+function KnownHomes() {
+  useEffect(() => void loadKnownHomes(), []);
+  const others = knownHomes.value.filter((k) => k.path !== home.value?.home);
+  return (
+    <div class="known-homes">
+      {others.map((k) => (
+        <Button key={k.path} class="known-home" onClick={() => void attachHome(k.path)}>
+          <span class="mono">{k.path}</span>
+          <span class="muted">
+            {k.root ? "Stead root" : "agent home"}
+            {k.remembered ? " · last used" : ""}
+          </span>
+        </Button>
+      ))}
+      <Button variant="ghost" onClick={() => void chooseHome()}>
+        Choose folder…
+      </Button>
+      <p class="t-caption muted">In the folder dialog, press ⌘⇧. to show hidden folders.</p>
+    </div>
+  );
+}
 
 function NoHome() {
   const state = home.value;
   if (!state?.home) {
     return (
       <Page>
-        <EmptyState state="offline" title="Choose Stead's home" line="The window connects to a running Stead daemon; it never starts one." primary={{ label: "Choose home…", onClick: () => void chooseHome() }} />
+        <EmptyState state="offline" title="Choose Stead's home" line="The window connects to a running Stead daemon; it never starts one." />
+        <KnownHomes />
       </Page>
     );
   }
@@ -45,13 +72,11 @@ function NoHome() {
       <EmptyState
         state="offline"
         title="Stead's daemon is not running."
-        line={`Start it with ${startCommand}, then Reconnect.`}
+        line={`Start it with ${startCommand(state)}, then Reconnect.`}
         primary={{ label: "Reconnect", onClick: () => void loadHome() }}
-        suggestions={[
-          { label: "Copy command", onClick: () => void navigator.clipboard?.writeText(startCommand).then(() => announce("Command copied")) },
-          { label: "Choose home…", onClick: () => void chooseHome() },
-        ]}
+        suggestions={[{ label: "Copy command", onClick: () => void navigator.clipboard?.writeText(startCommand(state)).then(() => announce("Command copied")) }]}
       />
+      <KnownHomes />
     </Page>
   );
 }
