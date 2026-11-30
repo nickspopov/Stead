@@ -1,0 +1,9 @@
+{
+  "request_id": "tui-7f3a-0002",
+  "type": "input.submit",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "payload": {
+    "text": "Compare two options and write a conclusion.",
+    "mode": "steer"
+  }
+}

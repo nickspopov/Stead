@@ -1,0 +1,92 @@
+/* Stead "Hearth" design tokens. Colours use
+   light-dark(); color-scheme picks the half (system default or [data-theme]).
+   test/contrast.test.ts recomputes contrast from this file. */
+:root{
+  color-scheme:light dark;
+  /* surfaces */
+  --bg-canvas:light-dark(#fbfaf7,#1b1b1e);    /* conversation, pages (light = warm paper) */
+  --bg-chrome:light-dark(#f3f1ec,#151517);    /* sidebar, side panel */
+  --bg-raised:light-dark(#ffffff,#232327);    /* composer, cards, expanded step */
+  --bg-sunken:light-dark(#f2f0eb,#141416);    /* code, wells, meters */
+  --bg-overlay:light-dark(#ffffff,#27272c);   /* popover, palette, sheet */
+  --bg-bubble:light-dark(#efece6,#2a2a2f);    /* owner message */
+  --fill-hover:light-dark(rgba(40,30,20,.05),rgba(255,255,255,.055));
+  --fill-active:light-dark(rgba(40,30,20,.085),rgba(255,255,255,.09));
+  --fill-accent:light-dark(rgba(77,81,217,.10),rgba(139,143,255,.16));
+  --scrim:light-dark(rgba(25,20,15,.22),rgba(0,0,0,.5));
+  /* text (text-3 darkened/lightened from the §4.1 draft #8a867e/#74747e to reach the §4.1 3.5:1 target) */
+  --text:light-dark(#1c1b19,#ededf0);
+  --text-2:light-dark(#5e5b55,#a3a3ad);
+  --text-3:light-dark(#837f77,#777781);
+  --text-disabled:light-dark(#b7b3ab,#55555d);
+  /* lines */
+  --line:light-dark(rgba(40,30,20,.10),rgba(255,255,255,.075));
+  --line-strong:light-dark(rgba(40,30,20,.17),rgba(255,255,255,.14));
+  /* signal colours — state only */
+  --accent:light-dark(#4d51d9,#8b8fff);        /* alive / running / focus / primary text */
+  --accent-solid:light-dark(#4d51d9,#5b5fe3);  /* primary button fill */
+  --on-accent:#ffffff;
+  --ok:light-dark(#1f7a3d,#5fc48c);
+  --warn:light-dark(#96600a,#e2ab55);
+  --err:light-dark(#c4302b,#ff7d70);
+  --fill-ok:light-dark(rgba(31,122,61,.09),rgba(95,196,140,.12));
+  --fill-warn:light-dark(rgba(150,96,10,.09),rgba(226,171,85,.12));
+  --fill-err:light-dark(rgba(196,48,43,.07),rgba(255,125,112,.10));
+  /* identity: mark gradient + 6 subagent hues (avatars only, never text) */
+  --mark-a:#9a9dff; --mark-b:#4f52d6;
+  --hue-1:#8a6fd1; --hue-2:#3f8f8a; --hue-3:#c07a3a; --hue-4:#4f7fd0; --hue-5:#b85a86; --hue-6:#6f8f3a;
+  /* elevation: exactly two shadows */
+  --shadow-pop:0 0 0 .5px light-dark(rgba(0,0,0,.14),rgba(0,0,0,.6)),0 8px 28px light-dark(rgba(40,30,20,.14),rgba(0,0,0,.45));
+  --shadow-modal:0 0 0 .5px light-dark(rgba(0,0,0,.16),rgba(0,0,0,.7)),0 24px 64px light-dark(rgba(40,30,20,.22),rgba(0,0,0,.6));
+  /* type: 8 styles, no others */
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+  --font-serif:ui-serif,"New York",Georgia,serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+  --t-caption:500 11px/14px var(--font-sans);
+  --t-small:400 12px/16px var(--font-sans);
+  --t-ui:400 13px/18px var(--font-sans);
+  --t-head:600 13px/18px var(--font-sans);
+  --t-body:400 14px/22px var(--font-sans);
+  --t-title:600 20px/26px var(--font-sans);
+  --t-display:500 28px/34px var(--font-serif);  /* page title + empty-state title only */
+  --t-code:400 12px/18px var(--font-mono);
+  /* type deviations from the base scale: the .badge state word at 10 px, the
+     palette query at 15 px, the phone text field and the avatar initial */
+  --t-badge:600 10px/16px var(--font-sans);
+  --t-search:400 15px/20px var(--font-sans);
+  /* every text field on a phone: 16 px, below which iOS Safari zooms the page on focus */
+  --t-touch:400 16px/22px var(--font-sans);
+  --t-avatar:700 9px/1 var(--font-sans);
+  /* spacing 4-pt */
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
+  --s0:2px;--s1-5:6px;  /* half steps for nudges inside primitives */
+  /* radii */
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  /* metrics */
+  --row:28px;--row-dense:24px;--bar:48px;--ctl:24px;--ctl-lg:28px;
+  --sidebar-w:248px;--panel-w:360px;--measure:720px;
+  --icon:16px;--icon-sm:14px;--icon-stroke:1.5;
+  /* component metrics: every px of the per-surface CSS lives here (ui-lint) */
+  --icon-xs:10px;--dot:6px;--row-xs:20px;--row-lg:36px;--foot-h:56px;--touch:44px;
+  --kv-key:88px;--kv-key-sm:72px;--chip-max:180px;--seg-min:40px;--list-indent:22px;
+  --pop-min:180px;--pop-max:480px;--sheet-w:520px;--sheet-h:640px;--sheet-inset:96px;--palette-w:640px;
+  --agent-nav-w:188px;--agent-type-w:96px;--well-max-h:320px;--thumb-h:192px;--bubble-max:600px;
+  --mem-tree-w:260px;--mem-seg-w:176px;--now-measure:820px;--now-name-min:140px;--now-name-max:240px;
+  --step-kind-w:56px;--dur-w:44px;--hostpop-w:320px;--res-row:18px;--res-key-w:32px;--res-value-w:56px;--res-proc-w:60px;
+  --ring-mask:radial-gradient(circle,transparent 4px,#000 4.5px);
+  /* motion */
+  --d-fast:100ms;--d-med:160ms;--d-slow:240ms;
+  --ease:cubic-bezier(.2,0,0,1);--ease-out:cubic-bezier(0,0,.2,1);
+  --rise:4px;--slide:16px;--scale-in:.98;  /* enter offsets: overlays rise 4 px, the docked panel slides 16 px */
+  --focus:0 0 0 2px var(--bg-canvas),0 0 0 4px var(--accent);
+  --focus-inset:inset 0 0 0 2px var(--accent);  /* rows whose box clips an outer ring */
+  --halo:0 0 0 3px var(--fill-accent);
+  --shadow-knob:0 0 0 .5px var(--line-strong),0 1px 2px rgba(0,0,0,.12);  /* the selected Segmented knob */
+  /* tooltip: dark in both themes */
+  --tip-bg:light-dark(#2b2b30,#3a3a41);--tip-text:#f2f2f4;--tip-text-2:#b9b9c2;
+  /* syntax highlighting */
+  --syn-keyword:light-dark(#8b3fbf,#c39bff);--syn-string:light-dark(#1f7a3d,#8fd0a5);--syn-title:light-dark(#2d5fc4,#8ab4ff);
+}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+@media (prefers-reduced-motion:reduce){:root{--d-fast:0ms;--d-med:0ms;--d-slow:0ms}}

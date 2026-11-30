@@ -1,0 +1,10 @@
+{"type":"control_request","request_id":"03b533ff-158a-4337-85fe-98f8b654929d","request":{"subtype":"mcp_message","server_name":"stead","message":{"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","title":"Claude Code","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code","version":"2.1.332"}},"jsonrpc":"2.0","id":0}}}
+{"_await":"03b533ff-158a-4337-85fe-98f8b654929d"}
+{"type":"control_request","request_id":"fc3125e4-11e7-494b-8e98-692083cca80e","request":{"subtype":"mcp_message","server_name":"stead","message":{"jsonrpc":"2.0","method":"notifications/initialized"}}}
+{"_await":"fc3125e4-11e7-494b-8e98-692083cca80e"}
+{"type":"control_request","request_id":"4f0e7aa2-0357-4dd0-81f2-355109aaf5b5","request":{"subtype":"mcp_message","server_name":"stead","message":{"method":"tools/list","jsonrpc":"2.0","id":1}}}
+{"_await":"4f0e7aa2-0357-4dd0-81f2-355109aaf5b5"}
+{"type":"system","subtype":"init","cwd":"/tmp/stead-claude-fixture","session_id":"ed0a48f7-2cf8-4ab1-8158-9073d2132478","tools":["mcp__stead__python_repl"],"mcp_servers":[{"name":"stead","status":"connected","source":"sdk"}],"model":"claude-haiku-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.332"}
+{"type":"assistant","message":{"id":"msg_error_fixture","model":"<synthetic>","role":"assistant","type":"message","content":[{"type":"text","text":"You've hit your session limit"}]},"error":"rate_limit","parent_tool_use_id":null,"session_id":"fixture"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1795935600},"session_id":"fixture"}
+{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"You've hit your session limit","stop_reason":"stop_sequence","session_id":"fixture","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"permission_denials":[],"terminal_reason":"completed"}

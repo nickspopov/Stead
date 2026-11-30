@@ -1,0 +1,14 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "effective": {
+    "provider": "codex",
+    "model": "gpt-5.5",
+    "thinking": "high"
+  },
+  "default": {
+    "provider": "codex",
+    "model": "gpt-5.5",
+    "thinking": "high"
+  },
+  "applies": "next_run"
+}

@@ -1,0 +1,49 @@
+{
+  "root_id": "c0ffee00000000000000000000000001",
+  "agents": [
+    {
+      "id": "c4110000000000000000000000000003",
+      "parent_id": "c0ffee00000000000000000000000001",
+      "depth": 1,
+      "name": "researcher",
+      "status": "running",
+      "model": "gpt-5.5",
+      "thinking": "high",
+      "progress": "read 3 of 5 sources",
+      "activity": "python_repl",
+      "tool_count": 7,
+      "last_tool": "python_repl",
+      "elapsed_seconds": 84.5
+    },
+    {
+      "id": "c4110000000000000000000000000004",
+      "parent_id": "c4110000000000000000000000000003",
+      "depth": 2,
+      "name": "summarizer",
+      "status": "completed",
+      "model": "kimi-k2",
+      "tool_count": 2,
+      "last_tool": "python_repl",
+      "elapsed_seconds": 12.0,
+      "result": {
+        "text": "Summary: ...",
+        "bytes": 5300,
+        "truncated": true
+      }
+    },
+    {
+      "id": "c4110000000000000000000000000007",
+      "parent_id": "c0ffee00000000000000000000000001",
+      "depth": 1,
+      "name": "fetcher",
+      "status": "failed",
+      "model": "gpt-5.5",
+      "tool_count": 1,
+      "elapsed_seconds": 3.2,
+      "error": {
+        "text": "provider: rate limited",
+        "bytes": 22
+      }
+    }
+  ]
+}

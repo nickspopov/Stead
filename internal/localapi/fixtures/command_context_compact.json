@@ -1,0 +1,8 @@
+{
+  "request_id": "compact-1",
+  "type": "context.compact",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "payload": {
+    "instructions": "Keep the API-6 decisions."
+  }
+}

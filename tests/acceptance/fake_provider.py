@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Deterministic NDJSON provider fixture. No network or credential access."""
+import json
+from pathlib import Path
+import sys
+import time
+
+
+FIXTURE_MODEL = {"provider": "kimi-coding", "id": "fixture", "name": "Fixture", "contextWindow": 128000, "input": ["text"], "reasoning": False}
+
+
+def reflector(brief, recent):
+    """A reflector child: one memory.write, then the committed final line."""
+    if any(m["role"] == "tool" for m in recent):
+        return {"mode": "reflected"}
+    conversation = brief.split("You are the background reflector for conversation ", 1)[1].split(".", 1)[0]
+    code = f"import stead\nstead.call('memory.write', path='reflected.md', content='# Reflected\\n\\nREFLECTED-MARKER\\n', message='reflection({conversation[:8]}): record fixture fact')"
+    return {"mode": "tool", "code": code}
+
+
+def main():
+    request = json.loads(sys.stdin.readline())
+    method = request.get("method")
+    if method == "models":
+        print(json.dumps({"id": request["id"], "ok": True, "result": [FIXTURE_MODEL]}), flush=True)
+        return
+    if method in ("validateModel", "validateAuthorization"):
+        known = (request.get("provider"), request.get("model")) == (FIXTURE_MODEL["provider"], FIXTURE_MODEL["id"])
+        response = {"ok": True, "result": {}} if known else {"ok": False, "error": {"code": "unknown_model", "message": "Model is not in the pinned provider catalog"}}
+        print(json.dumps({"id": request["id"], **response}), flush=True)
+        return
+    messages = request.get("messages", [])
+    last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
+    if request.get("toolsDisabled"):
+        result_text = "Synthetic summary of supplied conversation continuity."
+        print(json.dumps({"id": request["id"], "ok": True, "result": {"text": result_text, "toolCalls": []}}), flush=True)
+        return
+    text = messages[last_user]["text"] if last_user >= 0 else ""
+    if "You are the background reflector for conversation" in text:
+        payload = reflector(text, messages[last_user + 1:])
+    else:
+        try:
+            # Slack inputs start with a one-line location header before the owner's text.
+            payload = json.loads(text.split("\n", 1)[1] if text.startswith("[Slack:") and "\n" in text else text)
+        except json.JSONDecodeError:
+            payload = {"mode": "echo"}
+    mode = payload.get("mode", "echo")
+    if capture := payload.get("capture"):
+        with Path(capture).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(request) + "\n")
+    if ready := payload.get("ready"):
+        Path(ready).write_text("ready", encoding="utf-8")
+    if mode == "malformed":
+        print("not-json", flush=True)
+        return
+    if mode == "eof":
+        return
+    if mode == "missing_result":
+        print(json.dumps({"id": request["id"], "ok": True}), flush=True)
+        return
+    if mode == "wait":
+        time.sleep(60)
+    if mode == "error":
+        response = {"id": request["id"], "ok": False, "error": {"code": "fixture_failure", "message": "controlled provider failure"}}
+    else:
+        result = {"text": "", "toolCalls": []}
+        recent = messages[last_user + 1:]
+        tools = [m for m in recent if m["role"] == "tool"]
+        if mode in ("tool", "batch") and not tools:
+            codes = payload.get("codes", [payload.get("code", "40 + 2")])
+            result["toolCalls"] = [{"id": f"fixture-{last_user}-{i}", "name": "python_repl", "arguments": {"code": code}} for i, code in enumerate(codes)]
+        elif mode == "duplicate_ids" and not tools:
+            result["toolCalls"] = [{"id": "duplicate-call", "name": "python_repl", "arguments": {"code": payload.get("code", "42")}} for _ in range(2)]
+        elif mode == "invalid_arguments":
+            result["toolCalls"] = [{"id": "bad-args", "name": "python_repl", "arguments": {"wrong": "no code"}}]
+        elif mode == "invalid_tool":
+            result["toolCalls"] = [{"id": "bad-tool", "name": "shell", "arguments": {"code": "print('bad')"}}]
+        elif mode == "wrong_id":
+            result["text"] = "must not be accepted"
+        elif mode == "reflected":
+            result["text"] = "Recorded the fixture fact.\nREFLECTION: committed"
+        elif tools:
+            result["text"] = json.dumps({"fixture": "tool-results", "results": [json.loads(m["text"]) for m in tools]}, sort_keys=True)
+        else:
+            result["text"] = json.dumps({"fixture": "echo", "userCount": sum(m["role"] == "user" for m in messages), "system": request.get("system", "")}, sort_keys=True)
+        response = {"id": "wrong-request" if mode == "wrong_id" else request["id"], "ok": True, "result": result}
+    print(json.dumps(response), flush=True)
+
+
+if __name__ == "__main__":
+    main()

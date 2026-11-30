@@ -1,0 +1,22 @@
+{
+  "shell": {
+    "id": "5be11000000000000000000000000051",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "command": "npm test",
+    "pid": 5123,
+    "status": "exited",
+    "running": false,
+    "exit_code": 1,
+    "persistent": false,
+    "cwd": "/home/owner/projects/app",
+    "generation": 3,
+    "created_at": "2026-11-26T09:58:00Z",
+    "finished_at": "2026-11-26T09:59:30Z"
+  },
+  "lines": 3,
+  "output": {
+    "text": "  ✕ renders title (12 ms)\nTests: 1 failed, 41 passed\n\u001b[31merror\u001b[0m Command failed with exit code 1.\n",
+    "bytes": 48210,
+    "truncated": true
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "has_checkpoint": true,
+  "checkpoint_version": 1,
+  "variables": [
+    {
+      "name": "files",
+      "type": "array",
+      "bytes": 2048
+    },
+    {
+      "name": "total",
+      "type": "number",
+      "bytes": 2
+    },
+    {
+      "name": "cfg",
+      "type": "object",
+      "bytes": 311
+    }
+  ],
+  "omitted": [
+    "client",
+    "df"
+  ],
+  "live": "unknown",
+  "generation": 3
+}

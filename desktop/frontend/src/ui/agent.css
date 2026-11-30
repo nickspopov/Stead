@@ -1,0 +1,50 @@
+/* Agent sheet (spec §3.5): 720 × min(640, window − 96), section list (28 px
+   rows) + content. Imported by src/agent/index.ts (W9). Also the Freshness
+   trail (src/agent/resource.tsx) used by other views. */
+.sheet.agent-sheet{height:min(var(--sheet-h),calc(100vh - var(--sheet-inset)))}
+.agent-sheet>.sheet-body{flex:1 1 auto;padding:0;overflow:hidden;gap:0}
+.asheet{display:grid;grid-template-columns:var(--agent-nav-w) minmax(0,1fr);height:100%;min-height:0}
+.asheet-nav{display:flex;flex-direction:column;gap:var(--s0);padding:var(--s2);background:var(--bg-chrome);border-right:1px solid var(--line);overflow:auto}
+.asheet-nav>.row{color:var(--text-2)}
+.asheet-nav>.row.selected{color:var(--text)}
+.asheet-body{min-width:0;min-height:0;overflow:auto;padding:0 var(--s5) var(--s4)}
+.as-sec{padding:var(--s4) var(--s2) var(--s3);border-bottom:1px solid var(--line);min-width:0}
+.as-sec:last-child{border-bottom:0}
+.as-sec-h{display:flex;align-items:center;gap:var(--s2);height:var(--ctl);margin-bottom:var(--s2);min-width:0}
+.as-sec-h>h3{flex:1 1 0;font:var(--t-head);color:var(--text)}
+.as-sub{margin:var(--s3) 0 var(--s2);font:var(--t-head);color:var(--text)}
+.as-note{margin:0 0 var(--s2);font:var(--t-small);color:var(--text-3);overflow-wrap:break-word}
+.as-note.err{color:var(--err)}
+.as-body{margin:0 0 var(--s2);font:var(--t-ui);color:var(--text-2);overflow-wrap:break-word}
+.as-desc{color:var(--text-3)}
+.as-type{flex:0 1 auto;width:var(--agent-type-w);font:var(--t-small);color:var(--text-3)}
+.as-list{display:flex;flex-direction:column;margin:0 calc(-1*var(--s2))}
+.as-list>.row{cursor:default}
+.as-list>.row:not(button):hover{background:none}
+.as-list .lbl>.mono{color:var(--text)}
+.as-tags{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.as-pre{margin:0;max-height:var(--well-max-h);overflow:auto;padding:var(--s3);border-radius:var(--r-md);background:var(--bg-sunken);font:var(--t-code);white-space:pre-wrap;overflow-wrap:break-word;color:var(--text)}
+.mcp-connection{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s2);padding:var(--s2) 0;border-bottom:1px solid var(--line);min-width:0}
+.mcp-connection:last-child{border-bottom:0}
+.as-conn{display:flex;align-items:center;gap:var(--s2);max-width:100%;min-width:0;white-space:nowrap}
+.as-tools{margin:0;padding-left:var(--s4);font:var(--t-small);color:var(--text-2)}
+.as-tools li{margin:var(--s0) 0;overflow-wrap:break-word}
+.as-form{display:grid;grid-template-columns:var(--kv-key) minmax(0,auto);justify-content:start;align-items:center;gap:var(--s3) var(--s3);margin-bottom:var(--s3)}
+.as-form>.seg button{flex:1 0 auto;min-width:var(--seg-min)}
+.as-label{font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+/* Freshness trail */
+.fresh{display:inline-flex;align-items:center;gap:var(--s2);flex:none;white-space:nowrap}
+.fresh-at{font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums}
+.fresh-err{display:inline-flex;border-radius:var(--r-xs)}
+
+/* Agents of a host root (agent/lifecycle.tsx, shell/agents.tsx) */
+.field-input,.field select{height:var(--ctl-lg);min-width:0;padding:0 var(--s2);border:0;border-radius:var(--r-sm);color:var(--text);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.field-input:focus-visible,.field select:focus-visible{box-shadow:inset 0 0 0 1px var(--accent),var(--focus)}
+.as-sec .agent-actions{margin:var(--s2) 0}
+.as-sec .form-row{justify-content:flex-start;gap:var(--s2)}
+.check-row{display:flex;gap:var(--s2);align-items:center;justify-content:flex-start}
+.profile-notice{display:flex;flex-direction:column;gap:var(--s2);margin:var(--s2) var(--s3);padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--bg-sunken);color:var(--text-2)}
+.profile-notice p{margin:0;overflow-wrap:anywhere}
+.profile-notice .btn{align-self:flex-start}
+.new-agent form{display:flex;flex-direction:column;gap:var(--s3)}
+.new-agent form p{margin:0}

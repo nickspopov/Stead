@@ -1,0 +1,29 @@
+/* Host resources (spec §6.3): the sidebar block and the Host processes popover.
+   Classes .res, .ptab, .hostpop. Imported by
+   src/resources/index.tsx (W7). */
+.res{display:block;width:100%;padding:var(--s2) var(--s3);border:0;border-radius:0;background:none;color:inherit;text-align:left;transition:background-color var(--d-fast) var(--ease)}
+.res:hover,.res.open{background:var(--fill-hover)}
+.res:focus-visible{border-radius:0;box-shadow:var(--focus-inset)}
+.res-row{display:grid;grid-template-columns:var(--res-key-w) minmax(0,1fr) var(--res-value-w);align-items:center;gap:var(--s2);height:var(--res-row);font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+.res-row>b{font-weight:500;color:var(--text-2);text-align:right;font-variant-numeric:tabular-nums;overflow:hidden}
+.res-row>b.warn{color:var(--warn)}
+.res.dim .res-row>b{color:var(--text-disabled)}
+.res-foot{display:flex;align-items:center;gap:var(--s2);height:var(--row);margin-top:var(--s0);padding-left:1px;font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+.res-foot>.t1{flex:1 1 0}
+.hostpop{width:var(--hostpop-w);max-height:calc(100vh - var(--s7))}
+.hostpop .ph{display:flex;align-items:center;gap:var(--s2);flex:none;height:var(--s6);padding:0 var(--s2);white-space:nowrap}
+.hostpop .ph>b{font:var(--t-head);margin-right:auto}
+.hostpop .ph>.ago{font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums}
+.hostpop .alert{flex:none;padding:0 var(--s2) var(--s1);font:var(--t-small);color:var(--warn)}
+.hostpop .pg{flex:none;padding:var(--s2) var(--s2) var(--s0);font:var(--t-caption);font-weight:600;color:var(--text-3);white-space:nowrap}
+.hostpop .pg.sub{padding-top:var(--s1);font-weight:500;color:var(--text-2)}
+.ptab{display:grid;grid-template-columns:minmax(0,1fr) var(--dur-w) var(--res-proc-w);column-gap:var(--s2);align-items:center;flex:none;width:100%;height:var(--row-dense);padding:0 var(--s2);border:0;border-radius:var(--r-sm);background:none;color:inherit;font:var(--t-small);text-align:left;white-space:nowrap}
+.ptab>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.ptab>.n{text-align:right;font-variant-numeric:tabular-nums;color:var(--text-2)}
+.ptab>.n.warn{color:var(--warn)}
+.ptab.h{font:var(--t-caption);color:var(--text-3)}
+.ptab.h>.n{color:var(--text-3)}
+.ptab.tot{height:var(--row);margin-top:var(--s1);border-top:1px solid var(--line);border-radius:0;font-weight:600}
+button.ptab:hover{background:var(--fill-hover)}
+button.ptab>span:first-child{color:var(--text)}
+.hostpop .note{flex:none;padding:var(--s1) var(--s2);font:var(--t-caption);color:var(--text-3)}

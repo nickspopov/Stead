@@ -1,0 +1,23 @@
+/* ⌘K palette. */
+.palette-backdrop{padding-top:14vh}
+.palette{display:flex;flex-direction:column;width:min(var(--palette-w), calc(100vw - var(--s7)));max-height:70vh;border-radius:var(--r-lg);background:var(--bg-overlay);box-shadow:var(--shadow-modal);overflow:hidden;animation:pop-in var(--d-med) var(--ease-out);transform-origin:50% 0}
+.palette-scope{flex:none;padding:var(--s2) var(--s4) 0;color:var(--text-3)}
+.palette-search{display:flex;flex:none;align-items:center;gap:var(--s3);height:var(--s7);padding:0 var(--s4);border-bottom:1px solid var(--line);color:var(--text-3)}
+.palette-input{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-search)}
+.palette-list{flex:1 1 auto;min-height:0;margin:0;padding:var(--s1) var(--s2) var(--s2);overflow:auto;list-style:none}
+.palette-section{padding:var(--s2) var(--s2) var(--s1);color:var(--text-3);font-weight:600}
+.palette-row{height:calc(var(--row) + var(--s1));cursor:default;transition:background-color var(--d-fast) var(--ease)}
+.palette-row > .icon{color:var(--text-3)}
+.palette-row:hover{background:var(--fill-hover)}
+.palette-row.active{background:var(--fill-accent)}
+.palette-row.disabled{color:var(--text-disabled)}
+.palette-row > .lbl{flex:0 1 auto}
+.palette-row > .id{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-3)}
+.palette-row > .r{margin-left:auto}
+.palette-empty,.palette-error{margin:0;padding:var(--s3) var(--s4)}
+.palette-foot{display:flex;flex:none;align-items:center;gap:var(--s4);height:var(--s6);padding:0 var(--s4);border-top:1px solid var(--line);color:var(--text-3);white-space:nowrap}
+.palette-key{display:inline-flex;align-items:center;justify-content:center;padding:0 var(--s1);border-radius:var(--r-xs);background:var(--fill-active);color:var(--text-2)}
+/* phone: a hit shows its conversation on a second line instead of cutting both */
+:root[data-phone] .palette-row.mi{flex-wrap:wrap;height:auto;min-height:var(--touch);padding-top:var(--s1);padding-bottom:var(--s1);row-gap:0}
+:root[data-phone] .palette-row>.lbl{flex:1 1 0}
+:root[data-phone] .palette-row>.id{flex-basis:100%;padding-left:calc(var(--icon) + var(--s2))}

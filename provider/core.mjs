@@ -1,0 +1,246 @@
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGES_BYTES = 10 * 1024 * 1024;
+// Images per history row: owner input (user) up to 10, a tool result up to 2.
+export const MAX_ROW_IMAGES = { user: 10, tool: 2 };
+export const PROVIDERS = new Set(["openai-codex", "kimi-coding", "anthropic"]);
+const THINKING_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
+export class BridgeError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+const invalid = () => { throw new BridgeError("invalid_request", "Invalid completion request or history"); };
+const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+const nonempty = (x) => typeof x === "string" && x.length > 0;
+export function checkCall(call) {
+  if (!object(call) || !nonempty(call.id) || call.name !== "python_repl" ||
+      !object(call.arguments) || typeof call.arguments.code !== "string" ||
+      Object.keys(call.arguments).some((k) => k !== "code") || call.argumentsError) {
+    throw new BridgeError("invalid_tool_call", "Provider returned an invalid python_repl call");
+  }
+  return { id: call.id, name: call.name, arguments: call.arguments };
+}
+export const TOOL = {
+  name: "python_repl", description: "Execute Python code in the persistent Python REPL.",
+  parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"], additionalProperties: false },
+};
+const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+function nativeState(state, model) {
+  const m = state?.message;
+  if (state?.version !== 1 || !object(m) || m.role !== "assistant" ||
+      state.provider !== model.provider || state.model !== model.id ||
+      m.provider !== model.provider || m.model !== model.id || m.api !== model.api ||
+      !Array.isArray(m.content) || !["stop", "toolUse"].includes(m.stopReason)) invalid();
+  for (const c of m.content) {
+    if (c.type === "toolCall") checkCall(c);
+    else if (c.type === "text" && typeof c.text === "string") continue;
+    else if (c.type === "thinking" && typeof c.thinking === "string") continue;
+    else invalid();
+  }
+  return m;
+}
+export function toContext(request, model) {
+  if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "complete" ||
+      !PROVIDERS.has(request.provider) || !nonempty(request.model) ||
+      typeof request.system !== "string" || !Array.isArray(request.messages) ||
+      (request.toolsDisabled !== undefined && typeof request.toolsDisabled !== "boolean") ||
+      (request.purpose !== undefined && (request.purpose !== "summary" || request.toolsDisabled !== true)) ||
+      (request.maxOutputTokens !== undefined && (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens <= 0)) ||
+      (request.conversation !== undefined && !nonempty(request.conversation)) ||
+      (request.cacheRetention !== undefined && !["none", "short", "long"].includes(request.cacheRetention)) ||
+      (request.contextWindow !== undefined && (!Number.isSafeInteger(request.contextWindow) || request.contextWindow <= 0))) invalid();
+  const context = { messages: [{ role: "system", content: request.system, toolsAdded: request.toolsDisabled ? [] : [TOOL], timestamp: 0 }] };
+  const nativeByIndex = new Map();
+  const representedCalls = new Map();
+  for (const [i, row] of request.messages.entries()) {
+    if (!object(row) || !["user", "assistant", "tool"].includes(row.role) ||
+        (row.text !== undefined && typeof row.text !== "string")) invalid();
+    if (row.providerData !== undefined && row.providerData !== null) {
+      if (row.role !== "assistant" || !object(row.providerData)) invalid();
+      const native = nativeState(row.providerData, model);
+      nativeByIndex.set(i, native);
+      for (const c of native.content.filter((c) => c.type === "toolCall")) {
+        if (representedCalls.has(c.id)) invalid();
+        representedCalls.set(c.id, c);
+      }
+    }
+  }
+  let imageBytes = 0;
+  const imageContent = (row, text) => {
+    // An image-only input has no text block: providers reject empty text.
+    const content = text.trim() || !row.images?.length ? [{ type: "text", text }] : [];
+    if (row.images?.length && !model.input?.includes("image")) {
+      throw new BridgeError("unsupported_image", "Selected model does not accept images");
+    }
+    for (const image of row.images ?? []) {
+      if (!object(image) || !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(image.mimeType) ||
+          !nonempty(image.data) || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) invalid();
+      const bytes = Buffer.from(image.data, "base64");
+      imageBytes += bytes.length;
+      if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES || imageBytes > MAX_IMAGES_BYTES ||
+          bytes.toString("base64") !== image.data) invalid();
+      content.push({ type: "image", mimeType: image.mimeType, data: image.data });
+    }
+    return content;
+  };
+  const pending = new Map();
+  const allCalls = new Set();
+  // Canonical call IDs recorded under another provider (for example Codex
+  // "call_x|fc_y") may violate the selected provider's ID grammar. Anthropic
+  // requires ^[A-Za-z0-9_-]+$; identical mapping on call and result keeps pairs.
+  const wireCallId = (id) => model.provider === "anthropic" ? id.replace(/[^A-Za-z0-9_-]/g, "_") : id;
+  let canonicalAssistant;
+  const appendCalls = (message) => {
+    for (const c of message.content.filter((c) => c.type === "toolCall")) {
+      if (allCalls.has(c.id)) invalid();
+      allCalls.add(c.id); pending.set(c.id, c.name);
+    }
+  };
+  for (const [i, row] of request.messages.entries()) {
+    const text = row.text ?? "";
+    if (row.images !== undefined && row.images !== null &&
+        (!["user", "tool"].includes(row.role) || !Array.isArray(row.images) || row.images.length > MAX_ROW_IMAGES[row.role])) invalid();
+    if (nativeByIndex.has(i)) {
+      if (pending.size) invalid();
+      canonicalAssistant = undefined;
+      const native = nativeByIndex.get(i);
+      context.messages.push(native); appendCalls(native);
+      continue;
+    }
+    if (row.role === "assistant" && row.toolCallId && representedCalls.has(row.toolCallId)) {
+      let args;
+      try { args = JSON.parse(row.arguments); } catch { invalid(); }
+      const original = representedCalls.get(row.toolCallId);
+      if (row.toolName !== original.name || args?.code !== original.arguments.code) invalid();
+      continue;
+    }
+    if (row.role === "user") {
+      if (pending.size) invalid();
+      canonicalAssistant = undefined;
+      const content = row.images?.length ? imageContent(row, text) : text;
+      context.messages.push({ role: "user", content, timestamp: 0 });
+    } else if (row.role === "tool") {
+      canonicalAssistant = undefined;
+      if (!nonempty(row.toolCallId) || pending.get(row.toolCallId) !== row.toolName) invalid();
+      pending.delete(row.toolCallId);
+      context.messages.push({ role: "toolResult", toolCallId: wireCallId(row.toolCallId), toolName: row.toolName,
+        content: imageContent(row, text), isError: false, timestamp: 0 });
+    } else {
+      if (!canonicalAssistant) {
+        if (pending.size) invalid();
+        canonicalAssistant = { role: "assistant", content: [], api: model.api, provider: model.provider,
+          model: model.id, usage: emptyUsage(), stopReason: "stop", timestamp: 0 };
+        context.messages.push(canonicalAssistant);
+      }
+      if (text) canonicalAssistant.content.push({ type: "text", text });
+      if (row.toolCallId) {
+        let args;
+        try { args = JSON.parse(row.arguments); } catch { invalid(); }
+        const c = { type: "toolCall", ...checkCall({ id: row.toolCallId, name: row.toolName, arguments: args }) };
+        if (allCalls.has(c.id)) invalid();
+        allCalls.add(c.id); pending.set(c.id, c.name);
+        c.id = wireCallId(c.id);
+        canonicalAssistant.content.push(c); canonicalAssistant.stopReason = "toolUse";
+      } else if (row.toolName || row.arguments) invalid();
+    }
+  }
+  if (pending.size) invalid();
+  return context;
+}
+export function listModels(request, adapter) {
+  if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "models") invalid();
+  return adapter.getModels().filter((model) => PROVIDERS.has(model.provider)).map((model) => ({
+    provider: model.provider, id: model.id, name: model.name, contextWindow: model.contextWindow,
+    input: model.input, reasoning: model.reasoning,
+  }));
+}
+function resolveModel(request, adapter) {
+  if (!object(request) || !PROVIDERS.has(request.provider) || !nonempty(request.model)) invalid();
+  const model = adapter.getModel(request.provider, request.model);
+  if (!model) throw new BridgeError("unknown_model", "Model is not in the pinned provider catalog");
+  if (request.thinking !== undefined &&
+      (!THINKING_LEVELS.has(request.thinking) || !getSupportedThinkingLevels(model).includes(request.thinking))) {
+    throw new BridgeError("unsupported_thinking", "Thinking level is not supported by the selected model");
+  }
+  return model;
+}
+export function validateModel(request, adapter) {
+  if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "validateModel") invalid();
+  resolveModel(request, adapter);
+  return {};
+}
+export async function validateAuthorization(request, adapter) {
+  if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "validateAuthorization") invalid();
+  const model = resolveModel(request, adapter);
+  await adapter.checkAuthorization(model);
+  return {};
+}
+export function normalizeUsage(usage) {
+  if (usage === undefined || usage === null) return undefined;
+  if (!object(usage)) throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
+  for (const key of ["input", "output", "totalTokens", "cacheRead", "cacheWrite", "reasoning"]) {
+    if (Object.hasOwn(usage, key) && (!Number.isSafeInteger(usage[key]) || usage[key] < 0)) {
+      throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
+    }
+  }
+  if (!["input", "output", "totalTokens"].every((key) => Object.hasOwn(usage, key))) return undefined;
+  return { input: usage.input, output: usage.output, totalTokens: usage.totalTokens,
+    ...(Object.hasOwn(usage, "cacheRead") ? { cacheRead: usage.cacheRead } : {}),
+    ...(Object.hasOwn(usage, "cacheWrite") ? { cacheWrite: usage.cacheWrite } : {}) };
+}
+export async function complete(request, adapter) {
+  const model = resolveModel(request, adapter);
+  const context = toContext(request, model);
+  let terminal;
+  let usageReported;
+  const reasoning = request.purpose === "summary" ? getSupportedThinkingLevels(model)[0] : request.thinking;
+  const options = { reasoning,
+    ...(request.maxOutputTokens !== undefined ? { maxTokens: request.maxOutputTokens } : {}),
+    ...(request.conversation !== undefined ? { sessionId: request.conversation } : {}),
+    ...(request.cacheRetention !== undefined ? { cacheRetention: request.cacheRetention } : {}) };
+  // pi clamps maxTokens against model.contextWindow, so an owner override must reach the stream model.
+  const streamModel = request.contextWindow !== undefined ? { ...model, contextWindow: request.contextWindow } : model;
+  for await (const event of adapter.stream(streamModel, context, options)) {
+    if (terminal) throw new BridgeError("invalid_completion", "Provider emitted events after terminal completion");
+    if (event.type === "error") throw new BridgeError("provider_failed", "Provider request failed or was cancelled");
+    if (event.type === "done") {
+      if (!["stop", "toolUse"].includes(event.reason) || event.message?.stopReason !== event.reason) {
+        throw new BridgeError("incomplete_completion", "Provider did not complete the response");
+      }
+      terminal = event.message;
+      usageReported = event.usageReported;
+    }
+  }
+  if (!terminal || terminal.role !== "assistant" || !Array.isArray(terminal.content) ||
+      terminal.provider !== model.provider || terminal.model !== model.id || terminal.api !== model.api) {
+    throw new BridgeError("incomplete_completion", "Provider did not complete the response");
+  }
+  const toolCalls = terminal.content.filter((c) => c.type === "toolCall").map(checkCall);
+  if (new Set(toolCalls.map((c) => c.id)).size !== toolCalls.length ||
+      (toolCalls.length > 0) !== (terminal.stopReason === "toolUse")) {
+    throw new BridgeError("invalid_completion", "Provider returned inconsistent tool completion");
+  }
+  if (request.toolsDisabled && toolCalls.length) {
+    throw new BridgeError("invalid_tool_call", "Provider returned a tool call when tools were disabled");
+  }
+  for (const c of terminal.content) {
+    if (c.type === "text" && typeof c.text === "string") continue;
+    if (c.type === "thinking" && typeof c.thinking === "string") continue;
+    if (c.type === "toolCall") continue;
+    throw new BridgeError("invalid_completion", "Provider returned invalid content");
+  }
+  const text = terminal.content.filter((c) => c.type === "text").map((c) => c.text).join("");
+  if (typeof text !== "string") throw new BridgeError("invalid_completion", "Provider returned invalid text");
+  const usage = normalizeUsage(terminal.usage);
+  // pi keeps terminal.model as requested and reports a different answering model in responseModel.
+  const served = terminal.responseModel;
+  return { text, toolCalls, ...(usage && usageReported !== false ? { usage } : {}),
+    ...(typeof served === "string" && served !== model.id ? { servedModel: served } : {}),
+    providerData: { version: 1, provider: model.provider, model: model.id, message: terminal } };
+}
+export function publicError(error) {
+  if (error instanceof BridgeError) return { code: error.code, message: error.message };
+  return { code: "provider_failed", message: "Provider request failed; check authentication, model and network" };
+}

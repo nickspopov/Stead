@@ -1,0 +1,300 @@
+// The Agent sheet and the side panel's Details/Context/Run views and
+// the Kernel checkpoint, fed by the local API fixtures (internal/localapi/fixtures).
+// Done checks: requested vs effective vs next-run model, the stale badge after
+// 10 min, a failed refresh keeps data, a requested compaction stays Pending,
+// the cache read share formula and "Not reported", and MCP tools fetched only on click.
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { agentTab, AgentSection } from "../src/agent/agent";
+import { installAgent } from "../src/agent/index";
+import { readShare } from "../src/agent/usage";
+import { adopt } from "../src/bridge/events";
+import type { Conversation, Envelope, Info } from "../src/bridge/types";
+import { dispatch } from "../src/commands/dispatcher";
+import { KernelCheckpoint } from "../src/inspector/kernel";
+import { SidePanel } from "../src/panel";
+import { openPanel, panelStack, type PanelTarget } from "../src/panel/state";
+import { pendingSelection, resetPicker } from "../src/picker/state";
+import { info } from "../src/shell/data";
+import { connection, home, profileStore } from "../src/state/profile";
+
+// The module name is a variable because the project carries no Node type declarations.
+const fsModule = "node:fs";
+const { readFileSync } = (await import(fsModule)) as { readFileSync(path: string, encoding: "utf8"): string };
+const fixture = (name: string) => JSON.parse(readFileSync(`../../internal/localapi/fixtures/${name}.json`, "utf8")); // npm test runs in desktop/frontend
+
+const conv: Conversation = {
+  id: "c0ffee00000000000000000000000001",
+  title: "stead-dev",
+  origin: "local",
+  writable: true,
+  cwd: "/home/owner/projects/stead",
+  model: { provider: "anthropic", model: "claude-opus-5-5", thinking: "medium" },
+  active: false,
+};
+
+type Handler = (...args: unknown[]) => Promise<unknown>;
+let app: Record<string, ReturnType<typeof vi.fn<Handler>>>;
+const handlers: ((e: Envelope) => void)[] = [];
+let root: HTMLElement;
+
+const reply = (data: unknown, profile = "default") => Promise.resolve({ generation: 1, profile_id: profile, data: structuredClone(data) });
+
+beforeEach(() => {
+  handlers.length = 0;
+  app = {
+    Context: vi.fn<Handler>(() => reply(fixture("context"))),
+    Runtime: vi.fn<Handler>(() => reply(fixture("runtime"))),
+    Skills: vi.fn<Handler>(() => reply(fixture("skills"))),
+    Skill: vi.fn<Handler>(() => reply(fixture("skill_file"))),
+    MCPConnections: vi.fn<Handler>(() => reply(fixture("mcp_connections"))),
+    MCPTools: vi.fn<Handler>(() => reply(fixture("mcp_tools"))),
+    Timings: vi.fn<Handler>(() => reply(fixture("timings"))),
+    RunEvents: vi.fn<Handler>(() => reply(fixture("run_events"))),
+    Kernel: vi.fn<Handler>(() => reply(fixture("kernel"))),
+    Info: vi.fn<Handler>(() => reply(fixture("info"), "")),
+    Models: vi.fn<Handler>(() => reply(fixture("models"), "")),
+    RequestCompaction: vi.fn<Handler>((_p, rid, c) =>
+      reply({ request_id: rid, command_id: "cmd-1", type: "context.compact", conversation_id: c, status: "settled" }),
+    ),
+  };
+  window.runtime = { EventsOn: (_name, fn) => (handlers.push(fn), () => handlers.splice(handlers.indexOf(fn), 1)) };
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  adopt(1);
+  resetPicker();
+  home.value = { home: "/tmp/home", generation: 1, connection: "connected" };
+  connection.value = "connected";
+  info.value = fixture("info") as Info;
+  profileStore("default").conversations.value = [conv];
+  panelStack.value = [];
+  root = document.createElement("div");
+  document.body.appendChild(root);
+});
+
+afterEach(() => {
+  render(null, root);
+  panelStack.value = [];
+  root.remove();
+  vi.useRealTimers();
+});
+
+// Several act rounds: each lets effects run and the replies they trigger settle.
+async function flush() {
+  for (let round = 0; round < 5; round++) {
+    await act(async () => {
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+    });
+  }
+}
+
+async function mount(node: preact.ComponentChild) {
+  await act(() => {
+    render(node, root);
+  });
+  await flush();
+}
+
+const store = () => profileStore("default");
+const text = () => root.textContent ?? "";
+const button = (label: string) => Array.from(root.querySelectorAll("button")).find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label)!;
+
+async function click(el: Element) {
+  await act(() => {
+    (el as HTMLElement).click();
+  });
+  await flush();
+}
+
+async function panel(target: PanelTarget) {
+  await act(() => {
+    openPanel(target);
+    render(<SidePanel overlay={false} />, root);
+  });
+  await flush();
+}
+
+const fact = (key: string) => Array.from(root.querySelectorAll("dt")).find((d) => d.textContent === key)?.nextElementSibling?.textContent;
+const emit = (kind: string) =>
+  act(() => handlers.forEach((h) => h({ generation: 1, profile_id: "default", event: { seq: 1, cursor: "1", profile_id: "default", conversation_id: conv.id, kind } } as Envelope)));
+const runID = "a11ce000000000000000000000000010";
+
+test("details, context, run and kernel render from fixtures", async () => {
+  pendingSelection(store(), conv.id).value = { provider: "openai-codex", model: "gpt-6-astra", thinking: "medium" };
+  await panel({ kind: "details", conversationId: conv.id });
+  expect(fact("Requested")).toBe("anthropic/claude-opus-5-5 · medium");
+  expect(fact("Effective")).toBe("anthropic/claude-opus-5-5 · medium");
+  expect(fact("Next run")).toBe("openai-codex/gpt-6-astra · medium");
+  expect(fact("Instructions")).toContain("AGENTS.md");
+  expect(fact("Project")).toBe("stead-dev-test");
+  expect(fact("Profile")).toBe("exa-search");
+
+  await panel({ kind: "context", conversationId: conv.id });
+  expect(root.querySelector(".pbig")!.textContent).toBe("122k of 160k input · 76%");
+  expect(fact("History")).toContain("summary ≤ 1832");
+
+  await panel({ kind: "run", conversationId: conv.id, runId: runID });
+  expect(app.RunEvents).toHaveBeenCalledWith("default", conv.id, runID);
+  expect(fact("Models")).toBe("codex/gpt-5.5, anthropic/claude-opus-5-5");
+
+  render(null, root);
+  await mount(<KernelCheckpoint store={store()} conversation={conv} />);
+  expect(text()).toContain("Saved Python checkpoint");
+  expect(text()).toContain("Not saved: client, df");
+});
+
+test("Next run is absent without a pending selection", async () => {
+  await panel({ kind: "details", conversationId: conv.id });
+  expect(fact("Effective")).toBeTruthy();
+  expect(fact("Next run")).toBeUndefined();
+});
+
+test("stale badge appears after 10 minutes (fake clock)", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z") });
+  agentTab.value = "skills";
+  await mount(<AgentSection store={store()} />);
+  expect(root.querySelector(".fresh .badge.warn")).toBeNull();
+  await act(() => {
+    vi.advanceTimersByTime(9 * 60 * 1000);
+  });
+  expect(root.querySelector(".fresh .badge.warn")).toBeNull();
+  await act(() => {
+    vi.advanceTimersByTime(60 * 1000 + 30 * 1000);
+  });
+  expect(root.querySelector(".fresh .badge.warn")?.textContent).toBe("stale");
+  await click(button("Refresh skills"));
+  expect(root.querySelector(".fresh .badge.warn")).toBeNull();
+});
+
+test("a failed refresh keeps the last data and says it failed", async () => {
+  await panel({ kind: "context", conversationId: conv.id });
+  expect(root.querySelector(".pbig")!.textContent).toContain("122k of 160k");
+  app.Context.mockImplementation(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "daemon unreachable", retryable: true })));
+  await emit("run.finished");
+  await flush();
+  expect(app.Context).toHaveBeenCalledTimes(2);
+  expect(root.querySelector(".pbig")!.textContent).toContain("122k of 160k");
+  expect(text()).toContain("Refresh failed: daemon unreachable");
+});
+
+test("requested compaction shows Pending and never success until a newer completed_at", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-26T14:00:00Z"), toFake: ["Date"] });
+  const unregister = installAgent();
+  try {
+    await panel({ kind: "context", conversationId: conv.id });
+    expect(root.querySelector(".compaction-attempt")?.textContent).toMatch(/^completed · 2 attempts · completed \d\d:\d\d$/);
+
+    // /compact opens the confirm form prefilled with the focus.
+    const capabilities = info.value!.capabilities;
+    await act(() => {
+      expect(dispatch("compact", "keep the API-6 decisions", { profileId: "default", conversationId: conv.id }, capabilities)).toBe(true);
+    });
+    await flush();
+    expect(root.querySelector<HTMLTextAreaElement>(".insp-confirm textarea")!.value).toBe("keep the API-6 decisions");
+    await click(button("Request compaction"));
+    expect(app.RequestCompaction).toHaveBeenCalledWith("default", expect.stringMatching(/^desktop-/), conv.id, "keep the API-6 decisions");
+    expect(text()).toContain("Requested; applies at the next model request.");
+    expect(root.querySelector(".compaction-pending")?.textContent).toBe("Pending — applies at the next model request");
+
+    // The daemon still reports the older completed attempt: still Pending.
+    await emit("run.finished");
+    await flush();
+    expect(root.querySelector(".compaction-pending")).not.toBeNull();
+    expect(root.querySelector(".compaction-attempt")).toBeNull();
+    // pending:true from the daemon: Pending.
+    app.Context.mockImplementation(() => reply({ ...fixture("context"), pending: true, status: "pending" }));
+    await emit("run.finished");
+    await flush();
+    expect(root.querySelector(".compaction-pending")).not.toBeNull();
+
+    // A completed_at newer than the request resolves it.
+    const done = fixture("context");
+    done.last_attempt.completed_at = "2026-11-26T14:05:00Z";
+    app.Context.mockImplementation(() => reply(done));
+    await emit("run.finished");
+    await flush();
+    expect(app.Context).toHaveBeenCalledTimes(4);
+    expect(root.querySelector(".compaction-pending")).toBeNull();
+    expect(root.querySelector(".compaction-attempt")?.textContent).toContain("completed");
+  } finally {
+    unregister();
+  }
+});
+
+test("compact is hidden without the context.compact capability", async () => {
+  const unregister = installAgent();
+  try {
+    expect(dispatch("compact", "", { profileId: "default", conversationId: conv.id }, ["context"])).toBe(false);
+  } finally {
+    unregister();
+  }
+});
+
+test("cache read share uses the §3.4 formula; calls without counters read Not reported", async () => {
+  expect(readShare([{ input: 100, output: 5, cache_read: 300, cache_write: 100 }])).toBeCloseTo(0.6);
+  expect(readShare([{ input: 100, output: 5 }])).toBeNull();
+  expect(readShare([{ input: 100, output: 5 }, { input: 1200, output: 210, cache_read: 40100, cache_write: 0 }])).toBeCloseTo(40100 / 41300);
+
+  await panel({ kind: "run", conversationId: conv.id, runId: runID });
+  expect(fact("Cache hit")).toBe("97 %");
+  const calls = Array.from(root.querySelectorAll(".pcalls .row")).map((r) => [r.querySelector(".lbl")!.textContent, r.querySelector(".trail")!.textContent]);
+  expect(calls).toEqual([
+    ["codex/gpt-5.5", "41k → 380 · 2.5 s"],
+    ["anthropic/claude-opus-5-5", "1.2k → 210 · 1.9 s"],
+  ]);
+  expect(text()).not.toMatch(/\$/);
+
+  const silent = fixture("run_events");
+  silent.events[2].usage = { input: 1200, output: 210 };
+  app.RunEvents.mockImplementation(() => reply(silent));
+  await emit("run.finished");
+  await flush();
+  expect(fact("Cache hit")).toBe("Not reported");
+});
+
+test("the Run panel shows requested → served when another model answered", async () => {
+  const events = fixture("run_events");
+  events.events[2].detail = "anthropic/claude-opus-5-5→claude-sonnet-5 in=1200 out=210 cache_read=40100 cache_write=0";
+  app.RunEvents.mockImplementation(() => reply(events));
+  await panel({ kind: "run", conversationId: conv.id, runId: runID });
+  expect(root.querySelectorAll(".pcalls .row .lbl")[1].textContent).toBe("anthropic/claude-opus-5-5 → claude-sonnet-5");
+  expect(fact("Models")).toBe("codex/gpt-5.5, anthropic/claude-opus-5-5 → claude-sonnet-5");
+});
+
+test("the Run panel keeps its run when a newer one starts", async () => {
+  await panel({ kind: "run", conversationId: conv.id, runId: runID });
+  const newer = fixture("timings");
+  newer.runs.unshift({ ...newer.runs[0], run_id: "a11ce000000000000000000000000011", started_ns: newer.runs[0].started_ns + 3_600_000_000_000 });
+  app.Timings.mockImplementation(() => reply(newer));
+  const before = root.querySelector(".ptitle")!.textContent;
+  await emit("run.started");
+  await flush();
+  expect(app.Timings).toHaveBeenCalledTimes(2);
+  expect(root.querySelector(".ptitle")!.textContent).toBe(before);
+  expect(app.RunEvents).toHaveBeenLastCalledWith("default", conv.id, runID);
+});
+
+test("Inspect tools fetches only on click", async () => {
+  agentTab.value = "mcp";
+  await mount(<AgentSection store={store()} />);
+  expect(app.MCPConnections).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("2 connections · 1 error");
+  expect(text()).toContain("McpCredentialsUnavailable");
+  expect(app.MCPTools).not.toHaveBeenCalled();
+  await click(root.querySelector(".mcp-connection button")!);
+  expect(app.MCPTools).toHaveBeenCalledTimes(1);
+  expect(app.MCPTools).toHaveBeenCalledWith("default", "linear");
+  expect(text()).toContain("list_issues — List issues.");
+});
+
+test("Agent skills list the profile collection and open SKILL.md on request", async () => {
+  agentTab.value = "skills";
+  await mount(<AgentSection store={store()} />);
+  expect(app.Skills).toHaveBeenCalledWith("default", "");
+  expect(app.Skill).not.toHaveBeenCalled();
+  await click(button("View"));
+  expect(app.Skill).toHaveBeenCalledWith("default", "", "exa-search");
+  expect(root.querySelector(".agent-skill pre")!.textContent).toContain("# Exa");
+});

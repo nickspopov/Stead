@@ -1,0 +1,478 @@
+package mcp
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os/exec"
+	"sort"
+	"sync"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/oauth2"
+)
+
+type Manager struct {
+	home     string
+	mu       sync.Mutex
+	states   map[string]*connection
+	closed   bool
+	retiring sync.WaitGroup
+}
+type connection struct {
+	gate              chan struct{}
+	fingerprint       [32]byte
+	configFingerprint [32]byte
+	session           *sdk.ClientSession
+	metaMu            sync.RWMutex
+	metadata          connectionMetadata
+	tools             []Tool
+	cred              Credential
+	credMu            sync.Mutex
+	abortMu           sync.Mutex
+	abort             func() error
+}
+
+type connectionMetadata struct {
+	VerifiedAt string
+	ToolCount  int
+	Error      *Error
+}
+
+func (s *connection) snapshot() connectionMetadata {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.metadata
+}
+func (s *connection) setError(e error) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	s.metadata.VerifiedAt = ""
+	s.metadata.ToolCount = 0
+	var safe *Error
+	if errors.As(e, &safe) {
+		copy := *safe
+		s.metadata.Error = &copy
+	} else {
+		s.metadata.Error = &Error{Kind: "McpConnectionError", Message: "connection verification unavailable; check owner setup"}
+	}
+}
+func (s *connection) stopStdio() {
+	s.abortMu.Lock()
+	abort := s.abort
+	s.abortMu.Unlock()
+	if abort != nil {
+		_ = abort()
+	}
+}
+func (s *connection) setAbort(abort func() error) {
+	s.abortMu.Lock()
+	s.abort = abort
+	s.abortMu.Unlock()
+}
+func New(home string) *Manager { return &Manager{home: home, states: map[string]*connection{}} }
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	states := m.states
+	m.states = map[string]*connection{}
+	m.mu.Unlock()
+	// Interrupt live stdio I/O before waiting for its operation gate.
+	for _, s := range states {
+		s.stopStdio()
+	}
+	for _, s := range states {
+		<-s.gate
+		if s.session != nil {
+			_ = s.session.Close()
+		}
+		s.gate <- struct{}{}
+	}
+	m.retiring.Wait()
+	return nil
+}
+func acquire(ctx context.Context, s *connection) error {
+	select {
+	case <-ctx.Done():
+		return failure("McpCancelled", "operation cancelled")
+	case <-s.gate:
+		return nil
+	}
+}
+func release(s *connection) { s.gate <- struct{}{} }
+func (m *Manager) state(ctx context.Context, id string) (*connection, ServerConfig, error) {
+	s, c, e := m.stateRef(id)
+	if e != nil {
+		return nil, c, e
+	}
+	if e = acquire(ctx, s); e != nil {
+		return nil, c, e
+	}
+	return s, c, nil
+}
+
+// stateRef reloads owner configuration and credentials without acquiring the
+// network-operation gate. Callers must acquire before touching the session.
+func (m *Manager) stateRef(id string) (*connection, ServerConfig, error) {
+	c, e := m.readConfig()
+	if e != nil {
+		return nil, ServerConfig{}, e
+	}
+	cfg, ok := c.MCPServers[id]
+	if !ok {
+		return nil, cfg, failure("KeyError", "unknown connection")
+	}
+	if cfg.Disabled {
+		return nil, cfg, failure("PermissionError", "connection is disabled")
+	}
+	cred, e := m.readCredential(cfg.CredentialRef)
+	if e != nil {
+		return nil, cfg, e
+	}
+	b, _ := json.Marshal([]any{cfg, cred})
+	fp := sha256.Sum256(b)
+	cb, _ := json.Marshal(cfg)
+	cfp := sha256.Sum256(cb)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, cfg, failure("McpUnavailable", "MCP manager is closed")
+	}
+	s := m.states[id]
+	if s == nil || s.fingerprint != fp {
+		if s != nil {
+			m.retire(s)
+		}
+		s = &connection{gate: make(chan struct{}, 1), fingerprint: fp, configFingerprint: cfp, cred: cred}
+		release(s)
+		m.states[id] = s
+	}
+	m.mu.Unlock()
+	return s, cfg, nil
+}
+func (s *connection) credentials() Credential {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	return s.cred
+}
+func (s *connection) setCredential(c Credential) { s.credMu.Lock(); s.cred = c; s.credMu.Unlock() }
+
+// retire is called under m.mu; it never waits for an active connection.
+func (m *Manager) retire(s *connection) {
+	m.retiring.Add(1)
+	go func() { defer m.retiring.Done(); s.stopStdio(); <-s.gate; m.invalidate(s); release(s) }()
+}
+func (m *Manager) reconcile(c Config) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.states {
+		cfg, ok := c.MCPServers[id]
+		b, _ := json.Marshal(cfg)
+		if !ok || cfg.Disabled || sha256.Sum256(b) != s.configFingerprint {
+			delete(m.states, id)
+			m.retire(s)
+		}
+	}
+}
+func bounded(ctx context.Context, cfg ServerConfig) (context.Context, context.CancelFunc) {
+	ms := cfg.CallTimeoutMs
+	if ms == 0 {
+		ms = 60000
+	}
+	return context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+}
+func clientOptions() *sdk.ClientOptions {
+	return &sdk.ClientOptions{Capabilities: &sdk.ClientCapabilities{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), MultiRoundTrip: &sdk.MultiRoundTripOptions{Disabled: true}}
+}
+func (m *Manager) connect(ctx context.Context, s *connection, cfg ServerConfig) error {
+	if s.session != nil {
+		return nil
+	}
+	var transport sdk.Transport
+	if cfg.Transport == "stdio" {
+		cmd := exec.Command(cfg.Command, cfg.Args...)
+		cmd.Env = []string{}
+		for k, v := range cfg.Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		for k, v := range s.credentials().Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		owned := newOwnedStdio(cmd)
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return failure("McpUnavailable", "MCP manager is closed")
+		}
+		s.setAbort(owned.Close)
+		m.mu.Unlock()
+		transport = owned
+	} else {
+		transport = &sdk.StreamableClientTransport{Endpoint: cfg.URL, HTTPClient: m.httpClient(cfg, s), MaxRetries: -1, DisableStandaloneSSE: true}
+	}
+	client := sdk.NewClient(&sdk.Implementation{Name: "stead", Version: "2"}, clientOptions())
+	session, e := client.Connect(ctx, transport, nil)
+	if e != nil {
+		s.stopStdio()
+		s.setError(e)
+		var safe *Error
+		if errors.As(e, &safe) {
+			return safe
+		}
+		return failure("McpConnectionError", "MCP handshake failed; check owner connection setup")
+	}
+	s.session = session
+	s.metaMu.Lock()
+	s.metadata = connectionMetadata{VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
+	s.metaMu.Unlock()
+	return nil
+}
+
+type headerTransport struct {
+	base    http.RoundTripper
+	headers map[string]string
+	token   func(context.Context) (*oauth2.Token, error)
+}
+
+func (t *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	req := r.Clone(r.Context())
+	req.Header = r.Header.Clone()
+	for k, v := range t.headers {
+		req.Header.Set(k, v)
+	}
+	if t.token != nil {
+		tok, e := t.token(r.Context())
+		if e != nil {
+			return nil, e
+		}
+		tok.SetAuthHeader(req)
+	}
+	return t.base.RoundTrip(req)
+}
+func (m *Manager) httpClient(cfg ServerConfig, s *connection) *http.Client {
+	cred := s.credentials()
+	tr := &headerTransport{base: http.DefaultTransport, headers: cred.Headers}
+	if cred.Token != nil {
+		var tokenMu sync.Mutex
+		tr.token = func(ctx context.Context) (*oauth2.Token, error) {
+			tokenMu.Lock()
+			defer tokenMu.Unlock()
+			cred = s.credentials()
+			tok := cred.Token
+			if tok.Valid() {
+				return tok, nil
+			}
+			if cred.OAuth == nil || tok.RefreshToken == "" {
+				return nil, failure("McpCredentialsUnavailable", "token expired; use owner MCP login")
+			}
+			ctx = context.WithValue(ctx, oauth2.HTTPClient, tokenHTTPClient())
+			next, e := cred.OAuth.TokenSource(ctx, tok).Token()
+			if e != nil {
+				return nil, failure("McpCredentialsUnavailable", "token refresh failed; use owner MCP login")
+			}
+			cred.Token = next
+			if e = m.SaveCredential(cfg.CredentialRef, cred); e != nil {
+				return nil, e
+			}
+			s.setCredential(cred)
+			return next, nil
+		}
+	}
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+type Tool struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	InputSchema  any    `json:"inputSchema"`
+	OutputSchema any    `json:"outputSchema,omitempty"`
+	Annotations  any    `json:"annotations,omitempty"`
+}
+
+func allowed(cfg ServerConfig, name string) bool {
+	for _, n := range cfg.DisabledTools {
+		if n == name || n == "*" {
+			return false
+		}
+	}
+	if cfg.EnabledTools == nil {
+		return true
+	}
+	for _, n := range cfg.EnabledTools {
+		if n == name || n == "*" {
+			return true
+		}
+	}
+	return false
+}
+func cleanTool(t *sdk.Tool, c Credential) (Tool, error) {
+	b, e := json.Marshal(t)
+	if e != nil {
+		return Tool{}, failure("McpDiscoveryError", "invalid tool schema")
+	}
+	var tool Tool
+	if t.InputSchema == nil {
+		return tool, failure("McpDiscoveryError", "missing tool input schema")
+	}
+	// Redact string values before re-encoding, so secrets containing quotes stay valid JSON.
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return tool, failure("McpDiscoveryError", "invalid tool schema")
+	}
+	v = cleanValue(v, c)
+	b, _ = json.Marshal(v)
+	e = json.Unmarshal(b, &tool)
+	return tool, e
+}
+func cleanValue(v any, c Credential) any {
+	switch x := v.(type) {
+	case string:
+		return scrub(x, c)
+	case []any:
+		for i := range x {
+			x[i] = cleanValue(x[i], c)
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, y := range x {
+			out[scrub(k, c)] = cleanValue(y, c)
+		}
+		return out
+	}
+	return v
+}
+func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) ([]Tool, error) {
+	if e := m.connect(ctx, s, cfg); e != nil {
+		return nil, e
+	}
+	// Refresh the inventory every time. Tools may change without notifications.
+	out := []Tool{}
+	seen := map[string]bool{}
+	names := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 1000; page++ {
+		res, e := s.session.ListTools(ctx, &sdk.ListToolsParams{Cursor: cursor})
+		if e != nil {
+			m.invalidate(s)
+			return nil, failure("McpDiscoveryError", "tool inventory could not be completed")
+		}
+		for _, t := range res.Tools {
+			if t == nil || t.Name == "" || names[t.Name] {
+				return nil, failure("McpDiscoveryError", "invalid or duplicate tool in inventory")
+			}
+			names[t.Name] = true
+			if allowed(cfg, t.Name) {
+				tool, e := cleanTool(t, s.credentials())
+				if e != nil {
+					return nil, failure("McpDiscoveryError", "invalid tool schema")
+				}
+				out = append(out, tool)
+			}
+		}
+		if res.NextCursor == "" {
+			s.tools = out
+			s.metaMu.Lock()
+			s.metadata.ToolCount = len(out)
+			s.metaMu.Unlock()
+			return out, nil
+		}
+		if seen[res.NextCursor] {
+			return nil, failure("McpDiscoveryError", "tool inventory pagination repeated a cursor")
+		}
+		seen[res.NextCursor] = true
+		cursor = res.NextCursor
+	}
+	return nil, failure("McpDiscoveryError", "tool inventory exceeded page bound")
+}
+func (m *Manager) ListTools(ctx context.Context, id string) ([]Tool, error) {
+	s, cfg, e := m.state(ctx, id)
+	if e != nil {
+		return nil, e
+	}
+	defer release(s)
+	ctx, cancel := bounded(ctx, cfg)
+	defer cancel()
+	return m.tools(ctx, s, cfg)
+}
+func (m *Manager) DescribeTool(ctx context.Context, id, name string) (Tool, error) {
+	ts, e := m.ListTools(ctx, id)
+	if e != nil {
+		return Tool{}, e
+	}
+	for _, t := range ts {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return Tool{}, failure("KeyError", "unknown or unavailable tool")
+}
+func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string]any) (any, error) {
+	s, cfg, e := m.state(ctx, id)
+	if e != nil {
+		return nil, e
+	}
+	defer release(s)
+	if !allowed(cfg, name) {
+		return nil, failure("PermissionError", "tool is excluded by owner policy")
+	}
+	ctx, cancel := bounded(ctx, cfg)
+	defer cancel()
+	ts, e := m.tools(ctx, s, cfg)
+	if e != nil {
+		return nil, e
+	}
+	found := false
+	for _, t := range ts {
+		if t.Name == name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, failure("KeyError", "unknown tool")
+	}
+	res, e := s.session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+	if e != nil {
+		if ctx.Err() != nil {
+			if cfg.Transport == "stdio" {
+				s.stopStdio()
+				m.invalidate(s)
+			}
+			return nil, failure("McpCancelled", "tool call cancelled or timed out; outcome unknown, do not retry writes")
+		}
+		m.invalidate(s)
+		return nil, failure("McpToolError", "tool call failed; outcome unknown, do not retry writes")
+	}
+	if res.NeedsInput() {
+		return nil, failure("McpOwnerInteractionRequired", "server requires owner interaction; no automatic retry was performed")
+	}
+	if res.IsError {
+		return nil, toolFailure(res, s.credentials())
+	}
+	return decodeCallResult(res, s.credentials())
+}
+func (m *Manager) invalidate(s *connection) {
+	s.stopStdio()
+	s.metaMu.Lock()
+	s.metadata.VerifiedAt = ""
+	s.metadata.ToolCount = 0
+	s.metaMu.Unlock()
+	if s.session != nil {
+		_ = s.session.Close()
+	}
+	s.session = nil
+	s.tools = nil
+}
+func sortedIDs(c Config) []string {
+	ids := make([]string, 0, len(c.MCPServers))
+	for id := range c.MCPServers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}

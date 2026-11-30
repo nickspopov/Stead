@@ -1,0 +1,459 @@
+import contextlib
+import fcntl
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPT = Path(__file__).with_name("stead-service")
+loader = importlib.machinery.SourceFileLoader("stead_service", str(SCRIPT))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+service = importlib.util.module_from_spec(spec)
+loader.exec_module(service)
+
+
+class ServiceScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="stead-service-", dir="/tmp")
+        self.addCleanup(self.directory.cleanup)
+        self.home = Path(self.directory.name) / "agent with spaces"
+        self.home.mkdir()
+
+    def test_short_socket_is_canonical_and_private(self):
+        home = self.home / ("long-home-" * 20)
+        home.mkdir()
+        path = service.socket_path(home)
+        self.addCleanup(lambda: path.parent.rmdir())
+        alias = self.home / "alias"
+        alias.symlink_to(home)
+        self.assertEqual(path, service.socket_path(alias))
+        self.assertLessEqual(len(str(path)), 103)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(path.parent.stat().st_uid, os.getuid())
+        self.assertEqual(path.parent.name, service.hashlib.sha256(str(home.resolve()).encode()).hexdigest())
+        path.parent.rmdir()
+        path.parent.symlink_to(self.home)
+        with self.assertRaisesRegex(RuntimeError, "unsafe service socket directory"):
+            service.socket_path(home)
+        path.parent.unlink()
+        path.parent.mkdir(mode=0o700)
+        path.symlink_to(home / "target")
+        self.addCleanup(path.unlink)
+        with self.assertRaisesRegex(RuntimeError, "refusing symlink"):
+            service.control(home, "status")
+
+    def test_intent_refuses_live_owner(self):
+        directory = self.home / "service"
+        directory.mkdir()
+        with (directory / "owner.lock").open("w") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, "home is owned"):
+                service.write_intent(self.home, "stopped")
+        service.write_intent(self.home, "stopped")
+        status = json.loads((directory / "status.json").read_text())
+        self.assertEqual(status["intent"], "stopped")
+        self.assertFalse(status["running"])
+        self.assertEqual((directory / "status.json").stat().st_mode & 0o777, 0o600)
+
+    def test_install_is_not_activation_and_has_no_secret_environment(self):
+        (self.home / "config.json").write_text("{}")
+        binary = Path(self.directory.name) / "stead binary"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o700)
+        args = ["stead-service", "install", "--home", str(self.home), "--binary", str(binary)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), mock.patch.object(service, "launchctl") as launchctl, contextlib.redirect_stdout(io.StringIO()):
+            launchctl.return_value.returncode = 1
+            service.main()
+        launchctl.assert_called_once()
+        self.assertEqual(launchctl.call_args.args[0], "print")
+        plist = next((Path(self.directory.name) / "Library/LaunchAgents").glob("*.plist"))
+        data = plistlib.loads(plist.read_bytes())
+        self.assertEqual(data["ProgramArguments"], [str(Path(service.sys.executable).resolve()), str(SCRIPT.resolve()), "run", "--home", str(self.home.resolve()), "--binary", str(binary.resolve())])
+        self.assertEqual(data["KeepAlive"], {"SuccessfulExit": False})
+        self.assertNotIn("EnvironmentVariables", data)
+        self.assertEqual(plist.stat().st_mode & 0o777, 0o600)
+
+    def test_run_respects_stopped_and_execs_only_running_intent(self):
+        binary = Path(self.directory.name) / "private launcher"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o700)
+        args = ["stead-service", "run", "--home", str(self.home), "--binary", str(binary)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.os, "execv") as execute:
+            service.main()  # No persisted intent is stopped by default.
+            execute.assert_not_called()
+            service.write_intent(self.home, "stopped")
+            service.main()
+            execute.assert_not_called()
+            service.write_intent(self.home, "running")
+            service.main()
+            execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "slack", "--home", str(self.home.resolve())])
+
+    def test_offline_status_never_trusts_persisted_pid(self):
+        service.write_intent(self.home, "running")
+        path = self.home / "service/status.json"
+        path.write_text(json.dumps({"pid": os.getpid(), "running": True, "state": "running", "intent": "running"}))
+        output = io.StringIO()
+        with mock.patch.object(service.sys, "argv", ["stead-service", "status", "--home", str(self.home)]), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service, "control", side_effect=ConnectionRefusedError()), contextlib.redirect_stdout(output):
+            service.main()
+        status = json.loads(output.getvalue())
+        self.assertFalse(status["running"])
+        self.assertEqual(status["state"], "not-running")
+
+    def stuck_owner(self):
+        """A process that holds the home lock and ignores stop, like a hung daemon."""
+        (self.home / "service").mkdir(mode=0o700, exist_ok=True)
+        code = "import fcntl, os, sys, time\nfd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(60)\n"
+        owner = subprocess.Popen([service.sys.executable, "-c", code, str(self.home / "service/owner.lock")], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(owner.stdout.close)
+        self.addCleanup(owner.wait)
+        self.addCleanup(owner.kill)
+        self.assertEqual(owner.stdout.readline().strip(), "locked")
+        return owner
+
+    @staticmethod
+    def control(home, action):
+        """The hung daemon accepts stop, then never answers again."""
+        if action == "stop":
+            return {}
+        raise ConnectionRefusedError()
+
+    def run_service(self, command, launchctl):
+        (Path(self.directory.name) / "Library/LaunchAgents").mkdir(parents=True, exist_ok=True)
+        label = "dev.stead." + service.hashlib.sha256(str(self.home.resolve()).encode()).hexdigest()[:16]
+        (Path(self.directory.name) / "Library/LaunchAgents" / f"{label}.plist").write_bytes(b"")
+        args = ["stead-service", command, "--home", str(self.home)]
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.Path, "home", return_value=Path(self.directory.name)), \
+                mock.patch.object(service, "control", side_effect=self.control), \
+                mock.patch.object(service, "launchctl", side_effect=launchctl), mock.patch.object(service, "STOP_WAIT", 0.3), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+            try:
+                service.main()
+            finally:
+                self.diagnostics = diagnostics.getvalue()
+
+    def test_restart_escalates_a_hung_daemon_through_launchd_and_starts_again(self):
+        owner = self.stuck_owner()
+        calls = []
+
+        def launchctl(*arguments, check=True):
+            calls.append(arguments[:2])
+            if arguments[:2] == ("kill", "SIGTERM"):
+                owner.terminate()
+            return mock.Mock(returncode=1 if arguments[0] == "print" and ("bootout",) in [c[:1] for c in calls] else 0)
+
+        self.run_service("restart", launchctl)
+        self.assertIn(("kill", "SIGTERM"), calls)
+        self.assertNotIn(("kill", "SIGKILL"), calls)
+        self.assertEqual([c[0] for c in calls if c[0] in ("bootout", "bootstrap")], ["bootout", "bootstrap"])
+        self.assertIn("sent SIGTERM", self.diagnostics)
+        self.assertEqual(json.loads((self.home / "service/status.json").read_text())["intent"], "running")
+
+    def test_stop_escalates_when_owned_home_has_no_control_endpoint(self):
+        owner = self.stuck_owner()
+        self.control = mock.Mock(side_effect=ConnectionRefusedError())
+        calls = []
+
+        def launchctl(*arguments, check=True):
+            calls.append(arguments[:2])
+            if arguments[:2] == ("kill", "SIGTERM"):
+                owner.terminate()
+                owner.wait()
+            return mock.Mock(returncode=0)
+
+        self.run_service("stop", launchctl)
+        self.assertEqual([c[0] for c in calls], ["kill", "print", "bootout"])
+        self.assertEqual(json.loads((self.home / "service/status.json").read_text())["intent"], "stopped")
+
+    def test_stop_without_launchd_job_reports_and_sends_no_signal(self):
+        self.stuck_owner()
+        calls = []
+
+        def launchctl(*arguments, check=True):
+            calls.append(arguments)
+            return mock.Mock(returncode=113)
+
+        with self.assertRaisesRegex(RuntimeError, "launchd has no running process for .*; no signal sent"):
+            self.run_service("stop", launchctl)
+        self.assertEqual([c[0] for c in calls], ["kill"])
+
+
+STUB_SERVICE = """#!/usr/bin/env python3
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+bundle = Path(__file__).resolve().parent.parent
+action, home = sys.argv[1], Path(sys.argv[3])
+with open(home / "calls.log", "a") as log:
+    log.write(f"{bundle.name} {action}\\n")
+pid_file = home / "service/stub.pid"
+if action == "start":
+    if (bundle / "fail-start").exists():
+        sys.exit(1)
+    if (bundle / "refuse-once").exists():
+        (bundle / "refuse-once").unlink()
+        sys.exit(1)
+    child = subprocess.Popen([str(bundle / "bin/stead"), "slack", "--home", str(home)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid_file.write_text(str(child.pid))
+elif action == "stop":
+    if pid_file.exists():
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+        pid_file.unlink()
+elif action == "status":
+    print(json.dumps({"running": pid_file.exists(), "pid": int(pid_file.read_text()) if pid_file.exists() else 0, "state": "running"}))
+"""
+
+
+def go_string(value):
+    data = value.encode()
+    length, out = len(data), b""
+    while length >= 0x80:
+        out += bytes([length & 0x7F | 0x80])
+        length >>= 7
+    return out + bytes([length]) + data
+
+
+def stub_stead(tag, revision):
+    script = f"#!/bin/sh\nexec {service.sys.executable} -c 'import time; time.sleep(120)' \"$0\" \"$@\"\n".encode()
+    modinfo = "0" * 16 + f"path\tx/cmd/stead\nmod\tx\t{tag}\t\nbuild\tvcs.revision={revision}\n" + "0" * 16
+    return script + b"\xff Go buildinf:" + bytes([8, 2]) + bytes(16) + go_string("go1.27.3") + go_string(modinfo)
+
+
+class SwitchTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="stead-switch-", dir="/tmp")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        self.old, self.new = self.bundle("old1", "v0.0.1"), self.bundle("new2", "v0.0.2")
+        self.home = self.root / "home"
+        (self.home / "service").mkdir(parents=True)
+        (self.home / "service/owner.lock").touch()
+        self.config = {"repository": str(self.old), "model": "a/b"}
+        (self.home / "config.json").write_text(json.dumps(self.config))
+        self.launcher = self.home / "run-slack.zsh"
+        self.launcher.write_text(f"export TOKEN=secret\nexec {self.old}/bin/stead slack --home {self.home}\n")
+        self.launcher.chmod(0o700)
+        state = sqlite3.connect(self.home / "state.sqlite")
+        state.executescript("create table messages(id integer primary key, body text); create table runs(id text primary key);"
+                            "insert into messages(body) values ('a'), ('b'); insert into runs values ('r1');")
+        state.close()
+        tasks = sqlite3.connect(self.home / "tasks.sqlite")
+        tasks.executescript("create table agents(name text primary key); create table work(id integer primary key); insert into agents values ('w');")
+        tasks.close()
+        memory = self.home / "memory"
+        memory.mkdir()
+        for command in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "m"]):
+            subprocess.run(["git", "-C", str(memory), *command], check=True)
+        self.addCleanup(self.stop_stub)
+        patcher = mock.patch.object(service.Path, "home", return_value=self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def bundle(self, name, tag):
+        bundle = self.root / "releases" / name
+        (bundle / "bin").mkdir(parents=True)
+        (bundle / "scripts").mkdir()
+        (bundle / "bin/stead").write_bytes(stub_stead(tag, name * 5))
+        (bundle / "bin/stead").chmod(0o700)
+        (bundle / "scripts/stead-service").write_text(STUB_SERVICE)
+        (bundle / "Stead.app/Contents").mkdir(parents=True)
+        # Like Wails: XML without the <?xml?> header.
+        plist = plistlib.dumps({"CFBundleIdentifier": "io.github.nickspopov.stead", "Release": name})
+        (bundle / "Stead.app/Contents/Info.plist").write_bytes(plist.split(b"\n", 1)[1])
+        return bundle
+
+    def stop_stub(self):
+        pid_file = self.home / "service/stub.pid"
+        if pid_file.exists():
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+    def job(self, **options):
+        return service.Switch(self.home, self.new, launcher=self.launcher, set_config=['contextWindows={"x/y": 5}'], delay=0, wait=3, **options)
+
+    def calls(self):
+        return (self.home / "calls.log").read_text().split("\n")[:-1]
+
+    def test_entry_points_replace_only_our_files(self):
+        with mock.patch.object(service.Path, "home", return_value=self.root):
+            self.assertEqual(service.install_entry_points(self.old), [])
+            self.assertEqual(service.install_entry_points(self.new), [])
+            app = self.root / "Applications/Stead.app"
+            self.assertEqual(plistlib.loads((app / "Contents/Info.plist").read_bytes(), fmt=plistlib.FMT_XML)["Release"], "new2")
+            self.assertEqual(sorted(p.name for p in app.parent.iterdir()), ["Stead.app"])
+            link = self.root / ".local/bin/stead"
+            # Foreign entries stay: a regular file, a symlink elsewhere, an app with
+            # another, missing or corrupt identifier, a symlinked app.
+            link.unlink()
+            link.symlink_to(self.root / "my-dev-build")
+            (app / "user-content").write_text("keep")
+            for plist in [plistlib.dumps({"CFBundleIdentifier": "other.app"}), b"<plist><dict><key>trunc", plistlib.dumps(["not", "a", "dict"])]:
+                (app / "Contents/Info.plist").write_bytes(plist)
+                warnings = service.install_entry_points(self.old)
+                self.assertEqual(len(warnings), 2, warnings)
+                self.assertEqual(os.readlink(link), str(self.root / "my-dev-build"))
+                self.assertEqual((app / "user-content").read_text(), "keep")
+            link.unlink()
+            link.write_text("own script")
+            self.assertEqual(len(service.install_entry_points(self.old)), 2)
+            self.assertEqual(link.read_text(), "own script")
+            # A release without a proper app never replaces anything.
+            (self.old / "Stead.app/Contents/Info.plist").unlink()
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": service.APP_ID}))
+            self.assertIn("not updated", service.install_entry_points(self.old)[-1])
+            self.assertEqual((app / "user-content").read_text(), "keep")
+            self.assertEqual(sorted(p.name for p in app.parent.iterdir()), ["Stead.app"])
+
+    def test_entry_points_keep_user_files_and_backup_on_failure(self):
+        with mock.patch.object(service.Path, "home", return_value=self.root):
+            sibling = self.root / f".local/bin/.stead-{os.getpid()}"
+            sibling.parent.mkdir(parents=True)
+            sibling.write_text("user file")
+            service.install_entry_points(self.old)
+            self.assertEqual(sibling.read_text(), "user file")
+            app = self.root / "Applications/Stead.app"
+            rename = os.rename
+            def failing(source, target):
+                if Path(target) == app:
+                    raise OSError("no")
+                return rename(source, target)
+            with mock.patch.object(service.os, "rename", side_effect=failing):
+                with self.assertRaisesRegex(RuntimeError, "previous copy kept at") as caught:
+                    service.install_entry_points(self.new)
+            kept = Path(str(caught.exception).rsplit(" at ", 1)[1])
+            self.assertEqual(plistlib.loads((kept / "Contents/Info.plist").read_bytes(), fmt=plistlib.FMT_XML)["Release"], "old1")
+
+    def test_corrupt_installed_app_never_reverts_a_verified_switch(self):
+        app = self.root / "Applications/Stead.app/Contents"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(b"<plist><dict><key>trunc")
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(service, "install_entry_points", side_effect=ValueError("boom")):
+            self.job().run()
+        receipt = json.loads((self.home / "service/v0.0.2-release.json").read_text())
+        self.assertEqual(receipt["result"], "ok")
+        self.assertIn("boom", receipt["entry_point_warnings"][0])
+
+    def test_build_info_reads_go_module_version(self):
+        self.assertEqual(service.build_info(self.new / "bin/stead"), {"go": "go1.27.3", "tag": "v0.0.2", "revision": "new2" * 5})
+
+    def test_switch_success(self):
+        launcher_mode = self.launcher.stat().st_mode
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.job().run()
+        self.assertEqual(self.calls(), ["old1 stop", "new2 start", "new2 status"])
+        config = json.loads((self.home / "config.json").read_text())
+        self.assertEqual(config, {**self.config, "repository": str(self.new), "contextWindows": {"x/y": 5}})
+        self.assertEqual(self.launcher.read_text(), f"export TOKEN=secret\nexec {self.new}/bin/stead slack --home {self.home}\n")
+        self.assertEqual(self.launcher.stat().st_mode, launcher_mode)
+        self.assertEqual(os.readlink(self.root / ".local/share/stead/current"), str(self.new))
+        self.assertEqual(os.readlink(self.root / ".local/bin/stead"), str(self.root / ".local/share/stead/current/bin/stead"))
+        self.assertEqual(plistlib.loads((self.root / "Applications/Stead.app/Contents/Info.plist").read_bytes(), fmt=plistlib.FMT_XML)["Release"], "new2")
+        receipt_path = self.home / "service/v0.0.2-release.json"
+        self.assertEqual(receipt_path.stat().st_mode & 0o777, 0o600)
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual(receipt["result"], "ok")
+        self.assertEqual((receipt["tag"], receipt["revision"], receipt["go"]), ("v0.0.2", "new2" * 5, "go1.27.3"))
+        self.assertEqual(receipt["pid"], int((self.home / "service/stub.pid").read_text()))
+        self.assertTrue(all(receipt["digests_equal"].values()))
+        self.assertEqual(receipt["pre_digests"]["state.sqlite:messages"]["rows"], 2)
+        self.assertEqual(receipt["pre_digests"], receipt["post_digests"])
+        self.assertNotIn("secret", receipt_path.read_text())
+        backup = Path(receipt["backup"])
+        self.assertTrue(backup.name.startswith("pre-v0.0.2-"))
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(set(receipt["sqlite_backup_integrity"]), {"state.sqlite", "tasks.sqlite"})
+        copy = sqlite3.connect(backup / "home/state.sqlite")
+        self.assertEqual(copy.execute("select count(*) from messages").fetchone()[0], 2)
+        copy.close()
+
+    def test_failure_after_stop_reverts_and_starts_old(self):
+        (self.new / "fail-start").touch()
+        config_text, launcher_text = (self.home / "config.json").read_text(), self.launcher.read_text()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "start failed"):
+            self.job().run()
+        calls = self.calls()  # a refused start is retried until --wait expires
+        self.assertEqual([c for i, c in enumerate(calls) if i == 0 or c != calls[i - 1]], ["old1 stop", "new2 start", "new2 stop", "old1 start"])
+        self.assertEqual((self.home / "config.json").read_text(), config_text)
+        self.assertFalse((self.root / "Applications/Stead.app").exists())
+        self.assertEqual(self.launcher.read_text(), launcher_text)
+        self.assertEqual(os.readlink(self.root / ".local/share/stead/current"), str(self.old))
+        receipt = json.loads((self.home / "service/v0.0.2-release.json").read_text())
+        self.assertEqual((receipt["result"], receipt["reverted"], receipt["recovery_errors"]), ("failed", True, {}))
+        self.assertIn("start failed", receipt["error"])
+
+    def test_refused_old_start_is_retried(self):
+        (self.new / "fail-start").touch()
+        (self.old / "refuse-once").touch()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "start failed"):
+            self.job().run()
+        self.assertEqual(self.calls()[-2:], ["old1 start", "old1 start"])
+        self.assertTrue((self.home / "service/stub.pid").exists())
+        receipt = json.loads((self.home / "service/v0.0.2-release.json").read_text())
+        self.assertEqual((receipt["reverted"], receipt["recovery_errors"]), (True, {}))
+
+    def test_wrong_bin_sha256_is_rejected_before_stop(self):
+        with self.assertRaisesRegex(RuntimeError, "SHA256 differs"):
+            self.job(bin_sha256="0" * 64).check()
+
+    def test_persistent_symlink_failure_still_restores_and_starts_old(self):
+        config_text, launcher_text = (self.home / "config.json").read_text(), self.launcher.read_text()
+        with mock.patch.object(service, "point_symlink", side_effect=OSError("link broken")), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "link broken"):
+            self.job().run()
+        self.assertEqual(self.calls(), ["old1 stop", "old1 start"])
+        self.assertEqual((self.home / "config.json").read_text(), config_text)
+        self.assertEqual(self.launcher.read_text(), launcher_text)
+        receipt = json.loads((self.home / "service/v0.0.2-release.json").read_text())
+        self.assertEqual((receipt["reverted"], list(receipt["recovery_errors"])), (False, ["current"]))
+
+    def test_current_that_is_not_a_symlink_is_rejected_before_stop(self):
+        (self.root / ".local/share/stead/current").mkdir(parents=True)
+        with self.assertRaisesRegex(RuntimeError, "not a symlink"):
+            self.job().check()
+
+    def insert_after_start(self, statement):
+        verify = service.Switch.verify
+
+        def changed(job, pre, original):
+            database = sqlite3.connect(self.home / "state.sqlite")
+            database.execute(statement)
+            database.commit()
+            database.close()
+            verify(job, pre, original)
+        return mock.patch.object(service.Switch, "verify", changed)
+
+    def test_new_lower_sorting_id_after_start_is_ok(self):
+        with self.insert_after_start("insert into runs values ('0-new-run')"), contextlib.redirect_stdout(io.StringIO()):
+            self.job().run()
+        receipt = json.loads((self.home / "service/v0.0.2-release.json").read_text())
+        self.assertEqual(receipt["result"], "ok")
+        self.assertEqual(receipt["post_digests"]["state.sqlite:runs"]["rows"], 2)
+
+    def test_deleted_original_id_reverts(self):
+        with self.insert_after_start("delete from runs where id = 'r1'"), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "pre-stop rows"):
+            self.job().run()
+        self.assertEqual(self.calls(), ["old1 stop", "new2 start", "new2 status", "new2 stop", "old1 start"])
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repository"], str(self.old))
+
+    def test_dry_run_validates_without_stopping(self):
+        args = ["stead-service", "switch", "--home", str(self.home), "--to", str(self.new), "--launcher", str(self.launcher), "--dry-run"]
+        output = io.StringIO()
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), contextlib.redirect_stdout(output):
+            service.main()
+        self.assertEqual(json.loads(output.getvalue())["tag"], "v0.0.2")
+        self.assertFalse((self.home / "calls.log").exists())
+        args[args.index("--to") + 1] = str(self.old)
+        with mock.patch.object(service.sys, "argv", args), mock.patch.object(service.sys, "platform", "darwin"), self.assertRaisesRegex(RuntimeError, "already points"):
+            service.main()
+        self.launcher.write_text("no binary here\n")
+        with self.assertRaisesRegex(RuntimeError, "exactly once"):
+            self.job().check()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,34 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "runs": [
+    {
+      "run_id": "a11ce000000000000000000000000010",
+      "status": "running",
+      "started_ns": 1795683600000000000,
+      "finished_ns": 0,
+      "model_calls": 2,
+      "model_ns": 5100000000,
+      "tool_calls": 2,
+      "tool_ns": 900000000,
+      "failed_calls": 1,
+      "wall_ns": 0,
+      "idle_ns": 0,
+      "usage": {"input": 41200, "output": 380, "reported_calls": 1, "cache_reported_calls": 0}
+    },
+    {
+      "run_id": "a11ce00000000000000000000000000f",
+      "status": "completed",
+      "started_ns": 1795680000000000000,
+      "finished_ns": 1795680072000000000,
+      "model_calls": 4,
+      "model_ns": 61000000000,
+      "tool_calls": 3,
+      "tool_ns": 4000000000,
+      "failed_calls": 0,
+      "wall_ns": 72000000000,
+      "idle_ns": 7000000000,
+      "queue_ns": 150000000,
+      "usage": {"input": 160000, "output": 2400, "cache_read": 118000, "cache_write": 9000, "reported_calls": 4, "cache_reported_calls": 3}
+    }
+  ]
+}

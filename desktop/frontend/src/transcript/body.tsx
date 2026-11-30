@@ -1,0 +1,98 @@
+// Message bodies (spec §5.1, §5.6): markdown or plain text, the captured
+// preview notice with Load full, and attachments.
+
+import { useMemo } from "preact/hooks";
+import { OpenURL } from "../bridge/wails";
+import { openTarget, renderMarkdown } from "../markdown/render";
+import { announce } from "../shell/state";
+import type { TranscriptRow } from "./completeness";
+import { fullTime, hhmm } from "./markers";
+import { Attachments, copy, PreviewNotice, useFull, type Attachment } from "./step";
+
+export type Row = TranscriptRow & { attachments?: Attachment[] };
+
+export interface RowContext {
+  profileId: string;
+  conversationId: string;
+  agentName: string;
+}
+
+/** Markdown is the single innerHTML sink of a message. Links open only through OpenURL. */
+export function Markdown({ text }: { text: string }) {
+  const rendered = useMemo(() => renderMarkdown(text), [text]);
+  const onClick = (e: MouseEvent) => {
+    const target = e.target as Element;
+    const anchor = target.closest("a");
+    if (anchor) {
+      e.preventDefault();
+      const url = openTarget(anchor);
+      if (url) {
+        void OpenURL(url).catch((err: { message?: string }) => announce(err.message ?? "The link could not be opened."));
+      }
+      return;
+    }
+    const button = target.closest("button.code-btn") as HTMLElement | null;
+    if (button?.dataset.action === "copy") {
+      copy(rendered.codes[Number(button.dataset.code)]);
+    } else if (button?.dataset.action === "wrap") {
+      button.closest(".code-block")?.classList.toggle("wrap");
+    }
+  };
+  return <div class="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: rendered.html }} />;
+}
+
+/**
+ * Body is a message text: the captured preview, or the full text once loaded through the content route.
+ * notice drops the host preamble of a host notice (noticeText); the card around it already says who and what.
+ */
+export function Body({ row, ctx, markdown, notice = false }: { row: Row; ctx: RowContext; markdown: boolean; notice?: boolean }) {
+  const text = row.text ?? { text: "", bytes: 0 };
+  const f = useFull(text, { profileId: ctx.profileId, conversationId: ctx.conversationId, messageId: row.id, field: "text" });
+  const shown = notice ? noticeText(f.shown) : f.shown;
+  return (
+    <>
+      {shown && (markdown ? <Markdown text={shown} /> : <div class="plain">{shown}</div>)}
+      {f.truncated && <PreviewNotice text={text} onLoad={() => void f.load()} busy={f.busy} error={f.error} />}
+      <Attachments items={row.attachments} profileId={ctx.profileId} conversationId={ctx.conversationId} messageId={row.id} />
+    </>
+  );
+}
+
+/** Time is a caption HH:MM; copying it copies the ISO time. */
+export function Time({ iso, prefix }: { iso?: string; prefix?: string }) {
+  if (!iso) {
+    return null;
+  }
+  return (
+    <time class="time num" dateTime={iso} title={fullTime(iso)} onCopy={(e) => (e.clipboardData?.setData("text/plain", iso), e.preventDefault())}>
+      {prefix}
+      {hhmm(iso)}
+    </time>
+  );
+}
+
+/** firstLine is the first non-empty line of a text, for one-line row labels. */
+export function firstLine(text: string): string {
+  return text.split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
+}
+
+/**
+ * noticeText strips the host preamble of a host notice: the leading "[label …]" line and, for subagent
+ * notices (internal/tasks/runtime.go), the line 'Subagent "NAME" (ID) STATUS.' or '… update: STATUS.' and a "Result:" line.
+ */
+export function noticeText(text: string): string {
+  return text
+    .replace(/^\[[^\]\n]*\][ \t]*(?:\n|$)/, "")
+    .replace(/^\s*Subagent "(?:[^"\\\n]|\\.)*" \([^)\n]*\) (?:update: )?[^\n]*\.(?:\n|$)(?:Result:[ \t]*(?:\n|$))?/, "")
+    .trim();
+}
+
+/** bashDone summarises a [bash-done] host message: command · exit N. */
+export function bashDone(text: string): string {
+  try {
+    const body = JSON.parse(text.slice(text.indexOf("\n") + 1)) as { command?: string; exit_code?: number | null };
+    return [body.command, body.exit_code !== undefined && body.exit_code !== null ? `exit ${body.exit_code}` : ""].filter(Boolean).join(" · ");
+  } catch {
+    return "";
+  }
+}

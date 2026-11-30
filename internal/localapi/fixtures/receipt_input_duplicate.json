@@ -1,0 +1,11 @@
+{
+  "request_id": "tui-7f3a-0002",
+  "command_id": "cmd-0002",
+  "type": "input.submit",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "status": "accepted",
+  "duplicate": true,
+  "work_id": "0b0b0000000000000000000000000021",
+  "work_status": "awaiting_response",
+  "mode": "steer"
+}

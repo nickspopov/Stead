@@ -1,0 +1,10 @@
+{
+  "code": "stale_target",
+  "message": "expected run is not running",
+  "retryable": false,
+  "details": {
+    "expected_run_id": "a11ce000000000000000000000000010",
+    "current_run_id": "a11ce000000000000000000000000011",
+    "current_status": "running"
+  }
+}

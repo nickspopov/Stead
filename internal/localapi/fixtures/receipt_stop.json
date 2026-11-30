@@ -1,0 +1,14 @@
+{
+  "request_id": "desk-91c2-0003",
+  "command_id": "cmd-0003",
+  "type": "conversation.stop",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "status": "settled",
+  "run_id": "a11ce000000000000000000000000010",
+  "scope": [
+    "active_run",
+    "queued_work",
+    "goal",
+    "non_persistent_shells"
+  ]
+}

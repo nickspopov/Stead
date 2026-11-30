@@ -1,0 +1,7 @@
+/* Stop and Cancel-queued sheets, shell tail. */
+.work-tail-text{white-space:pre-wrap;background:var(--bg-sunken);padding:var(--s2);border-radius:var(--r-md);max-height:var(--well-max-h);overflow:auto;margin:0}
+.queue-item{padding:var(--s1) 0;border-bottom:1px solid var(--line)}
+.queue-preview{color:var(--text-2);overflow-wrap:break-word}
+.queue-outcome.outcome-cancelled{color:var(--ok)}
+.queue-outcome.outcome-not_pending,.queue-outcome.outcome-not_found,.queue-outcome.outcome-unknown{color:var(--warn)}
+.stop-scope{padding-left:var(--s3);list-style:disc}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Stead",
+  "outputfilename": "stead-desktop",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "Stead contributors",
+    "email": "stead@localhost"
+  },
+  "info": {
+    "productName": "Stead",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright 2026 Stead contributors"
+  }
+}

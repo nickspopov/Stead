@@ -1,0 +1,159 @@
+// Popover (spec §4.4): floating overlay anchored to its opener (or anchor),
+// placed by place.ts with flip/shift outside the traffic-light zone. Esc and
+// an outside click close it; when it closes with focus inside it or on <body>,
+// focus returns to the opener.
+import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
+import { focusables } from "./focus";
+import { Icon } from "./icons";
+import { leave } from "./leave";
+import { place, rectOf, viewport, type Align, type Side } from "./place";
+
+export type PopoverProps = {
+  label: string;
+  onClose: () => void;
+  children: ComponentChildren;
+  class?: string;
+  anchor?: HTMLElement | null;
+  side?: Side;
+  align?: Align;
+  search?: { value: string; onInput: (v: string) => void; placeholder: string };
+  onKeyDown?: (e: KeyboardEvent) => void;
+};
+
+export function Popover({ label, onClose, children, class: cls, anchor, side = "bottom", align = "start", search, onKeyDown }: PopoverProps) {
+  const panel = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number; origin: string } | null>(null);
+
+  const reposition = () => {
+    const a = anchor ?? opener.current;
+    if (!a || !panel.current) {
+      return;
+    }
+    const r = panel.current.getBoundingClientRect();
+    const ar = rectOf(a);
+    const p = place(ar, { w: r.width, h: r.height }, viewport(), { side, align, gap: 4 });
+    // The open animation scales from the edge that faces the anchor.
+    const ox = Math.max(0, Math.min(r.width, ar.x + ar.w / 2 - p.x));
+    const oy = Math.max(0, Math.min(r.height, ar.y + ar.h / 2 - p.y));
+    const origin = p.side === "top" ? `${ox}px 100%` : p.side === "bottom" ? `${ox}px 0` : p.side === "left" ? `100% ${oy}px` : `0 ${oy}px`;
+    setPos({ x: p.x, y: p.y, origin });
+  };
+  useLayoutEffect(() => {
+    opener.current = document.activeElement as HTMLElement | null;
+    reposition();
+    (focusables(panel.current!)[0] ?? panel.current!).focus();
+    const el = panel.current;
+    // A layout cleanup: Preact 11 runs passive cleanups after the node is gone.
+    return () => leave(el);
+  }, []);
+  useEffect(() => {
+    const outside = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!panel.current?.contains(t) && !(anchor ?? opener.current)?.contains(t)) {
+        // Close after the click has moved focus, so the cleanup sees where it went.
+        setTimeout(onClose);
+      }
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", esc);
+    window.addEventListener("resize", reposition);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(reposition) : null; // jsdom has none
+    ro?.observe(panel.current!);
+    const el = panel.current!;
+    return () => {
+      const a = document.activeElement;
+      if (!a || a === document.body || el.contains(a)) {
+        opener.current?.focus();
+      }
+      ro?.disconnect();
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", esc);
+      window.removeEventListener("resize", reposition);
+    };
+  }, []);
+  const style = pos ? { left: `${pos.x}px`, top: `${pos.y}px`, right: "auto", bottom: "auto", transformOrigin: pos.origin } : { left: "0px", top: "0px", opacity: "0" }; // not visibility:hidden, which refuses focus
+  return (
+    <div ref={panel} class={`pop${cls ? ` ${cls}` : ""}`} role="dialog" aria-label={label} tabIndex={-1} style={style} onKeyDown={onKeyDown}>
+      {search && (
+        <label class="search">
+          <Icon name="search" size={14} />
+          <input type="text" value={search.value} placeholder={search.placeholder} aria-label={search.placeholder} onInput={(e) => search.onInput(e.currentTarget.value)} />
+        </label>
+      )}
+      {children}
+    </div>
+  );
+}
+
+export type MenuItem = { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; danger?: boolean; onSelect: () => void };
+
+/** Menu: a Popover of rows; ↑/↓/Home/End move the highlight, Enter or Space selects. */
+export function Menu({ label, items, onClose, anchor, side, align }: { label: string; items: MenuItem[]; onClose: () => void; anchor?: HTMLElement | null; side?: Side; align?: Align }) {
+  const [at, setAt] = useState(Math.max(0, items.findIndex((i) => !i.disabled)));
+  const checks = items.some((i) => i.checked !== undefined);
+  const choose = (i: MenuItem) => {
+    if (!i.disabled) {
+      onClose();
+      i.onSelect();
+    }
+  };
+  const step = (from: number, by: number) => {
+    let next = from;
+    for (let n = 0; n < items.length; n++) {
+      next = (next + by + items.length) % items.length;
+      if (!items[next].disabled) {
+        break;
+      }
+    }
+    return next;
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    const moves: Record<string, () => number> = {
+      ArrowDown: () => step(at, 1),
+      ArrowUp: () => step(at, -1),
+      Home: () => step(-1, 1),
+      End: () => step(items.length, -1),
+    };
+    // The menu owns these keys; an enclosing List must not move focus out of it.
+    if (moves[e.key]) {
+      e.preventDefault();
+      e.stopPropagation();
+      setAt(moves[e.key]());
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      choose(items[at]);
+    }
+  };
+  return (
+    <Popover label={label} onClose={onClose} anchor={anchor} side={side} align={align} onKeyDown={onKeyDown}>
+      <div role="menu" aria-label={label} aria-activedescendant={items[at] ? `mi-${items[at].id}` : undefined} tabIndex={0}>
+        {items.map((it, i) => (
+          <button
+            type="button"
+            id={`mi-${it.id}`}
+            role={checks ? "menuitemcheckbox" : "menuitem"}
+            aria-checked={checks ? !!it.checked : undefined}
+            tabIndex={-1}
+            class={["mi", i === at && "sel", it.danger && "danger"].filter(Boolean).join(" ")}
+            disabled={it.disabled}
+            onMouseEnter={() => !it.disabled && setAt(i)}
+            onClick={() => choose(it)}
+          >
+            {checks && <span class="chk">{it.checked && <Icon name="check" size={14} />}</span>}
+            <span class="lbl">{it.label}</span>
+            {it.hint && <span class="r">{it.hint}</span>}
+          </button>
+        ))}
+      </div>
+    </Popover>
+  );
+}

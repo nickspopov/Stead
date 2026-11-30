@@ -1,0 +1,116 @@
+/* Transcript components (spec §5.1–5.2): words, events, the run rail, step
+   rows and cards, report and alert cards.
+   Imported by src/transcript/rows.tsx (W3). */
+.transcript-host{position:relative}
+.transcript{display:flex;flex-direction:column;gap:var(--s4);padding:var(--s4) 0 var(--s5);min-width:0}
+.transcript .item{min-width:0}
+.load-earlier{display:flex;justify-content:center}
+
+/* level 1: words */
+.owner{display:flex;flex-direction:column;align-items:flex-end;min-width:0}
+.bubble{max-width:min(85%,var(--bubble-max));min-width:0;padding:var(--s2) var(--s3);border-radius:var(--r-lg) var(--r-lg) var(--r-xs) var(--r-lg);background:var(--bg-bubble)}
+.bubble.clamp>.md{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:30;overflow:hidden}
+.owner>.cap{display:flex;height:var(--s4);margin-top:var(--s1);font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+.owner>.cap.quiet{opacity:0;transition:opacity var(--d-fast) var(--ease)}
+.owner:hover>.cap.quiet{opacity:1}
+.time{font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.owner>.cap>.time{font:inherit}
+.bubble-more,.excerpt-more{align-self:flex-end;height:var(--ctl);padding:0;border:0;background:none;font:var(--t-small);color:var(--text-2);white-space:nowrap;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.bubble-more:hover,.excerpt-more:hover{color:var(--text)}
+.agent-msg{min-width:0}
+.msg-head{display:flex;align-items:center;gap:var(--s2);height:var(--row-xs);margin-bottom:var(--s1);white-space:nowrap;min-width:0}
+.msg-head>b{font:var(--t-head);flex:0 1 auto}
+.plain{font:var(--t-code);white-space:pre-wrap;overflow-wrap:break-word;color:var(--text-2)}
+
+/* level 2: report card */
+.notice{display:grid;grid-template-columns:var(--icon) minmax(0,1fr) auto;column-gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-raised);min-width:0}
+.notice>.av{justify-self:center}
+.notice>.who{display:flex;gap:var(--s2);align-items:baseline;white-space:nowrap;min-width:0}
+.notice>.who>b{font:var(--t-head);flex:0 1 auto;max-width:60%}
+.notice>.who>span{flex:0 1 auto;font:var(--t-small);color:var(--text-3)}
+.notice>.excerpt-full{grid-column:2/4;display:flex;flex-direction:column;margin-top:var(--s1);color:var(--text-2);min-width:0}
+.notice>.excerpt-full>.md{font:var(--t-ui)}
+.notice>.excerpt-full>.md>:last-child{margin-bottom:0}
+.notice>.excerpt-full.clamp>.md{max-height:3lh;overflow:hidden}
+.notice>.excerpt-full.faded>.md{mask-image:linear-gradient(to bottom,var(--bg-raised) calc(100% - 1lh),transparent)}
+
+/* alert after a run that did not complete */
+.errc{display:grid;grid-template-columns:var(--icon) minmax(0,1fr) auto;column-gap:var(--s2);align-items:center;padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--fill-err);color:var(--err);min-width:0}
+.errc.warn{background:var(--fill-warn);color:var(--warn)}
+.errc.neutral{background:var(--fill-hover);color:var(--text-2)}
+.errc>b{font:var(--t-head)}
+.errc>p{grid-column:2/3;margin:var(--s0) 0 0;font:var(--t-small);color:var(--text-2)}
+
+/* level 3: events (day, compaction, host/job wakes between runs) */
+.event{display:flex;align-items:center;gap:var(--s2);width:100%;height:var(--row-xs);padding:0;border:0;background:none;font:var(--t-small);color:var(--text-3);white-space:nowrap;text-align:left;min-width:0;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.event::after{content:"";flex:1 1 0;min-width:var(--s5);border-top:1px solid var(--line)}
+.event>.t1{flex:0 1 auto}
+.event>.num{flex:none;font-variant-numeric:tabular-nums}
+button.event:hover{color:var(--text-2)}
+.event-body{margin-top:var(--s2);padding-left:var(--s3);border-left:1px solid var(--line);color:var(--text-2);min-width:0}
+
+/* run rail */
+.rg{display:flex;flex-direction:column;min-width:0;margin-left:calc(var(--icon)/2 - 1px);padding-left:var(--s3);border-left:1px solid var(--line-strong)}
+.rg.collapsed{border-left-color:transparent}
+.run-h{display:flex;align-items:center;gap:var(--s1);height:var(--row);margin-left:calc(-1*var(--s3) - var(--s2));min-width:0;font:var(--t-small);color:var(--text-2);white-space:nowrap}
+.run-toggle{display:flex;align-items:center;gap:var(--s2);flex:1 1 0;min-width:0;height:100%;padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;overflow:hidden}
+.run-h .lead{display:grid;place-items:center;flex:none;width:var(--icon);height:var(--row);background:var(--bg-canvas);color:var(--text-3)}
+.run-h b{font:var(--t-small);font-weight:600;color:var(--text);flex:none}
+.run-h.running b{color:var(--accent)}
+.run-h .sep{color:var(--text-disabled);flex:none}
+.run-h .f{color:var(--text-3);flex:none}
+.bad{color:var(--err)}
+.run-h .act{display:flex;align-items:center;flex:none;height:var(--ctl);padding:0 var(--s1-5);border:0;border-radius:var(--r-sm);background:none;font:inherit;color:var(--text-3);transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.run-h .act:hover{background:var(--fill-hover);color:var(--text)}
+.run-h .ib{opacity:0;transition:opacity var(--d-fast) var(--ease),background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.run-h:hover .ib,.run-h .ib:focus-visible{opacity:1}
+
+/* 24 px work rows: status · verb · object · duration */
+.step{display:grid;grid-template-columns:var(--icon) var(--step-kind-w) minmax(0,1fr) auto;align-items:center;column-gap:var(--s2);width:calc(100% + var(--s1));height:var(--row-dense);margin-left:calc(-1*var(--s1));padding:0 var(--s2) 0 var(--s1);border:0;border-radius:var(--r-sm);background:none;font:var(--t-ui);color:var(--text-2);text-align:left;white-space:nowrap;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.step:hover{background:var(--fill-hover)}
+.step>.lead{display:grid;place-items:center;width:var(--icon);color:var(--text-3)}
+.lead.st-ok{color:var(--ok)}
+.lead.st-error{color:var(--err)}
+.lead.st-running{color:var(--accent)}
+.lead.st-interrupted{color:var(--warn)}
+.step>.verb{font:var(--t-caption);color:var(--text-3)}
+.step>.obj{min-width:0}
+.step>.obj>b{font-weight:600;color:var(--text)}
+.step>.dur{min-width:var(--dur-w);font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums;text-align:right}
+.step.more{color:var(--text-3)}
+.step.more>.obj{grid-column:2/4;font:var(--t-small)}
+.step.host>.obj{font:var(--t-small);color:var(--text-3)}
+.ledger-body{padding:var(--s1) 0 var(--s2) calc(var(--icon) + var(--s2));color:var(--text-2);min-width:0}
+
+/* step card */
+.card{margin:var(--s1) 0 var(--s1) calc(-1*var(--s1));border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-raised);overflow:hidden;min-width:0}
+.card>.step{width:100%;height:var(--row);margin:0;padding:0 var(--s2);border-radius:0;color:var(--text)}
+.well{border-top:1px solid var(--line);min-width:0}
+.well-head{display:flex;align-items:center;gap:var(--s2);height:var(--row-dense);padding:0 var(--s2) 0 var(--s3);font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+.well-label{margin-right:auto}
+.field-stderr .well-label,.field-error .well-label{color:var(--err)}
+.well-btn{display:inline-flex;align-items:center;height:var(--row-xs);padding:0 var(--s2);border:0;border-radius:var(--r-xs);background:none;font:inherit;color:var(--text-2);transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.well-btn:hover{background:var(--fill-hover);color:var(--text)}
+.well pre{margin:0;padding:var(--s2) var(--s3);background:var(--bg-sunken);color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.field-code pre{background:none;color:var(--text)}
+.field-code code{font:inherit}
+.well-more{display:flex;align-items:center;justify-content:center;width:100%;height:var(--row-dense);border:0;border-top:1px solid var(--line);background:none;font:var(--t-small);color:var(--text-2);transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.well-more:hover{background:var(--fill-hover);color:var(--text)}
+.card-note{margin:0;padding:var(--s2) var(--s3);border-top:1px solid var(--line);font:var(--t-small);color:var(--warn)}
+.card>.attachments{padding:var(--s2) var(--s3);border-top:1px solid var(--line)}
+.preview-notice{display:flex;align-items:center;gap:var(--s2);min-width:0;padding:var(--s1) var(--s3);font:var(--t-small);color:var(--warn);white-space:nowrap}
+
+/* round-1 "N new" pill until W4's Latest pill */
+/* scroll contract (spec §5.4): no browser scroll anchoring; the Latest pill sits on the dock's top edge */
+[data-scroll=transcript]{overflow-anchor:none}
+.latest-pill{position:absolute;z-index:1;top:calc(-1 * var(--s4));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:var(--s1);height:var(--row);padding:0 var(--s3);border:0;border-radius:var(--r-full);background:var(--bg-overlay);box-shadow:var(--shadow-pop);font:var(--t-small);font-weight:500;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+.latest-pill:focus-visible{box-shadow:var(--focus)}
+
+/* Motion. Rows are measured by the scroll engine, so arrivals move opacity only: no transform, no
+   height (spec §4.1). Nothing animates while a conversation opens: .transcript-host gets
+   [data-settled] one frame after its first loaded paint, and @starting-style only applies to nodes
+   inserted after that (new messages and steps, unfolded run rows, expanded step and event bodies). */
+.transcript-host[data-settled] :is(.transcript>*,.rg>.item,.card>.well,.card>.attachments,.ledger-body,.event-body,.excerpt-full){transition:opacity var(--d-med) var(--ease-out)}
+@starting-style{.transcript-host[data-settled] :is(.transcript>*,.rg>.item,.card>.well,.card>.attachments,.ledger-body,.event-body,.excerpt-full){opacity:0}}
+.conversation-pane:has(.transcript-host[data-settled]) .latest-pill{transition:opacity var(--d-med) var(--ease-out),transform var(--d-med) var(--ease-out),background-color var(--d-fast) var(--ease)}
+@starting-style{.conversation-pane:has(.transcript-host[data-settled]) .latest-pill{opacity:0;transform:translateX(-50%) translateY(var(--rise))}}

@@ -1,0 +1,8 @@
+{
+  "request_id": "tui-7f3a-0001",
+  "type": "conversation.create",
+  "payload": {
+    "name": "research",
+    "cwd": "/home/owner/projects"
+  }
+}

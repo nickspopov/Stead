@@ -1,0 +1,30 @@
+Stead · service: running · codex/gpt-5.5 (high) · memory 3f9c2d7e · /home/owner/.stead-… ● connected
+ 1 Home  2 Conversations  3 Work  4 Memory  5 Health                                                
+Conversations                    │inbox · local · codex/gpt-5.5 (high) · run in progress 2m 30s · q…
+Local                            │… earlier messages available: [ to load                           
+›● inbox                         │  You                                                             
+ · c0ffee00                      │  Count the files in ~/projects                                   
+  ┌────────────────────────────────────────────────────────────────────────────┐                    
+  │ 1–5          sections: Home, Conversations, Work, Memory, Health           │                    
+  │ Tab          next pane (list → detail → input)                             │                    
+  │ j/k, ↑/↓     move; PgUp/PgDn scroll                                        │                    
+  │ Enter        open; in a conversation, expand/collapse a python step        │                    
+  │ e            expand or collapse all steps                                  │                    
+  │ /            filter the list; Esc clears it                                │                    
+  │ n            new local conversation: name, working directory, model        │                    
+  │ m            change the conversation model (applies from the next run)     │                    
+  │ x            stop the conversation (shows what will be stopped)            │                    
+  │ r            refresh; in Memory, switch to the new revision                │                    
+  │ [            load earlier messages                                         │                    
+  │ ?            help; q quit; Ctrl+C quits from anywhere                      │                    
+  │                                                                            │                    
+  │ Input: Enter sends (steers the run while one is active),                   │                    
+  │        Ctrl+F queues it after the current work,                            │                    
+  │        Alt+Enter or Ctrl+J inserts a newline, Esc leaves the input.        │                    
+  └────────────────────────────────────────────────────────────────────────────┘                    
+                                 │                                                                  
+                                 │Input (Tab)                                                       
+                                 ││ Message the agent…                                              
+                                 ││                                                                 
+                                 ││                                                                 
+Tab panes · Enter open · / search · n new · ? help · q quit                                         

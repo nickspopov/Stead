@@ -1,0 +1,27 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "skills": [
+    {
+      "name": "exa-search",
+      "description": "Search the web with Exa.",
+      "origin": "shared",
+      "type": "markdown",
+      "path": "/home/owner/.stead/skills/exa-search/SKILL.md"
+    },
+    {
+      "name": "stead-dev-test",
+      "description": "Run Stead tests.",
+      "origin": "project",
+      "type": "python",
+      "path": "/home/owner/projects/stead/.agents/skills/stead-dev-test/SKILL.md",
+      "python_import": "stead_dev_test"
+    }
+  ],
+  "warnings": [
+    {
+      "path": "/home/owner/.stead/skills/broken/SKILL.md",
+      "code": "invalid_frontmatter",
+      "message": "missing description"
+    }
+  ]
+}

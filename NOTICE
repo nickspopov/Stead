@@ -1,0 +1,11 @@
+Stead
+Copyright 2026 Stead contributors
+
+This product includes a vendored copy of Wails v2.17.1 (third_party/wails/v2),
+licensed under the MIT License (third_party/wails/v2/LICENSE), with one local patch
+described in third_party/wails/STEAD-PATCHES.md. Windows-only parts of Wails
+(including the WebView2 bootstrapper) are removed; Stead builds for macOS and Linux.
+
+The built desktop frontend (desktop/frontend/dist) bundles third-party JavaScript; its license
+texts are in desktop/frontend/dist/THIRD-PARTY-LICENSES.md. THIRD_PARTY_NOTICES.md lists all
+third-party components and where their licenses are.

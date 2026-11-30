@@ -1,0 +1,42 @@
+{
+  "run_id": "a11ce000000000000000000000000010",
+  "events": [
+    {
+      "kind": "host",
+      "status": "ok",
+      "started_ns": 1795683600000000000,
+      "finished_ns": 1795683600050000000,
+      "detail": "context-build"
+    },
+    {
+      "kind": "model",
+      "status": "ok",
+      "started_ns": 1795683600050000000,
+      "finished_ns": 1795683602550000000,
+      "detail": "codex/gpt-5.5 in=41200 out=380",
+      "usage": {"input": 41200, "output": 380}
+    },
+    {
+      "kind": "model",
+      "status": "ok",
+      "started_ns": 1795683603000000000,
+      "finished_ns": 1795683604900000000,
+      "detail": "anthropic/claude-opus-5-5 in=1200 out=210 cache_read=40100 cache_write=0",
+      "usage": {"input": 1200, "output": 210, "cache_read": 40100, "cache_write": 0}
+    },
+    {
+      "kind": "tool",
+      "status": "ok",
+      "started_ns": 1795683602560000000,
+      "finished_ns": 1795683602972000000,
+      "detail": "python_repl kernel-start"
+    },
+    {
+      "kind": "tool",
+      "status": "error",
+      "started_ns": 1795683605000000000,
+      "finished_ns": 1795683605488000000,
+      "detail": "python_repl"
+    }
+  ]
+}

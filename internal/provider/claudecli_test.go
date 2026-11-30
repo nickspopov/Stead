@@ -1,0 +1,449 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// fakeClaude replays recorded stream-json. {"_await": id} waits for the host's
+// control_response; {"_await_user": true} waits for the next user turn;
+// {"_sleep": s} stalls; {"_exit": n} exits as a crash.
+const fakeClaude = `import json, os, signal, sys, time
+log = open(os.environ["FAKE_CLAUDE_LOG"], "a")
+def record(kind, value):
+    log.write(json.dumps({"kind": kind, "value": value}) + "\n"); log.flush()
+args = sys.argv[1:]
+if args == ["--version"]:
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.332") + " (Claude Code)"); sys.exit(0)
+if args == ["auth", "status"]:
+    print(os.environ.get("FAKE_CLAUDE_AUTH", '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "email": "owner@example.invalid"}'))
+    sys.exit(int(os.environ.get("FAKE_CLAUDE_AUTH_EXIT", "0")))
+record("argv", args)
+record("pid", os.getpid())
+record("env", sorted(k for k in os.environ if k not in ("FAKE_CLAUDE_LOG", "FAKE_CLAUDE_FIXTURE", "__CF_USER_TEXT_ENCODING")))
+record("system", open(args[args.index("--system-prompt-file") + 1]).read())
+if os.environ.get("FAKE_CLAUDE_GRANDCHILD"):
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    child.stdout.readline()
+    record("grandchild", child.pid)
+if os.environ.get("FAKE_CLAUDE_STUCK"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    record("pid", os.getpid())
+    time.sleep(60)
+def emit(event):
+    sys.stdout.write(json.dumps(event) + "\n"); sys.stdout.flush()
+def frames():
+    for line in sys.stdin:
+        frame = json.loads(line); record("frame", frame); yield frame
+stdin = frames()
+for frame in stdin:
+    if frame["type"] == "control_request":
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": {}}})
+    elif frame["type"] == "user" and frame.get("shouldQuery") is False:
+        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
+    elif frame["type"] == "user":
+        break
+for line in open(os.environ["FAKE_CLAUDE_FIXTURE"]):
+    event = json.loads(line)
+    if "_await" in event:
+        for reply in stdin:
+            if reply.get("type") == "control_response" and reply["response"]["request_id"] == event["_await"]:
+                break
+    elif "_await_user" in event:
+        for frame in stdin:
+            if frame.get("type") == "user":
+                break
+    elif "_sleep" in event:
+        time.sleep(event["_sleep"])
+    elif "_exit" in event:
+        sys.exit(event["_exit"])
+    else:
+        emit(event)
+for _ in stdin:
+    pass
+`
+
+type fakeLog struct {
+	Kind  string          `json:"kind"`
+	Value json.RawMessage `json:"value"`
+}
+
+func fakeClaudeCLI(t *testing.T, fixture string, env ...string) (*ClaudeCLI, func() []fakeLog) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!"+boundaryPython(t)+"\n"+fakeClaude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logPath := filepath.Join(dir, "log.jsonl")
+	fixturePath, err := filepath.Abs(filepath.Join("testdata", "claude", fixture+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	environ := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "USER=owner", "ANTHROPIC_API_KEY=must-not-pass", "FAKE_CLAUDE_LOG=" + logPath, "FAKE_CLAUDE_FIXTURE=" + fixturePath}, env...)
+	cli := &ClaudeCLI{Command: "claude", Env: append(ClaudeCLIEnvironment(environ), "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_FIXTURE="+fixturePath)}
+	cli.Env = append(cli.Env, env...)
+	// Provider work dirs go to a per-test TMPDIR, so leftovers are visible here
+	// and never mixed with another process's stead-claude-* dirs.
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Cleanup(func() {
+		cli.Close()
+		if left, _ := filepath.Glob(filepath.Join(tmp, "stead-claude-*")); len(left) > 0 {
+			t.Errorf("provider left work dirs: %v", left)
+		}
+	})
+	return cli, func() []fakeLog {
+		data, err := os.ReadFile(logPath)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []fakeLog
+		complete := string(data[:strings.LastIndexByte(string(data), '\n')+1])
+		for _, line := range strings.Split(strings.TrimSpace(complete), "\n") {
+			if line == "" {
+				continue
+			}
+			var row fakeLog
+			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, row)
+		}
+		return rows
+	}
+}
+
+func claudeRequest(messages ...Message) Request {
+	if len(messages) == 0 {
+		messages = []Message{{Role: "user", Text: "Compute 6*7 using python_repl."}}
+	}
+	return Request{Provider: ClaudeCLIProvider, Model: "haiku", System: "You are Stead.", Messages: messages}
+}
+
+func logged(rows []fakeLog, kind string) []json.RawMessage {
+	var values []json.RawMessage
+	for _, row := range rows {
+		if row.Kind == kind {
+			values = append(values, row.Value)
+		}
+	}
+	return values
+}
+
+func TestClaudeCLIToolUseReturnedWithoutConversation(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "parked")
+	result, err := cli.Complete(context.Background(), claudeRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ToolCalls) != 1 || result.ToolCalls[0].ID != "toolu_fx172a3beff6e5dd7ba6e021" || result.ToolCalls[0].Name != "python_repl" || string(result.ToolCalls[0].Arguments) != `{"code":"print(6*7)"}` {
+		t.Fatalf("calls = %+v", result.ToolCalls)
+	}
+	if result.Usage == nil || result.Usage.Input != 2 || result.Usage.CacheWrite != 1072 || result.Usage.CacheRead != 0 || result.Usage.Output != 61 || result.Usage.TotalTokens != 2+1072+61 {
+		t.Fatalf("usage = %+v", result.Usage)
+	}
+	var envelope struct {
+		Provider string       `json:"provider"`
+		Model    string       `json:"model"`
+		Message  claudeNative `json:"message"`
+	}
+	if err = json.Unmarshal(result.ProviderData, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	m := envelope.Message
+	if envelope.Provider != ClaudeCLIProvider || envelope.Model != "haiku" || m.Model != "haiku" || m.NativeModel != "claude-haiku-5-5" || m.ClaudeCodeVersion != "2.1.332" || m.StopReason != "toolUse" || len(m.Content) != 1 {
+		t.Fatalf("envelope = %+v", envelope)
+	}
+	if strings.Contains(string(m.Content[0]), "caller") {
+		t.Fatalf("CLI annotation kept: %s", m.Content[0])
+	}
+	rows := logs()
+	var permission []map[string]any
+	for _, raw := range logged(rows, "frame") {
+		var frame struct {
+			Type     string         `json:"type"`
+			Response map[string]any `json:"response"`
+		}
+		_ = json.Unmarshal(raw, &frame)
+		if frame.Type == "control_response" {
+			if inner, ok := frame.Response["response"].(map[string]any); ok && inner["behavior"] != nil {
+				permission = append(permission, inner)
+			}
+		}
+	}
+	// Without a conversation the held permission is never answered; the process is reaped.
+	if len(permission) != 0 {
+		t.Fatalf("permission answers = %v", permission)
+	}
+	assertGone(t, rows)
+	var argv []string
+	_ = json.Unmarshal(logged(rows, "argv")[0], &argv)
+	for _, want := range []string{"--safe-mode", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--include-partial-messages"} {
+		if !slices.Contains(argv, want) {
+			t.Fatalf("argv lacks %s: %v", want, argv)
+		}
+	}
+	if i := slices.Index(argv, "--tools"); i < 0 || argv[i+1] != "" {
+		t.Fatalf("built-in tools not disabled: %v", argv)
+	}
+	if slices.Contains(argv, "--effort") {
+		t.Fatalf("unrequested effort: %v", argv)
+	}
+	var env []string
+	_ = json.Unmarshal(logged(rows, "env")[0], &env)
+	if slices.Contains(env, "ANTHROPIC_API_KEY") || !slices.Contains(env, "USER") || !slices.Contains(env, "CLAUDE_CODE_MAX_RETRIES") {
+		t.Fatalf("env = %v", env)
+	}
+	var system string
+	_ = json.Unmarshal(logged(rows, "system")[0], &system)
+	if system != "You are Stead." {
+		t.Fatalf("system = %q", system)
+	}
+}
+
+func TestClaudeCLITextReplaysHistory(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "text")
+	native := `{"version":1,"provider":"claude-cli","model":"haiku","message":{"role":"assistant","provider":"claude-cli","model":"haiku","api":"claude-cli-stream-json","content":[{"type":"thinking","thinking":"","signature":"sig-1"},{"type":"tool_use","id":"toolu_native","name":"mcp__stead__python_repl","input":{"code":"print(6*7)"}}],"stopReason":"toolUse"}}`
+	req := claudeRequest(
+		Message{Role: "user", Text: "Compute 6*7."},
+		Message{Role: "assistant", ProviderData: json.RawMessage(native)},
+		Message{Role: "assistant", ToolCallID: "toolu_native", ToolName: "python_repl", Arguments: `{"code":"print(6*7)"}`},
+		Message{Role: "tool", ToolCallID: "toolu_native", ToolName: "python_repl", Text: "41"},
+		Message{Role: "user", Text: "And plus one?"},
+		Message{Role: "assistant", Text: "Checking.", ToolCallID: "call_x|fc_y", ToolName: "python_repl", Arguments: `{"code":"print(42)"}`},
+		Message{Role: "tool", ToolCallID: "call_x|fc_y", ToolName: "python_repl", Text: "42"},
+	)
+	req.Thinking = "high"
+	result, err := cli.Complete(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ToolCalls) != 0 || !strings.Contains(result.Text, "42") || result.Usage == nil || result.Usage.CacheRead != 1183 || result.Usage.Output != 157 {
+		t.Fatalf("result = %+v usage=%+v", result, result.Usage)
+	}
+	var frames []struct {
+		Type        string        `json:"type"`
+		ShouldQuery *bool         `json:"shouldQuery"`
+		Message     claudeMessage `json:"message"`
+	}
+	for _, raw := range logged(logs(), "frame") {
+		var f struct {
+			Type        string        `json:"type"`
+			ShouldQuery *bool         `json:"shouldQuery"`
+			Message     claudeMessage `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &f)
+		if f.Type == "user" || f.Type == "assistant" {
+			frames = append(frames, f)
+		}
+	}
+	if len(frames) != 5 {
+		t.Fatalf("frames = %+v", frames)
+	}
+	for i, wantType := range []string{"user", "assistant", "user", "assistant", "user"} {
+		query := frames[i].ShouldQuery
+		if frames[i].Type != wantType || (wantType == "user" && i < 4) != (query != nil && !*query) {
+			t.Fatalf("frame %d = %+v", i, frames[i])
+		}
+	}
+	native0, _ := json.Marshal(frames[1].Message.Content)
+	if !strings.Contains(string(native0), `"signature":"sig-1"`) {
+		t.Fatalf("native replay lost signature: %s", native0)
+	}
+	merged, _ := json.Marshal(frames[2].Message.Content)
+	if !strings.Contains(string(merged), `"tool_use_id":"toolu_native"`) || !strings.Contains(string(merged), "And plus one?") {
+		t.Fatalf("tool result and user text not merged: %s", merged)
+	}
+	canonical, _ := json.Marshal(frames[3].Message.Content)
+	if !strings.Contains(string(canonical), `"id":"call_x_fc_y"`) || !strings.Contains(string(canonical), claudeToolName) {
+		t.Fatalf("canonical call = %s", canonical)
+	}
+}
+
+func TestClaudeCLIEffortFlag(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "text")
+	req := claudeRequest()
+	req.Thinking = "xhigh"
+	if _, err := cli.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var argv []string
+	_ = json.Unmarshal(logged(logs(), "argv")[0], &argv)
+	if i := slices.Index(argv, "--effort"); i < 0 || argv[i+1] != "xhigh" {
+		t.Fatalf("argv = %v", argv)
+	}
+}
+
+func TestClaudeCLIErrorWithRateLimit(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "error")
+	_, err := cli.Complete(context.Background(), claudeRequest())
+	if err == nil || !strings.Contains(err.Error(), "(rate_limit)") || !strings.Contains(err.Error(), "session limit") || !strings.Contains(err.Error(), "five_hour rejected") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClaudeCLIToolsDisabledRejectsCall(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "parked")
+	req := claudeRequest()
+	req.ToolsDisabled, req.Purpose = true, "summary"
+	if _, err := cli.Complete(context.Background(), req); err == nil || !strings.Contains(err.Error(), "tools when disabled") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClaudeCLICancelTerminatesProcess(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "cancel")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := cli.Complete(ctx, claudeRequest()); done <- err }()
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for _, raw := range logged(logs(), "pid") {
+			_ = json.Unmarshal(raw, &pid)
+		}
+	}
+	if pid == 0 {
+		t.Fatal("fake CLI never started")
+	}
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Complete did not return after cancellation")
+	}
+	if time.Since(started) > 5*time.Second {
+		t.Fatalf("cancellation took %s", time.Since(started))
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("fake CLI %d still exists: %v", pid, err)
+	}
+}
+
+func TestClaudeCLICancelEscalatesWhenStuck(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "cancel", "FAKE_CLAUDE_STUCK=1")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	// The replay frame exceeds the pipe buffer, so the write blocks on a CLI that never reads.
+	go func() {
+		_, err := cli.Complete(ctx, claudeRequest(Message{Role: "user", Text: strings.Repeat("x", 4<<20)}))
+		done <- err
+	}()
+	var pid int
+	for deadline := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for _, raw := range logged(logs(), "pid") {
+			_ = json.Unmarshal(raw, &pid)
+		}
+	}
+	if pid == 0 {
+		t.Fatal("fake CLI never started")
+	}
+	time.Sleep(200 * time.Millisecond)
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("Complete stayed blocked after cancellation")
+	}
+	elapsed := time.Since(started)
+	if elapsed > 5500*time.Millisecond {
+		t.Fatalf("cancellation took %s", elapsed)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("fake CLI %d still exists: %v", pid, err)
+	}
+	t.Logf("SIGTERM-ignoring CLI killed %s after cancel", elapsed)
+}
+
+func TestClaudeCLIHistoryValidation(t *testing.T) {
+	for name, messages := range map[string][]Message{
+		"ends with assistant": {{Role: "user", Text: "hi"}, {Role: "assistant", Text: "hello"}},
+		"unanswered call":     {{Role: "user", Text: "hi"}, {Role: "assistant", ToolCallID: "c1", ToolName: "python_repl", Arguments: `{"code":"1"}`}, {Role: "user", Text: "next"}},
+		"unknown result":      {{Role: "user", Text: "hi"}, {Role: "tool", ToolCallID: "c1", ToolName: "python_repl", Text: "1"}},
+		"foreign envelope":    {{Role: "user", Text: "hi"}, {Role: "assistant", ProviderData: json.RawMessage(`{"version":1,"provider":"anthropic","model":"haiku","message":{"api":"anthropic-messages"}}`)}, {Role: "user", Text: "x"}},
+		"extra argument":      {{Role: "user", Text: "hi"}, {Role: "assistant", ToolCallID: "c1", ToolName: "python_repl", Arguments: `{"code":"1","x":2}`}, {Role: "tool", ToolCallID: "c1", ToolName: "python_repl", Text: "1"}},
+	} {
+		if _, err := claudeHistory(claudeRequest(messages...)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestClaudeCLIStatusAndValidation(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "text")
+	status, err := cli.Status(context.Background())
+	if err != nil || status != (ClaudeCLIStatus{Version: "2.1.332", Tested: true, LoggedIn: true, AuthMethod: "claude.ai", SubscriptionType: "max"}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if err = cli.ValidateAuthorization(context.Background(), ClaudeCLIProvider, "sonnet", "max"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{{"gpt-5", ""}, {"sonnet", "minimal"}} {
+		if err = cli.ValidateModel(context.Background(), ClaudeCLIProvider, bad[0], bad[1]); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	untested, _ := fakeClaudeCLI(t, "text", "FAKE_CLAUDE_VERSION=2.2.0", `FAKE_CLAUDE_AUTH={"loggedIn": false}`, "FAKE_CLAUDE_AUTH_EXIT=1")
+	status, err = untested.Status(context.Background())
+	if err != nil || status.Tested || status.LoggedIn || status.Version != "2.2.0" {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if err = untested.ValidateAuthorization(context.Background(), ClaudeCLIProvider, "haiku", ""); err == nil || !strings.Contains(err.Error(), "claude_cli_logged_out") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRouterResolvesClaudeCLI(t *testing.T) {
+	router := &Router{Bridge: fakeBridge(t, `{"id":"request-1","ok":true,"result":[{"provider":"anthropic","id":"claude-sonnet-x","name":"Sonnet","contextWindow":200000,"input":["text"],"reasoning":true}]}`+"\n"), Claude: &ClaudeCLI{}}
+	for selector, want := range map[string]string{"claude-cli/opus": "claude-cli/opus", "opus": "claude-cli/opus", "claude-sonnet-x": "anthropic/claude-sonnet-x"} {
+		p, m, err := router.ResolveModel(context.Background(), selector)
+		if err != nil || p+"/"+m != want {
+			t.Fatalf("%s → %s/%s, %v", selector, p, m, err)
+		}
+	}
+}
+
+func TestClaudeCLIStopKillsProcessGroup(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "parked", "FAKE_CLAUDE_GRANDCHILD=1")
+	if _, err := cli.Complete(context.Background(), conversationRequest(nil)); err != nil {
+		t.Fatal(err)
+	}
+	var grandchild int
+	_ = json.Unmarshal(logged(logs(), "grandchild")[0], &grandchild)
+	started := time.Now()
+	cli.Close()
+	// Close returns only after the group is empty; a daemon exiting right after it leaves no descendant.
+	// A killed grandchild may linger as a zombie (EPERM on macOS) until launchd reaps it.
+	gone := time.Now().Add(time.Second)
+	for syscall.Kill(grandchild, 0) != syscall.ESRCH && time.Now().Before(gone) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := syscall.Kill(grandchild, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("Close returned while SIGTERM-ignoring grandchild %d is alive: %v", grandchild, err)
+	}
+	assertGone(t, logs())
+	if elapsed := time.Since(started); elapsed > 6*time.Second {
+		t.Fatalf("Close took %s", elapsed)
+	}
+	t.Logf("Close returned %s after stop, grandchild gone", time.Since(started))
+}

@@ -1,0 +1,23 @@
+{
+  "revision": "3f9c2d7e8a1b4c5d6e7f8091a2b3c4d5e6f70812",
+  "dir": "",
+  "index": {
+    "text": "# Memory\n\n- people/ — people\n",
+    "bytes": 39
+  },
+  "entries": [
+    {
+      "path": "people/",
+      "directory": true,
+      "description": "people and contacts",
+      "last_edited": 1795680000
+    },
+    {
+      "path": "preferences.md",
+      "directory": false,
+      "description": "Owner preferences",
+      "last_edited": 1795600000
+    }
+  ],
+  "total": 2
+}

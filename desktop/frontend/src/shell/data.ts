@@ -1,0 +1,286 @@
+// Connection, profile list and conversation list loading for the shell.
+// Transcript data belongs to the transcript store; the shell refreshes lists only.
+
+import { signal } from "@preact/signals";
+import { adopt, generation } from "../bridge/events";
+import * as bridge from "../bridge/wails";
+import type { ApiError, Conversation, Envelope, Info, Profile, WorkAgent, WorkTree } from "../bridge/types";
+import { observe, seen } from "../state/attention";
+import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
+import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
+import { announce, foreground, handleEnvelope, running, seedRunning, section } from "./state";
+
+export const info = signal<Info | null>(null);
+/** Keys `${generation}/${profile}` whose conversation list has loaded once. */
+export const listsLoaded = signal<string[]>([]);
+
+export const listKey = (store: ProfileStore) => `${store.generation}/${store.profileId}`;
+
+function report(store: ProfileStore | null, err: unknown): void {
+  if (bridge.isStale(err)) {
+    return;
+  }
+  const message = (err as ApiError).message ?? String(err);
+  if (store && isCurrent(store)) {
+    store.error.value = message;
+  }
+  announce(message);
+}
+
+export async function refreshList(store: ProfileStore): Promise<void> {
+  try {
+    const list = await bridge.Conversations(store.profileId, "", 0, "");
+    if (!isCurrent(store)) {
+      return;
+    }
+    store.conversations.value = list.conversations;
+    store.error.value = "";
+    observe(store.profileId, list.conversations);
+    seedRunning(store.profileId, list.conversations);
+    if (!listsLoaded.value.includes(listKey(store))) {
+      listsLoaded.value = [...listsLoaded.value, listKey(store)];
+    }
+    markForegroundSeen();
+  } catch (err) {
+    report(store, err);
+  }
+}
+
+/** markForegroundSeen advances the watermark of the conversation on screen. */
+export function markForegroundSeen(): void {
+  const front = foreground();
+  if (!front) {
+    return;
+  }
+  const conversation = profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId);
+  seen(front.profileId, front.conversationId, 0, conversation?.last_run?.id ?? "");
+}
+
+let pickedGeneration = -1;
+
+export async function loadHome(): Promise<void> {
+  try {
+    const state = await bridge.Home();
+    adopt(state.generation);
+    home.value = state;
+    connection.value = state.connection ?? "";
+    if (state.error || !state.home) {
+      return;
+    }
+    // /v1/info answers 503 while no profile runs; the list (with its Start actions) must still show.
+    const [list, daemon] = await Promise.all([bridge.Profiles(), bridge.Info().catch(() => null)]);
+    if (state.generation !== generation.value) {
+      return;
+    }
+    profiles.value = list.profiles;
+    info.value = daemon;
+    const known = (id: string | undefined) => !!id && list.profiles.some((p) => p.id === id);
+    // A new attach starts on the chosen profile directory, else the last one used; a reconnect keeps the selection.
+    const wanted = pickedGeneration === state.generation ? [activeProfileId.value] : [state.profile, rememberedProfile(), activeProfileId.value];
+    pickedGeneration = state.generation;
+    const pick = wanted.find(known) ?? list.profiles[0]?.id;
+    if (pick) {
+      activeProfileId.value = pick;
+    }
+    const active = list.profiles.find((p) => p.id === activeProfileId.value);
+    if (!active || stateOf(active) === "running") {
+      await refreshList(activeStore.value);
+    }
+  } catch (err) {
+    report(null, err);
+  }
+}
+
+async function loadInfo(): Promise<void> {
+  const at = generation.value;
+  const daemon = await bridge.Info().catch(() => null);
+  if (at === generation.value) {
+    info.value = daemon;
+  }
+}
+
+export async function chooseHome(): Promise<void> {
+  try {
+    const state = await bridge.ChooseHome();
+    adopt(state.generation);
+    home.value = state;
+    connection.value = state.connection ?? "";
+    if (!state.error) {
+      await loadHome();
+    }
+  } catch (err) {
+    report(null, err);
+  }
+}
+
+let previous: { profileId: string; id: string } | null = null;
+
+/** previousConversation is the root selected before the current one in this profile (⌃Tab). */
+export function previousConversation(): string | null {
+  const store = activeStore.value;
+  return previous?.profileId === store.profileId && previous.id !== store.selected.value ? previous.id : null;
+}
+
+export function selectConversation(id: string): void {
+  const store = activeStore.value;
+  if (store.selected.value && store.selected.value !== id) {
+    previous = { profileId: store.profileId, id: store.selected.value };
+  }
+  store.selected.value = id;
+  store.childPath.value = [];
+  section.value = "conversations";
+  markForegroundSeen();
+}
+
+/** shownConversation is the conversation on screen: the innermost open subagent, else the selected root. */
+export function shownConversation(store: ProfileStore): Conversation | undefined {
+  const path = store.childPath.value;
+  return path.length ? path[path.length - 1] : store.conversations.value.find((c) => c.id === store.selected.value);
+}
+
+/** conversationTitle never shows an id: an unnamed conversation is "Untitled · Nov 26" (spec §4.2). */
+export function conversationTitle(c: Conversation): string {
+  // Slack titles start with raw mentions (<@U0123456789>); the ids say nothing to the owner.
+  const title = c.origin === "slack" ? c.title.replace(/<@[A-Z0-9]+>\s*|<@[A-Z0-9]*…?$/g, "").trim() : c.title;
+  if (title && c.title !== c.id) {
+    return title;
+  }
+  const at = c.last_activity_at ? new Date(c.last_activity_at) : new Date();
+  return `Untitled · ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
+}
+
+/** runningTitles names the store's running conversations for the agent tile and the rest state. */
+export function runningTitles(store: ProfileStore): string[] {
+  return (running.value[store.profileId] ?? []).map((id) => {
+    const c = store.conversations.value.find((x) => x.id === id);
+    return c ? conversationTitle(c) : "a conversation";
+  });
+}
+
+function childConversation(agent: WorkAgent): Conversation {
+  return {
+    id: agent.id,
+    name: agent.name,
+    title: agent.name,
+    origin: "child",
+    writable: false,
+    parent_id: agent.parent_id,
+    model: { provider: "", model: agent.model, thinking: agent.thinking },
+    active: agent.status === "running",
+  };
+}
+
+/**
+ * openChild shows a subagent's conversation read-only. The tree it was picked
+ * from gives the ancestors between the tree root and the child; a tree rooted
+ * at an open subagent extends the current path, any other tree starts at its root.
+ */
+export function openChild(store: ProfileStore, tree: WorkTree, childId: string): void {
+  const agents = new Map(tree.agents.map((a) => [a.id, a]));
+  const chain: Conversation[] = [];
+  for (let a = agents.get(childId); a; a = agents.get(a.parent_id)) {
+    chain.unshift(childConversation(a));
+  }
+  const open = store.childPath.value;
+  const at = open.findIndex((c) => c.id === tree.root_id);
+  if (at < 0) {
+    store.selected.value = tree.root_id;
+  }
+  store.childPath.value = [...open.slice(0, at + 1), ...chain];
+  section.value = "conversations";
+  markForegroundSeen();
+  void refreshChild(store);
+}
+
+/** refreshChild replaces the placeholder header of the subagent on screen with the daemon's. */
+async function refreshChild(store: ProfileStore): Promise<void> {
+  const id = store.childPath.value.at(-1)?.id;
+  if (!id) {
+    return;
+  }
+  try {
+    const snapshot = await bridge.Snapshot(store.profileId, id, 1);
+    const path = store.childPath.value;
+    if (isCurrent(store) && path.at(-1)?.id === id) {
+      store.childPath.value = [...path.slice(0, -1), snapshot.conversation];
+    }
+  } catch (err) {
+    report(store, err);
+  }
+}
+
+/** childChanged: a run of the subagent on screen started or finished, or its task row changed. */
+function childChanged(store: ProfileStore, envelope: Envelope): boolean {
+  const id = store.childPath.value.at(-1)?.id;
+  const event = envelope.event;
+  if (!id || !event) {
+    return false;
+  }
+  if (event.kind === "child.changed") {
+    return (event.payload as { child_id?: string } | undefined)?.child_id === id;
+  }
+  return (event.kind === "run.started" || event.kind === "run.finished") && event.conversation_id === id;
+}
+
+export function switchProfile(id: string): void {
+  if (id === activeProfileId.value) {
+    return;
+  }
+  activeProfileId.value = id;
+  rememberProfile(id);
+  void refreshList(activeStore.value);
+}
+
+function listChanged(envelope: Envelope): boolean {
+  const event = envelope.event;
+  switch (event?.kind) {
+    case "run.started":
+    case "run.finished":
+    case "resync":
+      return true;
+    case "snapshot.invalidate": {
+      const sections = (event.payload as { sections?: string[] } | undefined)?.sections ?? [];
+      return sections.length === 0 || sections.includes("conversations");
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * onEnvelope is the shell's update handler. A reconnect inside one attach
+ * keeps every store, so selection and the views on screen stay; the lists are
+ * refetched once the stream is back.
+ */
+export function onEnvelope(envelope: Envelope): void {
+  handleEnvelope(envelope);
+  if (envelope.generation === generation.value && envelope.event?.kind === "profile.changed") {
+    const wasActive = activeStore.value.profileId;
+    applyProfileChange(envelope.event.payload as Profile);
+    // A profile that just became running has a list to load now.
+    if ((envelope.event.payload as Profile).state === "running" && !info.value) {
+      void loadInfo();
+    }
+    if ((envelope.event.payload as Profile).id === wasActive && (envelope.event.payload as Profile).state === "running") {
+      void refreshList(activeStore.value);
+    }
+    return;
+  }
+  const store = activeStore.value;
+  if (envelope.generation !== store.generation) {
+    return;
+  }
+  if (envelope.state === "connected") {
+    void loadHome();
+    void refreshChild(store);
+    return;
+  }
+  if (envelope.event && (!envelope.profile_id || envelope.profile_id === store.profileId)) {
+    if (listChanged(envelope)) {
+      void refreshList(store);
+    }
+    if (childChanged(store, envelope)) {
+      void refreshChild(store);
+    }
+  }
+}

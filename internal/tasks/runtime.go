@@ -1,0 +1,621 @@
+package tasks
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nickspopov/stead/internal/store"
+)
+
+type execution struct {
+	conv   string
+	cancel context.CancelFunc
+}
+
+// HostStopEngine reports the note of a run the host stopped (step limit, goal
+// pause); a host-event turn posts that note instead of its final text.
+type HostStopEngine interface {
+	HostStopNote(ctx context.Context, inputKey string) (string, error)
+}
+
+type work struct{ id, conv, prompt, jobID, kind, watchSpec string }
+
+// LastError reports the latest background persistence/delivery failure, also
+// retained on the occurrence for delivery failures. A failed poll is retried.
+func (s *Service) LastError() error { s.mu.Lock(); defer s.mu.Unlock(); return s.lastError }
+func (s *Service) report(err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	s.mu.Lock()
+	s.lastError = err
+	s.mu.Unlock()
+}
+func wait(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+func (s *Service) scheduler(ctx context.Context) {
+	for {
+		if err := s.reconcileSteering(ctx, false); err != nil {
+			s.report(fmt.Errorf("tasks steering: %w", err))
+		}
+		if err := s.notifyParents(ctx); err != nil {
+			s.report(fmt.Errorf("tasks parent notification: %w", err))
+		}
+		if err := s.admitDue(ctx, time.Now()); err != nil {
+			s.report(fmt.Errorf("tasks schedule: %w", err))
+		}
+		if !wait(ctx, s.cfg.PollInterval) {
+			return
+		}
+	}
+}
+
+// Admission and advancement of the next due time are one SQLite transaction.
+func (s *Service) admitDue(ctx context.Context, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,prompt,conversation_id,destination,timezone,missed_policy,interval_ns,next_ns,kind,cron,watch_spec,delivery_mode FROM jobs WHERE enabled=1 AND cancelled=0 AND next_ns<=? ORDER BY next_ns LIMIT 256`, now.UnixNano())
+	if err != nil {
+		return err
+	}
+	type due struct {
+		id, name, prompt, conv, destination, zone, missed, kind, cron, watch, deliveryMode string
+		interval, next                                                                     int64
+	}
+	jobs := []due{}
+	admitted := []string{}
+	for rows.Next() {
+		var j due
+		if err = rows.Scan(&j.id, &j.name, &j.prompt, &j.conv, &j.destination, &j.zone, &j.missed, &j.interval, &j.next, &j.kind, &j.cron, &j.watch, &j.deliveryMode); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, j)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		enabled := true
+		var next time.Time
+		switch j.kind {
+		case "once":
+			enabled = false
+			next = time.Unix(0, j.next)
+		case "cron":
+			sched, parseErr := parseCron(j.cron, j.zone)
+			if parseErr != nil {
+				return parseErr
+			}
+			next = sched.Next(now)
+			if next.IsZero() {
+				enabled = false
+				next = time.Unix(0, j.next)
+			}
+		default:
+			// Advance from the persisted phase, not from the poll time. Missed runs
+			// coalesce into one admission, even after a long host sleep.
+			step := (now.UnixNano()-j.next)/j.interval + 1
+			next = time.Unix(0, j.next+step*j.interval)
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET next_ns=?,enabled=? WHERE id=?`, next.UnixNano(), enabled, j.id); err != nil {
+			return err
+		}
+		status, reason := "pending", ""
+		if j.missed == "skip" && now.Sub(time.Unix(0, j.next)) > s.cfg.MisfireGrace {
+			status, reason = "skipped", "missed occurrence skipped"
+		}
+		var active int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM work WHERE job_id=? AND status IN ('pending','running','cancelling','receipt_unknown','awaiting_response')`, j.id).Scan(&active); err != nil {
+			return err
+		}
+		if active > 0 {
+			status, reason = "skipped", "overlap skipped"
+		}
+		// The label is added to the admitted occurrence, never to the stored job
+		// spec, so jobs.update cannot label a prompt twice.
+		kind, prompt := "engine", "[job "+LabelName(j.name)+"]\n\n"+j.prompt
+		switch j.kind {
+		case "watch":
+			kind, prompt = "watch", j.prompt
+		case "heartbeat":
+			prompt = "[heartbeat " + LabelName(j.name) + "]\n\n" + j.prompt
+		}
+		source := store.Source{Kind: "job", ID: j.id, Name: j.name, JobKind: j.kind}
+		occurrence := id()
+		admitted = append(admitted, occurrence)
+		// A child's own job results stay in the child conversation; they never wake the parent.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,job_id,prompt,status,error,scheduled_ns,created_ns,destination,kind,watch_spec,delivery_mode,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, occurrence, j.conv, j.id, prompt, status, reason, j.next, now.UnixNano(), j.destination, kind, j.watch, j.deliveryMode, encodeSource(source)); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	for _, occurrence := range admitted {
+		s.occurred(ctx, occurrence)
+	}
+	return nil
+}
+
+// occurred reports a job occurrence's committed state to Config.JobOccurred.
+func (s *Service) occurred(ctx context.Context, occurrenceID string) {
+	if s.cfg.JobOccurred == nil {
+		return
+	}
+	var o Occurrence
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT id,job_id,conversation_id,status,result,error,delivery_status,delivery_error,scheduled_ns FROM work WHERE id=?`, occurrenceID).Scan(&o.ID, &o.JobID, &o.ConversationID, &o.Status, &o.Result, &o.Error, &o.DeliveryStatus, &o.DeliveryError, &at)
+	if err != nil {
+		s.report(fmt.Errorf("tasks job occurrence %s: %w", occurrenceID, err))
+		return
+	}
+	o.ScheduledAt = time.Unix(0, at)
+	s.cfg.JobOccurred(ctx, o)
+}
+
+// coordinationWork is parent-notice work, host-event resumed work such as
+// [bash-done] (not a new session's first prompt), or work for a conversation
+// waiting on active children. A reserved lane claims only this work, so long
+// child turns holding every general worker cannot starve it.
+const coordinationWork = ` AND (p.dedup_key LIKE 'completion:%' OR (p.sender_id='' AND p.job_id='' AND p.kind='engine' AND p.dedup_key NOT LIKE 'session-create:%') OR EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND c.status IN ('pending','running')))`
+
+const coordinationPriority = `CASE WHEN p.dedup_key LIKE 'completion:%' THEN 0 WHEN EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND c.status IN ('pending','running')) THEN 1 ELSE 2 END,`
+
+func (s *Service) claim(ctx context.Context) (work, error) { return s.claimLane(ctx, false) }
+
+func (s *Service) claimLane(ctx context.Context, coordination bool) (work, error) {
+	lane, priority := "", ""
+	if coordination {
+		// Parent notices first, then coordinators of active children, then host events,
+		// so a resumed leaf turn never delays a pending notice.
+		lane, priority = coordinationWork, coordinationPriority
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return work{}, err
+	}
+	defer tx.Rollback()
+	var w work
+	// A busy retry rejoins at its availability time, behind already-ready work
+	// but ahead of later arrivals. Fresh work keeps its creation-time priority.
+	err = tx.QueryRowContext(ctx, `SELECT p.id,p.conversation_id,p.prompt,p.job_id,p.kind,p.watch_spec FROM work p WHERE p.status='pending' AND p.available_ns<=? AND NOT EXISTS (SELECT 1 FROM work r WHERE r.status IN ('running','cancelling','receipt_unknown') AND ((p.conversation_id<>'' AND r.conversation_id=p.conversation_id) OR (p.job_id<>'' AND r.job_id=p.job_id)))`+lane+` ORDER BY `+priority+`MAX(p.created_ns,p.available_ns),p.created_ns,p.id LIMIT 1`, time.Now().UnixNano()).Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec)
+	if err != nil {
+		return w, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET status='running',started_ns=CASE WHEN started_ns=0 THEN ? ELSE started_ns END WHERE id=?`, time.Now().UnixNano(), w.id); err != nil {
+		return w, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='running',error='' WHERE id=? AND status<>'cancelled'`, w.conv); err != nil {
+		return w, err
+	}
+	return w, tx.Commit()
+}
+func (s *Service) worker(ctx context.Context, coordination bool) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		w, err := s.claimLane(ctx, coordination)
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				s.report(fmt.Errorf("tasks claim: %w", err))
+			}
+			if !wait(ctx, s.cfg.PollInterval) {
+				return
+			}
+			continue
+		}
+		s.execute(ctx, w)
+	}
+}
+func (s *Service) execute(ctx context.Context, w work) {
+	runCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.active[w.id] = execution{conv: w.conv, cancel: cancel}
+	s.mu.Unlock()
+	defer func() { cancel(); s.mu.Lock(); delete(s.active, w.id); s.mu.Unlock() }()
+	// Cancellation can win between the durable claim and active registration.
+	var status, destination string
+	if err := s.db.QueryRowContext(runCtx, `SELECT status,destination FROM work WHERE id=?`, w.id).Scan(&status, &destination); err != nil {
+		s.finish(context.WithoutCancel(ctx), w, "", err, ctx.Err() != nil)
+		return
+	}
+	if status == "cancelling" {
+		s.finish(context.WithoutCancel(ctx), w, "", context.Canceled, false)
+		return
+	}
+	if status != "running" {
+		return
+	}
+	runCtx = WithRunDestination(runCtx, w.conv, destination)
+	var result string
+	var err error
+	if w.kind == "watch" {
+		var spec WatchSpec
+		err = json.Unmarshal([]byte(w.watchSpec), &spec)
+		if err == nil {
+			observer := s.cfg.Observe
+			if observer == nil {
+				observer = observeWatch
+			}
+			result, err = observer(runCtx, spec)
+			if len(result) > 1<<20 {
+				result = ""
+				err = errors.New("tasks: observed state exceeds 1MiB")
+			}
+		}
+	} else if w.kind != "engine" && w.kind != "a2a" {
+		err = errors.New("tasks: unsupported work kind " + w.kind)
+	} else {
+		if engine, ok := s.cfg.Engine.(NonblockingEngine); ok {
+			var started bool
+			result, started, err = engine.TryRespondInput(runCtx, w.conv, "task:"+w.id, w.prompt)
+			if !started && err == nil {
+				s.report(s.requeueBusy(context.WithoutCancel(ctx), w))
+				return
+			}
+		} else if recoverable, ok := s.cfg.Engine.(RecoverableEngine); ok {
+			result, err = recoverable.RespondInput(runCtx, w.conv, "task:"+w.id, w.prompt)
+		} else {
+			result, err = s.cfg.Engine.Respond(runCtx, w.conv, w.prompt)
+		}
+	}
+	if err == nil && runCtx.Err() != nil {
+		err = runCtx.Err()
+	}
+	// A committed answer wins over a lost/cancelled return acknowledgement.
+	if err != nil && (w.kind == "engine" || w.kind == "a2a") {
+		if recoverable, ok := s.cfg.Engine.(RecoverableEngine); ok {
+			known, completed, lookupErr := recoverable.CompletedResponse(context.WithoutCancel(ctx), "task:"+w.id)
+			if lookupErr != nil {
+				s.report(fmt.Errorf("tasks engine receipt %s: %w", w.id, lookupErr))
+				// Preserve an unresolved interruption for startup receipt reconciliation,
+				// rather than finalizing failure and losing a potentially committed answer.
+				s.report(s.deferReceipt(context.WithoutCancel(ctx), w, lookupErr))
+				return
+			} else if completed {
+				result, err = known, nil
+			}
+		}
+	}
+	s.finish(context.WithoutCancel(ctx), w, result, err, ctx.Err() != nil)
+}
+
+// A busy conversation must not occupy a worker needed by its own children.
+// Delay this item only; immediately claim other ready work rather than sleeping
+// the whole worker or repeatedly choosing the same oldest busy parent.
+func (s *Service) requeueBusy(ctx context.Context, w work) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'pending' END,available_ns=?,started_ns=0 WHERE id=? AND status IN ('running','cancelling')`, time.Now().Add(s.cfg.PollInterval).UnixNano(), w.id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) finish(ctx context.Context, w work, result string, runErr error, shutdown bool) {
+	err := s.finishState(ctx, w, result, runErr, shutdown, false)
+	s.report(err)
+	if err == nil && w.jobID != "" {
+		s.occurred(ctx, w.id)
+	}
+}
+func (s *Service) finishState(ctx context.Context, w work, result string, runErr error, shutdown, recovery bool) error {
+	status, errText := "completed", ""
+	if runErr != nil {
+		status = "failed"
+		errText = runErr.Error()
+		if shutdown {
+			status = "interrupted"
+			errText = "execution interrupted; effects may have occurred"
+		}
+	}
+	stopNote := ""
+	if engine, ok := s.cfg.Engine.(HostStopEngine); ok && runErr == nil && w.kind != "watch" {
+		var err error
+		if stopNote, err = engine.HostStopNote(ctx, "task:"+w.id); err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current, destination, sender, key string
+	if err = tx.QueryRowContext(ctx, `SELECT status,destination,sender_id,COALESCE(dedup_key,'') FROM work WHERE id=?`, w.id).Scan(&current, &destination, &sender, &key); err != nil {
+		return err
+	}
+	if current == "cancelling" {
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET status='cancelled',finished_ns=? WHERE id=?`, time.Now().UnixNano(), w.id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if current != "running" && !(recovery && (current == "interrupted" || current == "receipt_unknown" || current == "awaiting_response")) {
+		return nil
+	}
+	// A steered input shares the primary run's final answer. Its original run
+	// owner delivers that answer; settling this receipt must not post it again.
+	deliver := destination != "" && current != "awaiting_response"
+	deliveryText := result
+	if w.kind == "watch" && !shutdown {
+		var prior, spec string
+		var initialized bool
+		if err = tx.QueryRowContext(ctx, `SELECT watch_state,watch_initialized,watch_spec FROM jobs WHERE id=?`, w.jobID).Scan(&prior, &initialized, &spec); err != nil {
+			return err
+		}
+		state := result
+		if runErr != nil {
+			encoded, _ := json.Marshal(map[string]string{"observation_error": errText})
+			state = string(encoded)
+		}
+		// Baseline is quiet. A first observation error is visible, repeated identical
+		// errors are quiet, and recovery is a state change. No failure-notice flood.
+		changed := spec == w.watchSpec && ((initialized && prior != state) || (!initialized && runErr != nil))
+		deliver = deliver && changed
+		if spec == w.watchSpec {
+			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET watch_state=?,watch_initialized=1 WHERE id=?`, state, w.jobID); err != nil {
+				return err
+			}
+		}
+		var target WatchSpec
+		_ = json.Unmarshal([]byte(w.watchSpec), &target)
+		deliveryText = fmt.Sprintf("[watch %s]\n%s", target.Target, state)
+		// Only an observation error posts. A state change wakes the conversation
+		// as a host event; the model decides whether the owner must see it.
+		if changed && runErr == nil {
+			deliver = false
+			if w.conv != "" {
+				now := time.Now().UnixNano()
+				if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,source) VALUES(?,?,?,?,'pending',?,?,?,'follow_up',?)`, id(), w.conv, "watch:"+w.id, deliveryText, now, now, destination, encodeSource(store.Source{Kind: "host", Event: "watch", JobKind: "watch"})); err != nil {
+					return err
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, w.conv); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// Owner input admitted through this queue (local API, session creation) keeps
+	// its delivery; local API input has no destination (EnqueueWithMode). A host-event model turn (job, heartbeat, child notice, A2A
+	// message, [bash-done], ...) posts no final text: the model sends what the
+	// owner must see with slack.reply. Failures, watch observation errors and a
+	// host stop note (step limit, goal pause) still post. Only a delivered row
+	// carries the note: a child's parent notice keeps its full final text.
+	ownerInput := sender == "" && w.jobID == "" && (strings.HasPrefix(key, "local:") || strings.HasPrefix(key, "session-create:"))
+	if runErr == nil && !ownerInput && w.kind != "watch" {
+		if deliver && stopNote != "" {
+			deliveryText = stopNote
+		} else {
+			deliver = false
+		}
+	}
+	deliveryStatus := ""
+	if deliver {
+		deliveryStatus = "pending"
+	}
+	// A steered input's answer belongs to the run that absorbed it; never notify twice.
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=CASE WHEN status='awaiting_response' THEN 0 ELSE notify_parent END,status=?,result=?,error=?,delivery_status=?,delivery_text=?,finished_ns=? WHERE id=? AND status IN ('running','interrupted','receipt_unknown','awaiting_response')`, status, result, errText, deliveryStatus, deliveryText, time.Now().UnixNano(), w.id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status=CASE WHEN EXISTS(SELECT 1 FROM work WHERE conversation_id=? AND status='pending') THEN 'pending' ELSE ? END,result=?,error=? WHERE id=? AND status<>'cancelled'`, w.conv, status, result, errText, w.conv); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Service) deliveries(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		d, err := s.claimDelivery(ctx)
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				s.report(err)
+			}
+			if !wait(ctx, s.cfg.PollInterval) {
+				return
+			}
+			continue
+		}
+		err = s.cfg.Deliver(ctx, d)
+		state, last := "delivered", ""
+		if err != nil {
+			state = "pending"
+			last = err.Error()
+			s.report(fmt.Errorf("tasks delivery %s: %w", d.ID, err))
+		}
+		for {
+			_, saveErr := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE work SET delivery_status=?,delivery_error=?,delivery_after_ns=? WHERE id=? AND delivery_status='delivering'`, state, last, time.Now().Add(time.Second).UnixNano(), d.ID)
+			if saveErr == nil {
+				break
+			}
+			s.report(saveErr)
+			// Retry only this acknowledgement, not the already performed delivery.
+			if !wait(ctx, s.cfg.PollInterval) {
+				return
+			}
+		}
+	}
+}
+func (s *Service) claimDelivery(ctx context.Context) (Delivery, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Delivery{}, err
+	}
+	defer tx.Rollback()
+	var d Delivery
+	if err = tx.QueryRowContext(ctx, `SELECT id,job_id,conversation_id,destination,CASE WHEN delivery_text<>'' THEN delivery_text ELSE result END,error FROM work WHERE delivery_status='pending' AND delivery_after_ns<=? ORDER BY created_ns LIMIT 1`, time.Now().UnixNano()).Scan(&d.ID, &d.JobID, &d.ConversationID, &d.Destination, &d.Text, &d.Error); err != nil {
+		return d, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET delivery_status='delivering' WHERE id=?`, d.ID); err != nil {
+		return d, err
+	}
+	return d, tx.Commit()
+}
+
+// notifyParents is a transactional outbox into the same bounded execution queue.
+// It also handles interrupted executions discovered during restart recovery.
+func (s *Service) notifyParents(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id<>a.parent_id AND w.notify_parent<>2 FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	if err != nil {
+		return err
+	}
+	type notice struct {
+		id, child, parent, name, status, result, err, destination string
+		update                                                    bool
+	}
+	notices := []notice{}
+	for rows.Next() {
+		var n notice
+		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.update); err != nil {
+			rows.Close()
+			return err
+		}
+		notices = append(notices, n)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		// A host-event turn of the child that ended without text wakes nobody;
+		// the kickoff completion always notifies, even when empty.
+		if n.update && n.status == "completed" && strings.TrimSpace(n.result) == "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
+				return err
+			}
+			continue
+		}
+		prompt := fmt.Sprintf("[subagent-done %s]\n\nSubagent %q (%s) %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
+		if n.update {
+			prompt = fmt.Sprintf("[subagent-update %s]\n\nSubagent %q (%s) update: %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
+		}
+		source := store.Source{Kind: "subagent", ID: n.child, Name: n.name, Status: n.status, Update: n.update}
+		if n.err != "" {
+			prompt += "\nError: " + n.err
+		}
+		if n.status == "failed" {
+			failures, countErr := providerFailures(ctx, tx, n.child)
+			if countErr != nil {
+				return countErr
+			}
+			if failures > 0 {
+				prompt += fmt.Sprintf("\nThis child's provider failures in a row: %d.", failures)
+			}
+			if failures >= providerFailureLimit {
+				prompt += " agents.send to it is rejected; spawn a replacement child with another model (agents.spawn model=...) or ask the owner."
+			}
+		}
+		var nested, cancelled int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN status='cancelled' THEN 1 END) FROM agents WHERE id=?`, n.parent).Scan(&nested, &cancelled); err != nil {
+			return err
+		}
+		if cancelled == 0 {
+			// A subagent parent reports its continuation upward, once per notice and
+			// bounded by depth; only the root conversation answers the transport.
+			destination := n.destination
+			if nested != 0 {
+				destination = ""
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,source) VALUES(?,?,?,?,?,'pending',?,?,?,?,?)`, id(), n.child, n.parent, "completion:"+n.id, prompt, time.Now().UnixNano(), time.Now().UnixNano(), destination, nested != 0, encodeSource(source)); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, n.parent); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// recoverExecutions reconciles engine receipts before marking unknown work
+// interrupted. It never dispatches the model or repeats the input.
+func (s *Service) recoverExecutions(ctx context.Context) error {
+	engine, ok := s.cfg.Engine.(RecoverableEngine)
+	if !ok {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec FROM work WHERE status IN ('running','interrupted','receipt_unknown') AND kind<>'watch' ORDER BY created_ns`)
+	if err != nil {
+		return err
+	}
+	candidates := []work{}
+	for rows.Next() {
+		var w work
+		if err = rows.Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, w)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, w := range candidates {
+		result, known, lookupErr := engine.CompletedResponse(ctx, "task:"+w.id)
+		if lookupErr != nil {
+			return fmt.Errorf("tasks recover engine receipt %s: %w", w.id, lookupErr)
+		}
+		if known {
+			if err = s.finishState(ctx, w, result, nil, false, true); err != nil {
+				return fmt.Errorf("tasks recover work %s: %w", w.id, err)
+			}
+		}
+	}
+	return nil
+}
+
+// deferReceipt is intentionally not terminal: it must not notify/deliver an
+// apparent failure while the committed engine answer cannot yet be checked.
+func (s *Service) deferReceipt(ctx context.Context, w work, cause error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'receipt_unknown' END,error=? WHERE id=? AND status IN ('running','cancelling')`, "engine receipt lookup failed: "+cause.Error(), w.id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='interrupted',error=? WHERE id=? AND status<>'cancelled'`, "engine receipt lookup failed: "+cause.Error(), w.conv); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

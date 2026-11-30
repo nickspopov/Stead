@@ -1,0 +1,30 @@
+Stead · service: running · codex/gpt-5.5 (high) · memory 3f9c2d7e · /home/owner/.stead-… ● connected
+ 1 Home  2 Conversations  3 Work  4 Memory  5 Health                                                
+Health · inbox                   │Run a11ce000 · in progress                                        
+ 09:00:00 in progress  1h 02m ✗1 │Total 1h 02m · model 2 calls 5.1s · tools 2 calls 900ms · other — 
+ 08:00:00 completed    1m 12s    │Failed or interrupted calls: 1 (error text is in the transcript s…
+                                 │                                                                  
+                                 │Events                                                            
+                                 │  09:00:00 host  ok           50ms  context-build                 
+                                 │  09:00:00 model ok           2.5s  codex/gpt-5.5 in=41200 out=380
+                                 │  09:00:03 model ok           1.9s  anthropic/claude-opus-5-5 in=…
+                                 │  09:00:02 tool  ok          412ms  python_repl kernel-start      
+                                 │✗ 09:00:05 tool  error       488ms  python_repl                   
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+                                 │                                                                  
+Tab panes · Enter open · / search · n new · ? help · q quit                                         

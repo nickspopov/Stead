@@ -1,0 +1,17 @@
+{
+  "connection_id": "linear",
+  "tools": [
+    {
+      "name": "list_issues",
+      "description": "List issues.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

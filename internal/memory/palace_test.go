@@ -1,0 +1,170 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestDescribeContent(t *testing.T) {
+	cases := []struct{ name, content, want string }{
+		{"frontmatter", "---\nname: x\ndescription: Owner profile facts\n---\n# Body\n", "Owner profile facts"},
+		{"heading", "# Release notes\n\nText.\n", "Release notes"},
+		{"prose", "\n\nSome durable fact line.\n- item\n", "Some durable fact line."},
+		{"skip markup", "# \n- bullet\n| table |\nReal prose here.\n", "Real prose here."},
+		{"empty", "---\nname: x\n---\n- only a list\n| table |\n", ""},
+	}
+	for _, tc := range cases {
+		if got := describeContent(tc.content); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	long := strings.Repeat("x", maxDescriptionChars+50)
+	if got := describeContent(long); len([]rune(got)) != maxDescriptionChars || !strings.HasSuffix(got, "...") {
+		t.Errorf("truncation: runes=%d", len([]rune(got)))
+	}
+}
+
+func TestListAtBrowsesDirectories(t *testing.T) {
+	m := fresh(t)
+	ctx := context.Background()
+	writes := []struct{ path, content string }{
+		{"projects/MEMORY.md", "# Projects\n\nWork streams and codebases.\n"},
+		{"projects/stead.md", "---\ndescription: Stead development\n---\n# Stead\n\nFacts.\n"},
+		{"projects/fintech.md", "# Fintech\n\nCurrent employer project.\n"},
+		{"notes/topic.md", "# Topic\n\nA note.\n"},
+	}
+	for _, w := range writes {
+		if err := m.Write(ctx, w.path, w.content, "seed "+w.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := mustSnapshot(t, m)
+
+	root, err := m.ListAt(ctx, snapshot.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.Total == 0 || root.Index == "" { // root MEMORY.md is the init seed
+		t.Fatalf("root listing: total=%d index=%q", root.Total, root.Index)
+	}
+	var projectsDir, notesDir *ListEntry
+	for i := range root.Entries {
+		e := &root.Entries[i]
+		if e.Path == "projects/" && e.Directory {
+			projectsDir = e
+		}
+		if e.Path == "notes/" && e.Directory {
+			notesDir = e
+		}
+		if e.Directory && !strings.HasSuffix(e.Path, "/") {
+			t.Errorf("directory without slash suffix: %q", e.Path)
+		}
+		if e.LastEdited == 0 {
+			t.Errorf("no commit time for %q", e.Path)
+		}
+	}
+	if projectsDir == nil || notesDir == nil {
+		t.Fatalf("missing directory entries: %+v", root.Entries)
+	}
+	if projectsDir.Description != "Projects" {
+		t.Errorf("directory description from index heading: %q", projectsDir.Description)
+	}
+	for i := 1; i < len(root.Entries); i++ {
+		if root.Entries[i-1].LastEdited < root.Entries[i].LastEdited {
+			t.Error("entries not most-recently-edited first")
+		}
+	}
+
+	listing, err := m.ListAt(ctx, snapshot.Revision, "projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listing.Index, "Work streams and codebases.") {
+		t.Fatalf("index not surfaced: %q", listing.Index)
+	}
+	if listing.Total != 2 || len(listing.Entries) != 2 {
+		t.Fatalf("want 2 entries, got %+v", listing.Entries)
+	}
+	byPath := map[string]ListEntry{}
+	for _, e := range listing.Entries {
+		byPath[e.Path] = e
+		if e.Directory {
+			t.Errorf("nested dir leaked into flat file listing: %q", e.Path)
+		}
+	}
+	if byPath["projects/stead.md"].Description != "Stead development" {
+		t.Errorf("frontmatter description: %q", byPath["projects/stead.md"].Description)
+	}
+	if byPath["projects/fintech.md"].Description != "Fintech" {
+		t.Errorf("heading description: %q", byPath["projects/fintech.md"].Description)
+	}
+}
+
+func TestListAtPinningAndValidation(t *testing.T) {
+	m := fresh(t)
+	ctx := context.Background()
+	if err := m.Write(ctx, "notes/a.md", "# A\n", "seed a"); err != nil {
+		t.Fatal(err)
+	}
+	old := mustSnapshot(t, m)
+	if err := m.Write(ctx, "notes/b.md", "# B\n", "seed b"); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := m.ListAt(ctx, old.Revision, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pinned.Total != 1 || pinned.Entries[0].Path != "notes/a.md" {
+		t.Fatalf("old revision observed newer file: %+v", pinned.Entries)
+	}
+	for _, dir := range []string{"../x", "/abs", "notes/", "a//b", ".git", "notes/.hidden"} {
+		if _, err = m.ListAt(ctx, old.Revision, dir); err == nil {
+			t.Errorf("accepted invalid directory %q", dir)
+		}
+	}
+	if _, err = m.ListAt(ctx, old.Revision, "missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing directory: %v", err)
+	}
+}
+
+func TestReadAtSuggestsSimilarPaths(t *testing.T) {
+	m := fresh(t)
+	ctx := context.Background()
+	if err := m.Write(ctx, "projects/stead.md", "# Stead\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.Read(ctx, "stead.md")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("want not-exist, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "projects/stead.md") {
+		t.Fatalf("missing suggestion: %v", err)
+	}
+	if _, err = m.Read(ctx, "nothing-like-this.md"); !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "similar") {
+		t.Fatalf("unexpected suggestion: %v", err)
+	}
+}
+
+func TestListAtPinnedDescriptions(t *testing.T) {
+	m := fresh(t)
+	ctx := context.Background()
+	path := "deferred/notes/topic.md"
+	if err := m.Write(ctx, path, "# Offline testing environment\n", "synthetic fixture"); err != nil {
+		t.Fatal(err)
+	}
+	pinned := mustSnapshot(t, m)
+	if err := m.Write(ctx, path, "# Later topic\n", "update synthetic fixture"); err != nil {
+		t.Fatal(err)
+	}
+	listing, err := m.ListAt(ctx, pinned.Revision, "deferred/notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listing.Total != 1 || len(listing.Entries) != 1 || listing.Entries[0].Path != path ||
+		listing.Entries[0].Description != "Offline testing environment" {
+		t.Fatalf("pinned listing: %+v", listing)
+	}
+}

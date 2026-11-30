@@ -1,0 +1,57 @@
+/* Composer card (spec §5.5), live status line (§5.3), pending tray, control
+   row, slash popover and context popover. */
+.composer{position:relative;display:flex;flex-direction:column;border-radius:var(--r-lg);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line-strong);container-type:inline-size;transition:box-shadow var(--d-med) var(--ease)}
+.composer:focus-within{box-shadow:inset 0 0 0 1px var(--accent), 0 0 0 calc(var(--s3) / 4) var(--fill-accent)}
+/* The textarea grows with its text up to min(40% of the window, 12 of its own lines), then scrolls; writing mode is 80% tall.
+   Sized by CSS, never measured in script: collapsing it to measure lets WebKit lay out the transcript taller for one pass
+   and clamp its scrollTop. */
+.composer textarea{display:block;width:100%;min-height:0;max-height:min(40vh, calc(12lh + var(--s2) + var(--s1) * 1.5));field-sizing:content;overflow-y:auto;padding:calc(var(--s2) + var(--s1) / 2) var(--s3) var(--s1);border:0;background:none;color:var(--text);font:var(--t-body);resize:none;outline:none}
+.composer.writing textarea{height:80vh;max-height:none}
+.composer textarea:focus,.composer textarea:focus-visible{outline:none;box-shadow:none}
+.composer textarea::placeholder{color:var(--text-3)}
+/* live status line */
+.live{display:grid;grid-template-columns:auto auto minmax(0, 1fr) auto auto;align-items:center;column-gap:var(--s2);height:calc(var(--s6) + var(--s1));padding:0 calc(var(--s1) * 1.5) 0 var(--s3);border-bottom:1px solid var(--line);color:var(--text-2);font:var(--t-small);white-space:nowrap}
+/* appears with a fade once the conversation has settled (transcript.css); disappears at once so the dock never holds its height */
+.conversation-pane:has(.transcript-host[data-settled]) .live{transition:opacity var(--d-med) var(--ease-out)}
+@starting-style{.conversation-pane:has(.transcript-host[data-settled]) .live{opacity:0}}
+.live-state{color:var(--accent);font-weight:600}
+.live-act{display:flex;align-items:baseline;gap:calc(var(--s1) * 1.5);min-width:0}
+.live-clock{flex:none}
+.live-sep{flex:none;color:var(--text-disabled)}
+.live-verb{flex:none;color:var(--text-3)}
+.live-object{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.live-kids{display:flex;align-items:center;gap:calc(var(--s1) - 1px)}
+.live-kids:empty{display:none}
+.live-kid{display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-xs);background:none;transition:opacity var(--d-med) var(--ease-out)}
+@starting-style{.conversation-pane:has(.transcript-host[data-settled]) .live-kid{opacity:0}}
+.live-shell{width:var(--icon);height:var(--icon);background:var(--fill-active);color:var(--text-2)}
+.live-more{color:var(--text-3)}
+.live .btn.danger{background:none;box-shadow:none}
+.live .btn.danger:hover:not(:disabled){background:var(--fill-err)}
+/* pending tray: one row-high line per queued input or unresolved receipt */
+.tray{display:flex;flex-direction:column;padding:var(--s1) var(--s1) 0 var(--s3)}
+.tray-line{display:flex;align-items:center;gap:var(--s2);height:var(--row);min-width:0;color:var(--text-2);white-space:nowrap}
+.tray-text{flex:1 1 0}
+.tray-kind{flex:none;color:var(--text-3)}
+.receipt.ok{color:var(--ok)}
+.receipt.unknown{color:var(--warn)}
+.receipt.error{color:var(--err)}
+.composer-hint{margin:0;padding:0 var(--s3);color:var(--text-3)}
+/* control row: never wraps; drops key hint, then the context number and the thinking chip */
+.composer-row{display:flex;align-items:center;gap:calc(var(--s1) / 2);height:calc(var(--s7) - var(--s2));padding:0 var(--s2) 0 calc(var(--s1) * 1.5);white-space:nowrap}
+.composer-keys{margin-left:auto;padding-right:var(--s2);color:var(--text-3);font:var(--t-caption)}
+.composer-row .send{margin-left:auto}
+.composer-keys + .tip-host > .send,.composer-keys + .send{margin-left:calc(var(--s1) * 1.5)}
+@container (max-width: 680px){.composer-keys{display:none}.composer-keys + .tip-host > .send{margin-left:auto}}
+@container (max-width: 520px){.composer-row .chip.opt,.composer-row .gauge-n{display:none}}
+.composer-readonly{display:flex;align-items:center;height:calc(var(--s7) - var(--s2));margin:0;padding:0 var(--s3);color:var(--text-2)}
+/* slash commands: anchored above the card */
+.composer .slash-popover{position:absolute;bottom:calc(100% + var(--s1));left:0;width:min(calc(var(--measure) * 0.6), 100%)}
+.slash-popover .usage{flex:none}
+.slash-popover .help{color:var(--text-2)}
+/* context ring and popover */
+.context-gauge.error .gauge-n{color:var(--text-3)}
+.context-pop{width:calc(var(--panel-w) - var(--s5));padding:var(--s3);gap:var(--s2)}
+.context-big,.context-basis{margin:0}
+.context-basis{color:var(--text-2)}
+.context-acts{display:flex;justify-content:flex-end}

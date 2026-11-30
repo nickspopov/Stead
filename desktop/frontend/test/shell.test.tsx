@@ -1,0 +1,321 @@
+// Shell: navigation keys, side-panel docking, reconnect, inactive-profile
+// attention, the attention watermark across a reload, the tile sentence and groups. The views of other
+// items are stand-ins mounted through the shell slots.
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Conversation, Envelope } from "../src/bridge/types";
+
+type Fixture = Record<string, Conversation[]>;
+
+const handlers: ((e: Envelope) => void)[] = [];
+let calls: string[] = [];
+let lists: Fixture;
+let dispose: (() => void) | null = null;
+
+const conversation = (id: string, over: Partial<Conversation> = {}): Conversation => ({
+  id,
+  title: id,
+  origin: "local",
+  writable: true,
+  model: { provider: "fake", model: "echo" },
+  active: false,
+  last_activity_at: new Date().toISOString(),
+  ...over,
+});
+
+function fixture(): Fixture {
+  return {
+    default: [
+      conversation("c1", { title: "stead-dev", cwd: "/home/owner/projects/stead", active: true, last_run: { id: "r1", status: "running" } }),
+      conversation("c2", { title: "inbox", last_run: { id: "r2", status: "completed" } }),
+      conversation("c3", { title: "DM", origin: "slack", writable: true, last_run: { id: "r3", status: "completed" } }),
+    ],
+    other: [conversation("o1", { title: "other-1", last_run: { id: "or1", status: "completed" } })],
+  };
+}
+
+function installBridge(gen = 1) {
+  handlers.length = 0;
+  calls = [];
+  const reply = (data: unknown, profile = "default") => Promise.resolve({ generation: gen, profile_id: profile, data: structuredClone(data) });
+  window.runtime = { EventsOn: (_name, fn) => (handlers.push(fn), () => handlers.splice(handlers.indexOf(fn), 1)) };
+  window.go = {
+    main: {
+      App: {
+        Home: () => (calls.push("Home"), Promise.resolve({ home: "/tmp/home", generation: gen, connection: "connected" })),
+        Profiles: () => (
+          calls.push("Profiles"),
+          reply(
+            {
+              profiles: [
+                { id: "default", name: "Stead" },
+                { id: "other", name: "Other" },
+              ],
+            },
+            "",
+          )
+        ),
+        Info: () => (calls.push("Info"), reply({ product: "Stead", protocol_version: 2, capabilities: [] }, "")),
+        Conversations: (...args: unknown[]) => {
+          const p = args[0] as string;
+          calls.push(`Conversations:${p}`);
+          return reply({ conversations: lists[p] }, p);
+        },
+      },
+    },
+  };
+}
+
+const fire = (e: Envelope) => handlers.forEach((fn) => fn(e));
+const event = (profile: string, conversationId: string, kind: "run.started" | "run.finished" | "message.appended", payload: object): Envelope => ({
+  generation: 1,
+  profile_id: profile,
+  event: { seq: 1, cursor: "x:1", profile_id: profile, conversation_id: conversationId, kind, payload },
+});
+
+async function until<T>(fn: () => T | null | undefined | false): Promise<T> {
+  for (let i = 0; i < 200; i++) {
+    const v = fn();
+    if (v) {
+      return v;
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("timed out");
+}
+
+async function mount() {
+  const { slots } = await import("../src/shell/slots");
+  slots.transcript = ({ conversation }) => (
+    <div class="stand-in-transcript" style={{ height: "4000px" }}>
+      rows of {conversation.id}
+    </div>
+  );
+  slots.composer = () => <textarea class="stand-in-composer" />;
+  slots.panel = ({ overlay }) => <aside class="stand-in-panel" data-overlay={String(overlay)} />;
+  const { start } = await import("../src/shell/app");
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  dispose = start(root);
+  await until(() => root.querySelector(".conv-row"));
+  return root;
+}
+
+const row = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`.conv-row[data-id="${id}"]`)!;
+const conv = (root: HTMLElement, id: string) => row(root, id).closest<HTMLElement>(".conv")!;
+const key = (code: string, extra: KeyboardEventInit = {}) =>
+  window.dispatchEvent(new KeyboardEvent("keydown", { code, metaKey: true, bubbles: true, cancelable: true, ...extra }));
+
+beforeEach(() => {
+  vi.resetModules();
+  localStorage.clear();
+  lists = fixture();
+  window.innerWidth = 1280;
+  installBridge();
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = null;
+  document.body.innerHTML = "";
+});
+
+test("⌘1–⌘4 switch pages; ⌘, ⌘N ⌘⌥S ⌘I ⌘K act; no nav leads to a placeholder", async () => {
+  const root = await mount();
+  const current = () => root.querySelector(".nav-item[aria-current=page] .lbl")?.textContent;
+  expect(Array.from(root.querySelectorAll(".nav-item .lbl")).map((e) => e.textContent)).toEqual(["Conversations", "Now", "Memory", "Board"]);
+  for (const [i, label] of ["Conversations", "Now", "Memory", "Board"].entries()) {
+    key(`Digit${i + 1}`);
+    await until(() => current() === label);
+    expect(root.textContent).not.toContain("not part of this build");
+  }
+  key("Digit5");
+  await new Promise((r) => setTimeout(r, 10));
+  expect(current()).toBe("Board");
+
+  key("Comma");
+  await until(() => document.querySelector(".agent-sheet"));
+  document.querySelector<HTMLElement>(".agent-sheet")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => !document.querySelector(".agent-sheet"));
+
+  key("KeyN");
+  await until(() => document.querySelector(".sheet.create"));
+  const { createOpen } = await import("../src/shell/state");
+  createOpen.value = false;
+  await until(() => !document.querySelector(".sheet")); // shortcuts do not act behind a sheet
+
+  key("KeyS", { altKey: true });
+  await until(() => !root.querySelector(".sidebar"));
+  expect(root.querySelector(".shell")!.getAttribute("data-sidebar")).toBe("hidden");
+  key("KeyS", { altKey: true });
+  await until(() => root.querySelector(".sidebar"));
+
+  key("Digit1");
+  row(root, "c1").click();
+  await until(() => root.querySelector(".conversation-pane"));
+  key("KeyI");
+  await until(() => root.querySelector(".stand-in-panel"));
+  const { panelStack } = await import("../src/panel/state");
+  expect(panelStack.value).toEqual([{ kind: "details", conversationId: "c1" }]);
+  key("KeyI");
+  await until(() => !root.querySelector(".stand-in-panel"));
+
+  const { palette } = await import("../src/palette/state");
+  key("KeyK");
+  await until(() => palette.value);
+});
+
+test("the side panel docks from 1240 px and overlays main below", async () => {
+  window.innerWidth = 1440;
+  const root = await mount();
+  row(root, "c1").click();
+  await until(() => root.querySelector(".conversation-pane"));
+  key("KeyI");
+  await until(() => root.querySelector(".panel-col .stand-in-panel"));
+  expect(root.querySelector(".shell")!.getAttribute("data-panel")).toBe("docked");
+  window.innerWidth = 1100;
+  window.dispatchEvent(new Event("resize"));
+  await until(() => root.querySelector(".main-col .panel-overlay .stand-in-panel[data-overlay=true]"));
+  expect(root.querySelector(".panel-col")).toBeNull();
+  root.querySelector<HTMLElement>(".scrim")!.click();
+  await until(() => !root.querySelector(".stand-in-panel"));
+});
+
+test("reconnect keeps selection, draft and scroll; the tile says Offline; no banner", async () => {
+  const root = await mount();
+  row(root, "c1").click();
+  const area = await until(() => root.querySelector<HTMLTextAreaElement>(".stand-in-composer"));
+  const scroller = root.querySelector<HTMLElement>(".transcript-scroll")!;
+  area.focus();
+  area.value = "draft, do not send";
+  area.setSelectionRange(4, 4);
+  scroller.scrollTop = 200;
+  const compose = () => root.querySelectorAll<HTMLButtonElement>(".sb-bar button")[1];
+
+  calls = [];
+  fire({ generation: 1, state: "reconnecting" });
+  await until(() => root.querySelector(".tile-state")?.textContent === "Offline");
+  expect(root.querySelector(".banner")).toBeNull();
+  expect(compose().disabled).toBe(true);
+
+  fire({ generation: 1, state: "connected" });
+  await until(() => root.querySelector(".tile-state")?.textContent !== "Offline" && calls.includes("Conversations:default"));
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(root.querySelector(".stand-in-composer")).toBe(area);
+  expect(root.querySelector(".transcript-scroll")).toBe(scroller);
+  expect({
+    focused: document.activeElement === area,
+    draft: area.value,
+    caret: area.selectionStart,
+    scroll: scroller.scrollTop,
+    selected: row(root, "c1").getAttribute("aria-selected"),
+    newEnabled: !compose().disabled,
+  }).toEqual({ focused: true, draft: "draft, do not send", caret: 4, scroll: 200, selected: "true", newEnabled: true });
+});
+
+test("an inactive profile with a failed run shows a dot on the tile and no toast", async () => {
+  const root = await mount();
+  fire(event("other", "o1", "run.started", { run_id: "or2" }));
+  fire(event("other", "o1", "run.finished", { run_id: "or2", status: "failed" }));
+  await until(() => root.querySelector(".tile .dot.new"));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(root.querySelector("[aria-live]")!.textContent).toBe("");
+  expect(root.querySelector('[role="alert"], .toast, .banner')).toBeNull();
+
+  root.querySelector<HTMLButtonElement>(".tile")!.click();
+  await until(() => document.querySelector(".pop .mi"));
+  const rows = Array.from(document.querySelectorAll(".pop .mi")).map((r) => r.textContent);
+  expect(rows.some((r) => r?.includes("Other") && r.includes("needs you"))).toBe(true);
+
+  // The same failure in the active profile moves its row to Needs you and is announced once.
+  lists.default[1].last_run = { id: "r4", status: "failed" };
+  fire(event("default", "c2", "run.started", { run_id: "r4" }));
+  fire(event("default", "c2", "run.finished", { run_id: "r4", status: "failed" }));
+  await until(() => conv(root, "c2").querySelector(".dot.err"));
+  expect(conv(root, "c2").closest(".conv-group")!.getAttribute("aria-label")).toBe("Needs you");
+  expect(root.querySelector("[aria-live]")!.textContent).toBe("inbox: run failed");
+});
+
+test("the attention watermark survives a reload", async () => {
+  let root = await mount();
+  lists.default[1].last_run = { id: "r5", status: "completed" };
+  fire(event("default", "c2", "run.started", { run_id: "r5" }));
+  fire(event("default", "c2", "run.finished", { run_id: "r5", status: "completed" }));
+  fire(event("default", "c1", "message.appended", { id: 41, role: "assistant" }));
+  await until(() => conv(root, "c2").classList.contains("unread") && conv(root, "c1").classList.contains("unread"));
+  row(root, "c2").click();
+  await until(() => !conv(root, "c2").classList.contains("unread"));
+
+  dispose!();
+  dispose = null;
+  document.body.innerHTML = "";
+  vi.resetModules();
+  installBridge();
+  root = await mount();
+  expect(conv(root, "c2").classList.contains("unread")).toBe(false);
+  expect(conv(root, "c1").classList.contains("unread")).toBe(true);
+  expect(JSON.parse(localStorage.getItem("stead.attention.v1")!).default.c2.seen).toEqual({ messageId: 0, runId: "r5" });
+});
+
+test("the agent tile's state sentence", async () => {
+  const { stateSentence } = await import("../src/shell/tile");
+  const line = (a: Parameters<typeof stateSentence>[0]) => {
+    const s = stateSentence(a);
+    return s.word + s.rest;
+  };
+  const base = { online: true, running: [] as string[], subagents: 0, needYou: 0 };
+  expect(line(base)).toBe("Idle");
+  expect(line({ ...base, needYou: 2 })).toBe("Idle · 2 need you");
+  expect(line({ ...base, running: ["UI v2 — design round"] })).toBe("Working in UI v2 — design round");
+  expect(line({ ...base, running: ["a", "b"], subagents: 3 })).toBe("Working in 2 conversations · 3 subagents");
+  expect(line({ ...base, running: ["a"], subagents: 1 })).toBe("Working in a · 1 subagent");
+  expect(line({ ...base, online: false, running: ["a"] })).toBe("Offline");
+});
+
+test("the list groups into Needs you · Active · Today · Earlier · Slack (folded)", async () => {
+  const root = await mount();
+  const { groupConversations } = await import("../src/shell/sidebar");
+  const old = new Date(Date.now() - 3 * 86400_000).toISOString();
+  const groups = groupConversations("default", [...lists.default, conversation("c4", { title: "old", last_activity_at: old })], null);
+  expect(groups.map((g) => [g.label, g.rows.map((c) => c.id)])).toEqual([
+    ["Active", ["c1"]],
+    ["Today", ["c2"]],
+    ["Earlier", ["c4"]],
+    ["Slack", ["c3"]],
+  ]);
+  expect(row(root, "c3")).toBeNull();
+  root.querySelector<HTMLButtonElement>(".sect.fold")!.click();
+  await until(() => row(root, "c3"));
+  expect(root.querySelector(".conv-time")!.textContent).toBe("now");
+});
+
+test("on Now no conversation row looks selected; the resizer is keyboard-operable; a wide sidebar+panel overlays", async () => {
+  window.innerWidth = 1240;
+  const root = await mount();
+  row(root, "c1").click();
+  await until(() => conv(root, "c1").classList.contains("sel"));
+  key("Digit2");
+  await until(() => !conv(root, "c1").classList.contains("sel"));
+  expect(row(root, "c1").tabIndex).toBe(0);
+  key("Digit1");
+  await until(() => conv(root, "c1").classList.contains("sel"));
+
+  const { prefs } = await import("../src/state/prefs");
+  const sep = root.querySelector<HTMLElement>(".sidebar > .resizer")!;
+  expect(sep.tabIndex).toBe(0);
+  const before = prefs.value.sidebarWidth;
+  sep.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  expect(prefs.value.sidebarWidth).toBe(before + 8);
+  expect(Number((await until(() => root.querySelector(".sidebar > .resizer[aria-valuenow]")))!.getAttribute("aria-valuenow"))).toBe(before + 8);
+
+  const { setPref } = await import("../src/state/prefs");
+  const { panelMode } = await import("../src/shell/state");
+  key("KeyI");
+  await until(() => panelMode.value !== "closed");
+  setPref("sidebarWidth", 248);
+  setPref("panelWidth", 360);
+  expect(panelMode.value).toBe("docked");
+  setPref("sidebarWidth", 320);
+  setPref("panelWidth", 480);
+  expect(panelMode.value).toBe("overlay"); // main would be 1240 - 320 - 480 = 440 < 632
+});

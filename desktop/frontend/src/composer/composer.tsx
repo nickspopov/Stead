@@ -1,0 +1,450 @@
+// The composer (spec §5.5): live status line, pending tray, a native textarea
+// that grows to min(40vh, 12 lines) in CSS (ui/composer.css), and the control row. Enter sends or
+// steers (with a soft keyboard Return is a newline and Send sends), ⌘Enter inserts a newline, slash commands go to the dispatcher, and
+// receipts with an unknown outcome stay in the tray until resolved.
+// The textarea is uncontrolled so live re-renders never touch its value,
+// caret or IME composition.
+
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import * as bridge from "../bridge/wails";
+import type { Conversation, InputMode, ModelSelection } from "../bridge/types";
+import { available, register } from "../commands/dispatcher";
+import { pickerRequest } from "../commands/registry";
+import { ModelChips, Picker } from "../picker/picker";
+import { commit, loadCatalog, pickerQuery } from "../picker/state";
+import { mutationBlock, softKeys } from "../shell/state";
+import { profileStore, type ProfileStore } from "../state/profile";
+import { reading, readingKey } from "../transcript/reading";
+import { Button, IconButton, Tooltip } from "../ui";
+import { openQueueCancel } from "../work/cancel-queued";
+import { workData } from "../work/state";
+import "../ui/composer.css";
+import { ContextGauge } from "./gauge";
+import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
+import { LiveLine, runActive } from "./live";
+import * as receipts from "./receipts";
+import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
+
+const FADE_MS = 5000;
+const STEER_HELP = "Added to the current run at its next safe boundary; if the run is already finishing, it runs as the next turn.";
+const builtins = new Set(["queue", "help", "cwd"]);
+
+export interface ComposerProps {
+  profileId: string;
+  conversation: Conversation;
+  composer: receipts.Composer;
+  capabilities: readonly string[];
+  submit?: receipts.SubmitFn;
+  lookup?: receipts.LookupFn;
+  showHints?: boolean;
+  /** Ready attachments exist: whitespace-only text may be sent (spec §3.2). */
+  allowEmpty?: boolean;
+  /** The row above the controls: attachment thumbnails. */
+  attachments?: ComponentChildren;
+  /** Control-row items owned by other items: attach, model and thinking chips, context gauge. */
+  footer?: ComponentChildren;
+}
+
+type Caption = { tone: "ok" | "unknown" | "error"; text: string } | null;
+
+function caption(result: receipts.SendResult, mode: InputMode): Caption {
+  if ("error" in result) {
+    return result.keep
+      ? { tone: "unknown", text: `Outcome unknown: ${result.error.message}` }
+      : { tone: "error", text: result.error.message };
+  }
+  if (result.pending) {
+    return { tone: "unknown", text: "Pending: not admitted yet" };
+  }
+  const { status, duplicate } = result.receipt;
+  if (status === "rejected") {
+    return { tone: "error", text: result.receipt.detail || "Rejected" };
+  }
+  const what = mode === "steer" ? "Steer" : "Message";
+  return { tone: "ok", text: `${what} ${status}${duplicate ? " (duplicate request)" : ""}` };
+}
+
+export function Composer(props: ComposerProps) {
+  const { profileId, conversation, composer: c, capabilities } = props;
+  const id = conversation.id;
+  const running = runActive(profileId, conversation);
+  // Local input never steers a Slack conversation's run; it queues as the next turn.
+  const steers = running && conversation.origin !== "slack";
+  const submit: receipts.SubmitFn =
+    props.submit ?? ((requestID, conversationID, text, mode) => bridge.Submit(profileId, requestID, conversationID, text, mode));
+  const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
+
+  const area = useRef<HTMLTextAreaElement>(null);
+  const pasted = useRef(false);
+  const dismissedQuery = useRef<string | null>(null);
+  const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [note, setNote] = useState<Caption>(() =>
+    receipts.pendingFor(c, id) ? { tone: "unknown", text: "A message from before may not have been admitted" } : null,
+  );
+  const [popover, setPopover] = useState<{ items: SlashCommand[]; index: number } | null>(null);
+  const [literal, setLiteral] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [inFlight, setInFlight] = useState(false);
+
+  const visible = () => slashCommands.filter((s) => builtins.has(s.name) || available(s.name, capabilities));
+  const recognised = (text: string) => {
+    const parsed = pasted.current ? null : parse(text);
+    return parsed && visible().some((s) => s.name === parsed.name) ? parsed : null;
+  };
+
+  const show = (next: Caption) => {
+    clearTimeout(fade.current);
+    setNote(next);
+    if (next?.tone === "ok") {
+      fade.current = setTimeout(() => setNote(null), FADE_MS);
+    }
+  };
+
+  const setText = (text: string) => {
+    const el = area.current!;
+    el.value = text;
+    receipts.setDraft(c, id, text);
+    pasted.current = false;
+    updateSlash();
+  };
+
+  const updateSlash = () => {
+    const text = area.current?.value ?? "";
+    const typed = pasted.current ? null : query(text);
+    if (typed === null || typed === dismissedQuery.current) {
+      setPopover(null);
+    } else {
+      dismissedQuery.current = null;
+      const items = filter(visible(), typed);
+      setPopover(items.length ? { items, index: 0 } : null);
+    }
+    const parsed = pasted.current ? null : parse(text);
+    setLiteral(!!parsed && !recognised(text) && typed === null);
+  };
+
+  useLayoutEffect(() => {
+    const el = area.current!;
+    for (const [name, value] of Object.entries(textAttributes)) {
+      el.setAttribute(name, value);
+    }
+    el.value = receipts.draft(c, id);
+  }, []);
+
+  useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
+  useEffect(() => () => clearTimeout(fade.current), []);
+
+  const track = (p: Promise<receipts.SendResult> | null, mode: InputMode) => {
+    if (!p) {
+      return;
+    }
+    setInFlight(true);
+    void p.then((result) => {
+      setInFlight(false);
+      // Only a cleared draft is written back; text typed meanwhile stays.
+      if (area.current && area.current.value !== receipts.draft(c, id)) {
+        setText(receipts.draft(c, id));
+      }
+      show(caption(result, mode));
+    });
+  };
+
+  // Every submission returns the page to the bottom and FOLLOWING (spec §5.4 decision 5).
+  const follow = () => reading(readingKey(profileId, id)).follow();
+
+  // Mutating submissions are refused while commands are paused, before the draft or reading state changes.
+  const mutating = new Set(["new", "model", "thinking", "stop", "queue", "cancel-queued", "compact", "rename"]);
+  const paused = () => {
+    const block = mutationBlock.value;
+    if (block) {
+      show({ tone: "error", text: block });
+    }
+    return !!block;
+  };
+
+  const runCommand = (name: string, args: string) => {
+    if (mutating.has(name) && paused()) {
+      return;
+    }
+    setText("");
+    switch (name) {
+      case "help":
+        setText("/");
+        return;
+      case "queue":
+        follow();
+        track(receipts.send(c, id, "follow_up", submit, args), "follow_up");
+        return;
+      case "cwd":
+        if (conversation.cwd) {
+          void navigator.clipboard?.writeText(conversation.cwd);
+          show({ tone: "ok", text: `Working directory: ${conversation.cwd} (copied)` });
+        } else {
+          show({ tone: "ok", text: "No working directory recorded" });
+        }
+        return;
+    }
+    available(name, capabilities)?.run(args, { profileId, conversationId: id });
+  };
+
+  const sendMode = (mode: InputMode) => {
+    const text = area.current!.value;
+    const command = recognised(text);
+    if (command) {
+      runCommand(command.name, command.args);
+      return;
+    }
+    if (paused()) {
+      return;
+    }
+    // Images cannot steer: the daemon admits them only as a follow_up.
+    const effective: InputMode = c.attachments(id).length ? "follow_up" : mode;
+    follow();
+    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty), effective);
+  };
+
+  const choose = (item: SlashCommand) => {
+    const typed = query(area.current!.value);
+    if (typed === item.name) {
+      runCommand(item.name, "");
+    } else {
+      setText(`/${item.name} `);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    const el = area.current!;
+    if (popover && !e.isComposing && e.keyCode !== 229) {
+      const n = popover.items.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setPopover({ ...popover, index: (popover.index + (e.key === "ArrowDown" ? 1 : n - 1)) % n });
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dismissedQuery.current = query(el.value);
+        setPopover(null);
+        return;
+      }
+      if (e.key === "Enter" && !e.metaKey && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        choose(popover.items[popover.index]);
+        return;
+      }
+    }
+    if (e.key === "ArrowUp" && !el.value && receipts.lastSent(c, id)) {
+      e.preventDefault();
+      setText(receipts.lastSent(c, id));
+      return;
+    }
+    const action = keyAction(e, steers, softKeys.value);
+    if (!action) {
+      return;
+    }
+    e.preventDefault();
+    if ("newline" in action) {
+      insertNewline(el);
+    } else {
+      sendMode(action.send);
+    }
+  };
+
+  const lastSpace = useRef(0);
+  // The macOS double-space period, kept by hand because autocorrect="off" also switches it off in WebKit.
+  const onBeforeInput = (e: InputEvent) => {
+    if (e.inputType !== "insertText" || e.data !== " " || e.isComposing) {
+      return;
+    }
+    const el = area.current!;
+    const at = periodShortcut(el.value, el.selectionStart, el.selectionEnd, performance.now() - lastSpace.current);
+    lastSpace.current = at === null ? performance.now() : 0;
+    if (at === null) {
+      return;
+    }
+    e.preventDefault();
+    el.setSelectionRange(at - 1, at);
+    if (!document.execCommand?.("insertText", false, ". ")) {
+      el.setRangeText(". ", at - 1, at, "end");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  };
+
+  const onInput = () => {
+    const el = area.current!;
+    if (!el.value) {
+      pasted.current = false;
+    }
+    receipts.setDraft(c, id, el.value);
+    updateSlash();
+  };
+
+  if (!conversation.writable) {
+    const parent = conversation.parent_id ? profileStore(profileId).conversations.value.find((p) => p.id === conversation.parent_id)?.title : undefined;
+    return (
+      <p class="composer-readonly">{`Subagent of ${parent ?? "its parent"} · read-only`}</p>
+    );
+  }
+
+  const pending = receipts.pendingFor(c, id);
+  const queued = workData(profileStore(profileId)).value.queues[id] ?? [];
+  const images = c.attachments(id).length > 0;
+  const primary: InputMode = steers ? "steer" : "follow_up";
+  const label = running ? (images || !steers ? "Queue" : "Steer") : "Send";
+  const block = mutationBlock.value;
+  return (
+    <div class={writing ? "composer writing" : "composer"} data-probe="composer">
+      {popover && (
+        <div class="pop slash-popover" role="listbox" aria-label="Commands">
+          {popover.items.map((item, i) => (
+            <div
+              key={item.name}
+              role="option"
+              aria-selected={i === popover.index}
+              class={i === popover.index ? "mi sel" : "mi"}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(item);
+              }}
+            >
+              <span class="usage mono">{item.usage}</span>
+              <span class="lbl help">{item.help}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <LiveLine profileId={profileId} conversation={conversation} />
+      {(note || queued.length > 0) && (
+        <div class="tray">
+          {note && (
+            <div class={`tray-line receipt ${note.tone}`} role="status" aria-live="polite">
+              <span class="tray-text t1">{note.text}</span>
+              {note.tone === "unknown" && pending && !inFlight && (
+                <>
+                  <Button variant="ghost" size="sm" onClick={() => track(receipts.check(c, id, lookup), pending.mode)}>
+                    Check status
+                  </Button>
+                  <Button variant="ghost" size="sm" disabled={!!block} tip={block || "The same request id will not run twice"} onClick={() => paused() || (follow(), track(receipts.retry(c, id, submit), pending.mode))}>
+                    Send again
+                  </Button>
+                </>
+              )}
+              {note.tone !== "ok" && (
+              <IconButton
+                icon="x"
+                dense
+                label={note.tone === "unknown" && pending ? "Dismiss — the message may still run" : "Dismiss"}
+                onClick={() => {
+                  if (note.tone === "unknown" && pending) {
+                    receipts.dismiss(c, id);
+                  }
+                  show(null);
+                }}
+              />
+              )}
+            </div>
+          )}
+          {queued.map((q) => (
+            <div key={q.work_id} class="tray-line queued">
+              <span class="tray-kind">{q.mode === "steer" ? "Steer" : "Queued"}</span>
+              <span class="tray-text t1">{q.preview.text}</span>
+              <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, id, conversation.title, [q])} />
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={area}
+        rows={1}
+        placeholder={steers ? "Steer Stead while it works…" : "Message Stead…"}
+        aria-label="Message"
+        enterkeyhint={softKeys.value ? "enter" : "send"}
+        onBeforeInput={onBeforeInput}
+        onInput={onInput}
+        onKeyDown={onKeyDown}
+        onPaste={() => {
+          pasted.current = true;
+        }}
+      />
+      {literal && <p class="composer-hint">Unknown command — it will be sent as text.</p>}
+      {conversation.origin === "slack" && <p class="composer-hint">Slack conversation · replies here stay local</p>}
+      {props.attachments}
+      <div class="composer-row">
+        {props.footer}
+        {props.showHints !== false && !softKeys.value && (
+          <span class="composer-keys">{running ? (images || !steers ? "↵ Queue" : "↵ Steer · ⇧⌘↵ Queue") : "↵ Send · ⇧↵ New line"}</span>
+        )}
+        <Tooltip text={block || (steers && !images ? STEER_HELP : "")}>
+          <button type="button" class="btn primary send" disabled={inFlight || !!block} onClick={() => sendMode(primary)}>
+            {label}
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
+export interface ModelControlsProps {
+  store: ProfileStore;
+  conversation: Conversation;
+  /** Info.default_model. */
+  profileDefault: ModelSelection;
+  capabilities: readonly string[];
+}
+
+/**
+ * ModelControls are the bottom-row model and thinking chips, the context
+ * gauge, and the picker that ⌘⇧M (shell/keys.ts) and `/model [query]` open
+ * through `pickerRequest` (spec §3.3). An exact `provider/id`, or
+ * an id only one provider has, is set directly without the picker.
+ */
+export function ModelControls({ store, conversation, profileDefault, capabilities }: ModelControlsProps) {
+  const query = pickerQuery.value;
+  const setQuery = (q: string | null) => (pickerQuery.value = q);
+  const opener = useRef<HTMLElement | null>(null);
+  const request = pickerRequest.value;
+  useEffect(() => () => setQuery(null), [store, conversation.id]);
+
+  useEffect(() => {
+    if (!request || request.profileId !== store.profileId || request.conversationId !== conversation.id) {
+      return;
+    }
+    pickerRequest.value = null;
+    opener.current = document.activeElement as HTMLElement | null;
+    void open(request.query);
+  }, [request]);
+
+  const open = async (q: string) => {
+    if (q) {
+      const models = await loadCatalog().catch(() => []);
+      const exact = models.filter((m) => `${m.provider}/${m.id}` === q || m.id === q);
+      if (exact.length === 1) {
+        const selection = { provider: exact[0].provider, model: exact[0].id, thinking: "" };
+        if ("ok" in (await commit(store, conversation.id, selection, { key: "", requestID: "" }))) {
+          return;
+        }
+      }
+    }
+    setQuery(q);
+  };
+
+  return (
+    <>
+      <ModelChips store={store} conversationID={conversation.id} current={conversation.model} profileDefault={profileDefault} />
+      {capabilities.includes("context") && <ContextGauge store={store} conversation={conversation} />}
+      {query !== null && (
+        <Picker
+          store={store}
+          conversationID={conversation.id}
+          current={conversation.model}
+          profileDefault={profileDefault}
+          initialQuery={query}
+          onClose={() => {
+            setQuery(null);
+            opener.current?.focus();
+          }}
+        />
+      )}
+    </>
+  );
+}

@@ -1,0 +1,1165 @@
+package provider
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	// ClaudeCLIProvider routes requests to the owner's official, logged-in claude CLI.
+	ClaudeCLIProvider = "claude-cli"
+	// ClaudeCLITestedVersion is the CLI version whose stream-json history replay
+	// (shouldQuery:false frames, assistant frames, SDK MCP, can_use_tool) was
+	// verified. That replay path is not a documented CLI interface.
+	ClaudeCLITestedVersion = "2.1.332"
+	claudeToolName         = "mcp__stead__python_repl"
+	claudeAPI              = "claude-cli-stream-json"
+)
+
+var claudeCLIModels = []Model{
+	{Provider: ClaudeCLIProvider, ID: "opus", Name: "Claude Opus (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
+	{Provider: ClaudeCLIProvider, ID: "sonnet", Name: "Claude Sonnet (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
+	{Provider: ClaudeCLIProvider, ID: "haiku", Name: "Claude Haiku (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
+}
+
+// The CLI's --effort choices, lowest first. Unsupported Stead levels fail instead of being clamped.
+var claudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// ThinkingLevels lists the thinking levels provider accepts, lowest first, or
+// nil when only the provider bridge knows them (they depend on each model).
+func ThinkingLevels(provider string) []string {
+	if provider == ClaudeCLIProvider {
+		return slices.Clone(claudeEfforts)
+	}
+	return nil
+}
+
+var claudeTool = map[string]any{
+	"name":        "python_repl",
+	"description": "Execute Python code in the persistent Python REPL.",
+	"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"code": map[string]string{"type": "string"}}, "required": []string{"code"}, "additionalProperties": false},
+}
+
+// ClaudeCLI runs the claude CLI with python_repl declared through an
+// in-process SDK MCP server. One Complete is one model response. A response
+// that calls tools ends with the CLI's tool permission unanswered; for a
+// request with a Conversation the process stays parked, and the next step
+// allows the call and serves Stead's recorded result, so the CLI's incremental
+// prompt cache survives. Without a Conversation, or when the history diverges,
+// a fresh process replays the full history.
+type ClaudeCLI struct {
+	Command string
+	Env     []string
+	// MaxParked bounds parked processes (default 4); IdleTimeout reaps them (default 10 minutes).
+	MaxParked   int
+	IdleTimeout time.Duration
+
+	mu     sync.Mutex
+	parked map[string]*claudeProc
+	closed bool
+}
+
+// ClaudeCLIEnvironment selects the variables the CLI needs to find its own
+// login. Provider API keys and backend overrides are never passed.
+func ClaudeCLIEnvironment(environ []string) []string {
+	allowed := map[string]bool{"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "LANG": true, "TMPDIR": true, "SSL_CERT_FILE": true, "CLAUDE_CONFIG_DIR": true}
+	var env []string
+	seen := map[string]bool{}
+	for _, v := range environ {
+		key, _, _ := strings.Cut(v, "=")
+		if allowed[key] {
+			env = append(env, v)
+			seen[key] = true
+		}
+	}
+	// The CLI reports logged out without USER (for example under launchd).
+	if !seen["USER"] {
+		if u, err := user.Current(); err == nil {
+			env = append(env, "USER="+u.Username, "LOGNAME="+u.Username)
+		}
+	}
+	return env
+}
+
+// ClaudeCLIStatus is local readiness from the CLI itself; it makes no model request.
+type ClaudeCLIStatus struct {
+	Version          string `json:"version"`
+	Tested           bool   `json:"tested"`
+	LoggedIn         bool   `json:"loggedIn"`
+	AuthMethod       string `json:"authMethod,omitempty"`
+	SubscriptionType string `json:"subscriptionType,omitempty"`
+}
+
+func (c *ClaudeCLI) output(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, c.Command, args...)
+	cmd.Env = c.Env
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("provider failed (claude_cli_missing): claude CLI is not installed or not on PATH")
+	}
+	return out, err
+}
+
+func (c *ClaudeCLI) Status(ctx context.Context) (ClaudeCLIStatus, error) {
+	out, err := c.output(ctx, "--version")
+	if err != nil {
+		return ClaudeCLIStatus{}, fmt.Errorf("claude --version: %w", err)
+	}
+	version, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	status := ClaudeCLIStatus{Version: version, Tested: version == ClaudeCLITestedVersion}
+	// auth status may exit nonzero when logged out; its JSON is the answer.
+	out, err = c.output(ctx, "auth", "status")
+	var auth struct {
+		LoggedIn         bool   `json:"loggedIn"`
+		AuthMethod       string `json:"authMethod"`
+		SubscriptionType string `json:"subscriptionType"`
+	}
+	if json.Unmarshal(out, &auth) != nil {
+		if err == nil {
+			err = errors.New("unreadable output")
+		}
+		return status, fmt.Errorf("claude auth status: %w", err)
+	}
+	status.LoggedIn, status.AuthMethod, status.SubscriptionType = auth.LoggedIn, auth.AuthMethod, auth.SubscriptionType
+	return status, nil
+}
+
+func (c *ClaudeCLI) Models() []Model { return slices.Clone(claudeCLIModels) }
+
+func (c *ClaudeCLI) ValidateModel(_ context.Context, provider, model, thinking string) error {
+	if provider != ClaudeCLIProvider || !slices.ContainsFunc(claudeCLIModels, func(m Model) bool { return m.ID == model }) {
+		return errors.New("provider failed (unknown_model): model is not in the claude-cli catalog")
+	}
+	if thinking != "" && !slices.Contains(claudeEfforts, thinking) {
+		return errors.New("provider failed (unsupported_thinking): claude-cli supports low, medium, high, xhigh, max")
+	}
+	return nil
+}
+
+func (c *ClaudeCLI) ValidateAuthorization(ctx context.Context, provider, model, thinking string) error {
+	if err := c.ValidateModel(ctx, provider, model, thinking); err != nil {
+		return err
+	}
+	status, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.LoggedIn {
+		return errors.New("provider failed (claude_cli_logged_out): run claude auth login")
+	}
+	return nil
+}
+
+type claudeFrame struct {
+	Type            string        `json:"type"`
+	Message         claudeMessage `json:"message"`
+	ParentToolUseID *string       `json:"parent_tool_use_id"`
+	SessionID       string        `json:"session_id"`
+	ShouldQuery     *bool         `json:"shouldQuery,omitempty"`
+}
+
+type claudeMessage struct {
+	Role    string `json:"role"`
+	Content []any  `json:"content"`
+}
+
+var claudeWireID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+type claudeImage struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+func imageBlocks(raw json.RawMessage) ([]any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var images []claudeImage
+	if json.Unmarshal(raw, &images) != nil {
+		return nil, errors.New("invalid image attachments")
+	}
+	blocks := []any{}
+	for _, img := range images {
+		if !slices.Contains([]string{"image/jpeg", "image/png", "image/gif", "image/webp"}, img.MimeType) || img.Data == "" {
+			return nil, errors.New("invalid image attachment")
+		}
+		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": img.MimeType, "data": img.Data}})
+	}
+	return blocks, nil
+}
+
+func textAndImages(text string, images json.RawMessage) ([]any, error) {
+	blocks := []any{}
+	if text != "" {
+		blocks = append(blocks, map[string]string{"type": "text", "text": text})
+	}
+	more, err := imageBlocks(images)
+	return append(blocks, more...), err
+}
+
+// claudeNative is the providerData message: native Anthropic content blocks in
+// the envelope shape the engine validates for every provider.
+type claudeNative struct {
+	Role              string            `json:"role"`
+	Provider          string            `json:"provider"`
+	Model             string            `json:"model"`
+	API               string            `json:"api"`
+	Content           []json.RawMessage `json:"content"`
+	StopReason        string            `json:"stopReason"`
+	NativeModel       string            `json:"nativeModel,omitempty"`
+	ClaudeCodeVersion string            `json:"claudeCodeVersion,omitempty"`
+}
+
+// claudeHistory maps canonical Stead rows to Anthropic messages, using stored
+// native content (thinking signatures included) for same-model assistant rows.
+func claudeHistory(req Request) ([]claudeMessage, error) {
+	invalid := errors.New("provider failed (invalid_request): invalid completion request or history")
+	type nativeRow struct {
+		blocks []any
+		calls  []string
+	}
+	native := map[int]nativeRow{}
+	represented := map[string]string{}
+	for i, row := range req.Messages {
+		if len(row.ProviderData) == 0 {
+			continue
+		}
+		var envelope struct {
+			Version  int          `json:"version"`
+			Provider string       `json:"provider"`
+			Model    string       `json:"model"`
+			Message  claudeNative `json:"message"`
+		}
+		if row.Role != "assistant" || json.Unmarshal(row.ProviderData, &envelope) != nil || envelope.Version != 1 ||
+			envelope.Provider != req.Provider || envelope.Model != req.Model || envelope.Message.API != claudeAPI {
+			return nil, invalid
+		}
+		var n nativeRow
+		for _, raw := range envelope.Message.Content {
+			var block struct {
+				Type  string `json:"type"`
+				ID    string `json:"id"`
+				Input struct {
+					Code string `json:"code"`
+				} `json:"input"`
+			}
+			if json.Unmarshal(raw, &block) != nil {
+				return nil, invalid
+			}
+			if block.Type == "tool_use" {
+				if _, dup := represented[block.ID]; dup || block.ID == "" {
+					return nil, invalid
+				}
+				represented[block.ID] = block.Input.Code
+				n.calls = append(n.calls, block.ID)
+			}
+			n.blocks = append(n.blocks, raw)
+		}
+		native[i] = n
+	}
+	var messages []claudeMessage
+	add := func(role string, blocks ...any) {
+		if n := len(messages); n > 0 && messages[n-1].Role == role {
+			messages[n-1].Content = append(messages[n-1].Content, blocks...)
+			return
+		}
+		messages = append(messages, claudeMessage{Role: role, Content: blocks})
+	}
+	pending, seen := map[string]bool{}, map[string]bool{}
+	canonical := false // inside a canonical assistant message whose calls may still follow
+	for i, row := range req.Messages {
+		n, isNative := native[i]
+		code, isRepresented := represented[row.ToolCallID]
+		switch {
+		case isNative:
+			if len(pending) > 0 {
+				return nil, invalid
+			}
+			for _, id := range n.calls {
+				seen[id], pending[id] = true, true
+			}
+			add("assistant", n.blocks...)
+			canonical = false
+		case row.Role == "assistant" && row.ToolCallID != "" && isRepresented:
+			var args struct {
+				Code *string `json:"code"`
+			}
+			if row.ToolName != "python_repl" || json.Unmarshal([]byte(row.Arguments), &args) != nil || args.Code == nil || *args.Code != code {
+				return nil, invalid
+			}
+		case row.Role == "assistant":
+			if !canonical && len(pending) > 0 {
+				return nil, invalid
+			}
+			canonical = true
+			var blocks []any
+			if row.Text != "" {
+				blocks = append(blocks, map[string]string{"type": "text", "text": row.Text})
+			}
+			if row.ToolCallID != "" {
+				dec := json.NewDecoder(strings.NewReader(row.Arguments))
+				dec.DisallowUnknownFields()
+				var args struct {
+					Code *string `json:"code"`
+				}
+				if row.ToolName != "python_repl" || dec.Decode(&args) != nil || args.Code == nil || seen[row.ToolCallID] {
+					return nil, invalid
+				}
+				seen[row.ToolCallID], pending[row.ToolCallID] = true, true
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": claudeWireID.ReplaceAllString(row.ToolCallID, "_"), "name": claudeToolName, "input": map[string]string{"code": *args.Code}})
+			} else if row.ToolName != "" || row.Arguments != "" {
+				return nil, invalid
+			}
+			if len(blocks) > 0 {
+				add("assistant", blocks...)
+			}
+		case row.Role == "tool":
+			canonical = false
+			if !pending[row.ToolCallID] || row.ToolName != "python_repl" {
+				return nil, invalid
+			}
+			delete(pending, row.ToolCallID)
+			var content any = row.Text
+			if len(row.Images) > 0 && string(row.Images) != "null" {
+				blocks, err := textAndImages(row.Text, row.Images)
+				if err != nil {
+					return nil, invalid
+				}
+				content = blocks
+			}
+			add("user", map[string]any{"type": "tool_result", "tool_use_id": claudeWireID.ReplaceAllString(row.ToolCallID, "_"), "content": content})
+		case row.Role == "user":
+			canonical = false
+			if len(pending) > 0 {
+				return nil, invalid
+			}
+			blocks, err := textAndImages(row.Text, row.Images)
+			if err != nil || len(blocks) == 0 {
+				return nil, invalid
+			}
+			add("user", blocks...)
+		default:
+			return nil, invalid
+		}
+	}
+	if len(pending) > 0 || len(messages) == 0 || messages[len(messages)-1].Role != "user" {
+		return nil, invalid
+	}
+	return messages, nil
+}
+
+type claudeUsage struct {
+	Input      *int64 `json:"input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+	CacheRead  *int64 `json:"cache_read_input_tokens"`
+	CacheWrite *int64 `json:"cache_creation_input_tokens"`
+}
+
+type claudeEvent struct {
+	Type      string          `json:"type"`
+	Subtype   string          `json:"subtype"`
+	RequestID string          `json:"request_id"`
+	Request   json.RawMessage `json:"request"`
+	Message   json.RawMessage `json:"message"`
+	Event     json.RawMessage `json:"event"`
+	Error     string          `json:"error"`
+	Version   string          `json:"claude_code_version"`
+	// result fields
+	IsError   bool `json:"is_error"`
+	NumTurns  int  `json:"num_turns"`
+	RateLimit *struct {
+		Status        string `json:"status"`
+		RateLimitType string `json:"rateLimitType"`
+	} `json:"rate_limit_info"`
+}
+
+// claudeHeld is a can_use_tool request left unanswered while Stead runs the call.
+type claudeHeld struct {
+	RequestID string
+	Input     json.RawMessage
+}
+
+type claudeSession struct {
+	ctx           context.Context
+	stdin         io.Writer
+	lines         <-chan []byte
+	toolsDisabled bool
+	messageID     string
+	nativeModel   string
+	version       string
+	blocks        []json.RawMessage
+	calls         []ToolCall
+	held          map[string]claudeHeld
+	results       map[string]any // tool_use id -> tool_result content still to serve through tools/call
+	stopReason    string
+	usage         *claudeUsage
+	failure       error
+	rateLimit     string
+}
+
+func (s *claudeSession) send(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if _, err = s.stdin.Write(append(data, '\n')); err != nil {
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		return fmt.Errorf("write claude CLI input: %w", err)
+	}
+	return nil
+}
+
+func (s *claudeSession) next() (claudeEvent, error) {
+	select {
+	case <-s.ctx.Done():
+		return claudeEvent{}, s.ctx.Err()
+	case line, ok := <-s.lines:
+		if !ok {
+			if s.ctx.Err() != nil {
+				return claudeEvent{}, s.ctx.Err()
+			}
+			return claudeEvent{}, errors.New("provider failed (claude_cli_exited): claude CLI exited without a result")
+		}
+		var ev claudeEvent
+		if json.Unmarshal(line, &ev) != nil {
+			return claudeEvent{}, errors.New("provider failed (claude_cli_protocol): claude CLI returned malformed stream-json")
+		}
+		return ev, nil
+	}
+}
+
+func (s *claudeSession) fail(code, message string) {
+	if s.failure == nil {
+		s.failure = fmt.Errorf("provider failed (%s): %s", code, message)
+	}
+}
+
+func (s *claudeSession) reply(requestID string, response any) error {
+	return s.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": requestID, "response": response}})
+}
+
+func (s *claudeSession) allow(held claudeHeld) error {
+	return s.reply(held.RequestID, map[string]any{"behavior": "allow", "updatedInput": held.Input})
+}
+
+// mcpContent converts a replayed tool_result content to an MCP tools/call result.
+func mcpContent(content any) []any {
+	blocks, ok := content.([]any)
+	if !ok {
+		return []any{map[string]string{"type": "text", "text": content.(string)}}
+	}
+	var out []any
+	for _, block := range blocks {
+		switch b := block.(type) {
+		case map[string]string:
+			out = append(out, b)
+		case map[string]any:
+			source := b["source"].(map[string]string)
+			out = append(out, map[string]string{"type": "image", "data": source["data"], "mimeType": source["media_type"]})
+		}
+	}
+	return out
+}
+
+// control answers CLI control requests: the SDK MCP server and tool permission.
+// Permission for a call of the current response is held: Stead executes it and
+// the next step allows it and serves the recorded result through tools/call.
+func (s *claudeSession) control(ev claudeEvent) error {
+	var req struct {
+		Subtype   string          `json:"subtype"`
+		ToolName  string          `json:"tool_name"`
+		ToolUseID string          `json:"tool_use_id"`
+		Input     json.RawMessage `json:"input"`
+		Message   struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+				Meta struct {
+					ToolUseID string `json:"claudecode/toolUseId"`
+				} `json:"_meta"`
+			} `json:"params"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(ev.Request, &req) != nil {
+		return errors.New("provider failed (claude_cli_protocol): malformed control request")
+	}
+	switch req.Subtype {
+	case "mcp_message":
+		var result any = map[string]any{}
+		switch req.Message.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "stead", "version": "1"}}
+		case "tools/list":
+			result = map[string]any{"tools": []any{claudeTool}}
+		case "tools/call":
+			content, ok := s.results[req.Message.Params.Meta.ToolUseID]
+			if !ok || req.Message.Params.Name != "python_repl" {
+				return errors.New("provider failed (claude_cli_tool_execution): claude CLI called a tool without an Stead result")
+			}
+			delete(s.results, req.Message.Params.Meta.ToolUseID)
+			result = map[string]any{"content": mcpContent(content)}
+		}
+		id := req.Message.ID
+		if len(id) == 0 {
+			id = json.RawMessage("null")
+		}
+		return s.reply(ev.RequestID, map[string]any{"mcp_response": map[string]any{"jsonrpc": "2.0", "id": id, "result": result}})
+	case "can_use_tool":
+		held := claudeHeld{RequestID: ev.RequestID, Input: req.Input}
+		if _, ok := s.results[req.ToolUseID]; ok && req.ToolName == claudeToolName {
+			return s.allow(held)
+		}
+		if req.ToolName != claudeToolName || !slices.ContainsFunc(s.calls, func(c ToolCall) bool { return c.ID == req.ToolUseID }) {
+			return errors.New("provider failed (unsupported_tool_call): claude CLI requested a tool other than python_repl")
+		}
+		s.held[req.ToolUseID] = held
+		return nil
+	}
+	return s.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": ev.RequestID, "error": "unsupported control request"}})
+}
+
+// assistant merges per-block assistant events of the single model response.
+func (s *claudeSession) assistant(ev claudeEvent) error {
+	var message struct {
+		ID      string            `json:"id"`
+		Model   string            `json:"model"`
+		Content []json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(ev.Message, &message) != nil {
+		return errors.New("provider failed (claude_cli_protocol): malformed assistant event")
+	}
+	if ev.Error != "" {
+		var text []string
+		for _, raw := range message.Content {
+			var block struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(raw, &block) == nil && block.Text != "" {
+				text = append(text, block.Text)
+			}
+		}
+		s.fail(ev.Error, strings.Join(text, " "))
+		return nil
+	}
+	if s.messageID != "" && message.ID != s.messageID {
+		return errors.New("provider failed (claude_cli_protocol): claude CLI produced more than one model response")
+	}
+	s.messageID, s.nativeModel = message.ID, message.Model
+	for _, raw := range message.Content {
+		var block struct {
+			Type      string          `json:"type"`
+			Text      *string         `json:"text"`
+			Thinking  *string         `json:"thinking"`
+			Signature string          `json:"signature"`
+			Data      string          `json:"data"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Input     json.RawMessage `json:"input"`
+		}
+		if json.Unmarshal(raw, &block) != nil {
+			return errors.New("provider failed (claude_cli_protocol): malformed content block")
+		}
+		// Keep only replayable fields; CLI annotations such as "caller" stay out.
+		var kept any
+		switch {
+		case block.Type == "text" && block.Text != nil:
+			kept = map[string]any{"type": "text", "text": *block.Text}
+		case block.Type == "thinking" && block.Thinking != nil:
+			kept = map[string]any{"type": "thinking", "thinking": *block.Thinking, "signature": block.Signature}
+		case block.Type == "redacted_thinking" && block.Data != "":
+			kept = map[string]any{"type": "redacted_thinking", "data": block.Data}
+		case block.Type == "tool_use":
+			if block.Name != claudeToolName || block.ID == "" {
+				return errors.New("provider failed (unsupported_tool_call): claude CLI returned a tool other than python_repl")
+			}
+			dec := json.NewDecoder(bytes.NewReader(block.Input))
+			dec.DisallowUnknownFields()
+			var args struct {
+				Code *string `json:"code"`
+			}
+			if dec.Decode(&args) != nil || args.Code == nil {
+				return errors.New("provider failed (invalid_tool_call): claude CLI returned invalid python_repl arguments")
+			}
+			arguments, _ := json.Marshal(map[string]string{"code": *args.Code})
+			s.calls = append(s.calls, ToolCall{ID: block.ID, Name: "python_repl", Arguments: arguments})
+			kept = map[string]any{"type": "tool_use", "id": block.ID, "name": claudeToolName, "input": map[string]string{"code": *args.Code}}
+		default:
+			return fmt.Errorf("provider failed (claude_cli_protocol): unsupported content block %q", block.Type)
+		}
+		encoded, _ := json.Marshal(kept)
+		s.blocks = append(s.blocks, encoded)
+	}
+	return nil
+}
+
+// await reads events until a result, or until a model response that stops for
+// tool use is complete, answering control requests on the way.
+func (s *claudeSession) await() (claudeEvent, error) {
+	for {
+		ev, err := s.next()
+		if err != nil {
+			return ev, err
+		}
+		switch ev.Type {
+		case "control_request":
+			err = s.control(ev)
+		case "assistant":
+			err = s.assistant(ev)
+		case "stream_event":
+			var stream struct {
+				Type  string `json:"type"`
+				Delta struct {
+					StopReason string `json:"stop_reason"`
+				} `json:"delta"`
+				Usage *claudeUsage `json:"usage"`
+			}
+			if json.Unmarshal(ev.Event, &stream) != nil {
+				return ev, errors.New("provider failed (claude_cli_protocol): malformed stream event")
+			}
+			switch stream.Type {
+			case "message_delta":
+				s.stopReason, s.usage = stream.Delta.StopReason, stream.Usage
+			case "message_stop":
+				if s.stopReason == "tool_use" {
+					return ev, nil
+				}
+			}
+		case "system":
+			if ev.Subtype == "init" {
+				s.version = ev.Version
+			}
+		case "rate_limit_event":
+			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
+				s.rateLimit = ev.RateLimit.RateLimitType + " " + ev.RateLimit.Status
+			}
+		case "result":
+			return ev, nil
+		}
+		if err != nil {
+			return ev, err
+		}
+	}
+}
+
+// replay sends canonical history to a fresh process. Every user message but
+// the last is acknowledged without a model turn; the last one queries.
+func (s *claudeSession) replay(history []claudeMessage) error {
+	noQuery := false
+	for i, m := range history {
+		frame := claudeFrame{Type: m.Role, Message: m}
+		if m.Role == "user" && i < len(history)-1 {
+			frame.ShouldQuery = &noQuery
+		}
+		if err := s.send(frame); err != nil {
+			return err
+		}
+		if frame.ShouldQuery == nil {
+			continue
+		}
+		ack, err := s.await()
+		if err != nil {
+			return err
+		}
+		if ack.Type != "result" || ack.NumTurns != 0 || ack.IsError || s.messageID != "" {
+			return errors.New("provider failed (claude_cli_replay): claude CLI did not acknowledge history replay")
+		}
+	}
+	return nil
+}
+
+// finish reads the step's model response and builds the Stead result.
+func (s *claudeSession) finish(model string) (Result, error) {
+	final, err := s.await()
+	if err != nil {
+		return Result{}, err
+	}
+	if s.failure != nil {
+		if s.rateLimit != "" {
+			return Result{}, fmt.Errorf("%w (rate limit: %s)", s.failure, s.rateLimit)
+		}
+		return Result{}, s.failure
+	}
+	if s.messageID == "" {
+		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): claude CLI ended without a model response (%s)", final.Subtype)
+	}
+	if len(s.results) > 0 {
+		return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI continued without the Stead tool results")
+	}
+	stop := "stop"
+	if len(s.calls) > 0 {
+		stop = "toolUse"
+		if s.toolsDisabled {
+			return Result{}, errors.New("provider returned tools when disabled")
+		}
+		if s.stopReason != "tool_use" {
+			return Result{}, fmt.Errorf("provider failed (claude_cli_failed): unexpected tool boundary (%s)", s.stopReason)
+		}
+	} else if final.Type != "result" || final.Subtype != "success" || final.IsError {
+		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", final.Subtype)
+	}
+	var text strings.Builder
+	for _, raw := range s.blocks {
+		var block struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &block)
+		if block.Type == "text" {
+			text.WriteString(block.Text)
+		}
+	}
+	data, err := json.Marshal(map[string]any{"version": 1, "provider": ClaudeCLIProvider, "model": model, "message": claudeNative{
+		Role: "assistant", Provider: ClaudeCLIProvider, Model: model, API: claudeAPI, Content: s.blocks, StopReason: stop,
+		NativeModel: s.nativeModel, ClaudeCodeVersion: s.version,
+	}})
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Text: text.String(), ToolCalls: s.calls, ProviderData: data}
+	if result.ToolCalls == nil {
+		result.ToolCalls = []ToolCall{}
+	}
+	if u := s.usage; u != nil && u.Input != nil && u.Output != nil && u.CacheRead != nil && u.CacheWrite != nil {
+		result.Usage = &Usage{Input: *u.Input, Output: *u.Output, CacheRead: *u.CacheRead, CacheWrite: *u.CacheWrite,
+			TotalTokens: *u.Input + *u.Output + *u.CacheRead + *u.CacheWrite}
+	}
+	return result, nil
+}
+
+// claudeConfig is what a process was started with; any change needs a new process.
+type claudeConfig struct {
+	system, model, thinking string
+	maxOutputTokens         int
+	toolsDisabled           bool
+}
+
+func claudeConfigOf(req Request) claudeConfig {
+	c := claudeConfig{system: req.System, model: req.Model, thinking: req.Thinking, toolsDisabled: req.ToolsDisabled}
+	if req.MaxOutputTokens != nil {
+		c.maxOutputTokens = *req.MaxOutputTokens
+	}
+	return c
+}
+
+// claudeProc is one running claude process. Parked between steps, it is only
+// a prompt cache: Go history stays authoritative and the divergence guard
+// discards the process whenever history no longer extends what it has seen.
+type claudeProc struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	lines   chan []byte
+	done    chan struct{}
+	exited  chan struct{}
+	dir     string
+	stop    func()
+	reap    func()
+	config  claudeConfig
+	version string
+	started time.Time
+	used    time.Time
+	// seen holds the encoded messages in the process context, as they were
+	// sent. pending lists the tool_use ids of its last response; held
+	// their unanswered permissions.
+	seen    [][]byte
+	pending []string
+	held    map[string]claudeHeld
+}
+
+func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
+	dir, err := os.MkdirTemp("", "stead-claude-")
+	if err != nil {
+		return nil, err
+	}
+	systemFile := filepath.Join(dir, "system.md")
+	if err = os.WriteFile(systemFile, []byte(cfg.system), 0600); err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		"--model", cfg.model, "--system-prompt-file", systemFile, "--tools", "", "--safe-mode",
+		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+		"--permission-prompt-tool", "stdio", "--mcp-config", `{"mcpServers":{"stead":{"type":"sdk","name":"stead"}}}`}
+	if cfg.thinking != "" {
+		args = append(args, "--effort", cfg.thinking)
+	}
+	cmd := exec.Command(c.Command, args...)
+	cmd.Dir = dir
+	// Stead owns compaction, budgets, memory and instructions; native retries would add hidden requests.
+	// Stead bounds tool output itself, so the CLI must not truncate results served through tools/call.
+	cmd.Env = append(slices.Clone(c.Env), "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_MAX_RETRIES=0", "DISABLE_AUTO_COMPACT=1",
+		"CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "DISABLE_AUTOUPDATER=1",
+		"MAX_MCP_OUTPUT_TOKENS=200000")
+	if cfg.maxOutputTokens > 0 {
+		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS="+strconv.Itoa(cfg.maxOutputTokens))
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	// Stderr nil goes to /dev/null without a copy goroutine that Wait would join.
+	if err = cmd.Start(); err != nil {
+		os.RemoveAll(dir)
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("provider failed (claude_cli_missing): claude CLI is not installed or not on PATH")
+		}
+		return nil, fmt.Errorf("start claude CLI: %w", err)
+	}
+	now := time.Now()
+	p := &claudeProc{cmd: cmd, stdin: stdin, lines: make(chan []byte, 64), done: make(chan struct{}), exited: make(chan struct{}),
+		dir: dir, config: cfg, started: now, used: now, held: map[string]claudeHeld{}}
+	group := -cmd.Process.Pid
+	var stopOnce, reapOnce sync.Once
+	var deadline time.Time
+	var killTimer *time.Timer
+	// Closing stdin returns a blocked write at once. SIGKILL goes to the whole
+	// process group 5 s after SIGTERM, whether or not the CLI reads, writes or
+	// honours SIGTERM.
+	p.stop = func() {
+		stopOnce.Do(func() {
+			deadline = time.Now().Add(5 * time.Second)
+			_ = syscall.Kill(group, syscall.SIGTERM)
+			_ = stdin.Close()
+			killTimer = time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(group, syscall.SIGKILL) })
+		})
+	}
+	groupAlive := func() bool { return syscall.Kill(group, 0) == nil }
+	// reap returns only when the whole process group is gone: descendants that
+	// ignore SIGTERM may outlive the CLI, and the timer dies with the daemon.
+	p.reap = func() {
+		reapOnce.Do(func() {
+			p.stop()
+			close(p.done)
+			// Wait closes stdout after exit, which also ends the reader.
+			_ = cmd.Wait()
+			<-p.exited
+			for groupAlive() && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if groupAlive() {
+				_ = syscall.Kill(group, syscall.SIGKILL)
+				for i := 0; groupAlive() && i < 50; i++ {
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			// The group id may be reused once the group is gone.
+			killTimer.Stop()
+			os.RemoveAll(dir)
+		})
+	}
+
+	go func() {
+		defer close(p.exited)
+		defer close(p.lines)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64<<10), 64<<20)
+		for scanner.Scan() {
+			select {
+			case p.lines <- slices.Clone(scanner.Bytes()):
+			case <-p.done:
+				return
+			}
+		}
+	}()
+	init := map[string]any{"type": "control_request", "request_id": "stead-init", "request": map[string]string{"subtype": "initialize"}}
+	data, _ := json.Marshal(init)
+	if _, err = stdin.Write(append(data, '\n')); err != nil {
+		p.reap()
+		return nil, fmt.Errorf("write claude CLI input: %w", err)
+	}
+	return p, nil
+}
+
+// drain reads what the parked process wrote between steps. Only rate-limit and
+// system notices and the permission requests of pending calls are expected;
+// anything else, or an exited process, means it diverged from Stead's history.
+func (p *claudeProc) drain() bool {
+	for {
+		select {
+		case line, ok := <-p.lines:
+			if !ok {
+				return false
+			}
+			var ev claudeEvent
+			if json.Unmarshal(line, &ev) != nil {
+				return false
+			}
+			switch ev.Type {
+			case "rate_limit_event", "system":
+			case "control_request":
+				var req struct {
+					Subtype   string          `json:"subtype"`
+					ToolName  string          `json:"tool_name"`
+					ToolUseID string          `json:"tool_use_id"`
+					Input     json.RawMessage `json:"input"`
+				}
+				if json.Unmarshal(ev.Request, &req) != nil || req.Subtype != "can_use_tool" || req.ToolName != claudeToolName || !slices.Contains(p.pending, req.ToolUseID) {
+					return false
+				}
+				p.held[req.ToolUseID] = claudeHeld{RequestID: ev.RequestID, Input: req.Input}
+			default:
+				return false
+			}
+		default:
+			return true
+		}
+	}
+}
+
+// resume returns the new tail if history is exactly what the process has seen
+// plus results for its pending calls, or plus one user message after a turn.
+func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMessage, bool) {
+	if !p.drain() || cfg != p.config || len(history) != len(p.seen)+1 {
+		return claudeMessage{}, false
+	}
+	for i, m := range history[:len(p.seen)] {
+		if encoded, _ := json.Marshal(m); !bytes.Equal(encoded, p.seen[i]) {
+			return claudeMessage{}, false
+		}
+	}
+	tail := history[len(history)-1]
+	results := 0
+	for _, block := range tail.Content {
+		b, ok := block.(map[string]any)
+		if !ok || b["type"] != "tool_result" {
+			continue
+		}
+		if results >= len(p.pending) || b["tool_use_id"] != p.pending[results] {
+			return claudeMessage{}, false
+		}
+		results++
+	}
+	if len(p.pending) > 0 && (results != len(p.pending) || len(tail.Content) != results) {
+		return claudeMessage{}, false
+	}
+	return tail, true
+}
+
+// step sends the new input and reads one model response. Cancellation stops
+// the process; the caller reaps it.
+func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMessage, tail *claudeMessage) (Result, error) {
+	stopped := context.AfterFunc(ctx, p.stop)
+	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines, toolsDisabled: req.ToolsDisabled, version: p.version, held: map[string]claudeHeld{}}
+	var err error
+	switch {
+	case tail == nil:
+		err = s.replay(history)
+	case len(p.pending) > 0:
+		s.results = map[string]any{}
+		for _, block := range tail.Content {
+			b := block.(map[string]any)
+			s.results[b["tool_use_id"].(string)] = b["content"]
+		}
+		for _, id := range p.pending {
+			if held, ok := p.held[id]; ok && err == nil {
+				err = s.allow(held)
+			}
+		}
+	default:
+		err = s.send(claudeFrame{Type: "user", Message: *tail})
+	}
+	var result Result
+	if err == nil {
+		result, err = s.finish(req.Model)
+	}
+	if !stopped() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	p.version, p.held, p.pending = s.version, s.held, nil
+	for _, call := range s.calls {
+		p.pending = append(p.pending, call.ID)
+	}
+	return result, nil
+}
+
+func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
+	if req.Purpose != "" && (req.Purpose != "summary" || !req.ToolsDisabled) {
+		return Result{}, errors.New("purpose must be summary with tools disabled, or omitted")
+	}
+	if req.MaxOutputTokens != nil && *req.MaxOutputTokens <= 0 {
+		return Result{}, errors.New("maxOutputTokens must be a positive safe integer")
+	}
+	if err := c.ValidateModel(ctx, req.Provider, req.Model, req.Thinking); err != nil {
+		return Result{}, err
+	}
+	history, err := claudeHistory(req)
+	if err != nil {
+		return Result{}, err
+	}
+	cfg := claudeConfigOf(req)
+	var p *claudeProc
+	var tail *claudeMessage
+	if req.Conversation != "" {
+		if p = c.take(req.Conversation); p != nil {
+			if t, ok := p.resume(history, cfg); ok {
+				tail = &t
+			} else {
+				p.reap()
+				p = nil
+			}
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		if p != nil {
+			p.reap()
+		}
+		return Result{}, err
+	}
+	if p == nil {
+		if p, err = c.start(cfg); err != nil {
+			return Result{}, err
+		}
+	}
+	result, err := p.step(ctx, req, history, tail)
+	if err != nil || req.Conversation == "" {
+		p.reap()
+		return result, err
+	}
+	p.seen = nil
+	for _, m := range history {
+		encoded, _ := json.Marshal(m)
+		p.seen = append(p.seen, encoded)
+	}
+	var native struct {
+		Message claudeNative `json:"message"`
+	}
+	_ = json.Unmarshal(result.ProviderData, &native)
+	blocks := make([]any, len(native.Message.Content))
+	for i, block := range native.Message.Content {
+		blocks[i] = block
+	}
+	encoded, _ := json.Marshal(claudeMessage{Role: "assistant", Content: blocks})
+	p.seen = append(p.seen, encoded)
+	p.used = time.Now()
+	c.park(req.Conversation, p)
+	return result, nil
+}
+
+func (c *ClaudeCLI) take(conversation string) *claudeProc {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.parked[conversation]
+	delete(c.parked, conversation)
+	return p
+}
+
+// park keeps p for the conversation, evicting the least recently used process
+// beyond MaxParked (default 4).
+func (c *ClaudeCLI) park(conversation string, p *claudeProc) {
+	limit := c.MaxParked
+	if limit == 0 {
+		limit = 4
+	}
+	var evicted []*claudeProc
+	c.mu.Lock()
+	if c.closed {
+		evicted = append(evicted, p)
+	} else {
+		if c.parked == nil {
+			c.parked = map[string]*claudeProc{}
+		}
+		if old := c.parked[conversation]; old != nil {
+			evicted = append(evicted, old)
+		}
+		c.parked[conversation] = p
+		for len(c.parked) > limit {
+			oldest := ""
+			for key, q := range c.parked {
+				if oldest == "" || q.used.Before(c.parked[oldest].used) {
+					oldest = key
+				}
+			}
+			evicted = append(evicted, c.parked[oldest])
+			delete(c.parked, oldest)
+		}
+	}
+	c.mu.Unlock()
+	reapAll(evicted)
+}
+
+func reapAll(procs []*claudeProc) {
+	var wg sync.WaitGroup
+	for _, p := range procs {
+		wg.Add(1)
+		go func() { defer wg.Done(); p.reap() }()
+	}
+	wg.Wait()
+}
+
+// EvictIdle reaps parked processes unused for IdleTimeout (default 10 minutes).
+func (c *ClaudeCLI) EvictIdle() {
+	timeout := c.IdleTimeout
+	if timeout == 0 {
+		timeout = 10 * time.Minute
+	}
+	var evicted []*claudeProc
+	c.mu.Lock()
+	for key, p := range c.parked {
+		if time.Since(p.used) >= timeout {
+			evicted = append(evicted, p)
+			delete(c.parked, key)
+		}
+	}
+	c.mu.Unlock()
+	reapAll(evicted)
+}
+
+// Close reaps every parked process and stops parking; in-flight steps reap
+// their process when they end.
+func (c *ClaudeCLI) Close() {
+	c.mu.Lock()
+	c.closed = true
+	var procs []*claudeProc
+	for _, p := range c.parked {
+		procs = append(procs, p)
+	}
+	c.parked = nil
+	c.mu.Unlock()
+	reapAll(procs)
+}
+
+// ClaudeCLIParked describes one parked process for status output.
+type ClaudeCLIParked struct {
+	Conversation string `json:"conversation"`
+	AgeSeconds   int64  `json:"ageSeconds"`
+	IdleSeconds  int64  `json:"idleSeconds"`
+}
+
+func (c *ClaudeCLI) Parked() []ClaudeCLIParked {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	parked := []ClaudeCLIParked{}
+	for key, p := range c.parked {
+		parked = append(parked, ClaudeCLIParked{Conversation: key, AgeSeconds: int64(time.Since(p.started).Seconds()), IdleSeconds: int64(time.Since(p.used).Seconds())})
+	}
+	slices.SortFunc(parked, func(a, b ClaudeCLIParked) int { return strings.Compare(a.Conversation, b.Conversation) })
+	return parked
+}

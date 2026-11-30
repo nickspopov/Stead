@@ -1,0 +1,113 @@
+import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { lstat } from "node:fs/promises";
+import { BridgeError } from "./core.mjs";
+import { oauthKey, withAuthFile } from "./auth.mjs";
+function rawUsageKnown(usage, provider) {
+  if (usage === undefined || usage === null) return false;
+  if (typeof usage !== "object" || Array.isArray(usage)) throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
+  const required = provider === "openai-codex" ? ["input_tokens", "output_tokens", "total_tokens"] : ["prompt_tokens", "completion_tokens", "total_tokens"];
+  const counts = [...required.map((key) => usage[key]), usage.total_tokens, usage.cached_tokens, usage.prompt_cache_hit_tokens,
+    usage.input_tokens_details?.cached_tokens, usage.input_tokens_details?.cache_write_tokens,
+    usage.output_tokens_details?.reasoning_tokens, usage.prompt_tokens_details?.cached_tokens,
+    usage.prompt_tokens_details?.cache_write_tokens, usage.completion_tokens_details?.reasoning_tokens];
+  if (counts.some((value) => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) {
+    throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
+  }
+  return required.every((key) => Object.hasOwn(usage, key) && usage[key] !== undefined);
+}
+export function createAdapter({ authFile, env = process.env, signal = new AbortController().signal, fetch } = {}) {
+  const providers = new Map([
+    ["openai-codex", openaiCodexProvider()], ["kimi-coding", kimiCodingProvider()],
+    ["anthropic", anthropicProvider()],
+  ]);
+  const keyFor = async (model, refresh = true) => {
+    if (model.provider === "anthropic") {
+      // A stored subscription login wins; its refresh failure never falls back to a paid key.
+      // No auth file (for example API-key-only homes) means no stored login.
+      const hasStore = authFile && await lstat(authFile).then(() => true, (error) => error.code !== "ENOENT");
+      const subscription = hasStore && await (refresh
+        ? oauthKey(authFile, "anthropic", providers.get("anthropic").auth.oauth, signal)
+        : withAuthFile(authFile, async (credential) => credential?.access, { signal, provider: "anthropic" }));
+      if (subscription) return subscription;
+      const apiKey = env.ANTHROPIC_API_KEY;
+      if (typeof apiKey === "string" && apiKey.trim()) {
+        if (/sk-ant-oat/.test(apiKey)) {
+          throw new BridgeError("invalid_config", "ANTHROPIC_API_KEY holds a subscription token; use stead auth login --provider anthropic");
+        }
+        return apiKey;
+      }
+      throw new BridgeError("auth_required", "Anthropic needs stead auth login --provider anthropic or ANTHROPIC_API_KEY in bridge environment");
+    }
+    if (model.provider === "kimi-coding") {
+      const apiKey = env.KIMI_API_KEY;
+      if (typeof apiKey !== "string" || !apiKey.trim()) {
+        throw new BridgeError("auth_required", "Kimi needs KIMI_API_KEY in bridge environment");
+      }
+      return apiKey;
+    }
+    if (!authFile) throw new BridgeError("auth_required", "Codex needs explicit login and --auth-file");
+    const key = await oauthKey(authFile, "codex", providers.get(model.provider).auth.oauth, signal);
+    if (!key) throw new BridgeError("auth_required", "Run explicit Codex login first");
+    return key;
+  };
+  return {
+    // Anthropic readiness is local-only; Codex keeps its existing refresh-on-check behavior.
+    async checkAuthorization(model) { await keyFor(model, model.provider !== "anthropic"); },
+    getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()); },
+    getModel(provider, id) { return providers.get(provider)?.getModels().find((m) => m.id === id); },
+    async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention } = {}) {
+      const provider = providers.get(model.provider);
+      const apiKey = await keyFor(model);
+      // Pi pre-fills zero counters even when the service reports no usage.
+      let usageReported = false;
+      let usageError;
+      let anthropicInputReported = false;
+      let anthropicOutputReported = false;
+      const onProviderStreamEvent = (event) => {
+        if (model.provider === "anthropic") {
+          // Anthropic splits usage across message_start and message_delta;
+          // it has no total_tokens. Pi sums uncached input/output/cache counts.
+          const usage = event?.type === "message_start" ? event.message?.usage
+            : event?.type === "message_delta" ? event.usage : undefined;
+          if (usage === undefined || usage === null) return;
+          const counts = [usage.input_tokens, usage.output_tokens,
+            usage.cache_read_input_tokens, usage.cache_creation_input_tokens,
+            usage.cache_creation?.ephemeral_5m_input_tokens, usage.cache_creation?.ephemeral_1h_input_tokens,
+            usage.output_tokens_details?.thinking_tokens];
+          if (typeof usage !== "object" || Array.isArray(usage) || counts.some((value) =>
+            value !== undefined && value !== null && (!Number.isSafeInteger(value) || value < 0))) {
+            usageError = new BridgeError("invalid_usage", "Provider returned invalid token usage");
+          }
+          if (usage.input_tokens != null) anthropicInputReported = true;
+          if (event.type === "message_delta" && usage.output_tokens != null) anthropicOutputReported = true;
+          usageReported = anthropicInputReported && anthropicOutputReported;
+          return;
+        }
+        const rawUsage = model.provider === "openai-codex"
+          ? (["response.done", "response.completed", "response.incomplete"].includes(event?.type) ? event.response?.usage : undefined)
+          : (event?.usage ?? event?.choices?.[0]?.usage);
+        if (rawUsage === undefined || rawUsage === null) return;
+        try { usageReported = rawUsageKnown(rawUsage, model.provider); }
+        catch (error) { usageError = error; }
+      };
+      // No upstream retries: the Go engine owns retry and interruption policy.
+      for await (const event of provider.streamSimple(model, context, {
+        apiKey, signal, fetch,
+        // Internal summary minimum may be "off". Pi's Anthropic simple API
+        // otherwise treats that truthy string as enabled/high thinking.
+        reasoning: model.provider === "anthropic" && reasoning === "off" ? undefined : reasoning,
+        onProviderStreamEvent, maxRetries: 0, transport: "sse",
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        // Codex: prompt_cache_key and session-id header. Anthropic OAuth ignores it; Kimi ignores it under default retention.
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        // none, short (pi-ai default) or long: Anthropic cache_control ttl 1h, Codex long retention.
+        ...(cacheRetention !== undefined ? { cacheRetention } : {}),
+      })) {
+        if (usageError) throw usageError;
+        yield event.type === "done" ? { ...event, usageReported } : event;
+      }
+    },
+  };
+}

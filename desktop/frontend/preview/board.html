@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Board</title>
+</head>
+<body>
+<script>
+// Board loader (src/board/frame.tsx): runs sandboxed without same origin under its own CSP.
+// Native script-message handlers (Wails "external") are reachable from subframes and Wails
+// reads the body before checking the frame, so board code must not reach them: make
+// postMessage of every handler a no-op in this realm before any board code runs.
+(function () {
+  var handlers = window.webkit && window.webkit.messageHandlers;
+  var handler = handlers && (handlers.external || handlers.previewHost);
+  if (handler) {
+    Object.defineProperty(Object.getPrototypeOf(handler), "postMessage", { value: function () {}, writable: false, configurable: false });
+  }
+})();
+addEventListener("message", function (e) {
+  if (e.source !== parent || !e.data || e.data.steadBoard !== 1 || e.data.type !== "render") return;
+  document.open();
+  document.write(e.data.doc);
+  document.close();
+});
+parent.postMessage({ steadBoard: 1, type: "ready" }, "*");
+</script>
+</body>
+</html>

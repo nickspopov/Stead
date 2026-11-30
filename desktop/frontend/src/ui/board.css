@@ -1,0 +1,15 @@
+/* Boards: the global Board page and the panel's Board view (src/board). */
+.board-page{display:flex;flex-direction:column;min-height:0;height:100%;padding:var(--s4) var(--s5) var(--s4)}
+.board-host{display:flex;flex-direction:column;flex:1;min-height:0;outline:none}
+.panel .board-host{height:100%}
+.board-meta{display:flex;gap:var(--s3);align-items:baseline;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.board-title{font:var(--t-head);color:var(--text)}
+.board-frame{flex:1;min-height:calc(10*var(--s6));width:100%;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-canvas)}
+.board-note{font:var(--t-ui);color:var(--text-2);padding:var(--s3) 0}
+.board-note.err{color:var(--err)}
+.board-empty{max-width:calc(16*var(--s6))}
+.board-dot{position:absolute;top:var(--s2);right:var(--s1-5);width:var(--s1-5);height:var(--s1-5);border-radius:var(--r-full);background:var(--accent);pointer-events:none}
+.board-btn{position:relative;display:inline-flex}
+.bubble.board-action b{font:var(--t-head)}
+.bubble.board-action summary{font:var(--t-small);color:var(--text-2);cursor:pointer;margin-top:var(--s0)}
+.bubble.board-action pre{font:var(--t-code);white-space:pre-wrap;word-break:break-word;margin:var(--s1-5) 0 0;max-height:calc(5*var(--s7));overflow:auto}

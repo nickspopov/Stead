@@ -1,0 +1,55 @@
+{
+  "conversations": [
+    {
+      "id": "c0ffee00000000000000000000000001",
+      "name": "inbox",
+      "title": "inbox",
+      "origin": "local",
+      "writable": true,
+      "cwd": "/home/owner/projects",
+      "model": {
+        "provider": "codex",
+        "model": "gpt-5.5",
+        "thinking": "high"
+      },
+      "last_run": {
+        "id": "a11ce000000000000000000000000010",
+        "status": "running",
+        "started_at": "2026-11-26T10:00:00Z"
+      },
+      "active": true,
+      "last_activity_at": "2026-11-26T10:00:00Z"
+    },
+    {
+      "id": "5a5a0000000000000000000000000002",
+      "title": "Check mail and remind me about the meeting 🗓",
+      "origin": "slack",
+      "writable": true,
+      "model": {
+        "provider": "kimi",
+        "model": "kimi-k2"
+      },
+      "last_run": {
+        "id": "a11ce000000000000000000000000009",
+        "status": "completed",
+        "started_at": "2026-11-26T09:00:00Z",
+        "finished_at": "2026-11-26T09:01:12Z"
+      },
+      "active": false,
+      "last_activity_at": "2026-11-26T09:01:12Z"
+    },
+    {
+      "id": "c0ffee00000000000000000000000005",
+      "title": "c0ffee00",
+      "origin": "local",
+      "writable": true,
+      "model": {
+        "provider": "codex",
+        "model": "gpt-5.5",
+        "thinking": "high"
+      },
+      "active": false
+    }
+  ],
+  "next_cursor": "b3BhcXVlLTI"
+}

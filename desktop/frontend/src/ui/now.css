@@ -1,0 +1,28 @@
+/* Now page ("page (Now / Memory)"). */
+.now .measure{max-width:calc(var(--now-measure) + 2*var(--s5));padding-bottom:var(--s6)}
+.now .page-h{border:0;padding-bottom:var(--s3);margin:0}
+.now .lede{font:var(--t-ui);color:var(--text-2);margin:calc(-1*var(--s0)) 0 var(--s3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now .now-error{color:var(--err)}
+.now .now-empty{font:var(--t-ui);color:var(--text-3);margin:0;height:var(--row-lg);line-height:var(--row-lg);padding:0 var(--s2)}
+.now .grp{margin-top:var(--s4)}
+.now .grp>.gh{display:flex;align-items:center;gap:var(--s2);height:var(--row);font:var(--t-small);font-weight:600;color:var(--text-2);border-bottom:1px solid var(--line);margin-bottom:var(--s1);white-space:nowrap}
+.now .grp>.gh .count{margin-left:var(--s0)}
+.nrow{display:grid;grid-template-columns:var(--icon) minmax(var(--now-name-min),var(--now-name-max)) minmax(0,1fr) auto;align-items:center;column-gap:var(--s3);height:var(--row-lg);padding:0 var(--s2);border-radius:var(--r-sm);white-space:nowrap;cursor:default}
+.nrow:hover{background:var(--fill-hover)}
+.nrow:focus-visible{outline:none;box-shadow:var(--focus)}
+.nrow .lead{display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.nrow .n{font:var(--t-head);color:var(--text);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.nrow .d{font:var(--t-small);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;min-width:0;font-variant-numeric:tabular-nums}
+.nrow .r{display:flex;gap:var(--s1);align-items:center;color:var(--text-3)}
+.nrow.child{height:var(--row);grid-template-columns:var(--icon) minmax(calc(var(--now-name-min) - var(--s4)),calc(var(--now-name-max) - var(--s4))) minmax(0,1fr) auto;padding-left:calc(var(--icon) + var(--s3))}
+.nrow.child .n{font:var(--t-ui)}
+.nrow .lead svg{width:var(--icon-sm);height:var(--icon-sm)}
+.nrow .ok{color:var(--ok)}
+.nrow .err{color:var(--err)}
+.nrow .warn{color:var(--warn)}
+.nrow .btn.danger{box-shadow:none;background:none;height:var(--row-dense);padding:0 var(--s2);font:var(--t-small);font-weight:500;gap:var(--s1)}
+/* phone: the detail wraps under the name, the row grows to touch size */
+.shell[data-phone] :is(.nrow,.nrow.child){grid-template-columns:var(--icon) minmax(0,1fr) auto;height:auto;min-height:var(--touch);padding-top:var(--s1);padding-bottom:var(--s1)}
+.shell[data-phone] .nrow .d{grid-column:2;grid-row:2;white-space:normal}
+.shell[data-phone] .nrow .r{grid-column:3;grid-row:1 / 3}
+.shell[data-phone] .nrow .btn.danger{height:var(--touch)}

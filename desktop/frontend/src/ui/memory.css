@@ -1,0 +1,39 @@
+/* Memory page (spec §3.4): tree 260 + reader at the reading measure.
+   Imported by src/memory/index.ts (W9). Values from the §4.1 tokens. */
+.mem{display:grid;grid-template-columns:var(--mem-tree-w) minmax(0,1fr);flex:1 1 auto;min-height:0;height:100%}
+.mem-tree{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--line)}
+.mem-tree-head{flex:none;padding:var(--s2)}
+.mem-search{display:flex;align-items:center;gap:var(--s2);height:var(--ctl-lg);padding:0 var(--s2);border-radius:var(--r-sm);background:var(--fill-hover);color:var(--text-3)}
+.mem-search:focus-within{box-shadow:var(--focus)}
+.mem-filter{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
+.mem-filter::placeholder{color:var(--text-3)}
+.mem-filter::-webkit-search-cancel-button{display:none}
+.mem-list{flex:1 1 auto;min-height:0;overflow:auto;padding:0 var(--s2) var(--s2)}
+.mem-row{color:var(--text-2)}
+.mem-row.selected{color:var(--text)}
+.mem-row>.trail{min-width:var(--s5);justify-content:flex-end}
+.mem-new{display:inline-block;width:var(--dot);height:var(--dot);border-radius:50%;background:var(--accent);flex:none}
+.mem-age{font:var(--t-caption);color:var(--text-3);font-variant-numeric:tabular-nums}
+.mem-note{margin:var(--s1) 0;padding:0 var(--s2);font:var(--t-small);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-rev{flex:none;display:flex;align-items:center;height:var(--row);padding:0 var(--s4);border-top:1px solid var(--line);font:var(--t-caption);color:var(--text-3);min-width:0}
+.mem-rev .mono{font:var(--t-caption);font-family:var(--font-mono)}
+.mem-reader{min-width:0;min-height:0;overflow:auto;padding:var(--s5)}
+.mem-empty{max-width:var(--measure);margin:0 auto;color:var(--text-2);font:var(--t-ui)}
+.mem-error{max-width:var(--measure);margin:0 auto var(--s3);color:var(--err);font:var(--t-ui);overflow-wrap:break-word}
+.mem-file{max-width:var(--measure);margin:0 auto;min-width:0}
+.mem-head{display:flex;align-items:center;gap:var(--s2);min-width:0}
+.mem-head>.seg{flex:none;width:var(--mem-seg-w)}
+.mem-name{flex:1 1 0;font:var(--t-title);color:var(--text)}
+.mem-meta{margin:var(--s1) 0 var(--s4);font:var(--t-small);color:var(--text-3)}
+.mem-newer{display:flex;align-items:center;gap:var(--s2);margin:0 0 var(--s3);padding:0 var(--s1) 0 var(--s3);height:var(--ctl-lg);border-radius:var(--r-sm);background:var(--fill-accent);color:var(--accent);font:var(--t-small);white-space:nowrap}
+.mem-newer>span{flex:1 1 0}
+.memory-source{margin:0;padding:var(--s3);border-radius:var(--r-md);background:var(--bg-sunken);font:var(--t-code);white-space:pre-wrap;overflow-wrap:break-word;color:var(--text)}
+/* phone: the file list, then the open file full-screen (shell/phone.tsx Back closes it) */
+.shell[data-phone] .mem{grid-template-columns:minmax(0,1fr)}
+.shell[data-phone] .mem[data-open=file] .mem-tree,.shell[data-phone] .mem[data-open=list] .mem-reader:not(:has(.mem-error)){display:none}
+.shell[data-phone] .mem-tree{border-right:0}
+.shell[data-phone] .mem-search{height:var(--touch)}
+.shell[data-phone] .mem-reader{padding:var(--s4) var(--s3)}
+.shell[data-phone] .mem-head{flex-wrap:wrap;row-gap:var(--s2)}
+.shell[data-phone] .mem-name{flex-basis:100%}
+.shell[data-phone] .mem-meta{overflow-wrap:anywhere}

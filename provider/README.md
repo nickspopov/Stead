@@ -1,0 +1,82 @@
+# Provider-only bridge
+
+This project imports only the Pi AI Codex, Kimi and Anthropic provider entry points. It does not run Pi's agent loop, coding-agent CLI, TUI, extensions or credential discovery.
+
+## Install and verify
+
+Requires Node >=22.19.0 and CPython 3 with POSIX `fcntl` for Codex credential locking. Current target is macOS. Dependencies live only in this directory's `node_modules`.
+
+```sh
+cd provider
+npm ci --ignore-scripts
+npm run check
+npm test
+```
+
+`@earendil-works/pi-ai` is pinned to **1.6.1**. The committed npm lockfile fixes transitive package resolutions and integrity hashes. `.npmrc` disables lifecycle scripts; retain the explicit `--ignore-scripts` flag when installing. Do not run Pi's bundled CLI.
+
+## Bridge command
+
+```sh
+node /absolute/path/to/stead/provider/bridge.mjs
+```
+
+Kimi takes **only** `KIMI_API_KEY` from the bridge environment. Model IDs must be in the pinned catalog; `k3` is the host's default integration choice. Other current catalog IDs are `kimi-for-coding`, `k3-256k`, `kimi-for-coding-highspeed`. A catalog entry is not proof that an account can use that model.
+
+Codex and Anthropic subscription logins use an explicit `--auth-file /absolute/private/auth.json` argument or `STEAD_AUTH_FILE` environment variable. No default path and no search of other applications (no Claude Code, Pi or Keychain import). Kimi does not require an auth file. Never pass provider credentials to the Python REPL.
+
+Anthropic resolves credentials in this order: a stored subscription login in the auth file, else nonblank `ANTHROPIC_API_KEY` (API billing). If a stored login exists but cannot be refreshed or read, the request fails; it never falls back to the paid key. An OAuth-looking token in `ANTHROPIC_API_KEY` is rejected. `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` and similar variables are not credential sources.
+
+## Explicit login
+
+Normally run `stead auth login [--provider codex|anthropic] --home PATH`. The underlying entry point is:
+
+```sh
+node provider/login.mjs [--provider codex|anthropic] --auth-file /absolute/private/auth.json
+```
+
+The directory must be owned by the current account with permissions 0700, outside this repository. Codex is the default and uses device-code OAuth: open the displayed official verification URL and enter the short code.
+
+Anthropic (Claude Pro/Max) uses Pi's browser PKCE flow. The command prints a `https://claude.ai/oauth/authorize?...` URL to stdout. Open it and sign in. The browser then redirects to a local callback on `127.0.0.1:53692` (a free port if that one is busy). If the browser runs on another machine, paste the final redirect URL (or the shown code) into the terminal and press Enter. Caveat: with a stored subscription login, pinned Pi sends Claude Code identity headers (`claude-cli` User-Agent, `x-app: cli`, OAuth/Claude Code beta flags) and prepends "You are Claude Code, Anthropic's official CLI for Claude." before Stead's system prompt. Stead adds no further masquerading. API-key mode has no such preamble. Login stops after **10 minutes** (`login_timeout`); `SIGINT` gives `auth_cancelled`. Both exit nonzero and save nothing.
+
+Login writes the 0600 auth file only after success and holds the auth lock only to save. It never opens a browser itself, reads other applications' tokens, or prints access/refresh tokens. Tests use synthetic credentials and a fake token endpoint; no real login was performed.
+
+The auth file is `{"version":1,"codex":{...},"anthropic":{...}}`; each key is optional. Older Codex-only files are read unchanged. Saving one provider keeps the other. Unknown keys or malformed credentials fail closed with `auth_storage`.
+
+Expired Codex and Anthropic credentials refresh under an advisory OS file lock and are atomically replaced. Refresh begins within 60 seconds of expiry. The lock covers only credential read/login/refresh/storage, never a model completion. Parallel readers wait, then reread the protected file; one expired refresh rotates credentials and waiting readers reuse that token.
+
+The tiny isolated CPython helper receives only PATH plus a lock FD, not credentials. Lock contention now waits for at most **30 seconds** (`AUTH_LOCK_TIMEOUT_MS`), checking at most every **50 ms** and using monotonic time. These bounds replace fail-fast contention. Waiting is cancellable: Node terminates and reaps the helper and closes its lock FD before returning `auth_cancelled`. Owner stdin EOF also stops a waiting helper or releases a held lock, including after Node SIGKILL. Set `STEAD_AUTH_LOCK_PYTHON` to an explicit interpreter path if needed. Timeout is `auth_lock_busy`; helper startup/protocol failures are `auth_lock`; insecure paths, permissions or ownership remain `auth_storage`. An observed `auth_storage` alone does not prove contention.
+
+The 0600 sibling `.lock` file is intentionally persistent: **never delete it while a bridge/login process may be running**. No stale lock cleanup command is needed.
+
+## NDJSON protocol
+
+Standard input/output carries one JSON frame per newline. Standard output contains no banners or diagnostics. There is no startup handshake. At most one request may be in flight; concurrent requests get `busy`. Every request has `id` (nonempty string, maximum 256 characters).
+
+`{id,method:"models"}` returns `{id,ok:true,result:[{provider,id,name,contextWindow,input,reasoning},...]}` from the actual pinned Pi catalog. Only `openai-codex`, `kimi-coding` and `anthropic` are exposed. This method needs no credentials or network and uses the normal frame bound. Catalog capabilities do not prove account entitlement or service availability.
+
+`{id,method:"validateModel",provider,model,thinking?}` validates model identity and optional thinking using the same checks as completion, without credentials, streaming or network. Success returns `{id,ok:true,result:{}}`. Unknown models and unsupported levels fail before authentication.
+
+`{id,method:"validateAuthorization",provider,model,thinking?}` uses the same model/thinking checks, then checks configured authorization through the same key resolver as completion. Success returns only `{id,ok:true,result:{}}`, never a token. Kimi requires a nonblank `KIMI_API_KEY`. Anthropic is ready with a stored subscription login (checked locally, no refresh or network, even if expired) or a nonblank `ANTHROPIC_API_KEY`. Codex checks the explicit private auth file and may perform the normal expired-token OAuth refresh under the bounded, cancellable auth lock. This method never starts a paid/model request. It proves local credential readiness, **not** account entitlement, model access, a valid remote Kimi key or service availability. `validateModel` remains credential-free; authorization failures do not change that method.
+
+A completion request has `method: "complete"`, `provider`, `model`, `system`, and `messages`. Optional `toolsDisabled: true` removes the tool declaration and rejects returned calls. Optional `thinking` maps to Pi `streamSimple`'s `options.reasoning`. Omit it to retain provider defaults. Explicit values must be one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max` **and** pass Pi's `getSupportedThinkingLevels(model)`; unsupported values fail with `unsupported_thinking` before credentials or provider streaming. `off`, empty strings, null and nonstrings are rejected; `off` is not part of the pinned `SimpleStreamOptions.reasoning` contract. No unsupported level is silently clamped.
+
+In Pi 1.6.1, Codex accepts all six explicit levels, with `minimal` mapped to provider effort `low`. Kimi `k3`, `k3-256k` and `kimi-for-coding` accept `low`, `high`, `max`. `kimi-for-coding-highspeed` accepts `minimal`, `low`, `medium`, `high`, but Pi only enables thinking for these values; it does not send distinct effort levels for that model. These are SDK mappings, not a claim of six distinct provider behaviors.
+
+User and tool-result messages can include `images: [{mimeType,data}]` with base64 bytes, never URLs. JPEG/PNG/GIF/WebP only; at most ten images per user row and two per tool row, 5 MiB decoded per image and **one shared 10 MiB decoded budget across all user and tool images in the entire request, including history**. Assistant images are rejected. The selected catalog model must accept images. Image bytes become Pi image content blocks (including `toolResult.content`), not base64 text. The Go host stores tool images outside the 2 MiB kernel RPC envelope and attaches stored `Message.Images` to provider history.
+
+Messages use `role`, `text`, `toolCallId`, `toolName`, `arguments`; `arguments` in history is a JSON-encoded string. Supported roles: user, assistant, tool. The only model-visible tool is `python_repl` with exactly one string argument, `code`.
+
+Success is `{id,ok:true,result:{text,toolCalls,providerData,usage?}}`. Optional `usage` is `{input,output,totalTokens}` copied from actual Pi terminal usage, never context estimates or cost calculations. `input` is Pi's **uncached** input count; cache reads/writes are not folded into it. `totalTokens` is copied exactly from Pi, not recomputed from normalized input/output. Pi's Codex adapter retains service `total_tokens`; its Kimi adapter computes the terminal total from reported prompt/completion/cache counters. Native cache, reasoning, cost and other usage metadata remain unchanged inside `providerData`.
+
+Pi initializes zero usage even when a service reports none. The bridge therefore observes raw stream metadata before normalization. It exposes `usage` only when the service reports complete input/output/total counters (`input_tokens`, `output_tokens`, `total_tokens` for Codex; `prompt_tokens`, `completion_tokens`, `total_tokens` for Kimi). Missing or partial reports omit normalized usage, including when Pi filled zeros; complete reported zeros remain known zero. Reported counts must be nonnegative safe integers, or completion fails with `invalid_usage`. No raw stream payloads are persisted or returned. Tool-call arguments in the result are objects. `providerData` is `{version:1,provider,model,message}`; `message` is the complete native Pi AssistantMessage, including reasoning and signatures. Persist this opaque object on the **first** assistant row of the completion (even when text is empty), followed by canonical call rows with no extra `providerData`. On replay, native tool calls suppress matching canonical rows; tool results remain canonical. Attach state once, never once per call. For same-model replay, the bridge requires native provider/model/API identity to match exactly. Before cross-model replay, the Go engine projects history to canonical rows without foreign `providerData`; text, calls, results and images remain canonical. The bridge still rejects mismatched native state rather than silently dropping signatures. Direct bridge clients must also project canonical history before changing provider/model. Calls and results must match; interrupted pending calls require explicit interrupted tool results from the engine, not replay.
+
+Only full terminal `stop`/`toolUse` outcomes succeed. Length limits, malformed tool JSON, unknown tools, provider errors, cancellations, missing terminal events, and post-terminal events fail. Partial output never returns as successful tool execution. Requests and responses are limited to 16 MiB per JSON frame (including base64 image overhead). Errors use `{id,ok:false,error:{code,message}}`; arbitrary upstream bodies/stacks are not returned because they may contain credentials. The parent owns retries and cancellation fencing; the bridge sets provider retries to zero and forces SSE.
+
+## Security and evidence
+
+The bridge is not a sandbox. The Go host must minimize its environment. Credential files require current ownership, a 0700 parent directory, and 0600 regular files; symlink final components are rejected. Writes use a temporary 0600 file, fsync and atomic rename. No live credentials are in fixtures.
+
+Pi AI still brings broad provider SDK dependencies despite narrow imports. Pinning, lockfile integrity and disabled install scripts reduce supply-chain risk but do not eliminate malicious runtime dependencies. Upgrades must be deliberate and rerun the protocol/auth fixtures. npm audit returning no advisories is not a security guarantee.
+
+Source reference: https://github.com/earendil-works/pi/tree/8ffea8a1bfdc32523ab056549b26141018c1e700/packages/ai, inspected 2026-10-31. Installed npm artifact: https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.6.1 (bumped from 1.4.0 on 2026-11-27). Tests cover deterministic adapters, credential-free catalog discovery, unsupported thinking rejection, shared image budgets, and actual Pi Codex/Kimi adapters through fake HTTP. Tool-result image serialization and reasoning mappings are checked on both providers (including Codex zstd request bodies). No live credentials or provider calls are used. Real account entitlement, login interaction, visual understanding and service reliability remain live acceptance gates.

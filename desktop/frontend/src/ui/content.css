@@ -1,0 +1,113 @@
+/* Long content (spec §4.5, §5.6): message prose, inline and fenced code,
+   tables and media. Selectors under
+   .md outrank the round-1 rules still in transcript.css. */
+.md{font:var(--t-body);overflow-wrap:break-word;min-width:0}
+.md p{margin:0 0 var(--s2)}
+.md>:first-child{margin-top:0}
+.md>:last-child{margin-bottom:0}
+.md ul,.md ol{margin:0 0 var(--s2);padding-left:var(--list-indent)}
+.md li{margin:var(--s0) 0}
+.md li>ul,.md li>ol{margin:var(--s0) 0 0}
+.md li::marker{color:var(--text-3)}
+.md li.task-item{list-style:none}
+.md li.task-item>input{margin:0 var(--s1) 0 calc(var(--s1) - var(--list-indent))}
+.md strong{font-weight:600}
+.md h1,.md h2,.md h3,.md h4{margin:var(--s4) 0 var(--s2);font:var(--t-head)}
+.md h1{font:var(--t-title)}
+.md blockquote{margin:0 0 var(--s2);padding-left:var(--s3);border-left:var(--s0) solid var(--line-strong);color:var(--text-2)}
+.md hr{border:0;border-top:1px solid var(--line);margin:var(--s4) 0}
+.md a{color:var(--accent);text-decoration:none}
+.md a:hover{text-decoration:underline}
+/* a long path-like token: segments break only after "/" */
+.md .pseg{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.md code{font:var(--t-code);background:var(--fill-hover);border-radius:var(--r-xs);padding:1px var(--s1);white-space:nowrap}
+.md code.long{white-space:normal;overflow-wrap:anywhere}
+.md .img-blocked{display:inline-flex;align-items:center;height:var(--ctl);padding:0 var(--s2);border-radius:var(--r-sm);box-shadow:inset 0 0 0 1px var(--line);font:var(--t-small);color:var(--text-2);white-space:nowrap}
+
+/* fenced code */
+.md .code-block{display:flex;flex-direction:column;min-width:0;margin:var(--s2) 0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-sunken);overflow:hidden}
+.md .code-head{display:flex;align-items:center;gap:var(--s1);flex:none;height:var(--row);padding:0 var(--s1) 0 var(--s3);border-bottom:1px solid var(--line);font:var(--t-caption);color:var(--text-3);white-space:nowrap}
+.md .code-lang{margin-right:auto;overflow:hidden;text-overflow:ellipsis}
+.md .code-btn{display:inline-flex;align-items:center;flex:none;height:var(--row-xs);padding:0 var(--s2);border:0;border-radius:var(--r-xs);background:none;font:var(--t-caption);color:var(--text-2);white-space:nowrap}
+.md .code-btn:hover{background:var(--fill-hover);color:var(--text)}
+.md .code-btn[aria-pressed=true]{background:var(--fill-active);color:var(--text)}
+.md .code-block pre{margin:0;padding:var(--s2) var(--s3);max-height:60vh;overflow:auto;font:var(--t-code);white-space:pre;overflow-wrap:normal}
+.md .code-block code{font:inherit;background:none;padding:0;border-radius:0;white-space:inherit}
+.md .code-block.wrap pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.md .code-block.all pre{max-height:none}
+.md .code-all{align-self:stretch;justify-content:center;height:var(--row);border-top:1px solid var(--line);border-radius:0}
+.md .code-block.all .code-all{display:none}
+.md .mermaid-card>.error{margin:0;padding:var(--s2) var(--s3);font:var(--t-small)}
+.hljs-keyword,.hljs-built_in,.hljs-meta{color:var(--syn-keyword)}
+.hljs-string,.hljs-addition{color:var(--syn-string)}
+.hljs-comment,.hljs-quote{color:var(--text-3)}
+.hljs-title,.hljs-function,.hljs-attr{color:var(--syn-title)}
+.hljs-number,.hljs-literal{color:var(--warn)}
+.hljs-deletion{color:var(--err)}
+
+/* tables: own scroll box, sticky header */
+.md .table-wrap{max-width:100%;max-height:60vh;margin:0 0 var(--s2);overflow:auto;border:1px solid var(--line);border-radius:var(--r-md)}
+.md .table-wrap>table{display:table;margin:0;border-collapse:separate;border-spacing:0;font:var(--t-ui);font-variant-numeric:tabular-nums}
+.md .table-wrap th,.md .table-wrap td{padding:var(--s1) var(--s3);border:0;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+.md tr:last-child>td{border-bottom:0}
+.md th{position:sticky;top:0;z-index:1;font:var(--t-head);background:var(--bg-raised)}
+/* phone: cells wrap so a table fits the width; only code blocks scroll sideways */
+.shell[data-phone] .md .table-wrap :is(th,td){padding:var(--s1) var(--s2);white-space:normal;overflow-wrap:break-word}
+.shell[data-phone] .md .table-wrap code{white-space:normal;overflow-wrap:anywhere}
+
+/* media (src/media) */
+.attachments,.artifacts{display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s2) 0}
+.media-thumb{display:block;flex:none;max-width:100%;padding:0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-sunken);overflow:hidden;cursor:zoom-in}
+.media-thumb img{display:block;width:100%;height:100%;object-fit:contain}
+.attachments .media-thumb{height:var(--thumb-h);aspect-ratio:var(--ar,16/10)}
+.artifact-card{display:flex;flex-direction:column;gap:var(--s1);margin:0;width:100%;min-width:0}
+.artifact-card .media-thumb{width:min(100%,var(--nw,100%));max-height:60vh;aspect-ratio:var(--ar,16/10)}
+.artifact-card video{display:block;width:min(100%,var(--nw,100%));max-height:60vh;aspect-ratio:var(--ar,16/10);border-radius:var(--r-md);background:var(--bg-sunken)}
+.artifact-card figcaption{display:flex;align-items:center;gap:var(--s2);min-width:0;font:var(--t-small);color:var(--text-3);white-space:nowrap}
+.artifact-card figcaption>*{overflow:hidden;text-overflow:ellipsis}
+.artifact-card figcaption>.artifact-caption{flex:1 1 0;min-width:0;color:var(--text-2)}
+.shell[data-phone] .artifact-card figcaption{flex-wrap:wrap;row-gap:0}
+.shell[data-phone] .artifact-card figcaption>.artifact-caption{flex-basis:100%;white-space:normal}
+.media-missing{color:var(--text-2)}
+/* composer thumbnails: their own row above the controls, wrapping; the remove control shows on hover or focus (always on touch) */
+.attach-tray{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);padding:var(--s1) var(--s3) 0}
+.attach-chip{position:relative;flex:none;width:calc(var(--row) * 2);height:calc(var(--row) * 2);border-radius:var(--r-sm);background:var(--bg-sunken);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+.attach-chip.staging{animation:attach-pulse 1.2s var(--ease) infinite alternate}
+@keyframes attach-pulse{to{opacity:.4}}
+.attach-open{display:block;width:100%;height:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.attach-open img{display:block;width:100%;height:100%;object-fit:cover}
+.attach-chip .attach-remove{position:absolute;top:0;right:0;width:var(--icon);height:var(--icon);min-width:0;padding:0;border-radius:0 0 0 var(--r-sm);background:var(--bg-raised);opacity:0}
+.attach-chip:hover .attach-remove,.attach-chip:focus-within .attach-remove{opacity:1}
+/* touch has no hover: the remove control is always shown, at a size a finger hits */
+@media (hover:none){.attach-chip .attach-remove{width:var(--s5);height:var(--s5);opacity:1}.attach-chip.file{padding-right:var(--s5)}}
+:root[data-phone] .attach-chip .ib.attach-remove{width:var(--s5);height:var(--s5);opacity:1}
+:root[data-phone] .attach-chip.file{padding-right:var(--s5)}
+.attach-error{flex:1 1 100%;font:var(--t-small);color:var(--err)}
+/* file tiles (src/media/file.tsx): the same tile in the tray and the transcript */
+.file-card{display:inline-flex;align-items:center;flex:none;max-width:min(100%,calc(var(--row) * 10));height:calc(var(--row) * 2);border-radius:var(--r-md);background:var(--bg-sunken);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+.file-main{display:flex;align-items:center;gap:var(--s2);flex:1 1 auto;min-width:0;height:100%;padding:0 var(--s3) 0 var(--s2);border:0;background:none;color:var(--text);text-align:left;cursor:pointer}
+.file-badge{display:flex;align-items:center;justify-content:center;flex:none;width:var(--row);height:var(--row);border-radius:var(--r-sm);font:var(--t-small);font-weight:600;color:var(--text-2);background:var(--fill-hover)}
+.file-card[data-kind=pdf] .file-badge{color:var(--err)}
+.file-text{display:flex;flex-direction:column;min-width:0}
+.file-name,.file-size{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-size{font:var(--t-small);color:var(--text-3)}
+.file-actions{display:flex;flex:none;padding-right:var(--s1)}
+.file-video{position:relative;display:block;flex:none;height:calc(var(--row) * 2);aspect-ratio:16/10;padding:0;border:0;border-radius:var(--r-md);background:var(--bg-sunken);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;cursor:zoom-in}
+.attachments .file-video{height:var(--thumb-h)}
+.file-video video{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.file-play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.file-play svg{box-sizing:content-box;padding:var(--s1-5);border-radius:var(--r-full);background:var(--bg-overlay)}
+.attach-chip.file{width:auto;max-width:100%;background:none;box-shadow:none;border-radius:var(--r-md)}
+.attach-chip.file .file-card{max-width:calc(var(--row) * 8)}
+.lightbox-video{max-width:100%;max-height:100%;background:var(--bg-sunken)}
+.file-viewer-body{flex:1 1 0;min-height:0;overflow:auto;background:var(--bg-sunken)}
+.file-viewer-code{margin:0;padding:var(--s3) var(--s4);font:var(--t-code);white-space:pre;color:var(--text)}
+.file-viewer-loading{padding:var(--s4);color:var(--text-2)}
+.lightbox{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;background:var(--bg-overlay);color:var(--text)}
+.lightbox-bar{display:flex;align-items:center;gap:var(--s1);flex:none;height:var(--bar);padding:0 var(--s2) 0 var(--s4);border-bottom:1px solid var(--line);white-space:nowrap}
+.lightbox-meta{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-2);font-variant-numeric:tabular-nums}
+/* phone: the meta line on its own row, the controls wrap under it */
+:root[data-phone] .lightbox-bar{flex-wrap:wrap;height:auto;padding:var(--s1) var(--s2)}
+:root[data-phone] .lightbox-meta{flex-basis:100%;padding:var(--s1) var(--s2) 0}
+.lightbox-stage{flex:1 1 0;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center;background:var(--bg-sunken)}
+.lightbox-stage.fit img{max-width:100%;max-height:100%;object-fit:contain}

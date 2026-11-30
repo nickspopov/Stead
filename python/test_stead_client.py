@@ -1,0 +1,180 @@
+"""Native unittest fixture for the managed-shell host bridge contract."""
+import asyncio
+import os
+import unittest
+from unittest.mock import patch
+
+from stead_client.processes import bind
+
+
+class HostFixture:
+    def __init__(self):
+        self.calls = []
+        self.snapshot = dict(id="receipt-1", owner_id="owner", pid=1234,
+                             command="printf hello", running=True, status="running",
+                             exit_code=None, created_at="2026-11-01T00:00:00Z")
+        self.capture = dict(combined="hello\nwarning\n", stdout="hello\n",
+                            stderr="warning\n", truncated=True)
+
+    def __call__(self, method, **arguments):
+        self.calls.append((method, arguments))
+        if method == "shell.output":
+            return dict(self.capture)
+        if method == "shell.tail":
+            n = arguments["lines"]
+            return dict(output="" if n == 0 else "".join(self.capture["combined"].splitlines(True)[-n:]), truncated=self.capture["truncated"])
+        if method == "shell.kill":
+            self.finish(-9, "cancelled")
+        return dict(self.snapshot)
+
+    def finish(self, code=0, status="completed"):
+        self.snapshot.update(running=False, status=status, exit_code=code,
+                             finished_at="2026-11-01T00:00:02.500000Z")
+
+
+class ShellTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.host = HostFixture()
+        async def acall(method, **arguments):
+            return self.host(method, **arguments)
+        self.bash = bind(self.host, acall)
+
+    async def test_repeated_awaits_and_terminal_results(self):
+        handle = self.bash("printf hello", yield_after=0.01)
+        first = await handle
+        self.assertTrue(first.running)
+        self.assertIsNone(first.exit_code)
+        self.assertIs(first.handle, handle)
+        self.assertGreaterEqual(first.duration, 0)
+        self.assertEqual(self.host.calls[-2], ("shell.wait", dict(id=handle.id, yield_seconds=0.01)))
+        self.host.finish(7)
+        second = await handle
+        third = await handle
+        self.assertFalse(second.running)
+        self.assertEqual(second.exit_code, 7)
+        self.assertEqual(second.duration, 2.5)
+        self.assertEqual(third.duration, second.duration)
+        self.assertEqual(second.output, "hello\nwarning\n")
+        self.assertEqual(second.stdout, "hello\n")
+        self.assertEqual(second.stderr, "warning\n")
+        self.assertTrue(second.truncated)
+        self.assertEqual(second.handle.id, handle.id)
+
+    async def test_wait_override_zero_and_maximum(self):
+        handle = self.bash("printf hello", yield_after=None)
+        await handle.wait(0)
+        self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 0)
+        await handle.wait(300)
+        self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 300)
+        await handle
+        self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 10)
+
+    async def test_invalid_yield_rejected_before_admission_or_wait(self):
+        for value in (-1, 300.01, float("inf"), float("nan"), True, "10"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.bash("printf hello", yield_after=value)
+        self.assertEqual(self.host.calls, [])
+        handle = self.bash("printf hello")
+        for value in (-1, 301, float("inf"), float("nan"), False, "1"):
+            with self.assertRaises(ValueError):
+                await handle.wait(value)
+        self.assertEqual(len(self.host.calls), 1)
+
+    async def test_wait_without_async_bridge_fails_explicitly(self):
+        handle = bind(self.host)("printf hello")
+        with self.assertRaisesRegex(RuntimeError, "requires the host async bridge"):
+            await handle
+        self.assertEqual(len(self.host.calls), 1)
+
+    async def test_async_bridge_keeps_event_loop_free(self):
+        host = self.host
+        calls = []
+        async def acall(method, **arguments):
+            calls.append(method)
+            await asyncio.sleep(0.02)
+            return host(method, **arguments)
+        handle = bind(host, acall)("printf hello")
+        async def ticker():
+            await asyncio.sleep(0.005)
+            calls.append("tick")
+        result, _ = await asyncio.gather(handle.wait(0.01), ticker())
+        self.assertTrue(result.running)
+        self.assertEqual(calls, ["shell.wait", "tick", "shell.output"])
+
+    def test_cwd_and_environment_are_forwarded_at_start(self):
+        with patch.dict(os.environ, {"CELL_EXPORT": "inherited"}, clear=True):
+            handle = self.bash("printf hello", persistent=True, cwd="/explicit",
+                               env={"CELL_EXPORT": "override", "OTHER": "yes"})
+        method, args = self.host.calls[0]
+        self.assertEqual(method, "shell.start")
+        self.assertEqual(args, dict(command="printf hello", persistent=True,
+                                   cwd="/explicit", env={"CELL_EXPORT": "override", "OTHER": "yes"}))
+        self.assertEqual(handle.pid, 1234)
+        self.assertEqual(handle.command, "printf hello")
+        self.assertIn("receipt-1", repr(handle))
+        self.bash("printf hello")
+        self.assertEqual(self.host.calls[-1][1]["cwd"], os.getcwd())
+
+    def test_poll_output_truncation_tail(self):
+        handle = self.bash("printf hello")
+        self.assertIsNone(handle.poll())
+        self.assertTrue(handle.running)
+        self.assertEqual(handle.output(), "hello\nwarning\n")
+        self.assertTrue(handle.truncated)
+        self.assertEqual(handle.tail(1), "warning\n")
+        self.assertTrue(handle.tail_truncated)
+        self.assertEqual(handle.tail(0), "")
+        self.host.finish()
+        result = handle.poll()
+        self.assertFalse(result.running)
+        self.assertEqual(result.duration, 2.5)
+        for n in (-1, True, 2.5):
+            with self.assertRaises(ValueError):
+                handle.tail(n)
+
+    def test_kill_bounds_and_result(self):
+        handle = self.bash("printf hello")
+        for grace in (-1, 301, float("nan"), float("inf"), True, "5"):
+            with self.assertRaises(ValueError):
+                handle.kill(grace)
+        result = handle.kill(grace=0)
+        self.assertFalse(result.running)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(result.exit_code, -9)
+        self.assertEqual(result.duration, 2.5)
+        self.assertEqual(self.host.calls[-2], ("shell.kill", dict(id=handle.id, grace_seconds=0)))
+        handle.kill(grace=300)
+        self.assertEqual(self.host.calls[-2][1]["grace_seconds"], 300)
+
+
+class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slack_namespace_and_async_mirror(self):
+        import types
+        import stead_client
+        calls = []
+        module = types.ModuleType("stead_fixture")
+        module.call = lambda method, **arguments: calls.append((method, arguments)) or "ok"
+        async def acall(method, **arguments):
+            calls.append((method, arguments))
+            return "async"
+        module.acall = acall
+        stead_client.install(module)
+        self.assertIn("post", dir(module.slack))
+        self.assertIn("list_delete_item", dir(module.a.slack))
+        self.assertEqual(module.slack.post(channel="C1", text="hi"), "ok")
+        self.assertEqual(await module.a.slack.thread(channel="C1", ts="1.0"), "async")
+        self.assertEqual(calls, [("slack.post", dict(channel="C1", text="hi")), ("slack.thread", dict(channel="C1", ts="1.0"))])
+        with self.assertRaises(AttributeError):
+            module.slack.upload
+        calls.clear()
+        module.slack.reply("result")
+        module.slack.reply(text="result")
+        await module.a.slack.reply("async result")
+        self.assertEqual(calls, [("slack.reply", dict(text="result"))] * 2 + [("slack.reply", dict(text="async result"))])
+        with self.assertRaises(TypeError):
+            module.slack.post("C1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,937 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/harness"
+	"github.com/nickspopov/stead/internal/input"
+	"github.com/nickspopov/stead/internal/kernel"
+	"github.com/nickspopov/stead/internal/mcp"
+	"github.com/nickspopov/stead/internal/memory"
+	"github.com/nickspopov/stead/internal/processes"
+	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/sessions"
+	"github.com/nickspopov/stead/internal/skills"
+	"github.com/nickspopov/stead/internal/store"
+	"github.com/nickspopov/stead/internal/tasks"
+)
+
+type Config struct {
+	// ArtifactDirectory is the transport-configured absolute staging directory, not an agent cwd.
+	ArtifactDirectory                                                         string
+	Python, KernelScript, Provider, Model, System, Thinking, WorkingDirectory string
+	MaxSteps                                                                  int
+	MaxKernels                                                                int
+	KernelIdleTimeout                                                         time.Duration
+	// CacheRetention is the home default prompt-cache retention; empty means long.
+	CacheRetention string
+	// MemoryPrompt is the memory-rules section of System, omitted for memory "none" children.
+	MemoryPrompt string
+	// KernelEnv (KEY=value) is added to every kernel's environment and so to its shells.
+	KernelEnv []string
+}
+type Engine struct {
+	Context       *contextmanager.Manager
+	Tasks         *tasks.Service
+	Processes     *processes.Service
+	Skills        *skills.Manager
+	MCP           *mcp.Manager
+	Harness       *harness.Service
+	Sessions      *sessions.Service
+	Memory        *memory.Memory
+	Store         *store.Store
+	Provider      provider.Client
+	ResolveModel  func(context.Context, string) (string, string, error)
+	ValidateModel func(context.Context, string, string, string) error
+	Models        []provider.Model
+	SendFile      func(context.Context, string, string, string) error
+	Slack         func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
+	Observer      Observer
+	Config        Config
+	// PersistDefault saves a new home default selection (config.json).
+	PersistDefault func(provider, model, thinking string) error
+	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
+	defaultMu  sync.RWMutex
+	mu         sync.Mutex
+	kernelMu   sync.Mutex
+	reflectMu  sync.Mutex // the home's single reflection run, reflection.go
+	boardMu    sync.Mutex
+	boardActed map[string][]time.Time // accepted board actions per board in the last minute, board.go
+	closed     bool
+	sessions   map[string]*session
+	// stopping fences new run admission during StopConversation; see local_input.go.
+	stopping map[string]int
+}
+type session struct {
+	lastUsed time.Time
+	eventMu  sync.Mutex
+	gate     chan struct{}
+	kernel   *kernel.Kernel
+	// restored is the checkpoint loaded into the current kernel until the next tool result reports it.
+	restored *kernel.Checkpoint
+	cancel   context.CancelFunc
+}
+
+func (e *Engine) get(id string) *session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sessions == nil {
+		e.sessions = make(map[string]*session)
+	}
+	s := e.sessions[id]
+	if s == nil {
+		s = &session{gate: make(chan struct{}, 1)}
+		e.sessions[id] = s
+	}
+	return s
+}
+func (e *Engine) StartConversation(ctx context.Context) (string, error) {
+	return e.Store.CreateConversation(ctx)
+}
+func (e *Engine) Cancel(id string) error {
+	s := e.get(id)
+	e.mu.Lock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	e.mu.Unlock()
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	var cancelErr error
+	if e.Store != nil {
+		cancelErr = e.advanceProcessGeneration(context.Background(), id)
+	}
+	if e.Tasks != nil {
+		cancelErr = errors.Join(cancelErr, e.Tasks.CancelConversation(context.Background(), id))
+	}
+	cancelErr = errors.Join(cancelErr, e.SuspendGoal(context.Background(), id, "stopped by owner"))
+	if e.Processes != nil {
+		cancelErr = errors.Join(cancelErr, e.Processes.CancelOwner(context.Background(), id))
+	}
+	return cancelErr
+}
+func (e *Engine) Respond(ctx context.Context, id, text string) (string, error) {
+	return e.respond(ctx, id, text, nil, nil, "")
+}
+func (e *Engine) respond(ctx context.Context, id, text string, images, files json.RawMessage, inputKey string) (string, error) {
+	return e.respondSteered(ctx, id, text, images, files, inputKey, nil)
+}
+
+// Steering is polled only outside an admitted tool batch. The final poll also
+// closes intake so arrivals after that boundary belong to the next turn.
+func (e *Engine) respondSteered(ctx context.Context, id, text string, images, files json.RawMessage, inputKey string, next func(context.Context, string, bool) (bool, error)) (string, error) {
+	answer, _, err := e.respondAdmitted(ctx, id, text, images, files, inputKey, next, false)
+	return answer, err
+}
+func (e *Engine) TryRespondInput(ctx context.Context, id, inputKey, text string) (string, bool, error) {
+	return e.respondAdmitted(ctx, id, text, nil, nil, inputKey, nil, true)
+}
+func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, files json.RawMessage, inputKey string, next func(context.Context, string, bool) (bool, error), try bool) (answer string, started bool, err error) {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return "", false, errors.New("engine is closed")
+	}
+	ctx = e.pinDefault(ctx, id)
+	config, configErr := e.modelConfig(ctx, id)
+	if configErr != nil {
+		return "", started, configErr
+	}
+	s := e.get(id)
+	if try {
+		select {
+		case s.gate <- struct{}{}:
+			started = true
+		default:
+			return "", false, nil
+		}
+	} else {
+		select {
+		case s.gate <- struct{}{}:
+			started = true
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
+	defer func() { e.TouchKernel(id); <-s.gate }()
+	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
+	ctx = pinProjectInstructions(ctx, config.WorkingDirectory)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return "", started, errors.New("engine is closed")
+	}
+	if e.stopping[id] > 0 {
+		e.mu.Unlock()
+		if try {
+			return "", false, nil
+		}
+		return "", started, ErrStopping
+	}
+	s.cancel = cancel
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); s.cancel = nil; e.mu.Unlock() }()
+	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
+		return "", started, admissionErr
+	}
+	if err = e.reconcileTools(ctx, id); err != nil {
+		return "", started, err
+	}
+	source, err := e.inputSource(ctx, inputKey)
+	if err != nil {
+		return "", started, err
+	}
+	if images == nil && files == nil {
+		if text, images, files, err = e.inputAttachments(ctx, id, inputKey, input.Neutralize(text)); err != nil {
+			return "", started, err
+		}
+	}
+	run, inputID, err := e.Store.StartRunMessage(ctx, id, store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}, inputKey)
+	if err != nil {
+		return "", started, err
+	}
+	e.observeMessages(id, run, []store.Message{{ID: inputID, Role: "user"}})
+	e.observeRun(ctx, EventRunStarted, id, run, "running")
+	finished := false
+	defer func() {
+		if !finished {
+			status := "failed"
+			if errors.Is(err, context.Canceled) {
+				status = "cancelled"
+			}
+			finishErr := e.Store.FinishRun(context.WithoutCancel(ctx), run, status, nil)
+			if finishErr != nil {
+				err = errors.Join(err, finishErr)
+			} else {
+				e.observeRun(ctx, EventRunFinished, id, run, status)
+			}
+		}
+	}()
+	steps := config.MaxSteps
+	if steps == 0 {
+		steps = 200
+	}
+	textContinuations := 0
+	lastText := ""
+	var toolStarted time.Time
+	toolDetail := ""
+	defer func() {
+		if !toolStarted.IsZero() {
+			e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, runEventStatus(err))
+		}
+	}()
+	// The base prompt is pinned for the run so its requests share one cacheable prefix.
+	runSystem, err := e.basePrompt(ctx, id, config)
+	if err != nil {
+		return "", started, err
+	}
+	goalStatus := map[int64]string{}
+	for step := 0; step < steps; step++ {
+		if err = ctx.Err(); err != nil {
+			return "", started, err
+		}
+		if _, err = e.taskSteering(ctx, id, run, inputKey); err != nil {
+			return "", started, err
+		}
+		if next != nil {
+			if _, err = next(ctx, run, false); err != nil {
+				return "", started, err
+			}
+		}
+		hostStarted := time.Now()
+		history, readErr := e.Store.Messages(ctx, id)
+		if readErr != nil {
+			return "", started, readErr
+		}
+		var skillSnapshot skills.Catalog
+		if e.Skills != nil {
+			var skillErr error
+			skillSnapshot, skillErr = e.projectSkills(config).Discover()
+			if skillErr != nil {
+				return "", started, skillErr
+			}
+		}
+		system := runSystem
+		e.recordRunEvent(ctx, run, id, "host", "prompt", hostStarted, "ok")
+		compactStarted := time.Now()
+		compactNotice, compactErr := e.applyPendingCompaction(ctx, id, system)
+		if compactErr != nil {
+			return "", started, compactErr
+		}
+		e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
+		system += compactNotice
+		memoryRevision := ""
+		if e.Context != nil {
+			buildStarted := time.Now()
+			assembly, buildErr := e.Context.Build(ctx, id, system)
+			e.recordRunEvent(ctx, run, id, "host", "context-build", buildStarted, runEventStatus(buildErr))
+			if buildErr != nil {
+				return "", started, buildErr
+			}
+			history = assembly.History
+			system = assembly.System
+			memoryRevision = assembly.Manifest.MemorySHA
+		} else if e.Memory != nil {
+			snapshot, snapshotErr := (memorySource{e}).Snapshot(ctx)
+			if snapshotErr != nil {
+				return "", started, snapshotErr
+			}
+			memoryRevision = snapshot.Revision
+			system += "\n\n" + snapshot.Text
+		}
+		messages := make([]provider.Message, len(history))
+		for i, m := range history {
+			native, projectionErr := projectProviderData(m.ProviderData, config.Provider, config.Model)
+			if projectionErr != nil {
+				return "", started, projectionErr
+			}
+			messages[i] = provider.Message{Role: m.Role, Text: m.Text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: m.Images}
+		}
+		if err = e.appendGoalStatus(ctx, id, history, messages, goalStatus); err != nil {
+			return "", started, err
+		}
+		goalID, goalErr := e.GoalUsageTarget(ctx, id)
+		if goalErr != nil {
+			return "", started, goalErr
+		}
+		modelStarted := time.Now()
+		result, callErr := e.Provider.Complete(ctx, provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id})
+		modelDetail := config.Provider + "/" + config.Model
+		if result.ServedModel != "" {
+			modelDetail += "→" + result.ServedModel
+		}
+		if u := result.Usage; callErr == nil && u != nil {
+			modelDetail += fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
+			// Cache counts come from any provider that reports them; zero means not reported.
+			if u.CacheRead+u.CacheWrite > 0 {
+				modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
+			}
+		}
+		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
+		if callErr != nil {
+			return "", started, callErr
+		}
+		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
+			return "", started, accountErr
+		}
+		if err = ctx.Err(); err != nil {
+			return "", started, err
+		}
+		taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey)
+		if steerErr != nil {
+			return "", started, steerErr
+		}
+		if taskSteered {
+			continue
+		}
+		continueGoal := false
+		finalNote := ""
+		stepLimit := false
+		if len(result.ToolCalls) == 0 {
+			var goalErr error
+			continueGoal, _, goalErr = e.GoalContinuation(ctx, id)
+			if goalErr != nil {
+				return "", started, goalErr
+			}
+			if continueGoal {
+				awaiting, awaitErr := e.goalAwaitsWork(ctx, id)
+				if awaitErr != nil {
+					return "", started, awaitErr
+				}
+				switch {
+				case awaiting:
+					continueGoal = false
+				case step == steps-1:
+					continueGoal = false
+					stepLimit = true
+				case textContinuations == goalTextContinuationLimit:
+					continueGoal = false
+					finalNote = goalContinuationLimitNote
+				}
+			}
+		}
+		if next != nil {
+			var steered bool
+			steered, err = next(ctx, run, len(result.ToolCalls) == 0 && !continueGoal)
+			if err != nil {
+				return "", started, err
+			}
+			if steered {
+				// No tool has been admitted. Discard this stale completion rather
+				// than executing effects or publishing an answer without new input.
+				continue
+			}
+		}
+		if err = ctx.Err(); err != nil {
+			return "", started, err
+		}
+		assistant := store.Message{Role: "assistant", Text: result.Text, ProviderData: result.ProviderData, Source: assistantSource, RunID: run}
+		if result.Text != "" {
+			lastText = result.Text
+		}
+		if len(result.ToolCalls) == 0 {
+			if continueGoal {
+				textContinuations++
+				cue, cueErr := e.goalContinuationText(ctx, id, textContinuations)
+				if cueErr != nil {
+					return "", started, cueErr
+				}
+				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: store.Source{Kind: "host", Event: "goal-continuation"}, RunID: run}}
+				var ids []int64
+				if ids, err = e.Store.AppendBatch(ctx, id, continuation); err != nil {
+					return "", started, err
+				}
+				e.observeMessages(id, run, withIDs(continuation, ids))
+				continue
+			}
+			if stepLimit {
+				finalNote = e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, steps)
+			}
+			if finalNote != "" {
+				assistant.Text = withHostNote(result.Text, finalNote)
+				if err = e.recordHostStop(ctx, run, id, finalNote); err != nil {
+					return "", started, err
+				}
+			}
+			if assistant.ID, err = e.Store.FinishRunMessage(ctx, run, "completed", &assistant); err != nil {
+				return "", started, err
+			}
+			finished = true
+			e.observeMessages(id, run, []store.Message{assistant})
+			e.observeRun(ctx, EventRunFinished, id, run, "completed")
+			e.maybeReflect(context.WithoutCancel(ctx), id)
+			return assistant.Text, started, nil
+		}
+		textContinuations = 0
+		batch := []store.Message{assistant}
+		seen := map[string]bool{}
+		for _, call := range result.ToolCalls {
+			if seen[call.ID] {
+				return "", started, errors.New("duplicate tool call ID")
+			}
+			seen[call.ID] = true
+			if call.ID == "" || call.Name != "python_repl" {
+				return "", started, errors.New("invalid tool batch")
+			}
+			var args struct {
+				Code *string `json:"code"`
+			}
+			if json.Unmarshal(call.Arguments, &args) != nil || args.Code == nil {
+				return "", started, errors.New("invalid tool batch arguments")
+			}
+			batch = append(batch, store.Message{Role: "assistant", ToolCallID: call.ID, ToolName: call.Name, Arguments: string(call.Arguments), Source: assistantSource, RunID: run})
+		}
+		var ids []int64
+		if ids, err = e.Store.AppendBatch(ctx, id, batch); err != nil {
+			return "", started, err
+		}
+		e.observeMessages(id, run, withIDs(batch, ids))
+		for _, call := range result.ToolCalls {
+			if call.Name != "python_repl" || call.ID == "" {
+				return "", started, errors.New("invalid model tool call")
+			}
+			var args struct {
+				Code *string `json:"code"`
+			}
+			if json.Unmarshal(call.Arguments, &args) != nil || args.Code == nil {
+				return "", started, errors.New("invalid Python tool arguments")
+			}
+			toolStarted, toolDetail = time.Now(), call.Name
+			e.observe(Event{Kind: EventToolStarted, ConversationID: id, RunID: run, ToolCallID: call.ID, ToolName: call.Name})
+			if s.kernel == nil {
+				toolDetail += " kernel-start"
+			}
+			if err = e.ensureKernel(ctx, id, s, config); err != nil {
+				return "", started, err
+			}
+
+			var skillReport *kernel.SkillRefresh
+			if e.Skills != nil {
+				report, refreshErr := s.kernel.RefreshSkills(ctx, skillSnapshot.PythonModules())
+				if refreshErr != nil {
+					return "", started, refreshErr
+				}
+				skillReport = &report
+				if report.RestartRequired {
+					skipped, _ := json.Marshal(map[string]any{"error": "Configured skill source changed. This Python cell was NOT executed. Namespace retained; request an explicit owner restart (unsupported state may be lost), or revert the source.", "skills": report})
+					var ids []int64
+					if ids, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(skipped), ToolCallID: call.ID, ToolName: call.Name, Source: toolSource, RunID: run}}); err != nil {
+						return "", started, err
+					}
+					e.observeToolResult(id, run, ids[0], call.ID, call.Name, "error", toolStarted)
+					e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, "error")
+					toolStarted = time.Time{}
+					continue
+				}
+			}
+			capturedImages := e.newCellImages(config)
+			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
+				callCtx = context.WithValue(callCtx, memoryRevisionKey{}, memoryRevision)
+				callCtx = carryProjectInstructions(callCtx, ctx)
+				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
+				return e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
+			})
+			output, executeErr := s.kernel.Execute(ctx, *args.Code)
+			if executeErr != nil {
+				_ = e.closeKernel(s)
+				return "", started, fmt.Errorf("Python execution interrupted; effects may have occurred: %w", executeErr)
+			}
+			if skillReport != nil && len(skillReport.Warnings) == 0 && !skillReport.RestartRequired && skillReport.Stdout == "" && skillReport.Stderr == "" && skillReport.Error == "" {
+				skillReport = nil
+			}
+			notice := takeRestoreNotice(s, skillSnapshot)
+			var toolResult any = output
+			if skillReport != nil || notice != "" {
+				toolResult = struct {
+					kernel.Result
+					Skills     *kernel.SkillRefresh `json:"skills,omitempty"`
+					HostNotice string               `json:"host_notice,omitempty"`
+				}{output, skillReport, notice}
+			}
+			data, marshalErr := json.Marshal(toolResult)
+			if marshalErr != nil {
+				return "", started, marshalErr
+			}
+			images, imageErr := capturedImages.snapshot()
+			if imageErr != nil {
+				return "", started, imageErr
+			}
+			var resultIDs []int64
+			if resultIDs, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(data), ToolCallID: call.ID, ToolName: call.Name, Images: images, Source: toolSource, RunID: run}}); err != nil {
+				return "", started, err
+			}
+			checkpoint, saveErr := s.kernel.Save(ctx)
+			if saveErr != nil {
+				return "", started, saveErr
+			}
+			checkpointData, saveErr := json.Marshal(checkpoint)
+			if saveErr != nil {
+				return "", started, saveErr
+			}
+			if saveErr = e.Store.PutState(ctx, "kernel/"+id, checkpointData); saveErr != nil {
+				return "", started, saveErr
+			}
+			toolStatus := "ok"
+			if output.Error != "" {
+				toolStatus = "error"
+			}
+			e.observeToolResult(id, run, resultIDs[0], call.ID, call.Name, toolStatus, toolStarted)
+			e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, toolStatus)
+			toolStarted = time.Time{}
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return "", started, err
+	}
+	note := e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, steps)
+	if err = e.recordHostStop(ctx, run, id, note); err != nil {
+		return "", started, err
+	}
+	final := store.Message{Role: "assistant", Text: withHostNote(lastText, note), Source: assistantSource}
+	if final.ID, err = e.Store.FinishRunMessage(ctx, run, "completed", &final); err != nil {
+		return "", started, err
+	}
+	finished = true
+	e.observeMessages(id, run, []store.Message{final})
+	e.observeRun(ctx, EventRunFinished, id, run, "completed")
+	e.maybeReflect(context.WithoutCancel(ctx), id)
+	return final.Text, started, nil
+}
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	e.closed = true
+	sessions := make([]*session, 0, len(e.sessions))
+	for _, s := range e.sessions {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		sessions = append(sessions, s)
+	}
+	e.mu.Unlock()
+	var err error
+	for _, s := range sessions {
+		s.gate <- struct{}{}
+		err = errors.Join(err, e.closeKernel(s))
+		<-s.gate
+	}
+	return err
+}
+
+func (e *Engine) capability(ctx context.Context, id, method string, args json.RawMessage) (json.RawMessage, error) {
+	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
+	if strings.HasPrefix(method, "memory.") || strings.HasPrefix(method, "recall") {
+		if none, err := e.memoryNone(ctx, id); err != nil {
+			return nil, err
+		} else if none {
+			return nil, fmt.Errorf("%s: unavailable, this subagent runs with memory none", method)
+		}
+	}
+	if strings.HasPrefix(method, "sessions.") {
+		return e.sessionCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "harness.") || strings.HasPrefix(method, "goals.") {
+		return e.harnessCapability(ctx, id, method, args)
+	}
+	if method == "context.status" {
+		status, err := e.compactionStatus(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(status)
+	}
+	if method == "models.search" {
+		return e.findModels(args)
+	}
+	if method == "models.list" {
+		return json.Marshal(e.Models)
+	}
+	if strings.HasPrefix(method, "mcp.") {
+		return e.mcpCapability(ctx, method, args)
+	}
+	if strings.HasPrefix(method, "shell.") {
+		return e.processCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "skills.") {
+		return e.skillCapability(ctx, id, method, args)
+	}
+	if method == "artifacts.publish" {
+		return e.publishArtifact(ctx, id, args)
+	}
+	if strings.HasPrefix(method, "files.") && method != "files.send" || method == "images.attach" {
+		return e.fileCapability(ctx, method, args)
+	}
+	if method == "capabilities.describe" || method == "capabilities.search" {
+		var a struct {
+			Method string `json:"method"`
+			Query  string `json:"query"`
+		}
+		if err := json.Unmarshal(args, &a); err != nil {
+			return nil, err
+		}
+		if method == "capabilities.search" {
+			return json.Marshal(capabilitiesMatching(a.Query))
+		}
+		item, ok := capabilityCatalog[a.Method]
+		if !ok {
+			return nil, fmt.Errorf("unknown capability %q", a.Method)
+		}
+		return json.Marshal(item)
+	}
+	if strings.HasPrefix(method, "slack.") {
+		if _, ok := capabilityCatalog[method]; !ok {
+			return nil, fmt.Errorf("unknown capability %q", method)
+		}
+		if e.Slack == nil {
+			return nil, errors.New("Slack transport not configured")
+		}
+		if method == "slack.reply" {
+			var err error
+			if args, err = slackReplyArgs(ctx, args); err != nil {
+				return nil, err
+			}
+		}
+		return e.Slack(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "agents.") || strings.HasPrefix(method, "jobs.") {
+		return e.taskCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "board.") {
+		return e.BoardCall(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "reflection.") {
+		return e.reflectionCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "memory.") {
+		if value, handled, err := e.reflectorMemoryCapability(ctx, id, method, args); handled || err != nil {
+			return value, err
+		}
+	}
+	if method == "memory.list" {
+		return e.memoryListCapability(ctx, args)
+	}
+	var a struct {
+		Path         string `json:"path"`
+		Content      string `json:"content"`
+		Message      string `json:"message"`
+		Query        string `json:"query"`
+		Instructions string `json:"instructions"`
+		Limit        *int   `json:"limit"`
+		MessageID    int64  `json:"message_id"`
+		Before       *int   `json:"before"`
+		After        *int   `json:"after"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return nil, err
+	}
+	var value any
+	var err error
+	switch method {
+	case "runtime.info":
+		if err := strictHarnessJSON(args, &struct{}{}); err != nil {
+			return nil, err
+		}
+		config, loadErr := e.modelConfig(ctx, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		value = runtimeReport(ctx, config)
+	case "cache.retention":
+		value, err = e.cacheRetentionCall(ctx, id, args)
+	case "files.send":
+		if e.SendFile == nil {
+			return nil, errors.New("file delivery unavailable")
+		}
+		err = e.SendFile(ctx, id, a.Path, a.Message)
+		value = "queued for delivery"
+	case "memory.read":
+		if e.Memory == nil {
+			return nil, errors.New("memory unavailable")
+		}
+		if revision, ok := ctx.Value(memoryRevisionKey{}).(string); ok && revision != "" {
+			value, err = e.Memory.ReadAt(ctx, revision, a.Path)
+		} else {
+			value, err = e.Memory.Read(ctx, a.Path)
+		}
+	case "memory.write":
+		if e.Memory == nil {
+			return nil, errors.New("memory unavailable")
+		}
+		if a.Message == "" {
+			a.Message = "Update agent memory"
+		}
+		err = e.Memory.Write(ctx, a.Path, a.Content, a.Message)
+		if err == nil {
+			e.observe(Event{Kind: EventMemoryCommitted})
+			err = e.noteReflectorCommit(ctx, id)
+		}
+		if err == nil {
+			value, err = e.Memory.Snapshot(ctx)
+		}
+	case "memory.search":
+		if e.Memory == nil {
+			return nil, errors.New("memory unavailable")
+		}
+		if revision, ok := ctx.Value(memoryRevisionKey{}).(string); ok && revision != "" {
+			value, err = e.Memory.SearchAt(ctx, revision, a.Query)
+		} else {
+			snapshot, readErr := e.Memory.Snapshot(ctx)
+			if readErr != nil {
+				return nil, readErr
+			}
+			value, err = e.Memory.SearchAt(ctx, snapshot.Revision, a.Query)
+		}
+	case "memory.delete":
+		if e.Memory == nil {
+			return nil, errors.New("memory unavailable")
+		}
+		if a.Message == "" {
+			a.Message = "Delete agent memory file"
+		}
+		err = e.Memory.Delete(ctx, a.Path, a.Message)
+		if err == nil {
+			e.observe(Event{Kind: EventMemoryCommitted})
+			err = e.noteReflectorCommit(ctx, id)
+		}
+		value = "committed"
+	case "recall":
+		value, err = e.Store.Recall(ctx, a.Query, intOr(a.Limit, 10))
+	case "recall.around":
+		value, err = e.Store.Around(ctx, a.MessageID, intOr(a.Before, 3), intOr(a.After, 3))
+	case "memory.log":
+		if e.Memory == nil {
+			return nil, errors.New("memory unavailable")
+		}
+		revision, _ := ctx.Value(memoryRevisionKey{}).(string)
+		if revision == "" {
+			snapshot, readErr := e.Memory.Snapshot(ctx)
+			if readErr != nil {
+				return nil, readErr
+			}
+			revision = snapshot.Revision
+		}
+		value, err = e.Memory.LogAt(ctx, revision, a.Path, intOr(a.Limit, 20))
+	case "kernel.checkpoint":
+		return e.Store.GetState(ctx, "kernel/"+id)
+	case "context.inspect", "context.compact":
+		if e.Context == nil {
+			return nil, errors.New("context unavailable")
+		}
+		config, loadErr := e.modelConfig(ctx, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		var skillSnapshot skills.Catalog
+		requestCtx := ctx
+		if e.Skills != nil {
+			var skillErr error
+			skillSnapshot, skillErr = e.projectSkills(config).Discover()
+			if skillErr != nil {
+				return nil, skillErr
+			}
+			requestCtx = context.WithValue(ctx, skillCatalogKey{}, skillSnapshot)
+		}
+		system, promptErr := e.basePrompt(requestCtx, id, config)
+		if promptErr != nil {
+			return nil, promptErr
+		}
+		if method == "context.compact" {
+			value, err = e.requestCompaction(ctx, id, a.Instructions)
+		} else {
+			value, err = e.Context.Inspect(ctx, id, system)
+		}
+	case "session.notes.read":
+		if e.Context != nil {
+			value, err = e.Context.Notes(ctx, id)
+			break
+		}
+		raw, readErr := e.Store.GetState(ctx, "notes/"+id)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if len(raw) == 0 {
+			return json.RawMessage(`""`), nil
+		}
+		return raw, nil
+	case "session.notes.write":
+		if e.Context != nil {
+			err = e.Context.SetNotes(ctx, id, a.Content)
+			value = "saved"
+			break
+		}
+		if len(a.Content) > 16000 {
+			return nil, errors.New("session notes exceed 16000 bytes")
+		}
+		raw, _ := json.Marshal(a.Content)
+		err = e.Store.PutState(ctx, "notes/"+id, raw)
+		value = "saved"
+	case "capabilities":
+		items := capabilitiesMatching("")
+		names := make([]string, 0, len(items))
+		for _, item := range items {
+			names = append(names, item.Name)
+		}
+		value = names
+	default:
+		return nil, fmt.Errorf("unknown capability %q", method)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}
+
+// Missing results are visible uncertainty, never permission to replay code.
+func (e *Engine) reconcileTools(ctx context.Context, id string) error {
+	history, err := e.Store.Messages(ctx, id)
+	if err != nil {
+		return err
+	}
+	pending := map[string]store.Message{}
+	var order []string
+	for _, m := range history {
+		if m.Role == "assistant" && m.ToolCallID != "" {
+			pending[m.ToolCallID] = m
+			order = append(order, m.ToolCallID)
+		} else if m.Role == "tool" {
+			delete(pending, m.ToolCallID)
+		}
+	}
+	var repairs []store.Message
+	for _, callID := range order {
+		if m, ok := pending[callID]; ok {
+			repairs = append(repairs, store.Message{Role: "tool", ToolCallID: callID, ToolName: m.ToolName, Text: `{"error":"Execution was interrupted before a durable result. Effects may have occurred; do not automatically replay this call."}`, Source: store.Source{Kind: "tool", Event: "interrupted"}})
+			delete(pending, callID)
+		}
+	}
+	if len(repairs) == 0 {
+		return nil
+	}
+	ids, err := e.Store.AppendBatch(ctx, id, repairs)
+	if err != nil {
+		return err
+	}
+	for i, m := range repairs {
+		e.observeToolResult(id, "", ids[i], m.ToolCallID, m.ToolName, "interrupted", time.Time{})
+	}
+	return nil
+}
+
+type memoryRevisionKey struct{}
+
+// recordRunEvent stores timing metadata after a call completes. It is
+// diagnostic only: a failed write never changes the run. A tool call whose
+// cell raised a Python exception or was not executed has status "error".
+func (e *Engine) recordRunEvent(ctx context.Context, run, id, kind, detail string, started time.Time, status string) {
+	_ = e.Store.RecordRunEvent(context.WithoutCancel(ctx), store.RunEvent{RunID: run, ConversationID: id, Kind: kind, Status: status, StartedNS: started.UnixNano(), FinishedNS: started.UnixNano() + int64(time.Since(started)), Detail: detail})
+}
+
+func runEventStatus(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case err != nil:
+		return "error"
+	}
+	return "ok"
+}
+
+var (
+	assistantSource = store.Source{Kind: "assistant"}
+	toolSource      = store.Source{Kind: "tool"}
+)
+
+// inputSource is the source of a run's input row. Task work carries the
+// source recorded at admission; any other keyed input is owner input
+// delivered directly to the engine (Slack, CLI chat).
+func (e *Engine) inputSource(ctx context.Context, inputKey string) (store.Source, error) {
+	switch {
+	case strings.HasPrefix(inputKey, "task:"):
+		if e.Tasks == nil {
+			return store.Source{}, nil
+		}
+		return e.Tasks.InputSource(ctx, inputKey)
+	case strings.HasPrefix(inputKey, "slack:"):
+		return store.Source{Kind: "owner", Via: "slack"}, nil
+	}
+	return store.Source{Kind: "owner"}, nil
+}
+
+func (e *Engine) RespondInput(ctx context.Context, id, inputKey, text string) (string, error) {
+	return e.respond(ctx, id, text, nil, nil, inputKey)
+}
+func (e *Engine) CompletedResponse(ctx context.Context, inputKey string) (string, bool, error) {
+	return e.Store.CompletedResponse(ctx, inputKey)
+}
+
+// recordHostStop durably marks a run the host stopped (step limit, goal pause)
+// before its final is committed, so a host-event turn still posts the note.
+func (e *Engine) recordHostStop(ctx context.Context, run, id, note string) error {
+	now := time.Now().UnixNano()
+	return e.Store.RecordRunEvent(ctx, store.RunEvent{RunID: run, ConversationID: id, Kind: "host", Status: "ok", StartedNS: now, FinishedNS: now, Detail: store.HostStopPrefix + note})
+}
+
+// HostStopNote is tasks.HostStopEngine.
+func (e *Engine) HostStopNote(ctx context.Context, inputKey string) (string, error) {
+	return e.Store.HostStopNote(ctx, inputKey)
+}
+
+func (e *Engine) InputReceipt(ctx context.Context, key string) (string, string, error) {
+	return e.Store.InputReceipt(ctx, key)
+}
+
+func intOr(value *int, fallback int) int {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}

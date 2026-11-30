@@ -1,0 +1,255 @@
+// Left column (spec §2, §4.2): bar with search and new, the agent tile, the
+// three destinations, the conversation list and host resources at the bottom.
+import { signal } from "@preact/signals";
+import { useRef, useState } from "preact/hooks";
+import type { Conversation } from "../bridge/types";
+import { openPanel } from "../panel/state";
+import { openPalette } from "../palette/state";
+import { attention, attentionState, profileAttention, type AttentionKind } from "../state/attention";
+import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
+import { IconButton } from "../ui/Button";
+import { Icon } from "../ui/icons";
+import { Count } from "../ui/labels";
+import { List } from "../ui/List";
+import { Mark } from "../ui/Mark";
+import { Menu, type MenuItem } from "../ui/Popover";
+import { Tooltip } from "../ui/Tooltip";
+import { reading, readingKey } from "../transcript/reading";
+import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
+import { conversationTitle, listKey, listsLoaded, runningTitles, selectConversation, switchProfile } from "./data";
+import { slots } from "./slots";
+import { agentOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
+import { stateSentence } from "./tile";
+import { relative, sameLocalDay } from "./time";
+
+const attentionLabels: Record<AttentionKind, string> = { failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
+
+export function AgentTile() {
+  const [open, setOpen] = useState(false);
+  const tile = useRef<HTMLButtonElement>(null);
+  const store = activeStore.value;
+  const list = profiles.value;
+  const active = list.find((p) => p.id === activeProfileId.value);
+  const online = connection.value === "connected" && (!active || stateOf(active) === "running");
+  const titles = runningTitles(store);
+  const lifecycle = active ? stateOf(active) : "running";
+  // A host profile that is not running says its lifecycle state instead of Offline.
+  const { word, rest } =
+    lifecycle === "running" || connection.value !== "connected"
+      ? stateSentence({ online, running: titles, subagents: slots.counts.subagents?.() ?? 0, needYou: profileAttention(store.profileId, store.conversations.value.map((c) => c.id)).total })
+      : { word: lifecycle[0].toUpperCase() + lifecycle.slice(1), rest: "" };
+  const others = list.filter((p) => p.id !== activeProfileId.value).some((p) => profileAttention(p.id).total > 0);
+  const items: MenuItem[] = [
+    { id: "agent", label: "Agent details…", hint: phone.value ? undefined : "⌘,", onSelect: () => (agentOpen.value = true) },
+    { id: "settings", label: "Settings", onSelect: () => (settingsOpen.value = true) },
+    // The switcher lists every profile, also a single one, with its state (spec §4.6).
+    ...list.map((p) => ({
+      id: `profile:${p.id}`,
+      label: p.name,
+      checked: p.id === activeProfileId.value,
+      hint: [stateHint(p), p.id !== activeProfileId.value && profileAttention(p.id).total > 0 ? "needs you" : ""].filter(Boolean).join(" · ") || undefined,
+      onSelect: () => switchProfile(p.id),
+    })),
+    ...(home.value?.root ? [{ id: "new-agent", label: "New agent…", onSelect: () => (newAgentOpen.value = true) }] : []),
+  ];
+  return (
+    <>
+      <button type="button" ref={tile} class="tile" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Mark size={32} state={!online ? "offline" : titles.length ? "running" : "idle"} />
+        <span class="who">
+          <b class="t1">{active?.name ?? "Stead"}</b>
+          <span class="t1 tile-state">
+            <em class={word === "Working" ? "working" : undefined}>{word}</em>
+            {rest}
+          </span>
+        </span>
+        {others && <span class="dot new" aria-label="Another agent needs attention" />}
+        <Icon name="chevronUpDown" size={14} />
+      </button>
+      {open && <Menu label="Agent" items={items} anchor={tile.current} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+export function Nav() {
+  const store = activeStore.value;
+  const counts: Record<string, number> = { now: slots.counts.now?.() ?? (running.value[store.profileId] ?? []).length };
+  return (
+    <nav class="nav" aria-label="Sections">
+      {sections.map((s, i) => {
+        const selected = section.value === s.id;
+        const n = counts[s.id] ?? 0;
+        return (
+          <Tooltip key={s.id} text={s.label} shortcut={`⌘${i + 1}`} side="right">
+            <button type="button" class={`nav-item${selected ? " sel" : ""}`} aria-current={selected ? "page" : undefined} onClick={() => (section.value = s.id)}>
+              <Icon name={s.icon} />
+              <span class="lbl t1">{s.label}</span>
+              {n > 0 && <Count n={n} />}
+            </button>
+          </Tooltip>
+        );
+      })}
+    </nav>
+  );
+}
+
+interface Group {
+  label: string;
+  rows: Conversation[];
+}
+
+/**
+ * groupConversations splits the list into Needs you · Active · Today · Earlier · Slack.
+ * A conversation that needs attention and is not running goes to Needs you, except
+ * the selected one, which keeps its place so it never jumps under the pointer.
+ */
+export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
+  const groups: Group[] = [
+    { label: "Needs you", rows: [] },
+    { label: "Active", rows: [] },
+    { label: "Today", rows: [] },
+    { label: "Earlier", rows: [] },
+    { label: "Slack", rows: [] },
+  ];
+  for (const c of list) {
+    const g = c.active ? 1 : c.id !== selected && attention(profileId, c.id) ? 0 : c.origin === "slack" ? 4 : sameLocalDay(c.last_activity_at, now) ? 2 : 3;
+    groups[g].rows.push(c);
+  }
+  return groups.filter((g) => g.rows.length > 0);
+}
+
+/** The lead dot: running, needs you, or the last run's outcome when it happened today. */
+function leadTone(profileId: string, c: Conversation): string {
+  if (c.active) {
+    return "run";
+  }
+  const kind = attention(profileId, c.id);
+  if (kind) {
+    return kind === "failed" ? "err" : "new";
+  }
+  if (!sameLocalDay(c.last_activity_at)) {
+    return "";
+  }
+  const outcome: Record<string, string> = { completed: "ok", failed: "err", interrupted: "warn" };
+  return outcome[c.last_run?.status ?? ""] ?? "";
+}
+
+function ConversationRow({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+  const selected = store.selected.value === conversation.id;
+  // On Now and Memory the nav item is the selection; the row keeps only its tab stop.
+  const shown = selected && section.value === "conversations";
+  const kind = attention(store.profileId, conversation.id);
+  const title = conversationTitle(conversation);
+  const tone = leadTone(store.profileId, conversation);
+  const [menu, setMenu] = useState(false);
+  const more = useRef<HTMLSpanElement>(null);
+  const items: MenuItem[] = [
+    {
+      id: "details",
+      label: "Conversation details",
+      hint: phone.value ? undefined : "⌘I",
+      onSelect: () => {
+        selectConversation(conversation.id);
+        openPanel({ kind: "details", conversationId: conversation.id });
+      },
+    },
+    ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
+    { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
+  ];
+  const button = (
+    <button
+      type="button"
+      class="conv-row"
+      role="option"
+      aria-selected={selected}
+      aria-current={selected ? "true" : undefined}
+      aria-label={kind ? `${title} · ${attentionLabels[kind]}` : undefined}
+      tabIndex={selected ? 0 : -1}
+      data-item
+      data-id={conversation.id}
+      onClick={() => {
+        // From Needs you the page opens at the first unseen word row (spec §5.4 decision 6).
+        const seenId = kind ? attentionState.value[store.profileId]?.[conversation.id]?.seen.messageId : 0;
+        if (seenId && !selected) {
+          reading(readingKey(store.profileId, conversation.id)).startAt(seenId);
+        }
+        selectConversation(conversation.id);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenu(true);
+      }}
+    >
+      <span class="lead">
+        <span class={tone ? `dot ${tone}` : "dot"} aria-hidden="true" />
+      </span>
+      <span class="lbl t1">{title}</span>
+    </button>
+  );
+  return (
+    <div class={`conv${shown ? " sel" : ""}${kind ? " unread" : ""}`}>
+      {title.length > 28 ? <Tooltip text={title} side="right">{button}</Tooltip> : button}
+      <span class="conv-trail" ref={more}>
+        <span class="conv-time num">{relative(conversation.last_activity_at)}</span>
+        <IconButton icon="more" label="Conversation actions" dense class="conv-more" tabIndex={-1} onClick={() => setMenu(true)} />
+      </span>
+      {menu && <Menu label="Conversation actions" items={items} anchor={more.current} onClose={() => setMenu(false)} />}
+    </div>
+  );
+}
+
+/** Slack conversations are folded by default (spec §3.1). */
+export const slackOpen = signal(false);
+
+export function ConversationList({ store }: { store: ProfileStore }) {
+  if (!listsLoaded.value.includes(listKey(store))) {
+    return <div class="conv-list" aria-busy="true" aria-label="Loading conversations" />;
+  }
+  const groups = groupConversations(store.profileId, store.conversations.value, store.selected.value);
+  return (
+    <List label="Conversations" class="conv-list">
+      {groups.map((g) => {
+        const slack = g.label === "Slack";
+        return (
+          <div class="conv-group" key={g.label} role="group" aria-label={g.label}>
+            {slack ? (
+              <button type="button" class="sect fold" aria-expanded={slackOpen.value} onClick={() => (slackOpen.value = !slackOpen.value)}>
+                <Icon name={slackOpen.value ? "chevronDown" : "chevronRight"} size={12} />
+                <span class="t1">Slack</span>
+                <Count n={g.rows.length} />
+              </button>
+            ) : (
+              <div class="sect">{g.label}</div>
+            )}
+            {(!slack || slackOpen.value) && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} />)}
+          </div>
+        );
+      })}
+    </List>
+  );
+}
+
+export function Sidebar() {
+  const store = activeStore.value;
+  const block = mutationBlock.value;
+  const Resources = slots.resources;
+  return (
+    <>
+      <div class="bar sb-bar">
+        <IconButton icon="search" label="Search" shortcut="⌘K" onClick={() => openPalette("all")} />
+        <IconButton icon="compose" label={block || "New conversation"} shortcut={block ? undefined : "⌘N"} disabled={!!block} onClick={() => (createOpen.value = true)} />
+      </div>
+      <AgentTile />
+      <Nav />
+      <ProfileNotice />
+      <div class="sb-list">
+        <ConversationList store={store} />
+      </div>
+      {Resources && (
+        <div class="sb-foot">
+          <Resources />
+        </div>
+      )}
+    </>
+  );
+}

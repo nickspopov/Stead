@@ -1,0 +1,31 @@
+{
+  "shells": [
+    {
+      "id": "5be11000000000000000000000000051",
+      "conversation_id": "c0ffee00000000000000000000000001",
+      "command": "npm test",
+      "pid": 5123,
+      "status": "exited",
+      "running": false,
+      "exit_code": 1,
+      "persistent": false,
+      "cwd": "/home/owner/projects/app",
+      "generation": 3,
+      "created_at": "2026-11-26T09:58:00Z",
+      "finished_at": "2026-11-26T09:59:30Z"
+    },
+    {
+      "id": "5be11000000000000000000000000052",
+      "conversation_id": "c0ffee00000000000000000000000001",
+      "command": "python -m http.server 8000",
+      "pid": 5200,
+      "status": "running",
+      "running": true,
+      "exit_code": null,
+      "persistent": true,
+      "cwd": "/tmp",
+      "generation": 3,
+      "created_at": "2026-11-26T09:00:00Z"
+    }
+  ]
+}

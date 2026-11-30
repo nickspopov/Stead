@@ -1,0 +1,356 @@
+// Scenarios selected by ?scenario=: each builds the fixture daemon, the
+// conversation to open and an optional stream of appends.
+
+import type { Conversation, Job, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
+import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
+import { bt, Daemon, type Spec } from "./fixture";
+import type { Phase } from "./host";
+import type { QueueItem } from "../src/work/api";
+import type { Board } from "../src/board/api";
+import { boardScenarios } from "./boards";
+import { readmeScenarios } from "./readme";
+
+export interface Scenario {
+  daemon: Daemon;
+  /** The conversation opened at start; "" opens none (rest state). */
+  selected: string;
+  /** Default append interval in ms; 0 streams nothing unless ?stream= asks. */
+  interval: number;
+  /** tick appends the i-th live change to the selected conversation. */
+  tick(i: number): void;
+  work: WorkTree[];
+  shells?: Shell[];
+  jobs?: Job[];
+  memory?: { entries: MemoryEntry[]; files: Record<string, string> };
+  /** Defaults for ?section=, ?panel= and ?resources=. */
+  section?: string;
+  panel?: string;
+  resources?: Phase;
+  /** Boards by scope ("global" or a conversation id), for the board bindings. */
+  boards?: Record<string, Board>;
+  /** Profiles of a host root; absent = a single home serving "default". */
+  profiles?: Profile[];
+  /** after runs once the preview is ready (e.g. drop the connection). */
+  after?(): void;
+}
+
+/** queued is one pending input of a conversation's queue (Snapshot queue.items). */
+const queued = (text: string, ageSeconds: number): QueueItem => ({ work_id: `w-${ageSeconds}`, mode: "queue", preview: bt(text), created_at: new Date(Date.now() - ageSeconds * 1000).toISOString() });
+
+const model = { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" };
+const minutes = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+
+function conversation(id: string, title: string, over: Partial<Conversation> = {}): Conversation {
+  return { id, title, origin: "local", writable: true, model, active: false, last_activity_at: minutes(30), ...over };
+}
+
+/** sidebar is the everyday list around the conversation on screen. */
+function sidebar(d: Daemon): void {
+  const rows: Conversation[] = [
+    conversation("c-release", "Release 2.4: database migration, backup and integrity checks", { last_activity_at: minutes(55), cwd: repo }),
+    conversation("c-tui", "Snapshot tests drift after the UI library upgrade", { last_activity_at: minutes(140), last_run: { id: "r-t", status: "failed" } }),
+    conversation("c-research", "Research: how chat apps draw threads and tool steps", { last_activity_at: minutes(60 * 26) }),
+    conversation("c-yesterday", "Payment provider: retry on 529 overloaded", { last_activity_at: minutes(60 * 30), last_run: { id: "r-y", status: "cancelled" } }),
+    conversation("c-slack-dm", "DM · Sam Rivera", { origin: "slack", writable: false, last_activity_at: minutes(12) }),
+    conversation("c-slack-ch", "#shop-dev · nightly end-to-end run failed on a race in the order queue", { origin: "slack", writable: false, last_activity_at: minutes(60 * 5) }),
+  ];
+  rows.forEach((c) => d.addConversation(c, [{ id: `run-${c.id}`, status: "completed", rows: [{ t: "owner", text: c.title }, { t: "assistant", text: "Done." }] }]));
+}
+
+function longRunScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-memory";
+  d.addConversation(
+    conversation(id, "Order totals off by a cent — one pricing function for the cart and the checkout API", { cwd: repo, last_activity_at: minutes(2), last_run: { id: "run-05", status: "completed" } }),
+    longRun,
+    Date.now() - 95 * 60_000,
+    80_000,
+  );
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: (i) => void d.append(id, liveSpecs[i % liveSpecs.length]), work: [] };
+}
+
+function runningScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-live";
+  const started = Date.now() - 185_000;
+  const data = d.addConversation(
+    conversation(id, "Order page: preview on fixtures and headless screenshots", {
+      cwd: `${repo}/web`,
+      active: true,
+      last_activity_at: minutes(0),
+      last_run: { id: "run-live", status: "running", started_at: new Date(started).toISOString() },
+    }),
+    [
+      { id: "run-prev", status: "completed", rows: [{ t: "owner", text: "Build a preview of the order page on fixtures so designers can take screenshots without a running backend." }, { t: "assistant", text: "Got it. I will start with how the tests stub `window.api`, then build a separate vite config." }] },
+      { id: "run-live", status: "running", rows: [{ t: "owner", text: "go ahead, and capture the long run in the dark theme right away" }, ...steps(12, 1)] },
+    ],
+    started - 120_000,
+    20_000,
+  );
+  data.queue = { pending: 1, steer_pending: 0, items: [queued("after the preview also capture the light theme at 1000 px", 40)] };
+  data.meta.queued = 1;
+  // One source of truth for the run start: the conversation reports the generated run's start, as the daemon does.
+  data.meta.last_run = { ...data.meta.last_run!, started_at: data.runs.find((r) => r.id === "run-live")!.started_at };
+  sidebar(d);
+  const extras: Spec[] = [hostBashDone, subagentUpdate, { t: "assistant", text: "Interim: the preview build passed, `dist/` is unchanged. Taking screenshots." }];
+  let open: { row: ReturnType<Daemon["append"]>; spec: Extract<Spec, { t: "step" }> } | null = null;
+  const tick = (i: number) => {
+    if (open) {
+      d.complete(id, open.row, open.spec);
+      open = null;
+      return;
+    }
+    if (i % 7 === 6) {
+      d.append(id, extras[Math.floor(i / 7) % extras.length]);
+      return;
+    }
+    const spec = steps(1, i)[0] as Extract<Spec, { t: "step" }>;
+    open = { row: d.append(id, { ...spec, running: true }), spec };
+  };
+  const work: WorkTree[] = [
+    {
+      root_id: id,
+      agents: [
+        { id: "c-child-designer", parent_id: id, depth: 1, name: "designer", status: "running", model: "anthropic/claude-fable-5-2", thinking: "medium", progress: "bash  node scripts/preview.mjs shot --page orders --theme dark", activity: "Design tokens, logo mark, side panel", tool_count: 18, last_tool: "python_repl", elapsed_seconds: 124 },
+        { id: "c-child-w-tests", parent_id: id, depth: 1, name: "w-tests", status: "running", model: "anthropic/claude-opus-5-5", thinking: "high", progress: "running python -m pytest -q tests/pricing", tool_count: 14, last_tool: "python_repl", elapsed_seconds: 212 },
+        { id: "c-child-reviewer", parent_id: id, depth: 1, name: "reviewer-with-a-rather-long-name", status: "completed", model: "openai-codex/gpt-6-astra", tool_count: 31, elapsed_seconds: 640, result: bt("NONBLOCKING; 3 findings") },
+      ],
+    },
+  ];
+  childConversation(d, work[0].agents[0]);
+  return { daemon: d, selected: id, interval: 700, tick, work, shells: [liveShell(id)] };
+}
+
+/** childConversation adds a subagent's own transcript (read-only, not in the list). */
+function childConversation(d: Daemon, agent: WorkTree["agents"][number]): void {
+  d.addConversation(
+    conversation(agent.id, agent.name, { origin: "child", writable: false, parent_id: agent.parent_id, active: agent.status === "running", last_activity_at: minutes(0), last_run: { id: `run-${agent.id}`, status: "running" } }),
+    [{ id: `run-${agent.id}`, status: "running", rows: [{ t: "owner", text: "Design tokens, logo mark and side panel for the order page. Report to notes/design.md." }, { t: "assistant", text: "Starting with the token table, then the side panel frame." }, ...steps(4, 2)] }],
+    Date.now() - 124_000,
+    15_000,
+  );
+}
+
+const liveShell = (id: string, over: Partial<Shell> = {}): Shell => ({
+  id: "08597cf0", conversation_id: id, command: `cd ${repo} && python -m pytest -q`, pid: 31694, status: "running", running: true, exit_code: null, persistent: false, cwd: repo, generation: 1, created_at: new Date(Date.now() - 48_000).toISOString(), ...over,
+});
+
+function panelScenario(): Scenario {
+  return { ...runningScenario(), interval: 0, panel: "subagent:c-child-designer" };
+}
+
+/** nowScenario: two running conversations, two subagents, one shell, one queued input, two jobs (§3.3). */
+function nowScenario(): Scenario {
+  const d = new Daemon();
+  const started = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  d.addConversation(conversation("c-ui", "UI v2 — design round", { cwd: repo, active: true, last_activity_at: minutes(1), last_run: { id: "run-ui", status: "running", started_at: started(73) } }), [
+    { id: "run-ui", status: "running", rows: [{ t: "owner", text: "Do the second design round based on the two review reports." }, ...steps(5, 3)] },
+  ]);
+  d.addConversation(conversation("c-core", "core", { cwd: repo, active: true, last_activity_at: minutes(4), last_run: { id: "run-core", status: "running", started_at: started(242) } }), [
+    { id: "run-core", status: "running", rows: [{ t: "owner", text: "Check the gate before the release." }, ...steps(3, 6), subagentDone] },
+  ]);
+  d.addConversation(conversation("c-cutover", "Release 2.5 cutover", { cwd: repo, queued: 1, last_activity_at: minutes(20), last_run: { id: "run-cut", status: "completed" } }), [
+    { id: "run-cut", status: "completed", rows: [{ t: "owner", text: "Prepare the cutover." }, { t: "assistant", text: "Done, waiting for confirmation." }] },
+  ]).queue = { pending: 1, steer_pending: 0, items: [queued("after the release, check Slack images", 300)] };
+  sidebar(d);
+  const work: WorkTree[] = [
+    {
+      root_id: "c-ui",
+      agents: [
+        { id: "c-child-designer", parent_id: "c-ui", depth: 1, name: "designer", status: "running", model: "anthropic/claude-fable-5-2", thinking: "medium", progress: "bash  node scripts/preview.mjs shot", tool_count: 18, last_tool: "python_repl", elapsed_seconds: 124 },
+        { id: "c-child-product-review", parent_id: "c-ui", depth: 1, name: "product-review", status: "completed", model: "openai-codex/gpt-6-astra", tool_count: 38, elapsed_seconds: 341, result: bt("Report ready: notes/product-review.md") },
+      ],
+    },
+    { root_id: "c-core", agents: [{ id: "c-child-a-refinement", parent_id: "c-core", depth: 1, name: "a-refinement", status: "completed", model: "anthropic/claude-opus-5-5", tool_count: 22, elapsed_seconds: 480, result: bt("Refinement notes in notes/ui-bugs.md") }] },
+  ];
+  childConversation(d, work[0].agents[0]);
+  const shells = [
+    liveShell("c-ui"),
+    // A subagent's own shell: the daemon lists it under the child, Now shows it under c-ui.
+    liveShell("c-child-designer", { id: "5be1c41d", command: "npm run build", pid: 31702 }),
+    liveShell("c-core", { id: "1c2d3e4f", command: "go vet ./...", pid: 30211, status: "exited", running: false, exit_code: 1, created_at: minutes(8 * 60), finished_at: minutes(8 * 60 - 1) }),
+  ];
+  const jobs: Job[] = [
+    { id: "j-heartbeat", name: "heartbeat", kind: "heartbeat", conversation_id: "c-core", interval_seconds: 1800, timezone: "Europe/Berlin", next_at: minutes(-25), enabled: true, cancelled: false, delivery_mode: "conversation", source: "owner" },
+    { id: "j-morning", name: "morning-check", kind: "job", conversation_id: "c-core", cron: "0 9 * * *", timezone: "Europe/Berlin", next_at: minutes(-11 * 60), enabled: true, cancelled: false, delivery_mode: "conversation", source: "owner" },
+  ];
+  return { daemon: d, selected: "c-ui", interval: 0, tick: () => {}, work, shells, jobs, section: "now" };
+}
+
+function memoryScenario(): Scenario {
+  const s = longRunScenario();
+  const edited = (m: number) => Math.floor(Date.now() / 1000) - m * 60;
+  const files: Record<string, string> = {
+    "MEMORY.md": "# Memory index\n\n- owner.md — who the owner is\n- shop-project.md — shop project handover\n- deferred/ — parked ideas\n",
+    "owner.md": "---\ndescription: Who the owner is and how they work\n---\n# Owner\n\nSam. Wants reports in short sentences.\n",
+    "shop-project.md": `---\ndescription: Shop project handover: architecture, release, open items\n---\n# Shop: handover\n\n${"Prices are integer cents; one pricing function serves the cart page and the checkout API. ".repeat(6)}\n\n## Open items\n\n1. Order page redesign.\n2. Faster product search.\n`,
+    "deferred/MEMORY.md": "# Deferred\n\n- search.md — product search notes\n",
+    "deferred/search.md": "---\ndescription: Product search design notes\n---\n# Search\n\nDeferred to next quarter.\n",
+  };
+  const entries: MemoryEntry[] = [
+    { path: "MEMORY.md", directory: false, description: "Memory index", last_edited: edited(600) },
+    { path: "owner.md", directory: false, description: "Who the owner is and how they work", last_edited: edited(3000) },
+    { path: "shop-project.md", directory: false, description: "Shop project handover: architecture, release, open items", last_edited: edited(5) },
+    { path: "deferred", directory: true, description: "Parked ideas" },
+    { path: "deferred/MEMORY.md", directory: false, description: "Index of parked ideas", last_edited: edited(900) },
+    { path: "deferred/search.md", directory: false, description: "Product search design notes", last_edited: edited(1500) },
+  ];
+  return { ...s, memory: { entries, files }, section: "memory" };
+}
+
+function reconnectScenario(): Scenario {
+  const s = longRunScenario();
+  return { ...s, resources: "offline", after: () => s.daemon.connection("reconnecting") };
+}
+
+function firstRunScenario(): Scenario {
+  return { daemon: new Daemon(), selected: "", interval: 0, tick: () => {}, work: [] };
+}
+
+function longContentScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-long";
+  d.addConversation(
+    conversation(id, `A very long conversation title about ${repo}/web/templates/orders and path wrapping in the browser`, { cwd: `${repo}/web/templates/orders/very-long-directory-name`, last_activity_at: minutes(1), last_run: { id: "run-lc-1", status: "completed" } }),
+    longContent,
+  );
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: (i) => void d.append(id, liveSpecs[i % liveSpecs.length]), work: [] };
+}
+
+function resourcesScenario(): Scenario {
+  return { ...runningScenario(), interval: 0, resources: "sequence" };
+}
+
+function emptyScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-new";
+  d.addConversation(conversation(id, "release notes", { cwd: repo, last_activity_at: minutes(0) }));
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [] };
+}
+
+const titles = [
+  "Fix: the cart button overlaps the last order row when the list is empty",
+  "Payment log review: why a 529 overloaded turns into a failed order instead of a retry",
+  "Weekly review",
+  "Database migration: backup of the production snapshot with integrity checks before the schema flip",
+  "Charts in the admin report",
+  "UI research: design systems, tokens, row density, how order steps are drawn",
+  "pytest flake in tests/orders/test_queue.py:214 (test_coalesce_missed_retries)",
+  "Slack alerts for failed payments",
+  "Admin: server resources in the bottom-left corner (CPU, memory of web + workers + database)",
+  "Python 3.13",
+  "Search hit rate dropped after the catalog reshuffle — measure and restore",
+  "Moving product notes from a wiki into the knowledge base, without duplicates and with a short description",
+];
+
+
+function manyScenario(): Scenario {
+  const d = new Daemon();
+  const statuses = ["completed", "failed", "cancelled", "interrupted", "completed", "completed"] as const;
+  for (let i = 0; i < 40; i++) {
+    const slack = i % 6 === 5;
+    const title = slack ? `#shop-dev · ${titles[i % titles.length]}` : `${titles[i % titles.length]}${i >= titles.length ? ` (${Math.floor(i / titles.length) + 1})` : ""}`;
+    const status = statuses[i % statuses.length];
+    d.addConversation(
+      conversation(`c-${String(i).padStart(2, "0")}`, title, {
+        origin: slack ? "slack" : "local",
+        writable: !slack,
+        active: i === 1 || i === 7,
+        last_activity_at: minutes(i < 12 ? i * 17 : i * 60 * 9),
+        last_run: { id: `r-${i}`, status: i === 1 || i === 7 ? "running" : status },
+        cwd: repo,
+      }),
+      [{ id: `run-${i}`, status: "completed", rows: [{ t: "owner", text: title }, ...steps(2, i), { t: "assistant", text: "Done, details above." }] }],
+    );
+  }
+  return { daemon: d, selected: "c-02", interval: 0, tick: () => {}, work: [] };
+}
+
+/** history records the before= cursors the app asked for (probes of B2/B4: requests must settle). */
+function counted(d: Daemon): Daemon {
+  const before = d.before.bind(d);
+  const seen: number[] = ((window as unknown as { __history: number[] }).__history = []);
+  d.before = (id, beforeId, limit) => {
+    if (seen.push(beforeId) > 60) {
+      throw new Error("preview: more than 60 history pages; the requests do not settle");
+    }
+    return before(id, beforeId, limit);
+  };
+  return d;
+}
+
+/** deep-anchor: 320 short rows, and a saved READING anchor (m:1060) six pages behind the snapshot: a cold reload. */
+function deepAnchorScenario(): Scenario {
+  const d = counted(new Daemon());
+  const id = "c-deep";
+  const rows: Spec[] = Array.from({ length: 320 }, (_, i) => (i % 2 ? { t: "assistant", text: `Answer ${i}.` } : { t: "owner", text: `Question ${i}?` }));
+  d.addConversation(conversation(id, "Deep history", { cwd: repo, last_run: { id: "run-deep", status: "completed" } }), [{ id: "run-deep", status: "completed", rows }]);
+  sidebar(d);
+  localStorage.setItem("stead.reading.v1", JSON.stringify([[`/home/owner/.stead/default/${id}`, { state: "reading", anchorKey: "m:1060", offset: 40, anchorId: 1060, newest: 1319 }]]));
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [] };
+}
+
+/** folded-history: 550 successful steps and one final answer: a short rendered transcript backed by > 400 rows. */
+function foldedHistoryScenario(): Scenario {
+  const d = counted(new Daemon());
+  const id = "c-folded";
+  const work: Spec[] = Array.from({ length: 550 }, (_, i) => ({ t: "step", code: `print(${i})`, stdout: `${i}`, ms: 120 }));
+  d.addConversation(conversation(id, "Folded history", { cwd: repo, last_run: { id: "run-folded", status: "completed" } }), [
+    { id: "run-folded", status: "completed", rows: [{ t: "owner", text: "Run the batch." }, ...work, { t: "assistant", text: "Batch done." }] },
+  ]);
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [] };
+}
+
+/** report-card: raw subagent notices (done with a long markdown result, a short one, a failure) in a finished conversation. */
+function reportCardScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-reports";
+  const filler: Spec[] = Array.from({ length: 12 }, (_, i) => (i % 2 ? { t: "assistant", text: `Answer ${i}.` } : { t: "owner", text: `Question ${i}?` }));
+  d.addConversation(conversation(id, "Subagent reports", { cwd: repo, last_run: { id: "run-r2", status: "completed" } }), [
+    { id: "run-r1", status: "completed", rows: filler },
+    { id: "run-r2", status: "completed", rows: [{ t: "owner", text: "Fix both issues." }, ...steps(3), ...subagentNotices, { t: "assistant", text: "All three reports are in." }] },
+  ]);
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [] };
+}
+
+/** agents: a host root with two running agents (Research's Slack failing) and a failed one. */
+function agentsScenario(): Scenario {
+  const d = new Daemon();
+  sidebar(d);
+  const profiles: Profile[] = [
+    { id: "default", name: "Stead", mode: "harness", state: "running", model: "anthropic/claude-opus-5-5", slack: { configured: true, connected: true, bot_user_id: "U00000001" } },
+    { id: "research", name: "Research", mode: "harness", state: "running", model: "openai-codex/gpt-6-astra", slack: { configured: true, connected: false, error: "invalid_auth" } },
+    { id: "ops", name: "Ops", mode: "harness", state: "failed", error: "compose: provider bridge did not start: node exited 1" },
+  ];
+  return { daemon: d, selected: "c-release", interval: 0, tick: () => {}, work: [], profiles };
+}
+
+export const scenarios: Record<string, () => Scenario> = {
+  agents: agentsScenario,
+  "long-run": longRunScenario,
+  running: runningScenario,
+  empty: emptyScenario,
+  "many-convs": manyScenario,
+  now: nowScenario,
+  memory: memoryScenario,
+  "panel-subagent": panelScenario,
+  reconnect: reconnectScenario,
+  "first-run": firstRunScenario,
+  "long-content": longContentScenario,
+  resources: resourcesScenario,
+  "deep-anchor": deepAnchorScenario,
+  "folded-history": foldedHistoryScenario,
+  "report-card": reportCardScenario,
+  ...boardScenarios,
+  ...readmeScenarios,
+};
+
+export const jobs: Job[] = [
+  { id: "j-inbox", name: "inbox-check", kind: "heartbeat", conversation_id: "c-memory", interval_seconds: 3600, timezone: "Europe/Berlin", next_at: minutes(-40), enabled: true, cancelled: false, delivery_mode: "conversation", source: "owner" },
+  { id: "j-digest", name: "morning-digest-with-calendar-and-ci-status", kind: "job", conversation_id: "c-slack-dm", cron: "0 8 * * 1-5", timezone: "Europe/Berlin", next_at: minutes(-900), enabled: true, cancelled: false, delivery_mode: "slack", source: "owner" },
+];

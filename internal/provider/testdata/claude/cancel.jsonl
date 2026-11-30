@@ -1,0 +1,7 @@
+{"type":"control_request","request_id":"03b533ff-158a-4337-85fe-98f8b654929d","request":{"subtype":"mcp_message","server_name":"stead","message":{"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","title":"Claude Code","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code","version":"2.1.332"}},"jsonrpc":"2.0","id":0}}}
+{"_await":"03b533ff-158a-4337-85fe-98f8b654929d"}
+{"type":"control_request","request_id":"fc3125e4-11e7-494b-8e98-692083cca80e","request":{"subtype":"mcp_message","server_name":"stead","message":{"jsonrpc":"2.0","method":"notifications/initialized"}}}
+{"_await":"fc3125e4-11e7-494b-8e98-692083cca80e"}
+{"type":"control_request","request_id":"4f0e7aa2-0357-4dd0-81f2-355109aaf5b5","request":{"subtype":"mcp_message","server_name":"stead","message":{"method":"tools/list","jsonrpc":"2.0","id":1}}}
+{"_await":"4f0e7aa2-0357-4dd0-81f2-355109aaf5b5"}
+{"_sleep":60}

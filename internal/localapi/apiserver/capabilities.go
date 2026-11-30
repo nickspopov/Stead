@@ -1,0 +1,229 @@
+package apiserver
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/nickspopov/stead/internal/engine"
+	"github.com/nickspopov/stead/internal/host"
+	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/mcp"
+	"github.com/nickspopov/stead/internal/store"
+)
+
+// engineError maps a subsystem the daemon was composed without, and safe MCP
+// diagnostics, to contract codes.
+func engineError(err error) error {
+	var mcpErr *mcp.Error
+	switch {
+	case errors.Is(err, engine.ErrUnavailable):
+		return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, "not available in this daemon")
+	case errors.As(err, &mcpErr) && mcpErr.Kind == "KeyError":
+		return notFound("MCP connection")
+	case errors.As(err, &mcpErr):
+		return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, mcpErr.Error())
+	}
+	return err
+}
+
+func (s *server) runtime(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := s.conversationView(ctx, id); err != nil {
+		return err
+	}
+	info, err := s.Engine.RuntimeReport(ctx, id)
+	if err != nil {
+		return engineError(err)
+	}
+	report := localapi.RuntimeReport{ConversationID: id, Applies: localapi.AppliesWouldLoadNow, Product: info.Product, Provider: info.Provider, Model: info.Model, Thinking: info.Thinking,
+		OS: info.OS, Architecture: info.Architecture, WorkingDirectory: info.WorkingDirectory, Python: info.Python, Execution: info.Execution, ArtifactDirectory: info.ArtifactDirectory,
+		ProjectInstructions: []string{}}
+	report.ProjectInstructions = append(report.ProjectInstructions, info.ProjectInstructions...)
+	return writeJSON(w, http.StatusOK, report)
+}
+
+// skillScope validates the optional conversation_id query.
+func (s *server) skillScope(ctx context.Context, r *http.Request) (string, error) {
+	id := r.URL.Query().Get("conversation_id")
+	if id != "" {
+		if _, err := s.conversationView(ctx, id); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+func (s *server) skills(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id, err := s.skillScope(ctx, r)
+	if err != nil {
+		return err
+	}
+	catalog, err := s.Engine.SkillCatalog(ctx, id)
+	if err != nil {
+		return engineError(err)
+	}
+	list := localapi.SkillList{ConversationID: id, Skills: []localapi.SkillInfo{}, Warnings: []localapi.SkillWarning{}}
+	for _, skill := range catalog.Skills {
+		list.Skills = append(list.Skills, localapi.SkillInfo{Name: skill.Name, Description: skill.Description, Origin: skill.Origin, Type: skill.Type, Path: skill.Path,
+			DisableModelInvocation: skill.DisableModelInvocation, PythonImport: skill.PythonImport})
+	}
+	for _, warning := range catalog.Warnings {
+		list.Warnings = append(list.Warnings, localapi.SkillWarning{Path: warning.Path, Code: warning.Code, Message: warning.Message})
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
+func (s *server) skill(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id, err := s.skillScope(ctx, r)
+	if err != nil {
+		return err
+	}
+	name := r.PathValue("name")
+	catalog, err := s.Engine.SkillCatalog(ctx, id)
+	if err != nil {
+		return engineError(err)
+	}
+	found := false
+	for _, skill := range catalog.Skills {
+		found = found || skill.Name == name
+	}
+	if !found {
+		return notFound("skill")
+	}
+	content, err := s.Engine.ReadSkill(ctx, id, name)
+	if err != nil {
+		return engineError(err)
+	}
+	return writeJSON(w, http.StatusOK, localapi.SkillFile{Name: name, Content: bounded(content, len(content), localapi.MaxSkillBytes)})
+}
+
+func (s *server) mcpConnections(w http.ResponseWriter, r *http.Request) error {
+	connections, err := s.Engine.MCPConnections(r.Context())
+	if err != nil {
+		return engineError(err)
+	}
+	list := localapi.MCPConnectionList{Connections: []localapi.MCPConnection{}}
+	for _, c := range connections {
+		item := localapi.MCPConnection{ID: c.ConnectionID, Name: c.Name, Status: c.Status, VerifiedAt: c.VerifiedAt, ToolCount: c.ToolCount}
+		if c.Error != nil {
+			item.Error = &localapi.MCPError{Kind: c.Error.Kind, Message: c.Error.Message}
+		}
+		list.Connections = append(list.Connections, item)
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
+func (s *server) mcpTools(w http.ResponseWriter, r *http.Request) error {
+	connection := r.PathValue("connection")
+	tools, err := s.Engine.MCPTools(r.Context(), connection)
+	if err != nil {
+		return engineError(err)
+	}
+	list := localapi.MCPToolList{ConnectionID: connection, Tools: []localapi.MCPTool{}}
+	for _, t := range tools {
+		list.Tools = append(list.Tools, localapi.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Annotations: t.Annotations})
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
+// contextState combines context.inspect with the compaction status that
+// `stead context status` prints.
+func (s *server) contextState(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := s.conversationView(ctx, id); err != nil {
+		return err
+	}
+	inspection, err := s.Engine.ContextInspection(ctx, id)
+	if err != nil {
+		return engineError(err)
+	}
+	status, err := s.Engine.CompactionStatus(ctx, id)
+	if err != nil {
+		return err
+	}
+	current, budget := inspection.Current, inspection.Current.Budget
+	out := localapi.ContextState{ConversationID: id, Pending: status.Pending, Status: status.Status,
+		Budget: localapi.ContextBudget{ContextTokens: budget.ContextTokens, ReservedOutputTokens: budget.ReservedOutputTokens, SafetyTokens: budget.SafetyTokens, InputLimit: budget.InputLimit,
+			EstimatedInputTokens: budget.EstimatedInputTokens, EstimateBasis: budget.EstimateBasis, ImageTokensPerImage: budget.ImageTokens, ImageBytes: budget.ImageBytes, ImageBytesLimit: budget.ImageBytesLimit},
+		CurrentManifest: localapi.ContextManifest{MemorySHA: current.MemorySHA, PromptVersion: current.PromptVersion, HistoryCount: len(current.HistoryIDs), SummaryThrough: current.SummaryThrough}}
+	if a := status.LastAttempt; a != nil {
+		out.LastAttempt = &localapi.CompactionAttempt{Status: a.Status, Kind: a.Kind, Attempts: a.Attempts, Through: a.Through, CompletedAt: nsTime(a.CompletedNS), Error: a.Error}
+	}
+	return writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) compact(ctx context.Context, requestID, conversation string, p localapi.CompactPayload) (localapi.Receipt, error) {
+	return receipt(s.Host.RequestCompaction(ctx, host.CompactRequest{RequestID: requestID, ConversationID: conversation, Instructions: p.Instructions}))
+}
+
+// parseUsage reads the engine's own model event detail
+// "provider/model in=N out=N [cache_read=N cache_write=N]" (engine.go). Any
+// other shape, including failed calls without counters, is not reported.
+func parseUsage(kind, detail string) *localapi.Usage {
+	fields := strings.Fields(detail)
+	if kind != "model" || len(fields) < 3 {
+		return nil
+	}
+	var u localapi.Usage
+	seen := map[string]bool{}
+	for _, field := range fields[1:] {
+		key, raw, ok := strings.Cut(field, "=")
+		n, err := strconv.Atoi(raw)
+		if !ok || err != nil || n < 0 || seen[key] {
+			return nil
+		}
+		seen[key] = true
+		switch key {
+		case "in":
+			u.Input = n
+		case "out":
+			u.Output = n
+		case "cache_read":
+			u.CacheRead = &n
+		case "cache_write":
+			u.CacheWrite = &n
+		default:
+			return nil
+		}
+	}
+	if !seen["in"] || !seen["out"] {
+		return nil
+	}
+	return &u
+}
+
+// runUsage sums the reported usage of one run's model events.
+func runUsage(events []store.RunEvent) localapi.RunUsage {
+	var sum localapi.RunUsage
+	add := func(total **int, n *int) {
+		if n == nil {
+			return
+		}
+		if *total == nil {
+			*total = new(int)
+		}
+		**total += *n
+	}
+	for _, e := range events {
+		u := parseUsage(e.Kind, e.Detail)
+		if u == nil {
+			continue
+		}
+		sum.ReportedCalls++
+		sum.Input += u.Input
+		sum.Output += u.Output
+		if u.CacheRead != nil || u.CacheWrite != nil {
+			sum.CacheReportedCalls++
+		}
+		add(&sum.CacheRead, u.CacheRead)
+		add(&sum.CacheWrite, u.CacheWrite)
+	}
+	return sum
+}

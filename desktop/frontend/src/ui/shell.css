@@ -1,0 +1,126 @@
+/* Shell (spec §4.3): sidebar 248 (216 below 1000 px, drag 216–320), main with
+   its 48 px bar, side panel 360 (drag 320–480) docked from 1240 px, an overlay
+   over main below. Imported by src/shell/app.tsx. */
+.shell{position:relative;display:flex;height:100%}
+/* every bar is a drag region; its controls opt out */
+.bar{display:flex;align-items:center;gap:var(--s2);flex:none;height:var(--bar);padding:0 var(--s3);--wails-draggable:drag}
+.bar button{--wails-draggable:no-drag}
+.spacer{flex:1 0 var(--s2)}
+/* ---- sidebar ---- */
+.sidebar{position:relative;display:flex;flex-direction:column;flex:none;width:var(--sidebar-w);min-height:0;background:var(--bg-chrome);border-right:1px solid var(--line)}
+/* the native traffic lights sit in the first 80 px of the sidebar bar */
+.sb-bar{justify-content:flex-end;gap:var(--s1);padding:0 var(--s2) 0 calc(var(--s7) + var(--s6))}
+.tile{display:flex;align-items:center;gap:var(--s3);flex:none;height:var(--s7);margin:0 var(--s2) var(--s2);padding:0 var(--s2);border:0;border-radius:var(--r-md);background:none;color:var(--text-3);text-align:left;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.tile:hover{background:var(--fill-hover)}
+.tile .who{display:flex;flex-direction:column;flex:1 1 0;min-width:0}
+.tile .who b{color:var(--text)}
+.tile-state em{font-style:normal}
+.tile-state em.working{color:var(--accent)}
+.nav{display:flex;flex-direction:column;flex:none;padding:0 var(--s2) var(--s2)}
+.nav-item{display:flex;align-items:center;gap:var(--s2);width:100%;height:var(--row);padding:0 var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text-2);text-align:left;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.nav-item:hover{background:var(--fill-hover)}
+.nav-item.sel{background:var(--fill-active);color:var(--text)}
+.nav-item .lbl{flex:1 1 0}
+.sb-list{flex:1 1 0;min-height:0;overflow:auto;padding:var(--s1) var(--s2) var(--s2);border-top:1px solid var(--line)}
+.sect{font:var(--t-caption);padding:var(--s3) var(--s2) var(--s1);color:var(--text-3);font-weight:600;white-space:nowrap}
+.sect.fold{display:flex;align-items:center;gap:var(--s1);width:100%;border:0;background:none;text-align:left}
+.sect.fold .count{margin-left:auto}
+.conv{display:flex;align-items:center;height:var(--row);border-radius:var(--r-sm);transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.conv:hover{background:var(--fill-hover)}
+.conv.sel{background:var(--fill-active)}
+.conv-row{display:flex;align-items:center;gap:var(--s2);flex:1 1 0;min-width:0;height:100%;padding:0 0 0 var(--s2);border:0;background:none;color:var(--text-2);text-align:left;transition:color var(--d-fast) var(--ease)}
+.conv.sel .conv-row,.conv.unread .conv-row{color:var(--text)}
+.conv.unread .lbl{font-weight:600}
+.conv-row .lead{display:grid;place-items:center;flex:none;width:var(--icon);height:var(--icon)}
+/* the time column; hover swaps it for the … button in the same box */
+.conv-trail{display:grid;align-items:center;justify-items:end;flex:none;min-width:var(--s5);margin-right:var(--s1)}
+.conv-time,.conv-trail .conv-more{grid-area:1 / 1}
+.conv-time{font:var(--t-caption);font-variant-numeric:tabular-nums;padding-right:var(--s1);color:var(--text-3)}
+/* opacity, not visibility: the menu returns focus here when it closes */
+.conv-more{opacity:0;pointer-events:none;transition:opacity var(--d-fast) var(--ease)}
+.conv:hover .conv-more,.conv:focus-within .conv-more{opacity:1;pointer-events:auto}
+.conv:hover .conv-time,.conv:focus-within .conv-time{visibility:hidden}
+.sb-foot{flex:none;border-top:1px solid var(--line)}
+/* ---- main ---- */
+.main-col{position:relative;display:flex;flex-direction:column;flex:1 1 0;min-width:0;background:var(--bg-canvas)}
+.main{display:grid;grid-template-rows:var(--bar) minmax(0, 1fr) auto;grid-template-columns:minmax(0, 1fr);flex:1 1 0;min-height:0;min-width:0}
+.page-main{grid-template-rows:var(--bar) minmax(0, 1fr)}
+.main-bar{gap:var(--s3);padding:0 var(--s3) 0 var(--s4);border-bottom:1px solid var(--line)}
+/* with the sidebar hidden the traffic lights sit over the main bar */
+.shell[data-sidebar="hidden"] .main-bar{padding-left:calc(var(--s7) + var(--s6))}
+.ctitle{flex:0 1 auto;min-width:3em;font-weight:600}
+.page-body{display:flex;flex-direction:column;min-height:0;overflow:auto}
+.rest{margin:auto}
+.transcript-scroll{min-height:0;overflow-x:hidden;overflow-y:auto}
+.measure{width:100%;max-width:calc(var(--measure) + 2 * var(--s5));margin:0 auto;padding:0 var(--s5)}
+/* page header: the first block of the transcript (spec §4.2) */
+.page-h{container-type:inline-size;padding:var(--s6) 0 var(--s5);margin-bottom:var(--s4);border-bottom:1px solid var(--line)}
+.page-date{display:flex;font:var(--t-caption);align-items:center;gap:var(--s1);min-width:0;color:var(--text-3);white-space:nowrap}
+.page-h h1{display:-webkit-box;font:var(--t-display);margin:var(--s2) 0;overflow:hidden;color:var(--text);-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.subt{display:flex;font:var(--t-small);align-items:center;gap:var(--s2);min-width:0;color:var(--text-2);white-space:nowrap}
+.subt .chip{margin:0 calc(-1*var(--s2))}
+.subt-path{display:inline-flex;align-items:center;gap:var(--s1);flex:0 1 auto;min-width:0}
+.subt .sep,.page-date .sep{color:var(--text-disabled)}
+@container (max-width: 560px){.subt-path,.subt-path + .sep{display:none}}
+.crumbs{display:inline-flex;align-items:center;gap:var(--s1);min-width:0}
+.crumb{padding:0;border:0;background:none;color:var(--text-2);transition:color var(--d-fast) var(--ease)}
+.crumb:hover{color:var(--text)}
+/* the dock is a grid row under the scroller, never an overlay (spec §5.5) */
+.dock{position:relative;padding-bottom:var(--s3)}
+.dock::before{content:"";position:absolute;left:0;right:0;top:calc(-1 * var(--s5));height:var(--s5);background:linear-gradient(transparent, var(--bg-canvas));pointer-events:none}
+.readonly{display:flex;align-items:center;justify-content:center;gap:var(--s2);height:calc(var(--s6) + var(--s2));margin:0;color:var(--text-2);white-space:nowrap}
+/* ---- side panel ---- */
+.panel-col{position:relative;display:flex;flex:none;width:var(--panel-w);min-height:0;background:var(--bg-chrome);animation:dock-in var(--d-slow) var(--ease-out)}
+.panel-col > :not(.resizer),.panel-overlay > *{flex:1 1 0;min-width:0}
+.scrim{position:absolute;inset:0;z-index:10;background:var(--scrim);animation:fade var(--d-slow) var(--ease-out)}
+.panel-overlay{position:absolute;top:0;right:0;bottom:0;z-index:11;display:flex;width:var(--panel-w);max-width:100%;background:var(--bg-chrome);box-shadow:var(--shadow-modal);animation:slide-in var(--d-slow) var(--ease-out)}
+.resizer{position:absolute;top:0;bottom:0;z-index:5;width:var(--s1);cursor:col-resize}
+.sidebar > .resizer{right:0}
+.panel-col > .resizer{left:0}
+/* ---- sheets ---- */
+.sheet.agent-sheet{width:min(var(--measure), calc(100vw - 2 * var(--s7)))}
+.conn{display:inline-flex;align-items:center;gap:var(--s2)}
+/* ---- phone (web page below phoneWidth, src/shell/phone.tsx): one screen at a time, touch-size rows,
+   the side panel as a full-screen sheet ---- */
+.shell[data-phone] .sidebar{width:100%;border-right:0}
+.shell[data-phone="list"] .main-col,.shell[data-phone="detail"] .sidebar,.shell[data-phone] .resizer,.shell[data-phone] .sb-show{display:none}
+/* the list screen scrolls as one: the bar, tile and sections scroll away with the list; host resources are desktop only */
+.shell[data-phone] .sidebar{overflow-y:auto}
+.shell[data-phone] .sb-list{flex:none;overflow:visible}
+.shell[data-phone] .sb-foot{display:none}
+.shell[data-phone] .sb-bar{padding:0 var(--s2)}
+.shell[data-phone] .main-bar{gap:var(--s1);padding:0 var(--s1)}
+.shell[data-phone] .conv,.shell[data-phone] .nav-item,.shell[data-phone] .sect.fold{height:var(--touch)}
+.shell[data-phone] .conv-more{opacity:1;pointer-events:auto}
+.shell[data-phone] .conv-time{display:none}
+.shell[data-phone] .measure{padding:0 var(--s3)}
+.shell[data-phone] .page-h{padding-top:var(--s4)}
+/* notch and home indicator (viewport-fit=cover in web.html) */
+.shell[data-phone]{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+:root[data-phone] .lightbox{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.shell[data-phone] .panel-overlay{left:0;width:100%}
+/* the sheet slides in from the right; clip it so a phone browser does not zoom out to fit it */
+.shell[data-phone],.shell[data-phone] .main-col{overflow:hidden}
+.shell[data-phone] .run-h{height:auto;min-height:var(--touch)}
+.shell[data-phone] .run-toggle{flex-wrap:wrap;row-gap:0;white-space:normal}
+.shell[data-phone] .run-h .ib{opacity:1}
+.shell[data-phone] .composer-row{height:calc(var(--touch) + var(--s1))}
+.shell[data-phone] .latest-pill{top:calc(-1 * (var(--row) + var(--s3)))}
+/* touch targets of at least 44 px, also in overlays outside the shell (root data-phone, src/shell/app.tsx) */
+:root[data-phone] :is(.ib,.ib.dense){width:var(--touch);height:var(--touch)}
+:root[data-phone] :is(.btn,.mi,.row,.step,.event,.bubble-more,.excerpt-more,.well-btn,.well-more){height:var(--touch)}
+:root[data-phone] .seg{height:auto}
+:root[data-phone] .seg button{height:var(--touch)}
+:root[data-phone] :is(.run-h .act,.stepper button,.picker-thinking [role=radio]){height:var(--touch)}
+:root[data-phone] .md :is(.code-head,.code-btn){height:var(--touch)}
+:root[data-phone] input[type=checkbox]{width:var(--s5);height:var(--s5)}
+/* text fields at 16 px so iOS Safari does not zoom on focus */
+:root[data-phone] :is(input,textarea,select){font:var(--t-touch)}
+:root[data-phone] :is(.field input,.field-input,.field select,.picker-thinking input){height:var(--touch)}
+/* no keyboard hints on a phone */
+:root[data-phone] .palette-foot{display:none}
+:root[data-phone] .pop:focus-visible{box-shadow:var(--shadow-pop)}
+/* sheets: the home path wraps instead of pushing the connection state out; the directory field takes the row */
+:root[data-phone] .connection-home{min-width:0;overflow-wrap:anywhere}
+:root[data-phone] .conn{flex:none}
+:root[data-phone] .create .form-row>input{flex:1 1 0;min-width:0}

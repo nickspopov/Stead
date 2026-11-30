@@ -1,0 +1,168 @@
+[
+  {
+    "seq": 1288,
+    "cursor": "d1a5e7c0ffee4b2a:1288",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "run.started",
+    "payload": {
+      "run_id": "a11ce000000000000000000000000010"
+    }
+  },
+  {
+    "seq": 1289,
+    "cursor": "d1a5e7c0ffee4b2a:1289",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "message.appended",
+    "payload": {
+      "id": 108,
+      "role": "assistant",
+      "tool_call_id": "call_3"
+    }
+  },
+  {
+    "seq": 1290,
+    "cursor": "d1a5e7c0ffee4b2a:1290",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "tool.started",
+    "payload": {
+      "run_id": "a11ce000000000000000000000000010",
+      "call_id": "call_3",
+      "tool_name": "python_repl"
+    }
+  },
+  {
+    "seq": 1291,
+    "cursor": "d1a5e7c0ffee4b2a:1291",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "tool.finished",
+    "payload": {
+      "run_id": "a11ce000000000000000000000000010",
+      "call_id": "call_3",
+      "tool_name": "python_repl",
+      "status": "ok",
+      "duration_ms": 37
+    }
+  },
+  {
+    "seq": 1292,
+    "cursor": "d1a5e7c0ffee4b2a:1292",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "message.appended",
+    "payload": {
+      "id": 109,
+      "role": "tool",
+      "tool_call_id": "call_3"
+    }
+  },
+  {
+    "seq": 1293,
+    "cursor": "d1a5e7c0ffee4b2a:1293",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "child.changed",
+    "payload": {
+      "child_id": "c4110000000000000000000000000004",
+      "parent_id": "c4110000000000000000000000000003",
+      "status": "completed"
+    }
+  },
+  {
+    "seq": 1294,
+    "cursor": "d1a5e7c0ffee4b2a:1294",
+    "profile_id": "default",
+    "conversation_id": "5a5a0000000000000000000000000002",
+    "kind": "job.occurred",
+    "payload": {
+      "job_id": "j0b00000000000000000000000000031",
+      "occurrence_id": "0cc00000000000000000000000000041",
+      "status": "completed"
+    }
+  },
+  {
+    "seq": 1295,
+    "cursor": "d1a5e7c0ffee4b2a:1295",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "shell.changed",
+    "payload": {
+      "shell_id": "5be11000000000000000000000000051",
+      "status": "exited",
+      "running": false,
+      "exit_code": 1
+    }
+  },
+  {
+    "seq": 1296,
+    "cursor": "d1a5e7c0ffee4b2a:1296",
+    "profile_id": "default",
+    "kind": "memory.committed",
+    "payload": {
+      "revision": "4a0d3e8f9b2c5d6e7f8091a2b3c4d5e6f7081923"
+    }
+  },
+  {
+    "seq": 1297,
+    "cursor": "d1a5e7c0ffee4b2a:1297",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "snapshot.invalidate",
+    "payload": {
+      "reason": "model.set",
+      "sections": [
+        "model"
+      ]
+    }
+  },
+  {
+    "seq": 1298,
+    "cursor": "d1a5e7c0ffee4b2a:1298",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "message.appended",
+    "payload": {
+      "id": 110,
+      "role": "assistant"
+    }
+  },
+  {
+    "seq": 1299,
+    "cursor": "d1a5e7c0ffee4b2a:1299",
+    "profile_id": "default",
+    "conversation_id": "c0ffee00000000000000000000000001",
+    "kind": "run.finished",
+    "payload": {
+      "run_id": "a11ce000000000000000000000000010",
+      "status": "completed"
+    }
+  },
+  {
+    "seq": 1300,
+    "cursor": "d1a5e7c0ffee4b2a:1300",
+    "kind": "resync",
+    "payload": {
+      "reason": "slow_reader"
+    }
+  },
+  {
+    "seq": 0,
+    "cursor": "h1.eyJraXJhIjoiazE6NDAifQ",
+    "profile_id": "kira",
+    "kind": "profile.changed",
+    "payload": {
+      "id": "kira",
+      "name": "Kira",
+      "mode": "harness",
+      "state": "running",
+      "model": "anthropic/claude-opus-5-5",
+      "slack": {
+        "configured": true,
+        "connected": false
+      }
+    }
+  }
+]

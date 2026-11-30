@@ -1,0 +1,716 @@
+// Package host is the daemon's small typed owner facade over the existing
+// runtime. Local clients reach it through the local API; Slack keeps its own
+// in-process transport ledger. It owns no execution state of its own: inputs
+// are task work rows, runs are engine runs, and command receipts are small
+// state.sqlite records keyed by the client request ID.
+package host
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/nickspopov/stead/internal/engine"
+	"github.com/nickspopov/stead/internal/memory"
+	"github.com/nickspopov/stead/internal/processes"
+	"github.com/nickspopov/stead/internal/sessions"
+	"github.com/nickspopov/stead/internal/store"
+	"github.com/nickspopov/stead/internal/tasks"
+)
+
+var (
+	ErrInvalid     = errors.New("host: invalid request")
+	ErrNotFound    = errors.New("host: not found")
+	ErrReadOnly    = errors.New("host: conversation is read-only for local clients")
+	ErrUnsupported = errors.New("host: operation unsupported for this conversation")
+	ErrConflict    = errors.New("host: request conflicts with existing state")
+	ErrStaleRun    = errors.New("host: expected run is not the active run")
+	// ErrUnknown means admission may have committed: resolve or retry the same request ID.
+	ErrUnknown = errors.New("host: admission outcome unknown; retry with the same request_id")
+	// ErrTransportDisabled keeps a Slack delivery pending until Slack is enabled.
+	ErrTransportDisabled = errors.New("host: Slack transport disabled")
+)
+
+const (
+	OriginLocal = "local"
+	OriginSlack = "slack"
+	OriginChild = "child"
+
+	ModeFollowUp = "follow_up"
+	ModeSteer    = "steer"
+
+	CommandCreate = "conversation.create"
+	CommandInput  = "input.submit"
+	CommandStop   = "conversation.stop"
+	CommandModel  = "model.set"
+
+	ReceiptAccepted = "accepted"
+	ReceiptSettled  = "settled"
+	// ReceiptPending: the request is bound but its admission outcome is not
+	// yet known; retry the same request ID. ReceiptRejected: nothing was
+	// admitted (Detail says why); the same request ID may be retried.
+	ReceiptPending  = "pending"
+	ReceiptRejected = "rejected"
+
+	// EventSnapshotInvalidate tells subscribers to refetch Sections.
+	EventSnapshotInvalidate = "snapshot.invalidate"
+
+	// MaxInputBytes reuses the chat CLI's 1 MiB line bound.
+	MaxInputBytes = 1 << 20
+	maxRequestID  = 128
+)
+
+// StopScope is Engine.Cancel's actual effect on one conversation. Children,
+// schedules and persistent shells are not stopped.
+var StopScope = []string{"active_run", "queued_work", "goal", "non_persistent_shells"}
+
+// StaleRunError details a rejected stop; it matches ErrStaleRun.
+type StaleRunError struct{ ExpectedRunID, CurrentRunID, CurrentStatus string }
+
+func (e *StaleRunError) Error() string {
+	return fmt.Sprintf("host: expected run %s, current run %s is %s", e.ExpectedRunID, e.CurrentRunID, e.CurrentStatus)
+}
+func (e *StaleRunError) Is(target error) bool { return target == ErrStaleRun }
+
+// Host is built once by the daemon composition. Slack* callbacks are set only
+// when the Slack transport runs in this process.
+type Host struct {
+	Home        string
+	ArtifactDir string
+	Engine      *engine.Engine
+	Store       *store.Store
+	Tasks       *tasks.Service
+	Processes   *processes.Service
+	Memory      *memory.Memory
+
+	SlackDeliver func(ctx context.Context, conversation, text, dedupKey string) error
+	SlackFile    func(ctx context.Context, conversation, path, title string) error
+	// SlackStop returns ErrTransportDisabled when no Slack service is attached.
+	SlackStop func(conversation string) error
+	SlackCall func(ctx context.Context, conversation, method string, args json.RawMessage, write bool) (json.RawMessage, error)
+
+	mu      sync.Mutex
+	slackMu sync.Mutex
+	slackDB *sql.DB
+	fileMu  sync.Mutex
+}
+
+// Receipt is the durable admission/settlement record of one owner command.
+// WorkStatus is read live from tasks for input.submit.
+type Receipt struct {
+	RequestID      string    `json:"request_id"`
+	CommandID      string    `json:"command_id"`
+	Type           string    `json:"type"`
+	ConversationID string    `json:"conversation_id"`
+	Status         string    `json:"status"`
+	Duplicate      bool      `json:"duplicate,omitempty"`
+	WorkID         string    `json:"work_id,omitempty"`
+	WorkStatus     string    `json:"work_status,omitempty"`
+	Mode           string    `json:"mode,omitempty"`
+	RunID          string    `json:"run_id,omitempty"`
+	Scope          []string  `json:"scope,omitempty"`
+	Detail         string    `json:"detail,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	// Digest binds a request ID to one normalized command; Name is the
+	// resolved name of a create, used to adopt it after an interrupted commit.
+	Digest string `json:"digest"`
+	Name   string `json:"name,omitempty"`
+}
+
+func (h *Host) Close() error {
+	h.slackMu.Lock()
+	defer h.slackMu.Unlock()
+	if h.slackDB == nil {
+		return nil
+	}
+	err := h.slackDB.Close()
+	h.slackDB = nil
+	return err
+}
+
+// ---- origin and destination ----
+
+// Origin is child (task agent) > slack (Slack route or pending Slack /new
+// anchor in slack.sqlite) > local. Roots of either origin are writable locally.
+func (h *Host) Origin(ctx context.Context, conversation string) (string, error) {
+	if _, _, err := h.Store.LatestRun(ctx, conversation); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", fmt.Errorf("%w: conversation", ErrNotFound)
+		}
+		return "", err
+	}
+	return h.origin(ctx, conversation)
+}
+
+func (h *Host) origin(ctx context.Context, conversation string) (string, error) {
+	if h.Tasks != nil {
+		_, child, err := h.Tasks.Parent(ctx, conversation)
+		if err != nil {
+			return "", err
+		}
+		if child {
+			return OriginChild, nil
+		}
+	}
+	routed, err := h.slackRouted(ctx, conversation)
+	if err != nil {
+		return "", err
+	}
+	if routed {
+		return OriginSlack, nil
+	}
+	return OriginLocal, nil
+}
+
+// ResolveDestination is tasks.Config.ResolveDestination: Slack roots keep their
+// conversation ID as transport destination; local roots and children have none,
+// so their results stay in history and the work row.
+func (h *Host) ResolveDestination(ctx context.Context, conversation string) (string, error) {
+	origin, err := h.origin(ctx, conversation)
+	if err != nil || origin != OriginSlack {
+		return "", err
+	}
+	return conversation, nil
+}
+
+// Deliver is tasks.Config.Deliver. Only Slack-routed targets reach Slack, even
+// for destinations snapshotted before this resolver existed.
+func (h *Host) Deliver(ctx context.Context, d tasks.Delivery) error {
+	target := d.Destination
+	if target == "" {
+		target = d.ConversationID
+	}
+	routed, err := h.slackRouted(ctx, target)
+	if err != nil {
+		return err
+	}
+	if !routed {
+		return nil
+	}
+	if h.SlackDeliver == nil {
+		return ErrTransportDisabled
+	}
+	text := d.Text
+	if d.Error != "" {
+		text = "Background task failed: " + d.Error
+	}
+	return h.SlackDeliver(ctx, target, text, d.ID)
+}
+
+// slackRouted reads slack.sqlite read-only, also when the transport is off.
+func (h *Host) slackRouted(ctx context.Context, conversation string) (bool, error) {
+	db, err := h.slackLedger()
+	if err != nil || db == nil {
+		return false, err
+	}
+	// A ledger not yet opened by a Slack service with reply-only routes has no reply_only column; all its routes are canonical.
+	var replyOnly bool
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('routes') WHERE name='reply_only'`).Scan(&replyOnly); err != nil {
+		return false, err
+	}
+	canonical := ""
+	if replyOnly {
+		canonical = " AND reply_only=0"
+	}
+	var routed bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM routes WHERE conversation=?`+canonical+`) OR EXISTS(SELECT 1 FROM outbox WHERE new_conversation=?)`, conversation, conversation).Scan(&routed)
+	return routed, err
+}
+
+func (h *Host) slackLedger() (*sql.DB, error) {
+	h.slackMu.Lock()
+	defer h.slackMu.Unlock()
+	if h.slackDB != nil {
+		return h.slackDB, nil
+	}
+	path := filepath.Join(h.Home, "slack.sqlite")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	uri := &url.URL{Scheme: "file", Path: path}
+	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "busy_timeout(5000)"}}.Encode()
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	h.slackDB = db
+	return db, nil
+}
+
+// ---- command receipts ----
+
+func validRequestID(id string) bool {
+	if id == "" || len(id) > maxRequestID {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._:-", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+func requestKey(id string) string { return "host/v1/request/" + id }
+
+func digest(parts ...string) string {
+	sum := sha256.New()
+	for _, p := range parts {
+		fmt.Fprintf(sum, "%d:%s;", len(p), p)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func newID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (h *Host) readReceipt(ctx context.Context, requestID string) (*Receipt, error) {
+	raw, err := h.Store.GetState(ctx, requestKey(requestID))
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var r Receipt
+	if err = json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("host: invalid receipt %s: %w", requestID, err)
+	}
+	return &r, nil
+}
+
+func (h *Host) writeReceipt(ctx context.Context, r Receipt) error {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return h.Store.PutState(ctx, requestKey(r.RequestID), raw)
+}
+
+// prior returns an existing receipt for the same command, or ErrConflict when
+// the request ID was used for a different one.
+func (h *Host) prior(ctx context.Context, requestID, kind, sum string) (*Receipt, error) {
+	if !validRequestID(requestID) {
+		return nil, fmt.Errorf("%w: request_id must be 1-%d characters of [A-Za-z0-9._:-]", ErrInvalid, maxRequestID)
+	}
+	r, err := h.readReceipt(ctx, requestID)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	if r.Type != kind || r.Digest != sum {
+		return nil, fmt.Errorf("%w: request_id already used for a different command", ErrConflict)
+	}
+	return r, nil
+}
+
+// Receipt resolves a lost acknowledgement. A pending receipt is resolved
+// against the durable target (task work by dedup key, session by allocated
+// ID); one still pending means the outcome is unknown: retry the same ID.
+func (h *Host) Receipt(ctx context.Context, requestID string) (Receipt, error) {
+	if !validRequestID(requestID) {
+		return Receipt{}, fmt.Errorf("%w: request_id", ErrInvalid)
+	}
+	r, err := h.readReceipt(ctx, requestID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r == nil {
+		return Receipt{}, fmt.Errorf("%w: no receipt for request", ErrNotFound)
+	}
+	// A rejected receipt is resolved too: a later retry may have admitted work.
+	if r.Status == ReceiptPending || r.Status == ReceiptRejected {
+		resolved, err := h.resolvePending(ctx, *r)
+		if err != nil {
+			return *r, err
+		}
+		r = &resolved
+	}
+	return h.live(ctx, *r)
+}
+
+func (h *Host) resolvePending(ctx context.Context, r Receipt) (Receipt, error) {
+	switch r.Type {
+	case CommandInput:
+		a, ok, err := h.Tasks.AdmissionByKey(ctx, r.ConversationID, inputKey(r.RequestID))
+		if err != nil || !ok {
+			return r, err
+		}
+		return h.accept(ctx, r, a), nil
+	case CommandCreate:
+		if _, err := h.Engine.Sessions.Get(ctx, r.ConversationID); errors.Is(err, sessions.ErrNotFound) {
+			return r, nil
+		} else if err != nil {
+			return r, err
+		}
+		return h.settleCreate(ctx, r), nil
+	}
+	return r, nil
+}
+
+func (h *Host) live(ctx context.Context, r Receipt) (Receipt, error) {
+	if r.WorkID != "" && h.Tasks != nil {
+		a, err := h.Tasks.Admission(ctx, r.WorkID)
+		if err != nil {
+			return r, err
+		}
+		r.WorkStatus = a.Status
+		if a.Error != "" {
+			r.Detail = a.Error
+		}
+	}
+	return r, nil
+}
+
+// requireRoot admits a local-client write to a root conversation, local or
+// Slack-routed, and returns its origin; subagent conversations are read-only here.
+func (h *Host) requireRoot(ctx context.Context, conversation string) (string, error) {
+	origin, err := h.Origin(ctx, conversation)
+	if err != nil {
+		return "", err
+	}
+	if origin == OriginChild {
+		return "", fmt.Errorf("%w: origin %s", ErrReadOnly, origin)
+	}
+	if err = h.Engine.RequireSessionAdmission(ctx, conversation); err != nil {
+		if errors.Is(err, sessions.ErrDeleted) || errors.Is(err, sessions.ErrDeleting) {
+			return "", fmt.Errorf("%w: %v", ErrNotFound, err)
+		}
+		return "", err
+	}
+	return origin, nil
+}
+
+// reject records a definitive failure: nothing was admitted. The same request
+// ID may be retried.
+func (h *Host) reject(ctx context.Context, r Receipt, cause error) error {
+	r.Status, r.Detail = ReceiptRejected, cause.Error()
+	return errors.Join(cause, h.writeReceipt(ctx, r))
+}
+
+func (h *Host) emit(conversation string, sections ...string) {
+	if h.Engine.Observer != nil {
+		h.Engine.Observer.Observe(engine.Event{Kind: EventSnapshotInvalidate, ConversationID: conversation, Sections: sections, At: time.Now().UTC()})
+	}
+}
+
+// ---- commands ----
+
+// QueueCounts reports pending work rows (all modes, and steer only).
+func (h *Host) QueueCounts(ctx context.Context, conversation string) (pending, steerPending int, err error) {
+	return h.Tasks.QueueCounts(ctx, conversation)
+}
+
+type CreateRequest struct{ RequestID, Name, CWD, Provider, Model, Thinking string }
+
+// CreateLocalConversation creates an owner-created managed root (no CreatorID)
+// through the session catalog. The root's ID is allocated and recorded in a
+// pending receipt before the catalog commit, so a retry after an interrupted
+// create finds exactly that root and never creates a second one.
+func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (Receipt, error) {
+	if h.Engine.Sessions == nil {
+		return Receipt{}, errors.New("host: session catalog unavailable")
+	}
+	sum := createDigest(req)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, err := h.prior(ctx, req.RequestID, CommandCreate, sum)
+	if err != nil {
+		return Receipt{}, err
+	}
+	durable := context.WithoutCancel(ctx)
+	if r != nil && (r.Status == ReceiptPending || r.Status == ReceiptRejected) {
+		if _, err = h.Engine.Sessions.Get(durable, r.ConversationID); err == nil {
+			return h.settleCreate(durable, *r), nil
+		} else if !errors.Is(err, sessions.ErrNotFound) {
+			return Receipt{}, err
+		}
+	} else if r != nil {
+		r.Duplicate = true
+		return *r, nil
+	} else {
+		name := req.Name
+		if name == "" {
+			name = "Local " + time.Now().Format("2006-01-02 15:04:05")
+		}
+		r = &Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandCreate, ConversationID: newID(), Digest: sum, Name: name, CreatedAt: time.Now().UTC()}
+	}
+	// Every create attempt, first or retry, is preceded by a durable pending
+	// receipt holding the allocated ID.
+	r.Status, r.Detail = ReceiptPending, ""
+	if err = h.writeReceipt(durable, *r); err != nil {
+		return Receipt{}, err
+	}
+	cwd := req.CWD
+	if cwd == "" {
+		if cwd, err = os.UserHomeDir(); err != nil {
+			return Receipt{}, err
+		}
+	}
+	_, err = h.Engine.Sessions.Create(durable, sessions.CreateOptions{ID: r.ConversationID, Name: r.Name, CWD: cwd, Provider: req.Provider, Model: req.Model, Thinking: req.Thinking})
+	if err != nil {
+		// Whether the catalog committed is decided only by reading it back.
+		if _, getErr := h.Engine.Sessions.Get(durable, r.ConversationID); getErr == nil {
+			return h.settleCreate(durable, *r), nil
+		} else if !errors.Is(getErr, sessions.ErrNotFound) {
+			return *r, fmt.Errorf("%w: %v", ErrUnknown, errors.Join(err, getErr))
+		}
+		if errors.Is(err, sessions.ErrNameTaken) {
+			err = fmt.Errorf("%w: %v", ErrConflict, err)
+		} else {
+			err = fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		return Receipt{}, h.reject(durable, *r, err)
+	}
+	return h.settleCreate(durable, *r), nil
+}
+
+func createDigest(req CreateRequest) string {
+	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking)
+}
+
+// settleCreate publishes the outcome. A failed receipt write leaves the
+// pending receipt, which still resolves to this root by its ID.
+func (h *Host) settleCreate(ctx context.Context, r Receipt) Receipt {
+	r.Status, r.Detail = ReceiptSettled, ""
+	_ = h.writeReceipt(ctx, r)
+	h.emit(r.ConversationID, "conversations", "snapshot")
+	return r
+}
+
+type InputRequest struct {
+	RequestID, ConversationID, Text, Mode string
+	// AttachmentIDs are staged owner images (StageAttachment), follow_up only.
+	AttachmentIDs []string
+}
+
+func inputKey(requestID string) string { return "local:" + requestID }
+
+// SendInput durably admits owner text as task work on the daemon's workers.
+// A pending receipt binds the request ID, target and payload before the task
+// row is written; admission and receipt commits ignore caller cancellation, so
+// a disconnect never leaves work without a resolvable receipt. steer is
+// absorbed by an active run at its next tool-safe boundary, otherwise it runs
+// as the next turn, like follow_up. In a Slack-routed root steer is admitted
+// as follow_up and the turn's answer stays local: owner input via local has no
+// transport destination (tasks).
+func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error) {
+	if req.Mode == "" {
+		req.Mode = ModeFollowUp
+	}
+	if req.Mode != ModeFollowUp && req.Mode != ModeSteer {
+		return Receipt{}, fmt.Errorf("%w: mode must be follow_up or steer", ErrInvalid)
+	}
+	if (strings.TrimSpace(req.Text) == "" && len(req.AttachmentIDs) == 0) || len(req.Text) > MaxInputBytes || !utf8.ValidString(req.Text) {
+		return Receipt{}, fmt.Errorf("%w: text must be UTF-8 up to %d bytes and nonempty without attachments", ErrInvalid, MaxInputBytes)
+	}
+	if len(req.AttachmentIDs) > MaxInputAttachments {
+		return Receipt{}, fmt.Errorf("%w: at most %d attachments per input", ErrInvalid, MaxInputAttachments)
+	}
+	// A steered row is appended inside the task transaction, where the
+	// attachment binding cannot be resolved; images always start a turn.
+	if len(req.AttachmentIDs) > 0 && req.Mode != ModeFollowUp {
+		return Receipt{}, fmt.Errorf("%w: inputs with attachments run as the next turn; use mode follow_up", ErrInvalid)
+	}
+	sum := digest(append([]string{CommandInput, req.ConversationID, req.Mode, req.Text}, req.AttachmentIDs...)...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, err := h.prior(ctx, req.RequestID, CommandInput, sum)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r != nil && r.Status != ReceiptPending && r.Status != ReceiptRejected {
+		r.Duplicate = true
+		return h.live(ctx, *r)
+	}
+	durable := context.WithoutCancel(ctx)
+	if r != nil {
+		// An earlier attempt may have committed the task row; never admit twice.
+		if a, ok, err := h.Tasks.AdmissionByKey(durable, req.ConversationID, inputKey(req.RequestID)); err != nil {
+			return *r, fmt.Errorf("%w: %v", ErrUnknown, err)
+		} else if ok {
+			return h.live(durable, h.accept(durable, *r, a))
+		}
+	}
+	origin, err := h.requireRoot(ctx, req.ConversationID)
+	if err != nil {
+		if r != nil {
+			return Receipt{}, h.reject(durable, *r, err)
+		}
+		return Receipt{}, err
+	}
+	// A steer would be absorbed by whatever run is active, a Slack turn
+	// included, and answered there; local input to a Slack root queues.
+	mode := req.Mode
+	if origin == OriginSlack {
+		mode = ModeFollowUp
+	}
+	if len(req.AttachmentIDs) > 0 {
+		if err = h.bindAttachments(durable, req.ConversationID, req.RequestID, req.AttachmentIDs); err != nil {
+			if r != nil {
+				return Receipt{}, h.reject(durable, *r, err)
+			}
+			return Receipt{}, err
+		}
+	}
+	if r == nil {
+		r = &Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: mode, Digest: sum, CreatedAt: time.Now().UTC()}
+	}
+	// Every enqueue attempt, first or retry, is preceded by a durable pending
+	// receipt, so a lost final write still resolves to the task row.
+	r.Status, r.Detail = ReceiptPending, ""
+	if err = h.writeReceipt(durable, *r); err != nil {
+		return Receipt{}, err
+	}
+	a, err := h.Tasks.EnqueueWithMode(durable, req.ConversationID, inputKey(req.RequestID), req.Text, mode, store.Source{Kind: "owner", Via: "local"})
+	if err != nil {
+		// Whether the task row committed is decided only by reading it back.
+		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, req.ConversationID, inputKey(req.RequestID))
+		if lookupErr != nil {
+			return *r, fmt.Errorf("%w: %v", ErrUnknown, errors.Join(err, lookupErr))
+		}
+		if !ok {
+			return Receipt{}, h.reject(durable, *r, err)
+		}
+		a = found
+	}
+	return h.live(durable, h.accept(durable, *r, a))
+}
+
+// accept publishes an admitted input. A failed receipt write leaves the
+// pending receipt, which still resolves to the same task row by dedup key.
+func (h *Host) accept(ctx context.Context, r Receipt, a tasks.Admission) Receipt {
+	r.Status, r.Detail, r.WorkID, r.CommandID = ReceiptAccepted, "", a.ID, a.ID
+	_ = h.writeReceipt(ctx, r)
+	h.emit(r.ConversationID, "snapshot")
+	return r
+}
+
+type StopRequest struct{ RequestID, ConversationID, ExpectedRunID string }
+
+// Stop is a conversation stop with Engine.Cancel semantics (StopScope), not a
+// run-only cancel. A nonempty ExpectedRunID that is not the active run is
+// rejected with a StaleRunError and no side effects; the check, the admission
+// fence and the run cancellation are one engine critical section, so a
+// successor run is never cancelled. Slack conversations stop through the Slack
+// transport (its ledger records the cancellation) conversation-wide: there an
+// ExpectedRunID is refused with ErrUnsupported because Slack cannot fence it.
+func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
+	sum := digest(CommandStop, req.ConversationID, req.ExpectedRunID)
+	h.mu.Lock()
+	r, err := h.prior(ctx, req.RequestID, CommandStop, sum)
+	h.mu.Unlock()
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r != nil {
+		r.Duplicate = true
+		return *r, nil
+	}
+	origin, err := h.Origin(ctx, req.ConversationID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	var runID string
+	var active bool
+	var stopErr error
+	switch {
+	case origin == OriginChild:
+		return Receipt{}, fmt.Errorf("%w: stop a subagent through its parent", ErrUnsupported)
+	case origin == OriginSlack && h.SlackStop != nil:
+		// Slack's own stop cancels whichever Slack turn is active; it cannot be
+		// fenced to a run, so a run expectation is refused rather than implied.
+		if req.ExpectedRunID != "" {
+			return Receipt{}, fmt.Errorf("%w: Slack conversations stop conversation-wide; omit expected_run_id", ErrUnsupported)
+		}
+		var status string
+		if runID, status, err = h.Store.LatestRun(ctx, req.ConversationID); err != nil {
+			return Receipt{}, err
+		}
+		active = status == "running"
+		// Without an attached Slack service a local turn still stops here.
+		if stopErr = h.SlackStop(req.ConversationID); errors.Is(stopErr, ErrTransportDisabled) {
+			runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, "")
+		}
+	default:
+		runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, req.ExpectedRunID)
+		if errors.Is(stopErr, engine.ErrStaleRun) {
+			status := "none"
+			if runID != "" {
+				if status, err = h.Store.RunStatus(ctx, runID); err != nil {
+					return Receipt{}, err
+				}
+			}
+			return Receipt{}, &StaleRunError{req.ExpectedRunID, runID, status}
+		}
+	}
+	scope := StopScope
+	if !active {
+		scope, runID = StopScope[1:], ""
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandStop, ConversationID: req.ConversationID, Status: ReceiptSettled, RunID: runID, Scope: scope, Digest: sum, CreatedAt: time.Now().UTC()}
+	if stopErr != nil {
+		receipt.Detail = "stop partially failed: " + stopErr.Error()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
+		return Receipt{}, err
+	}
+	h.emit(req.ConversationID, "snapshot", "shells", "kernel")
+	return receipt, nil
+}
+
+type ModelRequest struct{ RequestID, ConversationID, Provider, Model, Thinking string }
+
+// SetModel selects the model for the next run of a root. An empty
+// ConversationID changes the home default (Engine.SetDefaultModel).
+func (h *Host) SetModel(ctx context.Context, req ModelRequest) (Receipt, error) {
+	sum := digest(CommandModel, req.ConversationID, req.Provider, req.Model, req.Thinking)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, err := h.prior(ctx, req.RequestID, CommandModel, sum)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r != nil {
+		r.Duplicate = true
+		return *r, nil
+	}
+	if req.ConversationID == "" {
+		if err = h.Engine.SetDefaultModel(ctx, req.Provider, req.Model, req.Thinking); errors.Is(err, engine.ErrDefaultNotSaved) {
+			return Receipt{}, err
+		}
+	} else if _, err = h.requireRoot(ctx, req.ConversationID); err != nil {
+		return Receipt{}, err
+	} else {
+		err = h.Engine.SetConversationModel(ctx, req.ConversationID, req.Provider, req.Model, req.Thinking)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return Receipt{}, err
+		}
+		return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandModel, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	// Selection is idempotent: a lost receipt write is repaired by a same-ID retry.
+	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
+		return Receipt{}, err
+	}
+	h.emit(req.ConversationID, "model")
+	return receipt, nil
+}

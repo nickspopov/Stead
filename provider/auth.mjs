@@ -1,0 +1,147 @@
+import { constants } from "node:fs";
+import { open, rename, unlink, lstat } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute } from "node:path";
+import { randomUUID } from "node:crypto";
+import { BridgeError } from "./core.mjs";
+export const AUTH_LOCK_TIMEOUT_MS = 30_000;
+const fail = () => { throw new BridgeError("auth_storage", "Auth storage must be an explicit private path (directory 0700, file and lock 0600, current owner)"); };
+const cancelled = () => new BridgeError("auth_cancelled", "Auth operation cancelled");
+const checkSignal = (signal) => { if (signal?.aborted) throw cancelled(); };
+const PROVIDERS = { codex: "Codex", anthropic: "Anthropic" };
+export const providerLabel = (provider) => {
+  if (!Object.hasOwn(PROVIDERS, provider)) throw new BridgeError("invalid_config", "Auth provider must be codex or anthropic");
+  return PROVIDERS[provider];
+};
+export function validCredential(c, provider = "codex") {
+  return c?.type === "oauth" && typeof c.access === "string" && c.access.length > 0 &&
+    typeof c.refresh === "string" && c.refresh.length > 0 && Number.isFinite(c.expires) &&
+    (provider !== "codex" || (typeof c.accountId === "string" && c.accountId.length > 0)) &&
+    // Pi selects its subscription (Bearer) transport only for this token family.
+    (provider !== "anthropic" || /^sk-ant-oat\S+$/.test(c.access));
+}
+function validStore(data) {
+  return data?.version === 1 && Object.keys(data).every((key) => key === "version" ||
+    (Object.hasOwn(PROVIDERS, key) && validCredential(data[key], key)));
+}
+async function checkParent(path) {
+  if (!path || !isAbsolute(path)) fail();
+  const st = await lstat(dirname(path));
+  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700) fail();
+}
+async function readStore(path) {
+  let file;
+  try {
+    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = await file.stat();
+    if (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o600 || st.size > 64 * 1024) fail();
+    const data = JSON.parse(await file.readFile("utf8"));
+    if (!validStore(data)) fail();
+    return data;
+  } catch (error) {
+    if (error.code === "ENOENT") return { version: 1 };
+    fail();
+  } finally { await file?.close(); }
+}
+async function writeStore(path, data) {
+  if (!validStore(data)) fail();
+  const temp = `${path}.${randomUUID()}.tmp`;
+  let file;
+  try {
+    file = await open(temp, "wx", 0o600);
+    await file.writeFile(JSON.stringify(data) + "\n");
+    await file.sync(); await file.close(); file = undefined;
+    await rename(temp, path);
+    const dir = await open(dirname(path), "r");
+    try { await dir.sync(); } finally { await dir.close(); }
+  } finally {
+    await file?.close();
+    await unlink(temp).catch((e) => { if (e.code !== "ENOENT") throw e; });
+  }
+}
+async function acquireLock(path, signal, lockTimeoutMs) {
+  checkSignal(signal);
+  if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 0 || lockTimeoutMs > AUTH_LOCK_TIMEOUT_MS) {
+    throw new BridgeError("invalid_config", "Invalid auth lock wait bound");
+  }
+  const file = await open(`${path}.lock`, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  let helper;
+  let closed;
+  try {
+    const st = await file.stat();
+    if (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o600) fail();
+    checkSignal(signal);
+    helper = spawn(process.env.STEAD_AUTH_LOCK_PYTHON || "python3",
+      ["-I", fileURLToPath(new URL("auth-lock.py", import.meta.url)), String(lockTimeoutMs)],
+      { stdio: ["pipe", "pipe", "ignore", file.fd], env: { PATH: process.env.PATH || "/usr/bin:/bin" } });
+    helper.stdin.on("error", () => {});
+    let startupError;
+    helper.once("error", () => { startupError = true; });
+    closed = new Promise((resolve) => helper.once("close", (code) => resolve(code)));
+    let cleanup;
+    try { await new Promise((resolve, reject) => {
+      let response = "";
+      const abort = () => reject(cancelled());
+      const data = (chunk) => {
+        response += chunk.toString();
+        if (response === "ready\n") resolve();
+        else if (!"ready\n".startsWith(response)) reject(new BridgeError("auth_lock", "Auth lock helper protocol failed"));
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      helper.stdout.on("data", data);
+      closed.then((code) => reject(new BridgeError(!startupError && code === 2 ? "auth_lock_busy" : "auth_lock",
+        !startupError && code === 2 ? "Auth lock wait timed out; another auth operation is running" : "Auth lock helper failed to start or acquire lock")));
+      if (signal?.aborted) abort();
+      cleanup = () => { signal?.removeEventListener("abort", abort); helper.stdout.off("data", data); };
+    }); } finally { cleanup?.(); }
+    checkSignal(signal);
+    return async () => { helper.stdin.end(); await closed; await file.close(); };
+  } catch (error) {
+    if (helper) { helper.stdin.end(); helper.kill("SIGTERM"); await closed; }
+    await file.close();
+    if (error instanceof BridgeError) throw error;
+    throw new BridgeError("auth_lock", "Auth lock helper failed");
+  }
+}
+export async function withAuthFile(path, operation, { signal, lockTimeoutMs = AUTH_LOCK_TIMEOUT_MS, provider = "codex" } = {}) {
+  providerLabel(provider);
+  let release;
+  try {
+    checkSignal(signal);
+    await checkParent(path);
+    release = await acquireLock(path, signal, lockTimeoutMs);
+    checkSignal(signal);
+    const store = await readStore(path);
+    checkSignal(signal);
+    return await operation(store[provider], (credential) => {
+      checkSignal(signal);
+      return writeStore(path, { ...store, [provider]: credential });
+    });
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    checkSignal(signal);
+    fail();
+  } finally { await release?.(); }
+}
+// Returns undefined when this provider has no stored login.
+export async function oauthKey(path, provider, oauth, signal) {
+  return withAuthFile(path, async (credential, save) => {
+    if (!credential) return undefined;
+    if (credential.expires <= Date.now() + 60_000) {
+      const failed = () => new BridgeError("auth_refresh", `${providerLabel(provider)} token refresh failed; explicit login may be needed`);
+      try { credential = await oauth.refresh(credential, signal); }
+      catch { checkSignal(signal); throw failed(); }
+      if (!validCredential(credential, provider)) throw failed();
+      await save(credential);
+    }
+    return (await oauth.toAuth(credential)).apiKey;
+  }, { signal, provider });
+}
+export function parseAuthArgs(args) {
+  if (args.length === 0) return process.env.STEAD_AUTH_FILE || undefined;
+  if (args.length !== 2 || args[0] !== "--auth-file" || !isAbsolute(args[1])) {
+    throw new BridgeError("invalid_config", "Usage: node provider/bridge.mjs [--auth-file /absolute/private/auth.json]");
+  }
+  return args[1];
+}

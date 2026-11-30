@@ -1,0 +1,635 @@
+#!/usr/bin/env python3
+"""Manage the current user's launchd agent. No credentials are read or stored."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import http.client
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=5)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def private_directory(path):
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise RuntimeError(f"unsafe service socket directory {path}: require owned non-symlink directory mode 0700")
+
+
+def socket_path(home):
+    canonical = home.expanduser().resolve(strict=True)
+    base = Path("/tmp") / f"stead-{os.getuid()}"
+    private_directory(base)
+    directory = base / hashlib.sha256(str(canonical).encode()).hexdigest()
+    private_directory(directory)
+    return directory / "control.sock"
+
+
+def control(home, action):
+    path = socket_path(home)
+    if stat.S_ISLNK(path.lstat().st_mode):
+        raise RuntimeError("refusing symlink at service socket")
+    connection = UnixConnection(path)
+    try:
+        connection.request("GET" if action == "status" else "POST", "/" + action)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"service {action}: HTTP {response.status}")
+        return json.loads(response.read())
+    finally:
+        connection.close()
+
+
+@contextlib.contextmanager
+def unlocked_home(home):
+    directory = home / "service"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    descriptor = os.open(directory / "owner.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("home is owned but control endpoint is unavailable; refusing to signal a persisted PID") from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def write_intent(home, intent):
+    path = home / "service/status.json"
+    with unlocked_home(home):
+        status = json.loads(path.read_text()) if path.exists() else {}
+        status.update(intent=intent, running=False, state="stopped")
+        descriptor, name = tempfile.mkstemp(prefix=".status-", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "w") as stream:
+                json.dump(status, stream)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+
+STOP_WAIT = 30  # seconds for a requested stop before escalating
+SIGNAL_WAIT = 10  # seconds after each signal
+
+
+def wait_unowned(home, seconds):
+    """Wait until no process owns home; False when it is still owned after seconds."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            with unlocked_home(home):
+                return True
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+
+def escalate(home, target):
+    """Signal the home's launchd job, whose PID launchd itself tracks (never a persisted PID)."""
+    for name in ("SIGTERM", "SIGKILL"):
+        if launchctl("kill", name, target, check=False).returncode:
+            raise RuntimeError(f"service did not stop within {STOP_WAIT} seconds and launchd has no running process for {target}; no signal sent")
+        print(f"Service did not stop within {STOP_WAIT} seconds; sent {name} to {target}.", file=sys.stderr)
+        if wait_unowned(home, SIGNAL_WAIT):
+            return
+    raise RuntimeError(f"service still owns {home} after SIGKILL")
+
+
+def launchctl(*arguments, check=True):
+    result = subprocess.run(["/bin/launchctl", *arguments], capture_output=True, text=True)
+    if check and result.returncode:
+        raise RuntimeError(f"launchctl {arguments[0]} failed: {result.stderr.strip()}")
+    return result
+
+
+def build_info(binary):
+    """Return Go version, main module version and VCS revision embedded in a Go binary."""
+    data = binary.read_bytes()
+    start = data.index(b"\xff Go buildinf:")
+    if not data[start + 15] & 2:
+        raise RuntimeError(f"{binary}: unsupported Go build info encoding")
+
+    def string(offset):
+        length = shift = 0
+        while True:
+            byte = data[offset]
+            offset += 1
+            length |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                return data[offset:offset + length], offset + length
+
+    go, offset = string(start + 32)
+    modinfo = string(offset)[0][16:-16].decode()  # strip the 16-byte binary sentinels
+    module = re.search(r"^mod\t\S+\t(\S+)", modinfo, re.M)
+    revision = re.search(r"^build\tvcs\.revision=(\S+)", modinfo, re.M)
+    if not module or not revision:
+        raise RuntimeError(f"{binary}: build info has no module version or vcs.revision")
+    return {"go": go.decode(), "tag": module.group(1), "revision": revision.group(1)}
+
+
+def digests(home, original=None):
+    """Row counts and ordered primary-key hashes; with original (a backup home), only rows whose keys exist there."""
+    out = {}
+    for name, tables in (("state.sqlite", ("messages", "runs")), ("tasks.sqlite", ("agents", "work"))):
+        # The service is stopped or verified; mode=ro fails on a checkpointed WAL db without -shm.
+        db = sqlite3.connect(home / name)
+        try:
+            if original is not None:
+                db.execute("attach database ? as original", (str(original / name),))
+            for table in tables:
+                key = f"{name}:{table}"
+                columns = ",".join([c[1] for c in db.execute(f"pragma table_info({table})") if c[5]] or ["rowid"])
+                query = f"select {columns} from main.{table}"
+                if original is not None:
+                    query += f" where ({columns}) in (select {columns} from original.{table})"
+                digest = hashlib.sha256()
+                rows = 0
+                for row in db.execute(query + f" order by {columns}"):
+                    digest.update(repr(row).encode())
+                    rows += 1
+                out[key] = {"rows": rows, "sha256": digest.hexdigest()}
+        finally:
+            db.close()
+    if original is None:
+        out["memory_head"] = subprocess.run(["git", "-C", str(home / "memory"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    return out
+
+
+def backup(home, destination):
+    destination.mkdir(mode=0o700, parents=True)
+    shutil.copytree(home, destination / "home", symlinks=True)
+    integrity = {}
+    for source in sorted(home.rglob("*.sqlite")):
+        relative = source.relative_to(home)
+        target = destination / "home" / relative
+        for suffix in ("-wal", "-shm"):
+            Path(str(target) + suffix).unlink(missing_ok=True)
+        source_db, target_db = sqlite3.connect(source), sqlite3.connect(target)
+        try:
+            target_db.execute("pragma journal_mode=delete")
+            source_db.backup(target_db)
+            integrity[str(relative)] = {
+                "integrity": target_db.execute("pragma integrity_check").fetchone()[0],
+                "fk_violations": len(target_db.execute("pragma foreign_key_check").fetchall()),
+            }
+        finally:
+            source_db.close()
+            target_db.close()
+    return integrity
+
+
+def replace_text(path, text):
+    mode = stat.S_IMODE(path.stat().st_mode)
+    descriptor, name = tempfile.mkstemp(prefix=".switch-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(text)
+        os.chmod(name, mode)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def point_symlink(link, target):
+    link.parent.mkdir(parents=True, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=f".{link.name}-", dir=link.parent)
+    try:
+        temporary = Path(staging) / link.name
+        temporary.symlink_to(target)
+        os.replace(temporary, link)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+APP_ID = "io.github.nickspopov.stead"  # desktop/build/darwin/Info.plist
+
+
+def app_identifier(app):
+    try:
+        # Wails writes XML without the <?xml?> header that plistlib autodetection needs.
+        value = plistlib.loads((app / "Contents/Info.plist").read_bytes(), fmt=plistlib.FMT_XML).get("CFBundleIdentifier")
+    except Exception:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def install_entry_points(release):
+    """Link ~/.local/bin/stead to current/bin/stead and copy release/Stead.app to
+    ~/Applications. Returns warnings; replaces only our own earlier entries."""
+    warnings = []
+    ours = Path.home() / ".local/share/stead"
+    link, target = Path.home() / ".local/bin/stead", ours / "current/bin/stead"
+    if not link.is_symlink() and not link.exists():
+        point_symlink(link, target)
+    elif link.is_symlink() and Path(os.path.normpath(os.path.join(link.parent, os.readlink(link)))).is_relative_to(ours):
+        if os.readlink(link) != str(target):
+            point_symlink(link, target)
+    else:
+        warnings.append(f"{link} is not our symlink; left unchanged")
+    source, app = release / "Stead.app", Path.home() / "Applications/Stead.app"
+    if app_identifier(source) != APP_ID:
+        warnings.append(f"{source} is missing or not {APP_ID}; {app} not updated")
+        return warnings
+    if app.is_symlink() or (app.exists() and app_identifier(app) != APP_ID):
+        warnings.append(f"{app} is not a copy of Stead.app; left unchanged")
+        return warnings
+    app.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".Stead.app-", dir=app.parent))
+    try:
+        copy, previous = staging / "Stead.app", staging / "previous"
+        shutil.copytree(source, copy, symlinks=True)
+        if app.exists():
+            os.rename(app, previous)
+        try:
+            os.rename(copy, app)
+        except OSError:
+            if previous.exists():
+                try:
+                    os.rename(previous, app)
+                except OSError as error:
+                    raise RuntimeError(f"{app} not restored; previous copy kept at {previous}") from error
+            raise
+    except RuntimeError:
+        raise
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(staging, ignore_errors=True)
+    return warnings
+
+
+class Switch:
+    """Cutover of a stopped home from the configured bundle to a new one, reverting on any failure."""
+
+    def __init__(self, home, new, launcher=None, set_config=(), delay=15, wait=60, bin_sha256=None):
+        self.home, self.new, self.launcher, self.delay, self.wait, self.bin_sha256 = home, new, launcher, delay, wait, bin_sha256
+        self.edits = {}
+        for item in set_config:
+            key, separator, value = item.partition("=")
+            if not separator or not key:
+                raise ValueError(f"--set-config expects KEY=JSON, got {item!r}")
+            self.edits[key] = json.loads(value)
+        self.config_path = home / "config.json"
+        self.config_text = self.config_path.read_text()
+        self.old = Path(json.loads(self.config_text)["repository"])
+        self.current = Path.home() / ".local/share/stead/current"
+        self.info = build_info(new / "bin/stead")
+        self.tag = self.info["tag"]
+        self.log_path = home / f"service/{self.tag}-switch.log"
+        self.receipt_path = home / f"service/{self.tag}-release.json"
+
+    def check(self):
+        if not os.access(self.new / "bin/stead", os.X_OK):
+            raise RuntimeError(f"{self.new}/bin/stead is not executable")
+        if self.old.resolve() == self.new:
+            raise RuntimeError("config.json repository already points to the new bundle")
+        for bundle in (self.old, self.new):
+            if not (bundle / "scripts/stead-service").is_file():
+                raise RuntimeError(f"{bundle}/scripts/stead-service is missing")
+        if self.launcher is not None and self.launcher.read_text().count(f"{self.old}/bin/stead") != 1:
+            raise RuntimeError(f"launcher must reference {self.old}/bin/stead exactly once")
+        self.sha = hashlib.sha256((self.new / "bin/stead").read_bytes()).hexdigest()
+        if self.bin_sha256 is not None and self.sha != self.bin_sha256:
+            raise RuntimeError("bin/stead SHA256 differs from --bin-sha256")
+        if os.path.lexists(self.current) and not self.current.is_symlink():
+            raise RuntimeError(f"{self.current} exists and is not a symlink")
+
+    def log(self, *parts):
+        print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), *parts, flush=True)
+
+    def service(self, bundle, action, check=True):
+        result = subprocess.run([sys.executable, str(bundle / "scripts/stead-service"), action, "--home", str(self.home)], capture_output=True, text=True)
+        self.log(f"{bundle.name} stead-service {action} -> {result.returncode}", (result.stdout + result.stderr).strip()[-600:])
+        if check and result.returncode:
+            raise RuntimeError(f"{bundle}/scripts/stead-service {action} failed")
+        return result
+
+    def start(self, bundle):
+        """Retry while the previous daemon is still stopping (start refuses then)."""
+        deadline = time.monotonic() + self.wait
+        while self.service(bundle, "start", check=False).returncode:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{bundle}/scripts/stead-service start failed for {self.wait} s")
+            time.sleep(1)
+
+    def apply(self):
+        config = json.loads(self.config_text)
+        config["repository"] = str(self.new)
+        config.update(self.edits)
+        replace_text(self.config_path, json.dumps(config, indent=2) + "\n")
+        if self.launcher is not None:
+            replace_text(self.launcher, self.launcher_text.replace(f"{self.old}/bin/stead", f"{self.new}/bin/stead"))
+        point_symlink(self.current, self.new)
+        self.log("config.json, launcher and current switched")
+
+    def recover(self, started):
+        """Attempt every restore step even if another fails, so OLD is always started."""
+        steps = [("config.json", lambda: self.config_path.read_text() != self.config_text and replace_text(self.config_path, self.config_text)),
+                 ("current", lambda: point_symlink(self.current, self.old)),
+                 ("old start", lambda: self.start(self.old))]
+        if self.launcher is not None:
+            steps.insert(1, ("launcher", lambda: self.launcher.read_text() != self.launcher_text and replace_text(self.launcher, self.launcher_text)))
+        if started:
+            steps.insert(0, ("new stop", lambda: self.service(self.new, "stop")))
+        errors = {}
+        for name, step in steps:
+            try:
+                step()
+            except Exception as error:
+                errors[name] = repr(error)
+                self.log("recovery step failed:", name, repr(error))
+        self.receipt.update(recovery_errors=errors, reverted=not errors)
+        self.log("recovery done", "with errors" if errors else "cleanly")
+
+    def verify(self, pre, original):
+        deadline = time.monotonic() + self.wait
+        pid = status = None
+        while time.monotonic() < deadline:
+            result = self.service(self.new, "status", check=False)
+            try:
+                status = json.loads(result.stdout)
+            except ValueError:
+                status = None
+            if result.returncode == 0 and status and status.get("running") and "control" not in status:
+                pid = status.get("pid")
+                found = subprocess.run(["pgrep", "-f", f"{self.new}/bin/stead slack"], capture_output=True, text=True).stdout.split()
+                if str(pid) in found:
+                    break
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"new service did not answer status within {self.wait} s (pid {pid})")
+        self.receipt.update(pid=pid, started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"), status_output=status)
+        post = digests(self.home)
+        kept = digests(self.home, original=original)
+        equal = {key: kept[key] == pre[key] for key in kept}
+        equal["memory_head"] = subprocess.run(["git", "-C", str(self.home / "memory"), "merge-base", "--is-ancestor", pre["memory_head"], post["memory_head"]]).returncode == 0
+        self.receipt.update(post_digests=post, digests_equal=equal)
+        if not all(equal.values()):
+            raise RuntimeError(f"pre-stop rows or memory HEAD changed: {equal}")
+
+    def run(self):
+        self.receipt = {"result": "failed", "tag": self.tag, "revision": self.info["revision"], "go": self.info["go"],
+                        "release_root": str(self.new), "old_release_root": str(self.old), "log": str(self.log_path),
+                        "set_config_keys": sorted(self.edits), "launcher_switched": self.launcher is not None,
+                        "install_skipped": "plist is unchanged; it runs the old wrapper with the launcher or binary path"}
+        self.launcher_text = self.launcher.read_text() if self.launcher is not None else None
+        time.sleep(self.delay)
+        self.log("switch start", self.tag, self.old, "->", self.new)
+        started = False
+        try:
+            self.check()
+            self.service(self.old, "stop")
+            descriptor = os.open(self.home / "service/owner.lock", os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.log("owner.lock held")
+                pre = digests(self.home)
+                self.receipt["pre_digests"] = pre
+                destination = Path.home() / ".stead/backups" / f"pre-{self.tag}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+                integrity = backup(self.home, destination)
+                self.receipt.update(backup=str(destination), sqlite_backup_integrity=integrity)
+                self.log("backup", destination, json.dumps(integrity))
+                if not all(value["integrity"] == "ok" and value["fk_violations"] == 0 for value in integrity.values()):
+                    raise RuntimeError(f"backup integrity check failed: {integrity}")
+                self.apply()
+            finally:
+                os.close(descriptor)
+            started = True
+            self.start(self.new)
+            self.verify(pre, destination / "home")
+            self.entry_points()
+            self.receipt.update(bin_stead_sha256=self.sha, build_sha256_match=None if self.bin_sha256 is None else True,
+                                current=str(self.current), result="ok")
+        except BaseException as error:
+            self.log("FAILED", repr(error))
+            self.log(traceback.format_exc())
+            self.receipt["error"] = repr(error)
+            # A failed stop is covered too: restores are no-ops and start refuses a running service.
+            self.recover(started)
+            raise
+        finally:
+            self.write_receipt()
+
+    def entry_points(self):
+        """After a verified switch only, so a revert never needs to undo it."""
+        try:
+            warnings = install_entry_points(self.new)
+        except Exception as error:
+            warnings = [f"entry points not updated: {error!r}"]
+        self.receipt["entry_point_warnings"] = warnings
+        self.log("entry points", json.dumps(warnings))
+
+    def write_receipt(self):
+        descriptor = os.open(self.receipt_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(self.receipt, stream, indent=2)
+            stream.write("\n")
+        os.chmod(self.receipt_path, 0o600)
+        self.log("receipt", self.receipt_path, self.receipt["result"])
+
+
+def switch_command(args):
+    """Validate, then detach so the cutover survives the service that launched it."""
+    home = args.home.expanduser().resolve()
+    job = Switch(home, args.to.expanduser().resolve(), args.launcher and args.launcher.expanduser().resolve(),
+                 args.set_config, args.delay, args.wait, args.bin_sha256)
+    job.check()
+    if args.dry_run:
+        print(json.dumps({"ok": True, "tag": job.tag, "old": str(job.old), "new": str(job.new), "set_config": sorted(job.edits),
+                          "log": str(job.log_path), "receipt": str(job.receipt_path)}, indent=2))
+        return
+    if os.fork():
+        print(f"Switch to {job.tag} detached; log {job.log_path}; receipt {job.receipt_path} when done.")
+        return
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDONLY)
+    log = os.open(job.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.dup2(null, 0)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+    try:
+        job.run()
+    except BaseException:
+        os._exit(1)
+    os._exit(0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch"])
+    parser.add_argument("--home", required=True, type=Path)
+    parser.add_argument("--binary", type=Path, help="absolute stead executable or private launcher (install/run only)")
+    parser.add_argument("--to", type=Path, help="switch: new release bundle")
+    parser.add_argument("--launcher", type=Path, help="switch: private launcher whose old bin/stead path is replaced")
+    parser.add_argument("--set-config", action="append", default=[], metavar="KEY=JSON", help="switch: extra config.json field")
+    parser.add_argument("--delay", type=float, default=15, help="switch: seconds before stopping (default 15)")
+    parser.add_argument("--wait", type=float, default=60, help="switch: seconds to wait for the new service (default 60)")
+    parser.add_argument("--bin-sha256", help="switch: expected build digest of bin/stead")
+    parser.add_argument("--dry-run", action="store_true", help="switch: validate preconditions only")
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("this wrapper requires macOS launchd")
+    if args.command == "switch":
+        if args.to is None:
+            parser.error("switch requires --to")
+        switch_command(args)
+        return
+    home = args.home.expanduser().resolve()
+    label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
+    domain = f"gui/{os.getuid()}"
+    target = f"{domain}/{label}"
+    plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    if args.command == "run":
+        if args.binary is None:
+            parser.error("run requires --binary")
+        binary = args.binary.expanduser().resolve(strict=True)
+        # launchd can invoke RunAtLoad after login; never resurrect a stopped home.
+        with unlocked_home(home):
+            path = home / "service/status.json"
+            status = json.loads(path.read_text()) if path.exists() else {}
+            intent = status.get("intent", "stopped")
+            if intent == "stopped":
+                return
+            if intent != "running":
+                raise RuntimeError("invalid persisted service intent")
+        os.execv(str(binary), [str(binary), "slack", "--home", str(home)])
+        return
+    if args.command == "install":
+        if args.binary is None:
+            parser.error("install requires --binary")
+        binary = args.binary.expanduser().resolve(strict=True)
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error("--binary must be an executable file")
+        if not (home / "config.json").is_file():
+            parser.error("initialize the clean agent home with stead init before install")
+        with unlocked_home(home):
+            if launchctl("print", target, check=False).returncode == 0:
+                raise RuntimeError("stop and unload the existing launchd job before replacing its configuration")
+            configuration = {
+                "Label": label,
+                "ProgramArguments": [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--home", str(home), "--binary", str(binary)],
+                "WorkingDirectory": str(home),
+                "RunAtLoad": True,
+                "KeepAlive": {"SuccessfulExit": False},
+                "ThrottleInterval": 10,
+                "ProcessType": "Interactive",
+                "StandardOutPath": str(home / "service/stdout.log"),
+                "StandardErrorPath": str(home / "service/stderr.log"),
+                "Umask": 0o077,
+            }
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, name = tempfile.mkstemp(prefix=".stead-", dir=plist.parent)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    plistlib.dump(configuration, stream)
+                os.replace(name, plist)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+        print(f"Installed {plist}; not started. Run start with the same --home.")
+        # Only for the active release bundle's bin/stead, never for a launcher.
+        bundle = binary.parent.parent
+        if binary.name == "stead" and binary.parent.name == "bin" and (Path.home() / ".local/share/stead/current").resolve() == bundle:
+            try:
+                warnings = install_entry_points(bundle)
+            except Exception as error:
+                warnings = [f"entry points not updated: {error!r}"]
+            for warning in warnings:
+                print("warning:", warning)
+        return
+    if args.command == "status":
+        try:
+            status = control(home, "status")
+        except (OSError, http.client.HTTPException):
+            path = home / "service/status.json"
+            status = json.loads(path.read_text()) if path.exists() else {"state": "not-installed"}
+            try:
+                with unlocked_home(home):
+                    status["running"] = False
+            except RuntimeError:
+                status["running"] = True
+                status["control"] = "unavailable"
+            if not status["running"] and status.get("state") != "stopped":
+                status["state"] = "not-running"
+        print(json.dumps(status, indent=2))
+        return
+    if args.command in ("stop", "restart"):
+        unpersisted = False
+        try:
+            control(home, "stop")
+        except (OSError, http.client.HTTPException):
+            try:
+                write_intent(home, "stopped")
+            except RuntimeError:
+                unpersisted = True  # owned, control unreachable: escalate, persist once free
+        if not wait_unowned(home, STOP_WAIT):
+            escalate(home, target)
+        # Unload only our exact home-derived launchd label, never another process.
+        if launchctl("print", target, check=False).returncode == 0:
+            launchctl("bootout", target)
+        if unpersisted:
+            write_intent(home, "stopped")
+        if args.command == "stop":
+            print("Stopped; intentional stop is persisted.")
+            return
+    if not plist.is_file():
+        raise RuntimeError("service is not installed; run install first")
+    try:
+        status = control(home, "status")
+    except (OSError, http.client.HTTPException):
+        status = None
+    if status is not None:
+        if status.get("intent") == "stopped":
+            raise RuntimeError("service is still stopping; wait for stop before start")
+        print("Service already running.")
+        return
+    write_intent(home, "running")
+    if launchctl("print", target, check=False).returncode != 0:
+        launchctl("bootstrap", domain, str(plist))
+    else:
+        launchctl("kickstart", target)
+    print("Start requested. Use status to confirm readiness.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError, http.client.HTTPException) as error:
+        print(f"stead-service: {error}", file=sys.stderr)
+        sys.exit(1)

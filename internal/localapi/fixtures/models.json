@@ -1,0 +1,30 @@
+{
+  "models": [
+    {
+      "provider": "codex",
+      "id": "gpt-5.5",
+      "name": "GPT-5.5",
+      "context_window": 400000,
+      "input": ["text", "image"],
+      "reasoning": true
+    },
+    {
+      "provider": "claude-cli",
+      "id": "opus",
+      "name": "Claude Opus (claude CLI alias)",
+      "context_window": 200000,
+      "input": ["text", "image"],
+      "reasoning": true,
+      "thinking_levels": ["low", "medium", "high", "xhigh", "max"]
+    },
+    {
+      "provider": "claude-cli",
+      "id": "sonnet",
+      "name": "Claude Sonnet (claude CLI alias)",
+      "context_window": 200000,
+      "input": ["text", "image"],
+      "reasoning": true,
+      "thinking_levels": ["low", "medium", "high", "xhigh", "max"]
+    }
+  ]
+}

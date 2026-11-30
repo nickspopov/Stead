@@ -1,0 +1,18 @@
+# Integration API
+
+New(Config, Handler) (*Service,error); Run(context.Context) error; Close() error.
+Handler: StartConversation(ctx)(string,error), Respond(ctx,id,text)(string,error), Cancel(id)error.
+Config: BotToken/AppToken/OwnerUserID/WorkspaceID/DBPath strings, optional APIURL string and HTTPClient *http.Client.
+Status(ctx)(Status,error): Connected bool, ActiveConversation/Ledger/LastWarning strings. Stop(conversationID)error.
+
+Files API: Config.ArtifactDir (defaults to DB parent/artifacts); optional AttachmentHandler RespondWithAttachments(ctx,id,text,[]Attachment)(string,error), Attachment{ID,Name,MIME,Path,Error string; Size int64}. Safe locally staged paths only. Without interface, text Respond receives attachment path/error annotations, not raw credentials or private URLs. Service.SendFile(ctx,routeID,path,title) enqueues a durable external file upload restricted to ArtifactDir.
+
+Enqueue(ctx,conversationID,text,dedupKey) queues one idempotent proactive result to the first immutable route anchor for the conversation. All DM deliveries omit thread_ts at the API send boundary, including foreground, proactive, control, recovery, and file deliveries. Channel deliveries keep their thread. Immutable route/thread aliases and native status/Stop anchors do not change. `/stead new TARGET` queues a visible new root message; only its accepted Slack timestamp creates the immutable new route and switches the current DM root alias. Existing thread aliases do not move.
+
+Draft placeholders are disabled regardless of the retained Config.NativeStreaming value. Answers are ordinary durable posts. Pending old stream-start intents are cancelled at startup; accepted old drafts retain stop/abort cleanup. Native agents.sessions.setStatus processing/active/closed and Stop remain independent of drafts. `SendConversationFile(ctx,conversationID,path,title)` resolves the same canonical target as Enqueue.
+
+Optional SteeringHandler implements RespondSteered(ctx,id,inputKey,text,attachments,next), where next has signature func(context.Context,bool)([]SteeringInput,error). SteeringInput contains InputKey, Text and Attachments. The engine calls next only at safe boundaries, never within an admitted Python tool batch. The connector claims at most 16 eligible pending receipts per callback in sequence order, using the same immutable route and excluding late-file amendments and messages after a new-conversation command. A final=true empty poll closes that callback's intake; later messages stay pending for a new turn. Claimed receipts store steer_root pointing to the first receipt. Group completion marks all admitted receipts done/failed and creates one answer outbox; startup recovery looks up only the root receipt. Stop cancels the whole admitted group.
+
+Late `file_shared` events use Slack files.info shares to match an exact recorded owner source message. Pending source inputs merge newly available files. Running/successful completed sources receive a deduplicated attachment-only amendment; failed/cancelled/interrupted sources never replay. The same optional AttachmentHandler handles amendments, with explicit source-update text rather than original prompt replay.
+
+Crash correlation: optional RecoverableHandler has `RespondInput(ctx,id,inputKey,text)`, `RespondInputWithAttachments(ctx,id,inputKey,text,[]Attachment)` and `CompletedResponse(ctx,inputKey)(string,bool,error)`. Input key is `slack:<transport_metadata ledger_id UUID>:<inbox sequence>`. The engine must commit key with run creation and final response with terminal completion. Before startup dispatch, interrupted receipts recover only committed engine finals into outbox; no model/tool calls, no cancelled receipt recovery, no unknown replay.

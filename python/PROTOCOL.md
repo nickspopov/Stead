@@ -1,0 +1,73 @@
+# CPython kernel protocol v1
+
+`internal/kernel` starts `python/stead_repl.py` with explicit CPython >=3.11, `-I -u`, and a new POSIX process group. Supported hosts are macOS and Linux. No Python dependencies are required. This is **not a sandbox**: Python has the owner's host privileges.
+
+## Descriptors and frames
+
+- Child FD 3: Go-to-worker requests and host-call replies.
+- Child FD 4: worker-to-Go results and host calls.
+- Each message: unsigned 32-bit big-endian byte length, then that many UTF-8 JSON bytes. Length must be 1..2,097,152 inclusive. No newline framing.
+- Protocol descriptors are marked non-inheritable for subsequent execs. Ordinary stdout/stderr, including `os.write(1/2, ...)`, cannot become protocol messages. Deliberate writes to the private protocol FDs are not prevented by a sandbox.
+- First worker frame: `{"kind":"ready","version":1}`. Unsupported Python returns `{"kind":"error","error":"CPython >=3.11 is required"}` and exits.
+- One operation at a time. Go assigns a positive increasing `id`; every frame during that operation references it. A malformed, incomplete, oversized or mismatched response permanently closes the Kernel.
+
+Requests and terminal replies:
+
+```json
+{"id":1,"method":"execute","code":"x = 40\nx + 2"}
+{"id":1,"result":{"stdout":"","stderr":"","value":"42","error":""}}
+{"id":2,"method":"save"}
+{"id":2,"checkpoint":{"version":1,"variables":{"x":40,"_":42},"omitted":["stead"]}}
+{"id":3,"method":"restore","checkpoint":{"version":1,"variables":{"x":40},"omitted":[]}}
+{"id":3,"restored":true}
+```
+
+Checkpoint failures return `{"id":N,"error":"..."}` without closing the worker. Python exceptions instead appear in `result.error`; Go transport/cancellation failures are Go errors, never successful results.
+
+## Execution and limits
+
+The namespace, asyncio event loop and future compiler flags persist between cells. Top-level `await` is supported. The last expression produces `repr(value)` unless it is `None`; `_` stores its value. A coroutine/task expression is not implicitly awaited. The whole cell is compiled before any statement runs. All Python `BaseException` subclasses are returned as exception text; `os._exit` or descriptor corruption remains a transport failure.
+
+Code is limited to 262,144 UTF-8 bytes. Each of stdout, stderr, value and error is limited to 65,536 UTF-8 bytes, with an explicit `\n[output truncated]` suffix when truncated. Capture drains raw FD output continuously into bounded prefix buffers; it does not accumulate output on disk. Invalid raw UTF-8 becomes replacement characters. Repr/exception creation and arbitrary Python memory use are not resource-limited.
+
+Async tasks progress while a cell's event loop runs, not while the worker waits for its next request. Detached subprocess/background output after the cell ends is not retained: capture does not wait for inherited writers and closes its pipe. Such writers can receive broken-pipe errors. Long-lived jobs should use host capabilities, not detached stdout writers.
+
+`Execute`, `Save` and `Restore` serialize. A context canceled while waiting for another operation does not cancel that other operation. Cancellation during an operation, or `Close`, kills the whole worker process group with SIGKILL and reaps the worker before returning. The Kernel then returns `ErrClosed`; the caller must explicitly start a new one. No cell is replayed. A deliberately escaped process group is outside this trusted-host process-management guarantee.
+
+## Data-only checkpoints
+
+Go APIs: `Save(ctx) (Checkpoint,error)` and `Restore(ctx,Checkpoint) error`. The caller owns durable, protected storage. Restore requires a fresh worker before any Execute or earlier successful Restore. All variables are validated before any are installed.
+
+Format: version 1, `variables` map of JSON data, `omitted` array of names. A checkpoint is limited to 1,048,576 encoded JSON bytes. Supported values are exact built-in None/bool/int/finite-float/str, lists, and string-keyed dicts. Maximum nesting depth is 32. Subclasses, tuples, cycles, functions, modules, tasks, sockets and arbitrary objects are omitted, not serialized with hooks. Oversized variables are omitted. If even the omitted-name list exceeds the bound, Save fails visibly. Only valid Python identifier names are saved. `__name__` and `__builtins__` are runtime metadata, not checkpointed; reserved `stead` is omitted and rebuilt.
+
+Shared object identity, tasks, functions, compiler flags and executable state are not restored. JSON integer-string limits of the selected CPython still apply. No pickle, arbitrary serializer, or cell replay is used.
+
+## Host capabilities
+
+Install a Go dispatcher with `SetHandler(Handler)`, where:
+
+```go
+type Handler func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+```
+
+Python receives `stead` in its namespace, also importable with `import stead`:
+
+```python
+result = stead.call("memory.read", path="root.md")
+result = await stead.acall("memory.read", path="root.md")
+```
+
+These examples do not register a capability. The Go host chooses method names, validates arguments and supplies the implementation. Both forms are serialized blocking RPC on the active execution thread; `acall` is await-compatible, not parallel RPC. Calls from other threads, outside an active execution, or from tasks/callbacks carrying an earlier cell's context fail locally. A ContextVar pins the originating cell across asyncio scheduling, so an old task cannot borrow the next cell's host permissions. This avoids protocol readers that outlive a cell.
+
+Interleaved frames during Execute:
+
+```json
+{"kind":"call","id":1,"callId":1,"method":"memory.read","arguments":{"path":"root.md"}}
+{"kind":"callResult","id":1,"callId":1,"result":{"text":"..."}}
+```
+
+Host failure replaces `result` with `error`, surfaced to Python as RuntimeError. Arguments and result JSON are each limited to 262,144 bytes; method names to 128 bytes. A missing handler or invalid/oversized host result fails explicitly without destroying Python state. Handler errors are bounded at 65,536 bytes. Handler implementations must honor the supplied cancellation context and must not recursively Execute/Save/Restore this same Kernel. Go cannot forcibly stop a handler that ignores context, though worker cancellation still kills/reaps CPython and returns without waiting for that handler.
+
+## Environment boundary
+
+Only PATH, HOME, TMPDIR, LANG, LC_ALL, LC_CTYPE and TZ are inherited. In particular KIMI_API_KEY, OPENAI_API_KEY, PYTHONPATH and unrelated tokens are not inherited. `-I` also ignores PYTHON configuration and user site setup. This minimizes accidental inheritance, not access to owner-readable files or host resources.

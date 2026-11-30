@@ -1,0 +1,135 @@
+package tasks
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/nickspopov/stead/internal/store"
+)
+
+type steeringReceiptEngine struct {
+	*fakeEngine
+	receipts map[string]string
+}
+
+func (e *steeringReceiptEngine) InputReceipt(_ context.Context, key string) (string, string, error) {
+	status := e.receipts[key]
+	if status == "" {
+		return "unknown", "", nil
+	}
+	return status, "authoritative final", nil
+}
+
+func TestSteeringReceiptRecoveryNeverReplaysCommittedHistory(t *testing.T) {
+	ctx := context.Background()
+	engine := &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}
+	s := openTest(t, engine.fakeEngine, func(config *Config) { config.Engine = engine })
+	job, err := s.Schedule(ctx, JobSpec{Name: "steer", Prompt: "synthetic", Kind: "heartbeat", ConversationID: "root", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.admitDue(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	occurrences, err := s.Occurrences(ctx, job.ID)
+	if err != nil || len(occurrences) != 1 {
+		t.Fatalf("occurrences %+v %v", occurrences, err)
+	}
+	key := "task:" + occurrences[0].ID
+	// Simulate successful Store.AppendRunInput followed by process loss before
+	// the task transaction committed. The pending work must not become a new run.
+	engine.receipts[key] = "completed"
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := Open(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	if err = recovered.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	occurrences, err = recovered.Occurrences(ctx, job.ID)
+	if err != nil || len(occurrences) != 1 || occurrences[0].Status != "completed" || occurrences[0].Result != "authoritative final" {
+		t.Fatalf("recovery %+v %v", occurrences, err)
+	}
+	if engine.count() != 0 {
+		t.Fatal("committed steering input replayed")
+	}
+}
+
+func TestSteerAppendsOnceAndWaitsForRunReceipt(t *testing.T) {
+	ctx := context.Background()
+	engine := &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}
+	s := openTest(t, engine.fakeEngine, func(config *Config) { config.Engine = engine })
+	job, err := s.Schedule(ctx, JobSpec{Name: "steer", Prompt: "synthetic", Kind: "heartbeat", ConversationID: "root", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.admitDue(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	appends := 0
+	appended, err := s.Steer(ctx, "root", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
+	if err != nil || !appended || appends != 1 {
+		t.Fatalf("append %v %d %v", appended, appends, err)
+	}
+	appended, err = s.Steer(ctx, "root", func(key, text string, _ store.Source) error { appends++; return nil })
+	if err != nil || appended || appends != 1 {
+		t.Fatal("steering input duplicated")
+	}
+	if err = s.reconcileSteering(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	occurrences, err := s.Occurrences(ctx, job.ID)
+	if err != nil || occurrences[0].Status != "awaiting_response" {
+		t.Fatalf("premature terminal %+v %v", occurrences, err)
+	}
+	engine.receipts["task:"+occurrences[0].ID] = "failed"
+	if err = s.reconcileSteering(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	occurrences, err = s.Occurrences(ctx, job.ID)
+	if err != nil || occurrences[0].Status != "failed" {
+		t.Fatalf("failed receipt lost %+v %v", occurrences, err)
+	}
+}
+
+func TestSafePointSteersClaimedBusyWorkButExcludesOwnPrimary(t *testing.T) {
+	ctx := context.Background()
+	engine := &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}
+	s := openTest(t, engine.fakeEngine, func(config *Config) { config.Engine = engine })
+	job, err := s.Schedule(ctx, JobSpec{Name: "claimed", Kind: "heartbeat", ConversationID: "root", Prompt: "steer me", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.admitDue(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appends := 0
+	own, err := s.SteerExcept(ctx, "root", "task:"+claimed.id, func(key, text string, _ store.Source) error { appends++; return nil })
+	if err != nil || own || appends != 0 {
+		t.Fatalf("primary input self-steered %v %d %v", own, appends, err)
+	}
+	steered, err := s.SteerExcept(ctx, "root", "foreground-other-input", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
+	if err != nil || !steered || appends != 1 {
+		t.Fatalf("busy claimed work missed %v %d %v", steered, appends, err)
+	}
+	if err = s.requeueBusy(ctx, claimed); err != nil {
+		t.Fatal(err)
+	}
+	occurrences, err := s.Occurrences(ctx, job.ID)
+	if err != nil || len(occurrences) != 1 || occurrences[0].Status != "awaiting_response" {
+		t.Fatalf("worker overwrote safe-point receipt %+v %v", occurrences, err)
+	}
+	s.execute(ctx, claimed)
+	if engine.count() != 0 {
+		t.Fatal("claimed steered work dispatched again")
+	}
+}

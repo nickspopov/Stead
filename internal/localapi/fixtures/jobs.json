@@ -1,0 +1,34 @@
+{
+  "jobs": [
+    {
+      "id": "j0b00000000000000000000000000031",
+      "name": "morning-brief",
+      "kind": "cron",
+      "conversation_id": "5a5a0000000000000000000000000002",
+      "cron": "0 9 * * 1-5",
+      "timezone": "Europe/Helsinki",
+      "next_at": "2026-11-27T07:00:00Z",
+      "enabled": true,
+      "cancelled": false,
+      "delivery_mode": "follow_up",
+      "source": "user",
+      "last_occurrence": {
+        "id": "0cc00000000000000000000000000041",
+        "status": "completed",
+        "scheduled_at": "2026-11-26T07:00:00Z",
+        "delivery_status": "delivered"
+      }
+    },
+    {
+      "id": "j0b00000000000000000000000000032",
+      "name": "heartbeat",
+      "kind": "heartbeat",
+      "conversation_id": "c0ffee00000000000000000000000001",
+      "interval_seconds": 300,
+      "enabled": true,
+      "cancelled": false,
+      "delivery_mode": "steer",
+      "source": "agent"
+    }
+  ]
+}

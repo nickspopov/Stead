@@ -1,0 +1,287 @@
+package provider
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+)
+
+type Message struct {
+	Role         string          `json:"role"`
+	Text         string          `json:"text,omitempty"`
+	ToolCallID   string          `json:"toolCallId,omitempty"`
+	ToolName     string          `json:"toolName,omitempty"`
+	Arguments    string          `json:"arguments,omitempty"`
+	ProviderData json.RawMessage `json:"providerData,omitempty"`
+	Images       json.RawMessage `json:"images,omitempty"`
+}
+type ToolCall struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// Usage contains reported Pi terminal token counts, not context estimates.
+// A nil Result.Usage means the provider did not report complete usage.
+type Usage struct {
+	Input       int64 `json:"input"`
+	Output      int64 `json:"output"`
+	TotalTokens int64 `json:"totalTokens"`
+	// Prompt-cache counts; zero means none or not reported. Input excludes them.
+	CacheRead  int64 `json:"cacheRead,omitempty"`
+	CacheWrite int64 `json:"cacheWrite,omitempty"`
+}
+
+type Result struct {
+	Text         string          `json:"text"`
+	ToolCalls    []ToolCall      `json:"toolCalls"`
+	ProviderData json.RawMessage `json:"providerData,omitempty"`
+	Usage        *Usage          `json:"usage,omitempty"`
+	// ServedModel is the model that answered when it differs from the requested one.
+	ServedModel string `json:"servedModel,omitempty"`
+}
+type Request struct {
+	Provider        string    `json:"provider"`
+	Model           string    `json:"model"`
+	System          string    `json:"system"`
+	Messages        []Message `json:"messages"`
+	ToolsDisabled   bool      `json:"toolsDisabled,omitempty"`
+	Thinking        string    `json:"thinking,omitempty"`
+	MaxOutputTokens *int      `json:"maxOutputTokens,omitempty"`
+	Purpose         string    `json:"purpose,omitempty"`
+	// CacheRetention is pi-ai's none, short or long; empty leaves pi-ai's default.
+	CacheRetention string `json:"cacheRetention,omitempty"`
+	// Conversation keys claude-cli's parked process and the Pi session (Codex prompt cache key).
+	Conversation string `json:"conversation,omitempty"`
+	// ContextWindow overrides the catalog window pi-ai clamps output against; zero keeps the catalog value.
+	ContextWindow int `json:"contextWindow,omitempty"`
+}
+
+// Model describes a model in the pinned provider catalog, without credentials.
+type Model struct {
+	Provider      string   `json:"provider"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	ContextWindow int      `json:"contextWindow"`
+	Input         []string `json:"input"`
+	Reasoning     bool     `json:"reasoning"`
+}
+type Client interface {
+	Complete(context.Context, Request) (Result, error)
+}
+
+// Bridge starts a separately owned provider process per request. No model loop or
+// conversation state lives there; cancellation reaps it before returning.
+type Bridge struct {
+	Node     string
+	Script   string
+	AuthFile string
+	Env      []string
+}
+
+func (b *Bridge) request(ctx context.Context, method string, req *Request) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	args := []string{b.Script}
+	if b.AuthFile != "" {
+		args = append(args, "--auth-file", b.AuthFile)
+	}
+	cmd := exec.CommandContext(ctx, b.Node, args...)
+	cmd.Env = b.Env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	// Provider diagnostics are deliberately not copied into model context or logs.
+	cmd.Stderr = io.Discard
+	if err = cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start provider bridge: %w", err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+	frame := struct {
+		ID     string `json:"id"`
+		Method string `json:"method"`
+		*Request
+	}{"request-1", method, req}
+	if err = json.NewEncoder(stdin).Encode(frame); err != nil {
+		return nil, fmt.Errorf("write provider request: %w", err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 4096), 16<<20)
+	for scanner.Scan() {
+		var response struct {
+			ID     string          `json:"id"`
+			OK     bool            `json:"ok"`
+			Result json.RawMessage `json:"result"`
+			Error  struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err = json.Unmarshal(scanner.Bytes(), &response); err != nil {
+			return nil, errors.New("provider bridge returned malformed JSON")
+		}
+		if response.ID != "request-1" {
+			return nil, errors.New("provider response correlation mismatch")
+		}
+		if !response.OK {
+			return nil, fmt.Errorf("provider failed (%s): %s", response.Error.Code, response.Error.Message)
+		}
+		return response.Result, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err = scanner.Err(); err != nil {
+		return nil, fmt.Errorf("provider response framing: %w", err)
+	}
+	return nil, errors.New("provider bridge closed without terminal result")
+}
+
+func (b *Bridge) Models(ctx context.Context) ([]Model, error) {
+	raw, err := b.request(ctx, "models", nil)
+	if err != nil {
+		return nil, err
+	}
+	var models []Model
+	if json.Unmarshal(raw, &models) != nil || models == nil {
+		return nil, errors.New("provider bridge returned invalid model catalog")
+	}
+	seen := map[string]bool{}
+	for _, model := range models {
+		key := model.Provider + "/" + model.ID
+		if model.Provider == "" || model.ID == "" || model.Name == "" || model.ContextWindow <= 0 || len(model.Input) == 0 || seen[key] {
+			return nil, errors.New("provider bridge returned invalid model catalog")
+		}
+		seen[key] = true
+	}
+	return models, nil
+}
+
+// ValidateAuthorization checks model support and configured credential readiness.
+// It may refresh an expired OAuth credential, but never sends a model request.
+func (b *Bridge) ValidateAuthorization(ctx context.Context, provider, model, thinking string) error {
+	return b.validate(ctx, "validateAuthorization", provider, model, thinking)
+}
+
+// ValidateModel checks model and thinking support without credentials or a completion.
+func (b *Bridge) ValidateModel(ctx context.Context, provider, model, thinking string) error {
+	return b.validate(ctx, "validateModel", provider, model, thinking)
+}
+
+func (b *Bridge) validate(ctx context.Context, method, provider, model, thinking string) error {
+	raw, err := b.request(ctx, method, &Request{Provider: provider, Model: model, Thinking: thinking})
+	if err != nil {
+		return err
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(raw, &result) != nil || result == nil || len(result) != 0 {
+		return errors.New("provider bridge returned invalid model validation result")
+	}
+	return nil
+}
+
+// ResolveModel accepts an exact provider/model selector or an unambiguous model ID.
+func (b *Bridge) ResolveModel(ctx context.Context, selector string) (string, string, error) {
+	models, err := b.Models(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	return resolveModel(models, selector)
+}
+
+func resolveModel(models []Model, selector string) (string, string, error) {
+	for _, model := range models {
+		if selector == model.Provider+"/"+model.ID {
+			return model.Provider, model.ID, nil
+		}
+	}
+	var match *Model
+	for i := range models {
+		if selector == models[i].ID {
+			if match != nil {
+				return "", "", errors.New("ambiguous model ID; use provider/model")
+			}
+			match = &models[i]
+		}
+	}
+	if match == nil {
+		return "", "", errors.New("model is not in the pinned provider catalog")
+	}
+	return match.Provider, match.ID, nil
+}
+
+func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
+	if req.Purpose != "" && (req.Purpose != "summary" || !req.ToolsDisabled) {
+		return Result{}, errors.New("purpose must be summary with tools disabled, or omitted")
+	}
+	if req.MaxOutputTokens != nil && (*req.MaxOutputTokens <= 0 || int64(*req.MaxOutputTokens) > 1<<53-1) {
+		return Result{}, errors.New("maxOutputTokens must be a positive safe integer")
+	}
+	raw, err := b.request(ctx, "complete", &req)
+	if err != nil {
+		return Result{}, err
+	}
+	var terminal struct {
+		Text         *string         `json:"text"`
+		ToolCalls    *[]ToolCall     `json:"toolCalls"`
+		ProviderData json.RawMessage `json:"providerData,omitempty"`
+		Usage        json.RawMessage `json:"usage,omitempty"`
+		ServedModel  string          `json:"servedModel,omitempty"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &terminal) != nil || terminal.Text == nil || terminal.ToolCalls == nil {
+		return Result{}, errors.New("provider bridge omitted terminal result fields")
+	}
+	result := Result{Text: *terminal.Text, ToolCalls: *terminal.ToolCalls, ProviderData: terminal.ProviderData, ServedModel: terminal.ServedModel}
+	if len(terminal.Usage) != 0 && string(terminal.Usage) != "null" {
+		var usage struct {
+			Input       *int64 `json:"input"`
+			Output      *int64 `json:"output"`
+			TotalTokens *int64 `json:"totalTokens"`
+			CacheRead   int64  `json:"cacheRead"`
+			CacheWrite  int64  `json:"cacheWrite"`
+		}
+		if json.Unmarshal(terminal.Usage, &usage) != nil || usage.Input == nil || usage.Output == nil || usage.TotalTokens == nil || *usage.Input < 0 || *usage.Output < 0 || *usage.TotalTokens < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 {
+			return Result{}, errors.New("provider bridge returned invalid token usage")
+		}
+		result.Usage = &Usage{Input: *usage.Input, Output: *usage.Output, TotalTokens: *usage.TotalTokens, CacheRead: usage.CacheRead, CacheWrite: usage.CacheWrite}
+	}
+	if req.ToolsDisabled && len(result.ToolCalls) > 0 {
+		return Result{}, errors.New("provider returned tools when disabled")
+	}
+	seen := map[string]bool{}
+	for _, call := range result.ToolCalls {
+		if seen[call.ID] {
+			return Result{}, errors.New("provider returned duplicate tool ID")
+		}
+		seen[call.ID] = true
+		if call.ID == "" || call.Name != "python_repl" {
+			return Result{}, errors.New("provider returned unsupported tool call")
+		}
+		var args struct {
+			Code *string `json:"code"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(call.Arguments))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&args) != nil || args.Code == nil {
+			return Result{}, errors.New("provider returned incomplete Python arguments")
+		}
+	}
+	return result, nil
+}

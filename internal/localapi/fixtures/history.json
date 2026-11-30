@@ -1,0 +1,160 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "rows": [
+    {
+      "id": 90,
+      "kind": "user",
+      "text": {
+        "text": "Hello",
+        "bytes": 12
+      }
+    },
+    {
+      "id": 91,
+      "kind": "step",
+      "step": {
+        "call_id": "call_0",
+        "tool_name": "python_repl",
+        "code": {
+          "text": "stead.call('runtime.info')",
+          "bytes": 24
+        },
+        "status": "interrupted",
+        "result_message_id": 92,
+        "error": {
+          "text": "Execution was interrupted before a durable result. Effects may have occurred; do not automatically replay this call.",
+          "bytes": 116
+        }
+      }
+    },
+    {
+      "id": 93,
+      "kind": "assistant",
+      "text": {
+        "text": "Ready.",
+        "bytes": 11
+      }
+    },
+    {
+      "id": 94,
+      "kind": "user",
+      "text": {
+        "text": "[heartbeat inbox-pulse]\n\nCheck the inbox and report anything urgent.",
+        "bytes": 68
+      },
+      "source": {
+        "kind": "job",
+        "id": "j0b00000000000000000000000000031",
+        "name": "inbox-pulse",
+        "job_kind": "heartbeat"
+      },
+      "created_at": "2026-11-26T09:00:00Z",
+      "run_id": "a11ce000000000000000000000000007"
+    },
+    {
+      "id": 95,
+      "kind": "assistant",
+      "text": {
+        "text": "Nothing urgent in the inbox.",
+        "bytes": 28
+      },
+      "source": {
+        "kind": "assistant"
+      },
+      "created_at": "2026-11-26T09:00:06Z",
+      "run_id": "a11ce000000000000000000000000007"
+    },
+    {
+      "id": 96,
+      "kind": "user",
+      "text": {
+        "text": "[subagent-done critic]\n\nSubagent \"critic\" (c4110000000000000000000000000004) completed.\nVerdict: NONBLOCKING.",
+        "bytes": 109
+      },
+      "source": {
+        "kind": "subagent",
+        "id": "c4110000000000000000000000000004",
+        "name": "critic",
+        "status": "completed"
+      },
+      "created_at": "2026-11-26T09:20:00Z",
+      "run_id": "a11ce000000000000000000000000008"
+    },
+    {
+      "id": 97,
+      "kind": "user",
+      "text": {
+        "text": "[agent-message from child:critic]\n\nOne more note: the cache test is flaky.",
+        "bytes": 74
+      },
+      "source": {
+        "kind": "agent",
+        "id": "c4110000000000000000000000000004",
+        "name": "critic",
+        "relation": "child"
+      },
+      "created_at": "2026-11-26T09:20:03Z",
+      "run_id": "a11ce000000000000000000000000008"
+    },
+    {
+      "id": 98,
+      "kind": "user",
+      "text": {
+        "text": "[bash-done]\n{\"id\":\"5be11000000000000000000000000051\",\"command\":\"go test ./...\",\"exit_code\":1}",
+        "bytes": 93
+      },
+      "source": {
+        "kind": "host",
+        "event": "bash-done"
+      },
+      "created_at": "2026-11-26T09:40:00Z",
+      "run_id": "a11ce000000000000000000000000009"
+    },
+    {
+      "id": 99,
+      "kind": "step",
+      "step": {
+        "call_id": "call_00",
+        "tool_name": "python_repl",
+        "code": {
+          "text": "stead.call('processes.tail', id='5be11000000000000000000000000051')",
+          "bytes": 65
+        },
+        "status": "ok",
+        "result_message_id": 100,
+        "stdout": {
+          "text": "--- FAIL: TestCache (0.02s)\n",
+          "bytes": 28
+        }
+      },
+      "source": {
+        "kind": "assistant"
+      },
+      "created_at": "2026-11-26T09:40:04Z",
+      "run_id": "a11ce000000000000000000000000009"
+    }
+  ],
+  "has_more": false,
+  "oldest_id": 90,
+  "newest_id": 100,
+  "runs": [
+    {
+      "id": "a11ce000000000000000000000000007",
+      "status": "completed",
+      "started_at": "2026-11-26T09:00:00Z",
+      "finished_at": "2026-11-26T09:00:06Z"
+    },
+    {
+      "id": "a11ce000000000000000000000000008",
+      "status": "failed",
+      "started_at": "2026-11-26T09:20:00Z",
+      "finished_at": "2026-11-26T09:20:09Z"
+    },
+    {
+      "id": "a11ce000000000000000000000000009",
+      "status": "interrupted",
+      "started_at": "2026-11-26T09:40:00Z",
+      "finished_at": "2026-11-26T09:41:00Z"
+    }
+  ]
+}

@@ -1,0 +1,160 @@
+// Typed calls and DTOs for the capability routes of API-6 (runtime, context,
+// skills, MCP, run events with usage, context.compact). Same Reply contract as
+// wails.ts: a reply from another generation or profile is rejected as stale.
+
+import { generation } from "./events";
+import type { BoundedText, Receipt, Reply, RunTiming } from "./types";
+import { staleGeneration, toError } from "./wails";
+
+async function scoped<T>(method: string, profile: string, ...args: unknown[]): Promise<T> {
+  let reply: Reply<T>;
+  try {
+    reply = (await window.go.main.App[method](profile, ...args)) as Reply<T>;
+  } catch (err) {
+    throw toError(err);
+  }
+  if (reply.generation !== generation.value || (reply.profile_id ?? "") !== profile) {
+    throw { code: staleGeneration, message: "reply from another connection or profile", retryable: false };
+  }
+  return reply.data;
+}
+
+/** RuntimeReport is what a run started now would use ("would_load_now"). */
+export interface RuntimeReport {
+  conversation_id: string;
+  applies: string;
+  product: string;
+  provider: string;
+  model: string;
+  thinking?: string;
+  os: string;
+  architecture: string;
+  working_directory: string;
+  python: string;
+  execution: string;
+  artifact_directory?: string;
+  project_instructions: string[];
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  origin: "shared" | "configured" | "project" | string;
+  type: string;
+  path: string;
+  disable_model_invocation?: boolean;
+  python_import?: string;
+}
+
+export interface SkillWarning {
+  path: string;
+  code: string;
+  message: string;
+}
+
+export interface SkillList {
+  conversation_id?: string;
+  skills: SkillInfo[];
+  warnings: SkillWarning[];
+}
+
+export interface SkillFile {
+  name: string;
+  content: BoundedText;
+}
+
+export interface MCPConnection {
+  id: string;
+  name: string;
+  status: "connected" | "pending" | "disabled" | "error" | string;
+  verified_at?: string;
+  tool_count: number;
+  error?: { kind: string; message: string };
+}
+
+export interface MCPConnectionList {
+  connections: MCPConnection[];
+}
+
+export interface MCPTool {
+  name: string;
+  description?: string;
+  input_schema: unknown;
+}
+
+export interface MCPToolList {
+  connection_id: string;
+  tools: MCPTool[];
+}
+
+export interface ContextBudget {
+  context_tokens: number;
+  reserved_output_tokens: number;
+  safety_tokens: number;
+  input_limit: number;
+  estimated_input_tokens: number;
+  estimate_basis: "usage" | "bytes";
+  image_tokens_per_image: number;
+  image_bytes: number;
+  image_bytes_limit: number;
+}
+
+export interface CompactionAttempt {
+  status: string;
+  kind?: string;
+  attempts: number;
+  through: number;
+  completed_at?: string;
+  error?: string;
+}
+
+export interface ContextState {
+  conversation_id: string;
+  budget: ContextBudget;
+  current_manifest: { memory_sha: string; prompt_version: string; history_count: number; summary_through: number };
+  pending: boolean;
+  status: string;
+  last_attempt: CompactionAttempt | null;
+}
+
+/** Usage of one model call; an absent cache field was not reported, never zero. */
+export interface Usage {
+  input: number;
+  output: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
+export interface RunUsage extends Usage {
+  reported_calls: number;
+  cache_reported_calls: number;
+}
+
+export type RunTimingWithUsage = RunTiming & { usage?: RunUsage };
+
+export interface RunEvent {
+  kind: "model" | "tool" | "host" | string;
+  status: string;
+  started_ns: number;
+  finished_ns: number;
+  detail: string;
+  usage?: Usage;
+}
+
+export interface RunEvents {
+  run_id: string;
+  events: RunEvent[];
+}
+
+export const Runtime = (p: string, conversationID: string) => scoped<RuntimeReport>("Runtime", p, conversationID);
+export const Context = (p: string, conversationID: string) => scoped<ContextState>("Context", p, conversationID);
+/** Skills lists the profile skills; a conversation id adds its project skills. */
+export const Skills = (p: string, conversationID: string) => scoped<SkillList>("Skills", p, conversationID);
+export const Skill = (p: string, conversationID: string, name: string) => scoped<SkillFile>("Skill", p, conversationID, name);
+export const MCPConnections = (p: string) => scoped<MCPConnectionList>("MCPConnections", p);
+/** MCPTools contacts the server: call it only on an explicit owner request. */
+export const MCPTools = (p: string, connectionID: string) => scoped<MCPToolList>("MCPTools", p, connectionID);
+export const RunEvents = (p: string, conversationID: string, runID: string) => scoped<RunEvents>("RunEvents", p, conversationID, runID);
+/** RequestCompaction records intent; a settled receipt means requested, not compacted. */
+export const RequestCompaction = (p: string, requestID: string, conversationID: string, focus: string) =>
+  scoped<Receipt>("RequestCompaction", p, requestID, conversationID, focus);

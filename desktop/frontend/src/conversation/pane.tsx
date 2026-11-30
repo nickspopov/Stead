@@ -1,0 +1,217 @@
+// The conversation page (spec §3.1, §4.3, §5.5). Structure, top to bottom, as
+// the grid rows of .main: the 48 px bar, the one scroller and the dock.
+//
+//   section.main.conversation-pane
+//     header.bar             compact title once the page header scrolled away · ··· · panel toggle
+//     div.transcript-scroll  [data-scroll=transcript], the only scroller
+//       div.measure          720 px reading column
+//         header.page-h      date line · serif title · subtitle (path · model · thinking)
+//         <slots.transcript> rows ([data-key] items)
+//     div.dock               [data-probe=dock], a grid row (never an overlay); its ::before is the 24 px fade
+//       button.latest-pill   [data-probe=latest-pill], only while READING (spec §5.4)
+//       div.measure.composer-slot   <slots.composer> or the read-only line
+//
+// Scroll following (transcript/reading.ts) observes the scroller and div.measure.
+import { Fragment } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { available, dispatch } from "../commands/dispatcher";
+import type { Conversation } from "../bridge/types";
+import { boardUnseen, openBoardPanel } from "../board/state";
+import { closePanel, panelStack, openPanel } from "../panel/state";
+import { conversationTitle, info } from "../shell/data";
+import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../shell/keys";
+import { PhoneBack } from "../shell/phone";
+import { slots } from "../shell/slots";
+import { announce, phone } from "../shell/state";
+import { prefs } from "../state/prefs";
+import type { ProfileStore } from "../state/profile";
+import { IconButton } from "../ui/Button";
+import { Chip } from "../ui/controls";
+import { Icon } from "../ui/icons";
+import { Path } from "../ui/Path";
+import { Menu, type MenuItem } from "../ui/Popover";
+import { Tooltip } from "../ui/Tooltip";
+import { closeReading, reading, readingKey, type Reading } from "../transcript/reading";
+
+/** The user's home directory inside a macOS or Linux path, shown as "~". */
+export function homeOf(path: string): string {
+  return /^\/(?:Users|home)\/[^/]+/.exec(path)?.[0] ?? "";
+}
+
+export function dateLine(iso: string | undefined): string {
+  return (iso ? new Date(iso) : new Date()).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+}
+
+/** The conversations above the one on screen: the selected root, then the open subagents before it. */
+function ancestors(store: ProfileStore): { title: string; depth: number }[] {
+  const path = store.childPath.value;
+  if (!path.length) {
+    return [];
+  }
+  const root = store.conversations.value.find((c) => c.id === store.selected.value);
+  return [{ title: root ? conversationTitle(root) : "Parent", depth: 0 }, ...path.slice(0, -1).map((c, i) => ({ title: conversationTitle(c), depth: i + 1 }))];
+}
+
+function Origin({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+  const up = ancestors(store);
+  if (!up.length) {
+    return <span>{conversation.origin === "slack" ? "Slack" : "Local"}</span>;
+  }
+  return (
+    <nav class="crumbs" aria-label="Subagent path">
+      <span>Subagent of</span>
+      {up.map((a, i) => (
+        <Fragment key={a.depth}>
+          {i > 0 && <Icon name="chevronRight" size={12} />}
+          <Tooltip text={`Back to ${a.title}`}>
+            <button type="button" class="crumb t1" onClick={() => (store.childPath.value = store.childPath.value.slice(0, a.depth))}>
+              {a.title}
+            </button>
+          </Tooltip>
+        </Fragment>
+      ))}
+    </nav>
+  );
+}
+
+function PageHeader({ store, conversation, titleRef }: { store: ProfileStore; conversation: Conversation; titleRef: { current: HTMLHeadingElement | null } }) {
+  const { model, thinking } = conversation.model;
+  return (
+    <header class="page-h">
+      <div class="page-date">
+        <span>{dateLine(conversation.last_activity_at)}</span>
+        <span class="sep">·</span>
+        <Origin store={store} conversation={conversation} />
+      </div>
+      <h1 ref={titleRef}>{conversationTitle(conversation)}</h1>
+      <div class="subt">
+        {conversation.cwd && (
+          <span class="subt-path">
+            <Icon name="folder" size={14} />
+            <Path path={conversation.cwd} home={homeOf(conversation.cwd)} onCopied={() => announce("Working directory copied")} />
+          </span>
+        )}
+        {model && (
+          <>
+            {conversation.cwd && <span class="sep">·</span>}
+            {conversation.writable ? <Chip label={model} chevron={false} tip="Switch model ⇧⌘M" onClick={openModelPicker} /> : <span class="t1">{model}</span>}
+          </>
+        )}
+        {thinking && (
+          <>
+            <span class="sep">·</span>
+            <span>{thinking}</span>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function ReadOnly({ store }: { store: ProfileStore }) {
+  const up = ancestors(store);
+  const parent = up.at(-1);
+  return (
+    <p class="readonly">
+      <span class="t1">Subagent of {parent?.title ?? "another conversation"}</span>
+      {parent && (
+        <>
+          <span>·</span>
+          <button type="button" class="btn ghost sm" onClick={() => (store.childPath.value = store.childPath.value.slice(0, parent.depth))}>
+            Open parent
+          </button>
+        </>
+      )}
+    </p>
+  );
+}
+
+function ConversationMenu({ conversation, onClose, anchor }: { conversation: Conversation; onClose: () => void; anchor: HTMLElement | null }) {
+  const caps = info.value?.capabilities ?? [];
+  const items: MenuItem[] = [
+    { id: "details", label: "Conversation details", hint: phone.value ? undefined : "⌘I", onSelect: () => openPanel({ kind: "details", conversationId: conversation.id }) },
+    { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
+    { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },
+    ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
+    ...(conversation.writable && available("compact", caps) ? [{ id: "compact", label: "Compact…", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
+    { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
+  ];
+  return <Menu label="Conversation" items={items} anchor={anchor} align="end" onClose={onClose} />;
+}
+
+/** BoardButton opens the conversation board in the side panel; a dot marks a change not seen yet. */
+function BoardButton({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+  const open = panelStack.value.at(-1)?.kind === "board" && panelStack.value.at(-1)?.conversationId === conversation.id;
+  const unseen = !open && boardUnseen(store.profileId, conversation.id);
+  return (
+    <span class="board-btn">
+      <IconButton icon="layers" label={unseen ? "Board (changed)" : "Board"} on={open} onClick={() => (open ? closePanel() : openBoardPanel(conversation.id))} />
+      {unseen && <span class="board-dot" data-probe="board-dot" />}
+    </span>
+  );
+}
+
+function LatestPill({ r }: { r: Reading }) {
+  const { words, work } = r.fresh.value;
+  return (
+    <button type="button" class="latest-pill" data-probe="latest-pill" onClick={() => r.toLatest()}>
+      <Icon name="arrowDown" size={14} />
+      {words ? `${words} new` : work ? "Working…" : "Latest"}
+    </button>
+  );
+}
+
+export function ConversationPane({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+  const Transcript = slots.transcript;
+  const Composer = slots.composer;
+  const scroller = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const more = useRef<HTMLSpanElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const key = readingKey(store.profileId, conversation.id);
+  const r = reading(key);
+  useLayoutEffect(() => {
+    const el = scroller.current!;
+    const off = r.attach(el, el.firstElementChild as HTMLElement);
+    return () => {
+      off();
+      closeReading(key);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = scroller.current!;
+    const check = () => setCompact(!!title.current && title.current.getBoundingClientRect().top < el.getBoundingClientRect().top);
+    check();
+    el.addEventListener("scroll", check, { passive: true });
+    return () => el.removeEventListener("scroll", check);
+  }, []);
+  const name = conversationTitle(conversation);
+  const panelOpen = panelStack.value.some((t) => t.conversationId === conversation.id);
+  return (
+    <section class="main conversation-pane" aria-label={name}>
+      <header class="bar main-bar">
+        <PhoneBack />
+        {prefs.value.sidebarCollapsed && <IconButton icon="panelLeft" label="Show sidebar" shortcut="⌘⌥S" class="sb-show" onClick={toggleSidebar} />}
+        {compact && <span class="ctitle t1">{name}</span>}
+        <span class="spacer" />
+        <span ref={more}>
+          <IconButton icon="more" label="Conversation" on={menu} onClick={() => setMenu(!menu)} />
+        </span>
+        <BoardButton store={store} conversation={conversation} />
+        <IconButton icon="panelRight" label="Side panel" shortcut="⌘I" on={panelOpen} onClick={togglePanel} />
+        {menu && <ConversationMenu conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
+      </header>
+      <div ref={scroller} class="scroll transcript-scroll" data-scroll="transcript">
+        <div class="measure">
+          <PageHeader store={store} conversation={conversation} titleRef={title} />
+          {Transcript && <Transcript store={store} conversation={conversation} />}
+        </div>
+      </div>
+      <div class="dock" data-probe="dock">
+        {r.mode.value === "reading" && <LatestPill r={r} />}
+        <div class="measure composer-slot">{conversation.writable ? Composer && <Composer store={store} conversation={conversation} /> : <ReadOnly store={store} />}</div>
+      </div>
+    </section>
+  );
+}

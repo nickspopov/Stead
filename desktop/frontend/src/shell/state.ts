@@ -1,0 +1,134 @@
+// Shell state: section, layout modes, sheets, connection, per-profile running
+// conversations and the live region. Data stores stay in state/profile.ts.
+
+import { computed, signal } from "@preact/signals";
+import { generation } from "../bridge/events";
+import type { Conversation, Envelope } from "../bridge/types";
+import { panelStack } from "../panel/state";
+import { ingest, type Foreground } from "../state/attention";
+import { prefs } from "../state/prefs";
+import { activeProfileId, activeStore, connection, home, profileStore } from "../state/profile";
+import type { IconName } from "../ui/icons";
+
+/** The destinations under the agent tile (spec §2), in ⌘1–⌘4 order. */
+export const sections = [
+  { id: "conversations", label: "Conversations", icon: "message" },
+  { id: "now", label: "Now", icon: "activity" },
+  { id: "memory", label: "Memory", icon: "book" },
+  { id: "board", label: "Board", icon: "layers" },
+] as const satisfies readonly { id: string; label: string; icon: IconName }[];
+
+export type Section = (typeof sections)[number]["id"];
+
+export const section = signal<Section>("conversations");
+export const settingsOpen = signal(false);
+export const createOpen = signal(false);
+/** The Agent sheet (⌘,, spec §3.5); its body is slots.sections.agent. */
+export const agentOpen = signal(false);
+
+/** From this width the side panel docks; below it opens as an overlay over main (spec §4.3). */
+export const panelDockWidth = 1240;
+/** A docked panel never leaves main narrower than this; wider sidebar or panel widths switch it to the overlay. */
+export const mainMinWidth = 632;
+/** Below this width the sidebar narrows to 216 px. */
+export const narrowWidth = 1000;
+const narrowSidebar = 216;
+
+export const windowWidth = signal(typeof window === "undefined" ? 1440 : window.innerWidth);
+
+/** Below this width (the web page on a phone) the shell shows one screen at a time; the desktop window is never this narrow. */
+export const phoneWidth = 760;
+export const phone = computed(() => windowWidth.value < phoneWidth);
+
+/**
+ * A touch screen types with a soft keyboard: Return inserts a newline, the Send button sends.
+ * A narrow window with a mouse and a hardware keyboard keeps Enter = send.
+ */
+export const softKeys = signal(typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches);
+
+export type PanelMode = "docked" | "overlay" | "closed";
+
+export const sidebarWidth = computed(() => (windowWidth.value < narrowWidth ? narrowSidebar : prefs.value.sidebarWidth));
+
+/** The side panel shows only on the Conversations page, and only while its stack is not empty. */
+export const panelMode = computed<PanelMode>(() => {
+  if (section.value !== "conversations" || panelStack.value.length === 0) {
+    return "closed";
+  }
+  const p = prefs.value;
+  const main = windowWidth.value - (p.sidebarCollapsed ? 0 : sidebarWidth.value) - p.panelWidth;
+  return windowWidth.value >= panelDockWidth && main >= mainMinWidth ? "docked" : "overlay";
+});
+
+/** Why commands are disabled right now, or "" when they may run. */
+export const mutationBlock = computed(() => {
+  if (!home.value?.home || home.value.error) {
+    return "No agent home is connected.";
+  }
+  if (connection.value !== "connected") {
+    return "Reconnecting to the daemon; commands are paused.";
+  }
+  return "";
+});
+
+/** Running conversation ids per profile, from conversation lists and run events. */
+export const running = signal<Record<string, string[]>>({});
+
+/** The live region text: admission results, errors and terminal run status. */
+export const announcement = signal("");
+let announcementTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function announce(text: string): void {
+  announcement.value = text;
+  clearTimeout(announcementTimer);
+  announcementTimer = setTimeout(() => (announcement.value = ""), 5000);
+}
+
+/** The conversation on screen, whose events advance its watermark directly. */
+export function foreground(): Foreground | null {
+  const store = activeStore.value;
+  const id = store.selected.value;
+  return section.value === "conversations" && id ? { profileId: store.profileId, conversationId: id } : null;
+}
+
+export function seedRunning(profileId: string, conversations: Conversation[]): void {
+  running.value = { ...running.value, [profileId]: conversations.filter((c) => c.active).map((c) => c.id) };
+}
+
+function setRunning(profileId: string, conversationId: string, on: boolean): void {
+  const ids = (running.value[profileId] ?? []).filter((id) => id !== conversationId);
+  running.value = { ...running.value, [profileId]: on ? [...ids, conversationId] : ids };
+}
+
+/**
+ * handleEnvelope feeds the shell from the update stream: staleness, activity
+ * and attention for every profile. Only the active profile is announced; an
+ * inactive one shows a dot in the profile menu and nothing else.
+ */
+export function handleEnvelope(envelope: Envelope): void {
+  if (envelope.generation !== generation.value) {
+    return;
+  }
+  if (envelope.state) {
+    connection.value = envelope.state;
+  }
+  const event = envelope.event;
+  if (!event?.profile_id) {
+    return;
+  }
+  const profileId = event.profile_id;
+  ingest(event, foreground());
+  if (!event.conversation_id) {
+    return;
+  }
+  if (event.kind === "run.started") {
+    setRunning(profileId, event.conversation_id, true);
+  } else if (event.kind === "run.finished") {
+    setRunning(profileId, event.conversation_id, false);
+    if (profileId === activeProfileId.value) {
+      const status = String((event.payload as { status?: string } | undefined)?.status ?? "finished");
+      const title = profileStore(profileId).conversations.value.find((c) => c.id === event.conversation_id)?.title ?? "Conversation";
+      announce(`${title}: run ${status}`);
+    }
+  }
+}

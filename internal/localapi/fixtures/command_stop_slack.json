@@ -1,0 +1,9 @@
+{
+  "request_id": "desk-91c2-0007",
+  "type": "conversation.stop",
+  "conversation_id": "5a5a0000000000000000000000000002",
+  "payload": {
+    "expected_run_id": "",
+    "scope": "conversation"
+  }
+}

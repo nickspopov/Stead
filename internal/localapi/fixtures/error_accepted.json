@@ -1,0 +1,7 @@
+{
+  "code": "unavailable",
+  "message": "admitted, but the receipt read failed",
+  "retryable": true,
+  "accepted": true,
+  "command_id": "cmd-0005"
+}

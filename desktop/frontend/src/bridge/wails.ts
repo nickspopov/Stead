@@ -1,0 +1,124 @@
+// Typed calls to the bound Go App (desktop/app.go, desktop/bindings.go).
+// Profile-scoped methods take the profile id first. Every data method answers
+// with a Reply {generation, profile_id, data}; a reply from another generation
+// or profile is rejected as stale, like the Go side's stale_generation error.
+
+import { generation } from "./events";
+import type * as api from "./types";
+
+type Bound = (...args: unknown[]) => Promise<unknown>;
+
+declare global {
+  interface Window {
+    go: { main: { App: Record<string, Bound> } };
+    runtime: { EventsOn(name: string, callback: (data: any) => void): () => void };
+  }
+}
+
+export const staleGeneration = "stale_generation";
+
+export function isStale(err: unknown): boolean {
+  return (err as api.ApiError | undefined)?.code === staleGeneration;
+}
+
+/** toError parses the Go error JSON {code, message, retryable}. */
+export function toError(err: unknown): api.ApiError {
+  try {
+    const parsed = JSON.parse(String(err));
+    if (parsed && typeof parsed.code === "string") {
+      return parsed as api.ApiError;
+    }
+  } catch {
+    // not JSON: a Wails or JavaScript failure
+  }
+  return { code: "unknown", message: String(err), retryable: false };
+}
+
+async function invoke<T>(method: string, profile: string, args: unknown[]): Promise<T> {
+  let reply: api.Reply<T>;
+  try {
+    reply = (await window.go.main.App[method](...args)) as api.Reply<T>;
+  } catch (err) {
+    throw toError(err);
+  }
+  if (reply.generation !== generation.value || (reply.profile_id ?? "") !== profile) {
+    const stale: api.ApiError = { code: staleGeneration, message: "reply from another connection or profile", retryable: false };
+    throw stale;
+  }
+  return reply.data;
+}
+
+export const daemon = <T>(method: string, ...args: unknown[]) => invoke<T>(method, "", args);
+/** scoped calls a profile-scoped binding and unwraps its Reply. */
+export const scoped = <T>(method: string, profile: string, ...args: unknown[]) => invoke<T>(method, profile, [profile, ...args]);
+
+export async function Home(): Promise<api.HomeState> {
+  return (await window.go.main.App.Home()) as api.HomeState;
+}
+
+/** ChooseHome opens the native folder dialog; the page reads the outcome from the result. */
+export async function ChooseHome(): Promise<api.HomeState> {
+  try {
+    return (await window.go.main.App.ChooseHome()) as api.HomeState;
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
+/** OpenURL opens an http/https link in the browser; Go asks before a non-loopback host. Resolves whether it opened. */
+export async function OpenURL(url: string): Promise<boolean> {
+  try {
+    return (await window.go.main.App.OpenURL(url)) as boolean;
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
+/** ChooseDirectory opens the native folder dialog; "" means cancelled. */
+export async function ChooseDirectory(): Promise<string> {
+  try {
+    return (await window.go.main.App.ChooseDirectory()) as string;
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
+export const Profiles = () => daemon<api.ProfileList>("Profiles");
+export const Info = () => daemon<api.Info>("Info");
+export const Models = () => daemon<api.ModelCatalog>("Models");
+export const HostResources = () => daemon<api.HostResources>("HostResources");
+
+export const Conversations = (p: string, origin: string, limit: number, cursor: string) =>
+  scoped<api.ConversationList>("Conversations", p, origin, limit, cursor);
+export const Snapshot = (p: string, conversationID: string, limit: number) => scoped<api.Snapshot>("Snapshot", p, conversationID, limit);
+export const History = (p: string, conversationID: string, beforeMessageID: number, limit: number) =>
+  scoped<api.HistoryPage>("History", p, conversationID, beforeMessageID, limit);
+export const HistoryAfter = (p: string, conversationID: string, afterMessageID: number, limit: number) =>
+  scoped<api.HistoryPage>("HistoryAfter", p, conversationID, afterMessageID, limit);
+export const Work = (p: string, rootID: string) => scoped<api.WorkTree>("Work", p, rootID);
+export const Jobs = (p: string) => scoped<api.JobList>("Jobs", p);
+export const Shells = (p: string, conversationID: string) => scoped<api.ShellList>("Shells", p, conversationID);
+export const ShellTail = (p: string, conversationID: string, shellID: string, lines: number) =>
+  scoped<api.ShellTail>("ShellTail", p, conversationID, shellID, lines);
+export const Kernel = (p: string, conversationID: string) => scoped<api.KernelSummary>("Kernel", p, conversationID);
+export const Timings = (p: string, conversationID: string, last: number) => scoped<api.Timings>("Timings", p, conversationID, last);
+export const MemoryTree = (p: string, revision: string, dir: string) => scoped<api.MemoryListing>("MemoryTree", p, revision, dir);
+export const MemoryFile = (p: string, revision: string, path: string) => scoped<api.MemoryFile>("MemoryFile", p, revision, path);
+export const Model = (p: string, conversationID: string) => scoped<api.ModelState>("Model", p, conversationID);
+
+export const CreateConversation = (p: string, requestID: string, conversation: api.CreateConversationPayload) =>
+  scoped<api.Receipt>("CreateConversation", p, requestID, conversation);
+export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = []) =>
+  scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs);
+export const Stop = (p: string, requestID: string, conversationID: string, expectedRunID: string) =>
+  scoped<api.Receipt>("Stop", p, requestID, conversationID, expectedRunID);
+export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Receipt", p, requestID);
+export const SetModel = (p: string, requestID: string, conversationID: string, provider: string, model: string, thinking: string) =>
+  scoped<api.Receipt>("SetModel", p, requestID, conversationID, provider, model, thinking);
+
+/** requestID makes a client request id; retries of one command reuse it. */
+export function requestID(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return "desktop-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}

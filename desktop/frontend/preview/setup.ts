@@ -1,0 +1,185 @@
+// Runs before the app module: preferences from the query and the fixture App.
+
+import type { BoundedText, CatalogModel, Profile } from "../src/bridge/types";
+import { repo } from "./content";
+import { bt, generation, install, profileId } from "./fixture";
+import { hostResources, phases, type Phase } from "./host";
+import { jobs, scenarios } from "./scenarios";
+
+export const params = new URLSearchParams(location.search);
+const name = params.get("scenario") ?? "long-run";
+if (!scenarios[name]) {
+  throw new Error(`unknown scenario ${name}; known: ${Object.keys(scenarios).join(", ")}`);
+}
+export const scenario = scenarios[name]();
+export const daemon = scenario.daemon;
+
+export const resources = hostResources(profileId);
+const phase = (params.get("resources") ?? scenario.resources ?? "ok") as Phase;
+if (phase !== "sequence" && !phases.includes(phase)) {
+  throw new Error(`unknown resources phase ${phase}; known: sequence, ${phases.join(", ")}`);
+}
+resources.state.phase = phase;
+
+const capabilities = [
+  "conversation.create", "input.submit", "conversation.stop", "model.set", "conversations", "snapshot", "history", "commands.receipt", "work", "jobs",
+  "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
+  "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+];
+
+const models: CatalogModel[] = [
+  { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", context_window: 200_000, input: ["text", "image"], reasoning: true, thinking_levels: ["low", "medium", "high"] },
+  { provider: "openai-codex", id: "gpt-6-astra", name: "Astra 6", context_window: 400_000, input: ["text", "image"], reasoning: true, thinking_levels: ["medium", "high"] },
+];
+
+const conv = (id: string) => daemon.conversations.get(id)!;
+/** summaryThrough puts the compaction marker at row 15 of long histories only (long-run), not inside a short live run. */
+const summaryThrough = (id: string) => (conv(id).rows.length > 30 ? conv(id).rows[14].id : 0);
+const memory = scenario.memory ?? {
+  entries: [{ path: "owner.md", directory: false, description: "Who the owner is and how they work" }, { path: "projects", directory: true }, { path: "projects/shop.md", directory: false, description: "Shop project notes" }],
+  files: { "owner.md": "---\ndescription: Who the owner is\n---\n# Owner\n", "projects/shop.md": "# Shop\n\nOrder page redesign.\n" },
+};
+const shellOutput = Array.from({ length: 60 }, (_, i) => `ok  \tgithub.com/nickspopov/stead/internal/pkg${i}\t${(0.2 + i / 10).toFixed(2)}s`).join("\n");
+/** search finds rows of every conversation whose text contains the query, newest first. */
+const search = (query: string) =>
+  [...daemon.conversations.values()]
+    .flatMap((c) => c.rows.filter((r) => r.text?.text.toLowerCase().includes(query.toLowerCase())).map((r) => ({ conversation_id: c.meta.id, message_id: r.id, role: r.kind === "assistant" ? "assistant" : "user", snippet: bt(r.text!.text.slice(0, 160)) })))
+    .reverse();
+const now = Date.now() * 1e6;
+const receipt = (requestID: string, conversationID: string, type: string) => ({ request_id: requestID, command_id: "cmd-" + requestID.slice(-6), type, conversation_id: conversationID, status: "accepted" });
+
+/** agents is the profile list: a host root's (scenario.profiles) or the single home's default. */
+const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead" }];
+const homeState = () => (scenario.profiles ? { home: "/home/owner/.stead", root: true, generation, connection: "connected" } : { home: "/home/owner/.stead", generation, connection: "connected" });
+const agent = (id: string) => {
+  const found = agents.find((a) => a.id === id);
+  if (!found) {
+    throw JSON.stringify({ code: "not_found", message: `unknown profile ${id}`, retryable: false });
+  }
+  return found;
+};
+/** available answers like the host for a profile that is not running. */
+const available = (id: string) => {
+  const a = agents.find((x) => x.id === id);
+  if (a?.state === "stopped" || a?.state === "failed") {
+    throw JSON.stringify({ code: "profile_unavailable", message: `profile ${id} is ${a.state}`, retryable: false });
+  }
+};
+
+install(daemon, {
+  Home: homeState,
+  ChooseHome: homeState,
+  CreateProfile: (id: string, name: string, _role: string, model: string) => {
+    const created: Profile = { id: id || name.toLowerCase(), name, mode: "harness", state: "starting", model: model || "anthropic/claude-opus-5-5" };
+    agents.push(created);
+    return created;
+  },
+  RenameProfile: (id: string, name: string) => Object.assign(agent(id), { name }),
+  ProfileLifecycle: (id: string, action: string) => Object.assign(agent(id), { state: action === "stop" ? "stopped" : "running", error: undefined }),
+  ArchiveProfile: (id: string) => (agents.splice(agents.indexOf(agent(id)), 1), { id, archive: `${id}-20261129T224600Z` }),
+  Profiles: () => ({ profiles: agents }),
+  Info: () => ({
+    protocol_version: 2, daemon_instance: "preview", pid: 4242, state: "running", home: "/home/owner/.stead", product: "Stead",
+    default_model: { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" }, slack_enabled: true, memory_revision: "1bd7cdf", capabilities,
+    limits: { max_body_bytes: 1 << 20, max_input_bytes: 256 << 10, max_page_rows: 50, max_text_bytes: 64 << 10, max_code_bytes: 16 << 10, max_timing_runs: 50, max_shell_tail_lines: 400, max_shell_tail_bytes: 64 << 10, max_memory_bytes: 256 << 10, max_work_agents: 200, max_event_bytes: 64 << 10 },
+  }),
+  Models: () => ({ models }),
+  Conversations: (p: string) => (available(p), { conversations: [...daemon.conversations.values()].map((c) => c.meta).filter((c) => c.origin !== "child").sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? "")) }),
+  Snapshot: (_p, id: string, limit: number) => daemon.snapshot(id, limit),
+  History: (_p, id: string, before: number, limit: number) => daemon.before(id, before, limit),
+  HistoryAfter: (_p, id: string, after: number, limit: number) => daemon.after(id, after, limit),
+  Model: (_p, id: string) => ({ conversation_id: id, effective: conv(id).meta.model, default: conv(id).meta.model, applies: "next_run" }),
+  Context: (_p, id: string) => ({
+    conversation_id: id,
+    budget: { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 121_400, estimate_basis: "usage", image_tokens_per_image: 1600, image_bytes: 0, image_bytes_limit: 20 << 20 },
+    current_manifest: { memory_sha: "1bd7cdfaf830e2", prompt_version: "14", history_count: conv(id).rows.length, summary_through: summaryThrough(id) },
+    pending: false,
+    status: "idle",
+    last_attempt: conv(id).rows.length === 0 ? null : { status: "completed", kind: "auto", attempts: 1, through: summaryThrough(id), completed_at: new Date(Date.now() - 50 * 60_000).toISOString() },
+  }),
+  Runtime: (_p, id: string) => ({
+    conversation_id: id, applies: "would_load_now", product: "Stead", provider: "anthropic", model: "claude-opus-5-5", thinking: "high", os: "darwin", architecture: "arm64",
+    working_directory: conv(id).meta.cwd ?? repo, python: "/usr/local/bin/python3.13", execution: "local host process",
+    project_instructions: [`${repo}/AGENTS.md`, `${repo}/desktop/AGENTS.md`],
+  }),
+  Skills: () => ({
+    skills: [
+      { name: "exa-search", description: "Search the web with Exa.", origin: "shared", type: "python", path: "~/.stead/agents/default/skills/exa-search/SKILL.md" },
+      { name: "stead-dev-test", description: "Run Stead tests.", origin: "project", type: "markdown", path: `${repo}/.agents/skills/stead-dev-test/SKILL.md` },
+      { name: "stead-release", description: "Release Stead.", origin: "project", type: "markdown", path: `${repo}/.agents/skills/stead-release/SKILL.md` },
+      { name: "stead-review", description: "Review Stead changes.", origin: "project", type: "markdown", path: `${repo}/.agents/skills/stead-review/SKILL.md` },
+    ],
+    warnings: [],
+  }),
+  MCPConnections: () => ({ connections: [{ id: "linear", name: "Linear", status: "connected", tool_count: 23, verified_at: new Date().toISOString() }] }),
+  Timings: (_p, id: string) => ({
+    conversation_id: id,
+    runs: conv(id).runs.map((r, i) => ({ run_id: r.id, status: r.status, started_ns: now - (i + 1) * 9e11, finished_ns: now - i * 9e11, model_calls: 6 + i, model_ns: 4.1e10, tool_calls: 12, tool_ns: 2.3e10, failed_calls: i % 3 === 2 ? 1 : 0, wall_ns: 7.2e10, idle_ns: 8e9, usage: { input: 118_000, output: 4_200, cache_read: 96_000, reported_calls: 6, cache_reported_calls: 6 } })),
+  }),
+  RunEvents: (_p, _c, runID: string) => ({ run_id: runID, events: [{ kind: "model", status: "ok", started_ns: now - 6e10, finished_ns: now - 5.2e10, detail: "anthropic/claude-opus-5-5", usage: { input: 118_000, output: 900, cache_read: 96_000 } }] }),
+  Kernel: (_p, id: string) => ({
+    conversation_id: id, has_checkpoint: true, checkpoint_version: 3, generation: 2, live: "unknown", omitted: ["stead", "bash"],
+    variables: [{ name: "REPO", type: "str", bytes: 49 }, { name: "hits", type: "list", bytes: 4096 }, { name: "rows", type: "list", bytes: 18_432 }],
+  }),
+  Work: (_p, id: string) => scenario.work.find((t) => t.root_id === id) ?? { root_id: id, agents: [] },
+  ProfileWork: () => ({ trees: scenario.work }),
+  Shells: (_p, id: string) => ({ shells: (scenario.shells ?? []).filter((s) => s.conversation_id === id) }),
+  ProfileShells: () => ({ shells: scenario.shells ?? [] }),
+  Jobs: () => ({ jobs: scenario.jobs ?? jobs }),
+  Occurrences: (_p, jobID: string) => ({ job_id: jobID, occurrences: [] }),
+  Search: (_p, query: string, limit: number) => ({ query, hits: search(query).slice(0, limit) }),
+  MemoryTree: (_p, _revision: string, dir: string) => {
+    const entries = memory.entries.filter((e) => e.path.split("/").slice(0, -1).join("/") === dir);
+    return { revision: "d9c60b2", dir, entries, total: entries.length };
+  },
+  MemoryFile: (_p, revision: string, path: string) => ({ revision, path, content: bt(memory.files[path] ?? `# ${path}\n`) }),
+  MemorySearch: (_p, query: string) => ({
+    revision: "d9c60b2",
+    query,
+    matches: Object.entries(memory.files)
+      .filter(([, text]) => text.toLowerCase().includes(query.toLowerCase()))
+      .map(([path, text]) => ({ path, snippet: bt(text.split("\n").find((l) => l.toLowerCase().includes(query.toLowerCase())) ?? "") })),
+  }),
+  Content: (_p, id: string, messageID: number, field: string, offset: number, limit: number) => {
+    const row = conv(id).rows.find((r) => r.id === messageID || r.step?.result_message_id === messageID);
+    const full = ((row?.step as unknown as Record<string, BoundedText | undefined>)?.[field] ?? row?.text)?.text ?? "";
+    const text = full.slice(offset, offset + limit);
+    return { field, offset, text, bytes: new TextEncoder().encode(text).length, ...(offset + limit < full.length ? { next_offset: offset + limit } : {}) };
+  },
+  ShellTail: (_p, _c, shellID: string, lines: number) => ({
+    shell: (scenario.shells ?? []).find((s) => s.id === shellID),
+    lines,
+    output: bt(shellOutput.split("\n").slice(-lines).join("\n")),
+  }),
+  Skill: (_p, _c, name: string) => ({ name, content: bt(`---\nname: ${name}\ndescription: Preview skill.\n---\n# ${name}\n\nSteps of the skill.\n`) }),
+  MCPTools: (_p, connectionID: string) => ({
+    connection_id: connectionID,
+    tools: [
+      { name: "list_issues", description: "List issues of a team.", input_schema: { type: "object" } },
+      { name: "create_issue", description: "Create an issue.", input_schema: { type: "object" } },
+    ],
+  }),
+  RequestCompaction: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "context.compact"), status: "settled" }),
+  CancelAgent: (_p, requestID: string, id: string) => receipt(requestID, id, "agent.cancel"),
+  CancelQueued: (_p, requestID: string, id: string, workIDs: string[]) => ({ ...receipt(requestID, id, "queue.cancel"), status: "settled", detail: JSON.stringify(Object.fromEntries(workIDs.map((w) => [w, "cancelled"]))) }),
+  JobControl: (_p, requestID: string, jobID: string, action: string) => ({ ...receipt(requestID, "", `job.${action}`), status: "settled", detail: jobID }),
+  ChooseAttachments: () => [],
+  StageDropped: () => [],
+  StageClipboardFile: (_p, _c, name: string, mime: string, base64: string) => ({ id: "att-1", name: name || "clipboard.png", mime, bytes: Math.floor((base64.length * 3) / 4), inline: mime.startsWith("image/") }),
+  RevealArtifact: () => null,
+  HostResources: () => resources.sample(),
+  Submit: (_p, requestID: string, id: string, text: string) => (daemon.append(id, { t: "owner", text }), receipt(requestID, id, "input.submit")),
+  Stop: (_p, requestID: string, id: string) => receipt(requestID, id, "conversation.stop"),
+  Receipt: (_p, requestID: string) => receipt(requestID, scenario.selected, "input.submit"),
+  SetModel: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "model.set"), status: "settled" }),
+  Board: (_p, scope: string) => scenario.boards?.[scope] ?? { scope: scope === "global" ? "global" : "conversation", title: "", revision: 0 },
+  SetBoardState: (_p, scope: string, _revision: number, state: Record<string, unknown>) => (scenario.boards?.[scope] && (scenario.boards[scope].state = state), {}),
+  BoardAction: (_p, scope: string, requestID: string, _revision: number, label: string, payload: unknown) => {
+    const b = scenario.boards?.[scope];
+    const target = b?.conversation_id ?? scope;
+    daemon.append(target, { t: "owner", text: `[board action: ${label}] (${b?.scope} board ${JSON.stringify(b?.title)}, revision ${b?.revision})\n${JSON.stringify(payload)}` });
+    return receipt(requestID, target, "input.submit");
+  },
+  CreateConversation: (_p, requestID: string) => ({ ...receipt(requestID, "", "conversation.create"), status: "settled" }),
+});

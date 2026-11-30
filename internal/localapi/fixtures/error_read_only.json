@@ -1,0 +1,8 @@
+{
+  "code": "read_only",
+  "message": "Slack conversations are read-only in local clients; reply in Slack.",
+  "retryable": false,
+  "details": {
+    "origin": "slack"
+  }
+}

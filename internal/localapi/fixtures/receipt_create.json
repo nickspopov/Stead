@@ -1,0 +1,7 @@
+{
+  "request_id": "tui-7f3a-0001",
+  "command_id": "cmd-0001",
+  "type": "conversation.create",
+  "conversation_id": "c0ffee00000000000000000000000006",
+  "status": "settled"
+}

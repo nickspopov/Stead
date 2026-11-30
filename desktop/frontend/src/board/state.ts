@@ -1,0 +1,63 @@
+// Board change tracking: board.changed bumps a per-board tick; a shown board
+// marks its tick seen, so the conversation's Board button can show a dot.
+import { signal } from "@preact/signals";
+import type { Envelope } from "../bridge/types";
+import { openPanel } from "../panel/state";
+import { prefs, setPref } from "../state/prefs";
+import { globalScope } from "./api";
+
+const key = (profileId: string, scope: string) => `${profileId}\n${scope}`;
+
+/** ticks counts board.changed events per profile and board scope. */
+export const ticks = signal<Record<string, number>>({});
+const seen = signal<Record<string, number>>({});
+
+export const boardTick = (profileId: string, scope: string) => ticks.value[key(profileId, scope)] ?? 0;
+
+export function markSeen(profileId: string, scope: string): void {
+  const k = key(profileId, scope);
+  if ((seen.value[k] ?? 0) !== (ticks.value[k] ?? 0)) {
+    seen.value = { ...seen.value, [k]: ticks.value[k] ?? 0 };
+  }
+}
+
+/** boardUnseen is true when the board changed since it was last shown. */
+export const boardUnseen = (profileId: string, scope: string) => (ticks.value[key(profileId, scope)] ?? 0) > (seen.value[key(profileId, scope)] ?? 0);
+
+export function boardEnvelope(envelope: Envelope): void {
+  const event = envelope.event;
+  if (event?.kind !== "board.changed" || !event.profile_id) {
+    return;
+  }
+  const k = key(event.profile_id, event.conversation_id || globalScope);
+  ticks.value = { ...ticks.value, [k]: (ticks.value[k] ?? 0) + 1 };
+}
+
+/** activationGuard admits a board send only for an owner interaction inside the
+ *  board (decided by the caller) and at most one per gapMs. */
+export function activationGuard(now: () => number = Date.now, gapMs = 1000) {
+  let sent = -Infinity;
+  return {
+    allow(ownerInBoard: boolean): "" | "no click in the board" | "too fast" {
+      const t = now();
+      if (!ownerInBoard) {
+        return "no click in the board";
+      }
+      if (t - sent < gapMs) {
+        return "too fast";
+      }
+      sent = t;
+      return "";
+    },
+  };
+}
+
+/** A shown board widens the side panel to at least boardPanelWidth (the owner can resize it back). */
+export const boardPanelWidth = 480;
+export function widenForBoard(): void {
+  if (prefs.value.panelWidth < boardPanelWidth) {
+    setPref("panelWidth", boardPanelWidth);
+  }
+}
+
+export const openBoardPanel = (conversationId: string) => openPanel({ kind: "board", conversationId });

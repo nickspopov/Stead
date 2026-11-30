@@ -1,0 +1,9 @@
+{
+  "request_id": "desk-91c2-0004",
+  "type": "model.set",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "payload": {
+    "provider": "kimi",
+    "model": "kimi-k2"
+  }
+}

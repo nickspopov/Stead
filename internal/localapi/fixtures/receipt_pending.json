@@ -1,0 +1,8 @@
+{
+  "request_id": "tui-7f3a-0006",
+  "command_id": "cmd-0006",
+  "type": "input.submit",
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "status": "pending",
+  "mode": "follow_up"
+}

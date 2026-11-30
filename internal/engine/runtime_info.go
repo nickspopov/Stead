@@ -1,0 +1,48 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"runtime"
+	"time"
+)
+
+type RuntimeInfo struct {
+	ArtifactDirectory string `json:"artifactDirectory,omitempty"`
+	Product           string `json:"product"`
+	Provider          string `json:"provider"`
+	Model             string `json:"model"`
+	Thinking          string `json:"thinking,omitempty"`
+	CacheRetention    string `json:"cacheRetention,omitempty"`
+	OS                string `json:"os"`
+	Architecture      string `json:"architecture"`
+	WorkingDirectory  string `json:"workingDirectory"`
+	Python            string `json:"python"`
+	Execution         string `json:"execution"`
+	// ProjectInstructions lists the files projected into the prompt; empty without a conversation cwd.
+	ProjectInstructions []string `json:"projectInstructions,omitempty"`
+}
+
+func runtimeInfo(config Config) RuntimeInfo {
+	directory, _ := os.Getwd()
+	if config.WorkingDirectory != "" {
+		directory = config.WorkingDirectory
+	}
+	return RuntimeInfo{ArtifactDirectory: config.ArtifactDirectory, Product: "Stead", Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, OS: runtime.GOOS, Architecture: runtime.GOARCH, WorkingDirectory: directory, Python: config.Python, Execution: "local host process with owner permissions; not a sandbox"}
+}
+
+// runtimeReport lists the instruction files pinned for the current run.
+func runtimeReport(ctx context.Context, config Config) RuntimeInfo {
+	info := runtimeInfo(config)
+	info.ProjectInstructions = pinnedProjectInstructions(ctx, config.WorkingDirectory).paths
+	return info
+}
+
+// runtimePrompt is built once per run. The date has day granularity so the
+// prompt prefix stays cacheable across the runs of one day.
+func runtimePrompt(config Config) string {
+	info := runtimeInfo(config)
+	now := time.Now()
+	return fmt.Sprintf("\n\n# Current runtime facts (host configuration, authoritative)\nProduct: %s\nProvider: %s\nModel identifier: %s\nHost: %s/%s\nExecution: %s\nInitial working directory: %s\nPython executable: %s\nLocal date at run start: %s; time zone: %s. Use Python for the exact current time.\nThese facts override earlier conversation claims about the current model or lack of host access. stead.call(\"runtime.info\") returns the current configuration. Python can read permitted local files and launch host executables; a missing command is a PATH/install diagnostic, not proof of isolation. Never invent which executable ran or claim success without its result.\n", info.Product, info.Provider, info.Model, info.OS, info.Architecture, info.Execution, info.WorkingDirectory, info.Python, now.Format("2006-01-02 (Monday)"), now.Format("MST (UTC-07:00)"))
+}

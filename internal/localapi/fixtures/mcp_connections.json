@@ -1,0 +1,21 @@
+{
+  "connections": [
+    {
+      "id": "linear",
+      "name": "Linear",
+      "status": "connected",
+      "verified_at": "2026-11-26T13:00:00Z",
+      "tool_count": 12
+    },
+    {
+      "id": "github",
+      "name": "github",
+      "status": "error",
+      "tool_count": 0,
+      "error": {
+        "kind": "McpCredentialsUnavailable",
+        "message": "credential missing or permissions are not owner-only; use owner MCP login/setup"
+      }
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+// Views of other items mount into the shell through these slots; the entry
+// (src/main.tsx) fills them. An empty slot renders nothing.
+
+import type { ComponentType } from "preact";
+import type { Conversation } from "../bridge/types";
+import type { ProfileStore } from "../state/profile";
+
+export interface ConversationProps {
+  store: ProfileStore;
+  conversation: Conversation;
+}
+
+export interface SectionProps {
+  store: ProfileStore;
+}
+
+export interface Slots {
+  /** Rows of the selected conversation, inside the pane's scroller after the page header. */
+  transcript?: ComponentType<ConversationProps>;
+  /** The composer of a writable conversation, in the pane's dock. */
+  composer?: ComponentType<ConversationProps>;
+  /** Page bodies below the shell's bar: now (⌘2), memory (⌘3), and agent = the Agent sheet body (⌘,). */
+  sections: Partial<Record<string, ComponentType<SectionProps>>>;
+  /** The side panel (spec §3.2); docked as a grid column or as an overlay over main. */
+  panel?: ComponentType<{ overlay: boolean }>;
+  /** Host resources, bottom-left of the sidebar (spec §6.3). */
+  resources?: ComponentType;
+  /** Replaces the home chooser under Settings, Connection (the web page's sign-out). */
+  connection?: ComponentType;
+  /** Always-mounted overlays (stop and cancel sheets). */
+  overlays: ComponentType[];
+  /** Counts for the agent tile and the Now nav item. */
+  counts: { now?: () => number; subagents?: () => number };
+}
+
+export const slots: Slots = { sections: {}, overlays: [], counts: {} };

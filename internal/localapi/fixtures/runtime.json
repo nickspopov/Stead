@@ -1,0 +1,16 @@
+{
+  "conversation_id": "c0ffee00000000000000000000000001",
+  "applies": "would_load_now",
+  "product": "Stead",
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "thinking": "medium",
+  "os": "darwin",
+  "architecture": "arm64",
+  "working_directory": "/home/owner/projects/stead",
+  "python": "/usr/local/bin/python3.13",
+  "execution": "local host process with owner permissions; not a sandbox",
+  "project_instructions": [
+    "/home/owner/projects/stead/AGENTS.md"
+  ]
+}

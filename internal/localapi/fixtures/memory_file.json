@@ -1,0 +1,8 @@
+{
+  "revision": "3f9c2d7e8a1b4c5d6e7f8091a2b3c4d5e6f70812",
+  "path": "preferences.md",
+  "content": {
+    "text": "# Preferences\n\n<script>alert(1)</script> — an example of untrusted Markdown.\n",
+    "bytes": 108
+  }
+}
