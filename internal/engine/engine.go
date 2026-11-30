@@ -730,14 +730,13 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if a.Message == "" {
 			a.Message = "Update agent memory"
 		}
-		err = e.Memory.Write(ctx, a.Path, a.Content, a.Message)
+		var revision string
+		revision, err = e.Memory.WriteAt(ctx, "", a.Path, a.Content, a.Message)
 		if err == nil {
 			e.observe(Event{Kind: EventMemoryCommitted})
 			err = e.noteReflectorCommit(ctx, id)
 		}
-		if err == nil {
-			value, err = e.Memory.Snapshot(ctx)
-		}
+		value = map[string]string{"revision": revision, "path": a.Path}
 	case "memory.search":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")

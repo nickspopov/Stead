@@ -2,12 +2,18 @@
 from types import SimpleNamespace
 
 # Methods whose single main argument may be passed positionally.
-POSITIONAL = {"slack.reply": "text"}
+POSITIONAL = {"slack.reply": "text", "memory.read": "path", "memory.list": "dir", "memory.log": "path",
+              "memory.search": "query", "memory.delete": "path", "recall": "query", "recall.around": "message_id",
+              "skills.read": "name", "files.read": "path", "agents.progress": "text"}
+# Namespaces that are also a method: stead.recall(query) beside stead.recall.around(message_id).
+CALLABLE = {"recall"}
 
 def _arguments(method, args, arguments):
     if args:
         if len(args) != 1 or method not in POSITIONAL:
             raise TypeError(method + " takes keyword arguments only")
+        if POSITIONAL[method] in arguments:
+            raise TypeError(method + " got " + POSITIONAL[method] + " both positionally and by keyword")
         arguments[POSITIONAL[method]] = args[0]
     return arguments
 
@@ -27,6 +33,10 @@ class CapabilityNamespace:
         operation.__name__ = name
         operation.__doc__ = "Call " + self._prefix + "." + name + "; use stead.describe for its schema."
         return operation
+    def __call__(self, *args, **arguments):
+        if self._prefix not in CALLABLE:
+            raise TypeError("stead." + self._prefix + " is a namespace, not a method")
+        return self._call(self._prefix, **_arguments(self._prefix, args, arguments))
 
 class AsyncCapabilityNamespace(CapabilityNamespace):
     def __getattr__(self, name):
@@ -37,13 +47,20 @@ class AsyncCapabilityNamespace(CapabilityNamespace):
             return await self._call(method, **_arguments(method, args, arguments))
         operation.__name__ = name
         return operation
+    async def __call__(self, *args, **arguments):
+        if self._prefix not in CALLABLE:
+            raise TypeError("stead.a." + self._prefix + " is a namespace, not a method")
+        return await self._call(self._prefix, **_arguments(self._prefix, args, arguments))
 
 def install(module):
     module.describe = lambda method: module.call("capabilities.describe", method=method)
     module.discover = lambda query="": module.call("capabilities.search", query=query)
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
-        "memory": ("read", "write", "search", "delete", "log"),
+        "memory": ("read", "write", "search", "delete", "log", "list"),
+        "recall": ("around",),
+        "reflection": ("settings", "run"),
+        "runtime": ("info",),
         "skills": ("list", "read", "create", "update", "delete", "scaffold", "python_modules"),
         "models": ("list", "search"),
         "sessions": ("create", "get", "list", "rename", "delete"),

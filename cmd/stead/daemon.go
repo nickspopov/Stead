@@ -50,7 +50,7 @@ type daemonRuntime struct {
 	// Host-mode composition (stead host); zero values keep the single-home layout.
 	root      string     // the host root; "" in single-home mode
 	profile   string     // profile id served by the local API; "" is DefaultProfile
-	system    string     // system prompt; "" is systemPrompt
+	system    string     // system prompt; "" is the default profile's prompt
 	authFile  string     // provider logins; "" is <home>/auth/providers.json
 	slackSlot *slackSlot // Slack callbacks that follow the host's Slack loop
 }
@@ -178,7 +178,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	}
 	system, authFile := d.system, d.authFile
 	if system == "" {
-		system = profileSystemPrompt(localapi.DefaultProfile, profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c))
+		system = systemPrompt(profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c), d.command == "slack")
 	}
 	if authFile == "" {
 		authFile = filepath.Join(home, "auth", "providers.json")

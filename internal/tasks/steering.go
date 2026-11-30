@@ -30,12 +30,19 @@ func (s *Service) SteerExcept(ctx context.Context, conversation, primaryInputKey
 }
 
 func (s *Service) steer(ctx context.Context, conversation, primaryInputKey string, includeClaimed bool, appendInput func(inputKey, text string, source store.Source) error) (bool, error) {
+	// Absorb only work whose answer goes where the active run's answer goes
+	// (a task run's destination, else the conversation's own, e.g. a Slack
+	// turn); other work stays queued and runs as its own turn.
+	active, err := s.destination(ctx, conversation)
+	if err != nil {
+		return false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,prompt,source FROM work WHERE conversation_id=? AND delivery_mode='steer' AND (status='pending' OR (? AND status='running')) AND ('task:' || id)<>? ORDER BY created_ns,id LIMIT 32`, conversation, includeClaimed, primaryInputKey)
+	rows, err := tx.QueryContext(ctx, `SELECT id,prompt,source FROM work WHERE conversation_id=? AND delivery_mode='steer' AND destination=? AND (status='pending' OR (? AND status='running')) AND ('task:' || id)<>? ORDER BY created_ns,id LIMIT 32`, conversation, active, includeClaimed, primaryInputKey)
 	if err != nil {
 		return false, err
 	}

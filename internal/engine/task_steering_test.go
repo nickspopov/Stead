@@ -62,7 +62,9 @@ func TestHeartbeatSteersSameRunWhileFollowUpWaitsAndReceiptsSettle(t *testing.T)
 		t.Fatal("provider not running")
 	}
 	now := time.Now()
-	steer, err := e.Tasks.Schedule(ctx, tasks.JobSpec{Name: "steer", Prompt: "steering heartbeat", Kind: "heartbeat", ConversationID: parent, Interval: time.Hour, At: now, Timezone: "UTC"})
+	// A direct run outside tasks answers to the conversation itself (its
+	// destination without a resolver); only work answered there is steered.
+	steer, err := e.Tasks.Schedule(ctx, tasks.JobSpec{Name: "steer", Prompt: "steering heartbeat", Kind: "heartbeat", ConversationID: parent, Destination: parent, Interval: time.Hour, At: now, Timezone: "UTC"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func TestSteeredHeartbeatReceiptDoesNotDuplicateForegroundDelivery(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal("foreground not started")
 	}
-	job, err := service.Schedule(ctx, tasks.JobSpec{Name: "steer", Prompt: "steering heartbeat", Kind: "heartbeat", ConversationID: root, Destination: "slack:synthetic", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+	job, err := service.Schedule(ctx, tasks.JobSpec{Name: "steer", Prompt: "steering heartbeat", Kind: "heartbeat", ConversationID: root, Destination: root, Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
 	if err != nil {
 		t.Fatal(err)
 	}

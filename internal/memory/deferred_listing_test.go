@@ -43,6 +43,10 @@ func TestSnapshotListsDeferredDirectoriesNotFiles(t *testing.T) {
 	if len(deferred) > 400 {
 		t.Fatalf("deferred listing grew with file count (%d chars):\n%s", len(deferred), deferred)
 	}
+	// A directory copied from the listing, trailing slash included, opens.
+	if listing, err := m.ListAt(ctx, s.Revision, "deferred/journal/"); err != nil || listing.Total != 40 {
+		t.Fatalf("open listed directory: %+v %v", listing.Total, err)
+	}
 }
 
 func TestSnapshotTruncatesManySmallDirectories(t *testing.T) {

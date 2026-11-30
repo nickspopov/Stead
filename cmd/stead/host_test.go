@@ -399,19 +399,6 @@ func TestResolveSlackTokensNeverBorrowsEnvForOtherProfiles(t *testing.T) {
 	}
 }
 
-func TestProfileSystemPromptIdentity(t *testing.T) {
-	if got := profileSystemPrompt("default", "Stead", slackCommand("default", config{})); got != systemPrompt {
-		t.Fatal("default profile prompt changed")
-	}
-	got := profileSystemPrompt("kira", "Kira", slackCommand("kira", config{}))
-	if !strings.HasPrefix(got, "You are Kira, the owner's personal assistant running in Stead. There is one model tool") || strings.Contains(got, "You are Stead") {
-		t.Fatalf("kira prompt: %.200s", got)
-	}
-	if !strings.Contains(got, "Models switch via /kira model provider/model in Slack") || strings.Contains(got, "/stead") {
-		t.Fatal("kira prompt does not name its slash command")
-	}
-}
-
 func TestNewHostRequiresInstallationFields(t *testing.T) {
 	root := t.TempDir()
 	if _, err := newHost(root); err == nil || !strings.Contains(err.Error(), "host configuration") {

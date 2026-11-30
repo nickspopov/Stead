@@ -462,7 +462,7 @@ func (c Catalog) Prompt() string {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("\nAvailable skills (shared/configured are owner files; project skills come from the current Git work tree; read the full SKILL.md with skills.read before using a matching skill):\n")
+	out.WriteString("\nAvailable skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill):\n")
 	for _, skill := range c.Skills {
 		metadata := struct {
 			Name         string `json:"name"`

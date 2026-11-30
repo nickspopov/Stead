@@ -85,7 +85,7 @@ func TestSteeringPassesAdmittedSource(t *testing.T) {
 	}
 	want := store.Source{Kind: "owner", Via: "local", RequestID: "1", WorkID: a.ID}
 	var got store.Source
-	if _, err := s.Steer(ctx, "root", func(_, _ string, source store.Source) error { got = source; return nil }); err != nil || got != want {
+	if _, err := s.Steer(WithRunDestination(ctx, "root", ""), "root", func(_, _ string, source store.Source) error { got = source; return nil }); err != nil || got != want {
 		t.Fatalf("steered source %+v %v", got, err)
 	}
 }

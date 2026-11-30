@@ -519,7 +519,7 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 		return Admission{}, err
 	}
 	// A child messaging its parent reports where its completion would: the
-	// destination snapshotted when it was spawned.
+	// destination of its latest assignment (spawn or parent message).
 	var destination string
 	err = s.db.QueryRowContext(ctx, `SELECT parent_destination FROM agents WHERE id=? AND parent_id=?`, senderID, recipientID).Scan(&destination)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -531,6 +531,18 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	senderName, err := s.senderName(ctx, senderID)
 	if err != nil {
 		return Admission{}, err
+	}
+	// A parent's message assigns new work: the child's next completion goes
+	// where the sending run answers, as at spawn.
+	var toChild int
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id=? AND parent_id=?`, recipientID, senderID).Scan(&toChild); err != nil {
+		return Admission{}, err
+	}
+	var assignment string
+	if toChild != 0 {
+		if assignment, err = s.notificationDestination(ctx, senderID); err != nil {
+			return Admission{}, err
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -596,6 +608,22 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return Admission{}, err
 	}
+	if toChild != 0 {
+		// A child has one return destination. Retargeting it while earlier work
+		// (or its descendants') is unfinished or unreported would reroute that
+		// earlier result, so a send from another destination waits for it.
+		var current string
+		var unfinished int
+		if err = tx.QueryRowContext(ctx, `SELECT parent_destination,
+			(SELECT COUNT(*) FROM work WHERE conversation_id=agents.id AND (status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (notify_parent<>0 AND notified=0)))
+			+ (SELECT COUNT(*) FROM agents c WHERE c.parent_id=agents.id AND c.status IN ('pending','running'))
+			FROM agents WHERE id=?`, recipientID).Scan(&current, &unfinished); err != nil {
+			return Admission{}, err
+		}
+		if current != assignment && unfinished > 0 {
+			return Admission{}, fmt.Errorf("tasks: child %s still has unfinished work whose result goes elsewhere (local vs Slack); wait for its result or spawn another child", recipientName)
+		}
+	}
 	sender, recipient := Agent{ID: senderID}, Agent{ID: recipientID}
 	if sender.ParentID, err = parentOf(ctx, tx, senderID); err != nil {
 		return Admission{}, err
@@ -614,6 +642,11 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, recipientID); err != nil {
 		return Admission{}, err
+	}
+	if toChild != 0 {
+		if _, err = tx.ExecContext(ctx, `UPDATE agents SET parent_destination=? WHERE id=? AND parent_id=?`, assignment, recipientID, senderID); err != nil {
+			return Admission{}, err
+		}
 	}
 	return a, tx.Commit()
 }

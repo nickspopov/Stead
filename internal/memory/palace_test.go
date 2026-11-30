@@ -120,7 +120,12 @@ func TestListAtPinningAndValidation(t *testing.T) {
 	if pinned.Total != 1 || pinned.Entries[0].Path != "notes/a.md" {
 		t.Fatalf("old revision observed newer file: %+v", pinned.Entries)
 	}
-	for _, dir := range []string{"../x", "/abs", "notes/", "a//b", ".git", "notes/.hidden"} {
+	// The deferred-memory snapshot prints directories with a trailing slash.
+	slashed, err := m.ListAt(ctx, old.Revision, "notes/")
+	if err != nil || slashed.Dir != "notes" || slashed.Total != 1 {
+		t.Fatalf("trailing slash: %+v %v", slashed, err)
+	}
+	for _, dir := range []string{"../x", "/abs", "notes//", "a//b", ".git", "notes/.hidden"} {
 		if _, err = m.ListAt(ctx, old.Revision, dir); err == nil {
 			t.Errorf("accepted invalid directory %q", dir)
 		}

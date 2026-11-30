@@ -217,6 +217,7 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 	if err := m.validateRepository(); err != nil {
 		return Listing{}, err
 	}
+	dir = strings.TrimSuffix(dir, "/") // as the deferred-memory snapshot prints directories
 	if err := validDir(dir); err != nil {
 		return Listing{}, err
 	}

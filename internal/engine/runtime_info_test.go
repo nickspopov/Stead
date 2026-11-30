@@ -10,7 +10,7 @@ import (
 
 func TestRuntimeFactsIdentifyActiveModelAndHost(t *testing.T) {
 	e, id := modelHistoryEngine(t, reviewProvider(func(_ context.Context, req provider.Request) (provider.Result, error) {
-		for _, want := range []string{"Model identifier: gpt-6-astra", "Provider: openai-codex", "not a sandbox", "runtime.info"} {
+		for _, want := range []string{"Model: openai-codex/gpt-6-astra", "not a sandbox", "runtime.info"} {
 			if !strings.Contains(req.System, want) {
 				t.Fatalf("missing runtime fact %q", want)
 			}

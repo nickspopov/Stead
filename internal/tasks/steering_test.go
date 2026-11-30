@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 func TestHeartbeatDeliveryModesPersistAndSnapshot(t *testing.T) {
@@ -144,5 +146,48 @@ func TestUserHeartbeatIsolatedFromAgentSchedules(t *testing.T) {
 	}
 	if err = reopened.AuthorizeJob(ctx, "root", user.ID); err == nil {
 		t.Fatal("user scope lost on restart")
+	}
+}
+
+// Steering absorbs only work answered where the active run answers: a local
+// heartbeat is not folded into a Slack turn, nor a Slack one into a local run.
+func TestSteerAbsorbsOnlyWorkWithTheRunsDestination(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, newFake(), func(c *Config) {
+		c.ResolveDestination = func(context.Context, string) (string, error) { return "root", nil } // a Slack-bound root
+	})
+	local := WithRunDestination(ctx, "root", "") // a run answering owner input from a local client
+	beat := store.Source{Kind: "host", Event: "heartbeat"}
+	localWork, err := s.EnqueueWithMode(local, "root", "beat:local", "local beat", "steer", beat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slackWork, err := s.EnqueueWithMode(ctx, "root", "beat:slack", "slack beat", "steer", beat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		run     context.Context
+		absorbs string
+	}{{"slack turn", ctx, slackWork.ID}, {"local run", local, localWork.ID}} {
+		var got []string
+		if _, err = s.Steer(c.run, "root", func(key, _ string, _ store.Source) error { got = append(got, key); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != "task:"+c.absorbs {
+			t.Fatalf("%s absorbed %v, want only %s", c.name, got, c.absorbs)
+		}
+		if c.absorbs == slackWork.ID {
+			// Left queued, the local beat is claimed as its own turn after the Slack turn.
+			var status string
+			if err = s.db.QueryRow(`SELECT status FROM work WHERE id=?`, localWork.ID).Scan(&status); err != nil || status != "pending" {
+				t.Fatalf("local beat during the Slack turn: %q %v", status, err)
+			}
+		}
+	}
+	var destination, status string
+	if err = s.db.QueryRow(`SELECT destination,status FROM work WHERE id=?`, localWork.ID).Scan(&destination, &status); err != nil || destination != "" || status != "awaiting_response" {
+		t.Fatalf("local beat %q %q %v", destination, status, err)
 	}
 }

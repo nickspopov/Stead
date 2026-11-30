@@ -72,11 +72,11 @@ func TestSteerAppendsOnceAndWaitsForRunReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	appends := 0
-	appended, err := s.Steer(ctx, "root", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
+	appended, err := s.Steer(WithRunDestination(ctx, "root", ""), "root", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
 	if err != nil || !appended || appends != 1 {
 		t.Fatalf("append %v %d %v", appended, appends, err)
 	}
-	appended, err = s.Steer(ctx, "root", func(key, text string, _ store.Source) error { appends++; return nil })
+	appended, err = s.Steer(WithRunDestination(ctx, "root", ""), "root", func(key, text string, _ store.Source) error { appends++; return nil })
 	if err != nil || appended || appends != 1 {
 		t.Fatal("steering input duplicated")
 	}
@@ -113,11 +113,11 @@ func TestSafePointSteersClaimedBusyWorkButExcludesOwnPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	appends := 0
-	own, err := s.SteerExcept(ctx, "root", "task:"+claimed.id, func(key, text string, _ store.Source) error { appends++; return nil })
+	own, err := s.SteerExcept(WithRunDestination(ctx, "root", ""), "root", "task:"+claimed.id, func(key, text string, _ store.Source) error { appends++; return nil })
 	if err != nil || own || appends != 0 {
 		t.Fatalf("primary input self-steered %v %d %v", own, appends, err)
 	}
-	steered, err := s.SteerExcept(ctx, "root", "foreground-other-input", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
+	steered, err := s.SteerExcept(WithRunDestination(ctx, "root", ""), "root", "foreground-other-input", func(key, text string, _ store.Source) error { appends++; engine.receipts[key] = "running"; return nil })
 	if err != nil || !steered || appends != 1 {
 		t.Fatalf("busy claimed work missed %v %d %v", steered, appends, err)
 	}

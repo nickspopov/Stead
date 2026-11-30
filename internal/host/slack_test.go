@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
 func TestSlackCallsChildReadOnlyRootReadWrite(t *testing.T) {
@@ -85,7 +87,13 @@ func TestSlackReplyQueuesForSlackRootsOnly(t *testing.T) {
 	if err != nil || string(raw) != `{"queued":true}` {
 		t.Fatalf("routed reply: %s %v", raw, err)
 	}
-	if want := []string{routed + " Review verdict: BLOCKING reply/run/call/abc"}; !reflect.DeepEqual(queued, want) {
+	if _, err = f.h.Slack(tasks.WithRunDestination(ctx, routed, ""), routed, "slack.reply", args); err == nil || !strings.Contains(err.Error(), "answers locally") {
+		t.Fatalf("reply from a locally answered run: %v", err)
+	}
+	if _, err = f.h.Slack(tasks.WithRunDestination(ctx, routed, routed), routed, "slack.reply", args); err != nil {
+		t.Fatalf("reply from a Slack-answered run: %v", err)
+	}
+	if want := []string{routed + " Review verdict: BLOCKING reply/run/call/abc", routed + " Review verdict: BLOCKING reply/run/call/abc"}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("queued %v", queued)
 	}
 	f.h.SlackDeliver = func(context.Context, string, string, string) error { return sql.ErrNoRows }

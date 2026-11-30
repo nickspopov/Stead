@@ -148,7 +148,8 @@ func TestMemoryListRequestPinning(t *testing.T) {
 	}
 	_, requests := memoryTestCell(t, e, id, `import stead
 old = stead.call("memory.list", dir="projects")
-stead.call("memory.write", path="projects/new.md", content="# New\n")
+written = stead.call("memory.write", path="projects/new.md", content="# New\n")
+assert set(written) == {"revision", "path"} and written["path"] == "projects/new.md" and len(written["revision"]) >= 40, written
 pinned = stead.call("memory.list", dir="projects")
 assert pinned == old, (old, pinned)
 assert pinned["Total"] == 1

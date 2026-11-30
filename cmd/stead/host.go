@@ -222,13 +222,6 @@ func (p *hostProfile) view() localapi.Profile {
 	return view
 }
 
-// profileSystemPrompt names the profile and its slash command.
-func profileSystemPrompt(id, name, command string) string {
-	identity := "You are " + name + ", the owner's personal assistant running in Stead."
-	rest := strings.Replace(strings.TrimPrefix(systemPrompt, defaultIdentity), "via /stead model ", "via "+command+" model ", 1)
-	return identity + rest
-}
-
 // scan loads every agents/<id>/config.json. It never creates a profile home.
 func (h *steadHost) scan() error {
 	entries, err := os.ReadDir(filepath.Join(h.root, "agents"))
@@ -530,7 +523,7 @@ func (h *steadHost) runProfile(ctx context.Context, p *hostProfile, explicit boo
 	p.mu.Lock()
 	p.slack = slot
 	p.mu.Unlock()
-	d = &daemonRuntime{command: "host", home: p.home, config: c, owner: owner, root: h.root, profile: p.id, system: profileSystemPrompt(p.id, name, slackCommand(p.id, c)),
+	d = &daemonRuntime{command: "host", home: p.home, config: c, owner: owner, root: h.root, profile: p.id, system: systemPrompt(name, slackCommand(p.id, c), slot != nil),
 		authFile: filepath.Join(h.root, "auth", "providers.json"), slackSlot: slot}
 	if err = d.compose(ctx); err != nil {
 		fail(err)

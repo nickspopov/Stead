@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
 // slackWrites are the slack.* methods that change Slack; subagents may only read.
@@ -36,13 +38,18 @@ func (h *Host) Slack(ctx context.Context, conversation, method string, args json
 }
 
 // slackReply queues text for the conversation's own Slack thread through the
-// proactive outbox, the same path as host deliveries.
+// proactive outbox, the same path as host deliveries. Like SendFile, a run that
+// answers locally (owner input from a local client and work it started) may not
+// reply in Slack.
 func (h *Host) slackReply(ctx context.Context, conversation, origin string, raw json.RawMessage) (json.RawMessage, error) {
+	destination, inRun := tasks.RunDestination(ctx, conversation)
 	switch {
 	case origin == OriginChild:
 		return nil, errors.New("slack.reply requires a root conversation; subagents may only read Slack")
 	case origin != OriginSlack:
 		return nil, errors.New("slack.reply requires a Slack-bound conversation; use slack.post with a channel")
+	case inRun && destination == "":
+		return nil, errors.New("slack.reply: this run answers locally; put the result in your final answer, or use slack.post with channel and thread_ts if a Slack thread must see it")
 	case h.SlackDeliver == nil:
 		return nil, ErrTransportDisabled
 	}

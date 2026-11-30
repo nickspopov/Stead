@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -82,5 +83,97 @@ func TestWorkCreatedInARunInheritsItsDestination(t *testing.T) {
 	}
 	if d, err := e.s.destination(ctx, "root"); err != nil || d != "root" {
 		t.Fatalf("outside a run the resolver decides: %q %v", d, err)
+	}
+}
+
+// A reused child's completion follows its latest assignment, not its spawn:
+// spawned locally and continued from Slack it reports to Slack, and back.
+func TestReusedChildCompletionFollowsLatestAssignment(t *testing.T) {
+	s := openTest(t, newFake(), func(c *Config) {
+		c.ResolveDestination = func(_ context.Context, conv string) (string, error) {
+			if strings.HasPrefix(conv, "conv-") {
+				return "", nil
+			}
+			return conv, nil // a Slack-bound root
+		}
+	})
+	start(t, s)
+	slack := context.Background()
+	local := WithRunDestination(slack, "root", "")
+	for i, c := range []struct {
+		spawn, send context.Context
+		want        [2]string
+	}{{local, slack, [2]string{"", "root"}}, {slack, local, [2]string{"root", ""}}} {
+		child, err := s.Spawn(c.spawn, "root", fmt.Sprintf("worker-%d", i), "first task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		notices := func() []string {
+			var got []string
+			rows, _ := s.db.Query(`SELECT destination FROM work WHERE sender_id=? AND dedup_key LIKE 'completion:%' ORDER BY created_ns`, child.ID)
+			defer rows.Close()
+			for rows.Next() {
+				var d string
+				rows.Scan(&d)
+				got = append(got, d)
+			}
+			return got
+		}
+		eventually(t, func() bool { return len(notices()) == 1 })
+		if _, err = s.Send(c.send, "root", child.ID, "again", "second task"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() bool { return len(notices()) == 2 })
+		if got := notices(); got[0] != c.want[0] || got[1] != c.want[1] {
+			t.Fatalf("case %d: completion destinations %q, want %q", i, got, c.want)
+		}
+	}
+}
+
+// Astra's overlap: a child spawned locally gets a Slack assignment while the
+// local one is still queued. The send is rejected and the local result stays
+// local; a send from the same destination is accepted.
+func TestChildSendFromAnotherDestinationWaitsForUnfinishedWork(t *testing.T) {
+	s := openTest(t, newFake(), func(c *Config) {
+		c.ResolveDestination = func(_ context.Context, conv string) (string, error) {
+			if strings.HasPrefix(conv, "conv-") {
+				return "", nil
+			}
+			return conv, nil // a Slack-bound root
+		}
+	})
+	slack := context.Background()
+	local := WithRunDestination(slack, "root", "")
+	child, err := s.Spawn(local, "root", "worker", "private A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SendWithMode(slack, "root", child.ID, "public", "public B", "follow_up"); err == nil || !strings.Contains(err.Error(), "spawn another child") {
+		t.Fatalf("cross-destination send with queued work: %v", err)
+	}
+	if _, err = s.SendWithMode(local, "root", child.ID, "private", "private C", "follow_up"); err != nil {
+		t.Fatalf("same-destination send: %v", err)
+	}
+	start(t, s)
+	notices := func() []string {
+		var got []string
+		rows, _ := s.db.Query(`SELECT destination FROM work WHERE sender_id=? AND dedup_key LIKE 'completion:%' ORDER BY created_ns`, child.ID)
+		defer rows.Close()
+		for rows.Next() {
+			var d string
+			rows.Scan(&d)
+			got = append(got, d)
+		}
+		return got
+	}
+	eventually(t, func() bool { return len(notices()) == 2 })
+	for _, d := range notices() {
+		if d != "" {
+			t.Fatalf("local results rerouted: %q", notices())
+		}
+	}
+	// Once everything is reported, the child may be reused from Slack.
+	if _, err = s.SendWithMode(slack, "root", child.ID, "public-later", "public B", "follow_up"); err != nil {
+		t.Fatalf("send after the child settled: %v", err)
 	}
 }

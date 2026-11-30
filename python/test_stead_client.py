@@ -175,6 +175,39 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TypeError):
             module.slack.post("C1")
 
+    async def test_memory_recall_reflection_shortcuts(self):
+        import types
+        import stead_client
+        calls = []
+        module = types.ModuleType("stead_fixture")
+        module.call = lambda method, **arguments: calls.append((method, arguments))
+        async def acall(method, **arguments):
+            calls.append((method, arguments))
+        module.acall = acall
+        stead_client.install(module)
+        module.memory.list("notes/2026/")
+        module.memory.log("MEMORY.md", limit=5)
+        module.memory.read(path="MEMORY.md")
+        module.recall("Kira")
+        module.recall.around(42, before=1)
+        await module.a.recall("async")
+        module.reflection.settings()
+        module.runtime.info()
+        module.agents.progress("halfway")
+        self.assertEqual(calls, [
+            ("memory.list", dict(dir="notes/2026/")), ("memory.log", dict(path="MEMORY.md", limit=5)),
+            ("memory.read", dict(path="MEMORY.md")), ("recall", dict(query="Kira")),
+            ("recall.around", dict(message_id=42, before=1)), ("recall", dict(query="async")),
+            ("reflection.settings", {}), ("runtime.info", {}), ("agents.progress", dict(text="halfway"))])
+        calls.clear()
+        with self.assertRaises(TypeError):
+            module.memory.delete("a.md", path="b.md")
+        self.assertEqual(calls, [])
+        with self.assertRaises(TypeError):
+            module.memory("x")
+        with self.assertRaises(TypeError):
+            module.memory.write("MEMORY.md", "text")
+
 
 if __name__ == "__main__":
     unittest.main()
