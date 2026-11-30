@@ -178,7 +178,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	}
 	system, authFile := d.system, d.authFile
 	if system == "" {
-		system = profileSystemPrompt(localapi.DefaultProfile, "Stead", slackCommand(localapi.DefaultProfile, c))
+		system = profileSystemPrompt(localapi.DefaultProfile, profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c))
 	}
 	if authFile == "" {
 		authFile = filepath.Join(home, "auth", "providers.json")
