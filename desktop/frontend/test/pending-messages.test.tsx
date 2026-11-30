@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { Conversation, Receipt } from "../src/bridge/types";
 import { Composer } from "../src/composer/composer";
-import { bubbles, outbox, reconcile, type Sent } from "../src/composer/outbox";
+import { bubbles, inHistory, outbox, reconcile, type Sent } from "../src/composer/outbox";
 import * as receipts from "../src/composer/receipts";
 import { running } from "../src/shell/state";
 import { connection, home, profileStore } from "../src/state/profile";
@@ -20,46 +20,34 @@ configureTranscriptAPI(() => ({ snapshot: never, before: never, after: never }))
 home.value = { home: "/h" } as never;
 connection.value = "connected";
 
-const owner = (id: number, text: string): Item => ({ kind: "row", key: `m${id}`, order: id, row: { id, kind: "user", text: { text, bytes: text.length }, source: { kind: "owner" } } });
+const owner = (id: number, text: string, ids: { work_id?: string; request_id?: string } = {}): Item => ({
+  kind: "row",
+  key: `m${id}`,
+  order: id,
+  row: { id, kind: "user", text: { text, bytes: text.length }, source: { kind: "owner", ...ids } },
+});
 const queued = (work_id: string, text: string, mode = "follow_up"): QueueItem => ({ work_id, mode, preview: { text, bytes: text.length }, created_at: "" });
-const sent = (requestID: string, text: string, more: Partial<Sent> = {}): Sent => ({ requestID, text, mode: "follow_up", attachments: [], after: 10, state: "accepted", ...more });
+const sent = (requestID: string, text: string, more: Partial<Sent> = {}): Sent => ({ requestID, text, mode: "follow_up", attachments: [], state: "accepted", ...more });
 
-const pend = (...a: Parameters<typeof reconcile>) => reconcile(...a).pending;
+const pend = (list: readonly Sent[], items: readonly Item[], queue: readonly QueueItem[], running: boolean) => reconcile(list, inHistory(items), queue, running).pending;
 
-test("an owner row after the send confirms the message; an older identical row does not", () => {
-  const list = [sent("r1", "hello")];
-  expect(pend(list, [owner(10, "hello")], [], true)).toEqual([{ ...list[0], seen: true }]);
-  expect(reconcile(list, [owner(10, "hello"), owner(11, " hello ")], [], true)).toEqual({ pending: [], rows: [11] });
+test("a row with the message's request id or work id confirms it; a row with the same text does not", () => {
+  const list = [sent("r1", "hello", { state: "sending" }), sent("r2", "hello", { workID: "w2" })];
+  expect(pend(list, [owner(11, "hello")], [list[1]].map((s) => queued(s.workID!, s.text)), true)).toEqual([list[0], { ...list[1], queued: true }]);
+  expect(reconcile(list, inHistory([owner(11, "hello", { request_id: "r1" })]), [], true).confirmed).toEqual([list[0]]);
+  expect(pend(list, [owner(11, "hello", { request_id: "r1" }), owner(12, "hello", { work_id: "w2" })], [], true)).toEqual([]);
 });
 
-test("one row confirms one message, in send order", () => {
-  const list = [sent("r1", "again", { seen: true }), sent("r2", "again", { seen: true })];
-  expect(reconcile(list, [owner(11, "again")], [], true)).toEqual({ pending: [list[1]], rows: [11] });
-});
-
-test("a claimed row never confirms another message on a later call", () => {
-  const list = [sent("r1", "again", { state: "unknown" }), sent("r2", "again", { state: "unknown" })];
-  const history = [owner(11, "again")];
-  const once = reconcile(list, history, [], true);
-  const taken = new Set(once.rows);
-  expect(pend(once.pending, history, [], true, taken)).toBe(once.pending);
-  expect(pend(once.pending, [...history, owner(12, "again")], [], true, taken)).toEqual([]);
-});
-
-test("a truncated row confirms by prefix, and only one of two messages sharing that prefix", () => {
-  const row = owner(11, "long");
-  if (row.kind === "row") row.row.text!.truncated = true;
-  expect(pend([sent("r1", "long message")], [row], [], true)).toEqual([]);
-  const two = [sent("r1", "long message A", { state: "unknown" }), sent("r2", "long message B", { state: "unknown" })];
-  const once = reconcile(two, [row], [], true);
-  expect(once.pending).toEqual([two[1]]);
-  expect(pend(once.pending, [row], [], true, new Set(once.rows))).toBe(once.pending);
+test("an unknown or failed message is confirmed only by its own request id", () => {
+  const list = [sent("r1", "x", { state: "unknown" }), sent("r2", "x", { state: "failed", error: "no" })];
+  expect(pend(list, [owner(11, "x", { request_id: "other" })], [], false)).toBe(list);
+  expect(pend(list, [owner(11, "x", { request_id: "r1" })], [], false)).toEqual([list[1]]);
 });
 
 test("queued work shows in queue order, merged with its local message, then messages not admitted", () => {
   const list = [sent("r1", "first local", { workID: "w2" }), sent("r2", "rejected", { state: "failed", error: "no" }), sent("r3", "on its way", { state: "sending" })];
   const queue = [queued("w1", "from Slack"), queued("w2", "first loc", "steer")];
-  expect(bubbles(list, queue).map((b) => [b.key, b.text, b.state, b.mode])).toEqual([
+  expect(bubbles(list, queue, inHistory([])).map((b) => [b.key, b.text, b.state, b.mode])).toEqual([
     ["w1", "from Slack", "queued", "follow_up"],
     ["r1", "first local", "queued", "steer"],
     ["r2", "rejected", "failed", "follow_up"],
@@ -67,19 +55,25 @@ test("queued work shows in queue order, merged with its local message, then mess
   ]);
 });
 
-test("admitted work that left the queue with no row and no run was cancelled", () => {
+test("a queue item whose work id is in history is not shown, even with no local message", () => {
+  const queue = [queued("w1", "from the TUI", "steer"), queued("w2", "next")];
+  expect(bubbles([], queue, inHistory([owner(11, "from the TUI", { work_id: "w1" })])).map((b) => b.key)).toEqual(["w2"]);
+});
+
+test("admitted work out of the queue with no row is verified once per state, never dropped by reconcile", () => {
   const list = [sent("r1", "later", { workID: "w1" })];
   const seen = pend(list, [], [queued("w1", "later")], true);
-  expect(seen).toEqual([{ ...list[0], seen: true, queued: true }]);
-  // Cancelled from the queue: gone at once, also while a run is active.
-  expect(pend(seen, [], [], true)).toEqual([]);
-  // Taken by the run without ever being seen queued: kept until its row or the run ends.
-  const taken = pend(list, [], [], true);
-  expect(pend(taken, [], [], true)).toBe(taken);
-  expect(pend(taken, [], [], false)).toEqual([]);
-  // A failed or unknown message is never dropped by the queue.
-  const kept = [sent("r2", "x", { state: "failed", seen: true }), sent("r3", "y", { state: "unknown" })];
-  expect(pend(kept, [], [], false)).toBe(kept);
+  expect(seen).toEqual([{ ...list[0], queued: true }]);
+  // Left the queue: started or cancelled, unknown until the row or the work status says.
+  const left = reconcile(seen, inHistory([]), [], true);
+  expect(left.pending).toEqual([{ ...seen[0], verified: "true|true" }]);
+  expect(left.verify).toEqual(left.pending);
+  expect(reconcile(left.pending, inHistory([]), [], true)).toEqual({ pending: left.pending, confirmed: [], verify: [] });
+  // The run ended without its row: verified again.
+  expect(reconcile(left.pending, inHistory([]), [], false).verify).toEqual([{ ...seen[0], verified: "true|false" }]);
+  // A failed or unknown message is never verified or dropped by the queue.
+  const kept = [sent("r2", "x", { state: "failed" }), sent("r3", "y", { state: "unknown" })];
+  expect(reconcile(kept, inHistory([]), [], false)).toEqual({ pending: kept, confirmed: [], verify: [] });
 });
 
 // The composer and the pending view mounted together, as in the conversation pane.
@@ -150,11 +144,11 @@ test("send → pending at once → queued → confirmed by its row; the composer
   expect(shown()).toEqual(["queued:ship it"]);
   expect(buttons()).toEqual(["Cancel queued input…"]);
   expect(composerShape()).toBe(shape);
-  // The run takes it: it leaves the queue (the bubble goes, as for a cancel) and its row arrives, with no duplicate.
+  // The run takes it: it leaves the queue before its row arrives; the bubble stays until the row, with no duplicate.
   await act(() => void (workData(profileStore("default")).value = { ...workData(profileStore("default")).value, queues: {} }));
   await flush();
-  expect(shown()).toEqual([]);
-  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "ship it")]));
+  expect(shown()).toEqual(["sending:ship it"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "ship it", { work_id: "w1", request_id: "req-1" })]));
   await flush();
   expect(shown()).toEqual([]);
   expect(outbox.value).toEqual({});
@@ -244,6 +238,10 @@ test("Retry resends the failed snapshot with its attachments under a new id and 
   expect(area().value).toBe("unsent B");
   expect(receipts.draft(c, "c1")).toBe("unsent B");
   expect(shown()).toEqual(["sending:A"]);
+  // The row of the resent request confirms it before its receipt arrives.
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "A", { request_id: "req-2", work_id: "w-req-2" })]));
+  await flush();
+  expect(shown()).toEqual([]);
 });
 
 test("Retry while another send is in flight keeps the failed bubble and posts nothing", async () => {
@@ -259,29 +257,106 @@ test("Retry while another send is in flight keeps the failed bubble and posts no
   expect(shown()).toEqual(["failed:A", "sending:B"]);
 });
 
-test("a message sent before the transcript loaded is never confirmed by a row", async () => {
+test("a message sent before the transcript loaded is confirmed by its own row once it loads, not by an identical older one", async () => {
   transcript("default", "c1").loaded.value = false;
+  transcript("default", "c1").items.value = [];
   await mount();
   await send("hello");
   await flush();
+  await act(() => void (workData(profileStore("default")).value = { ...workData(profileStore("default")).value, queues: { c1: [queued("w-req-1", "hello", "steer")] } }));
   await act(() => void (transcript("default", "c1").items.value = [owner(5, "hello")]));
   await flush();
-  expect(shown()).toEqual(["sending:hello"]);
+  expect(shown()).toEqual(["queued:hello"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "hello"), owner(6, "hello", { work_id: "w-req-1", request_id: "req-1" })]));
+  await flush();
+  expect(shown()).toEqual([]);
 });
 
-test("a late receipt neither revives a confirmed send nor lets a claimed row confirm the next", async () => {
+test("a late receipt does not revive a confirmed send, and a row confirms only its own request", async () => {
   const late: ((e: unknown) => void)[] = [];
   answer = (id) => (id === "req-1" ? Promise.resolve({ request_id: id, status: "accepted", work_id: "w1" } as Receipt) : new Promise((_, fail) => late.push(fail)));
   await mount();
   await send("again");
   await flush();
   await send("again");
-  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "again")]));
+  const confirmed = [owner(5, "earlier"), owner(6, "again", { work_id: "w1", request_id: "req-1" })];
+  await act(() => void (transcript("default", "c1").items.value = confirmed));
   await flush();
   expect(shown()).toEqual(["sending:again"]);
   late[0]({ code: "unavailable", message: "connection lost", retryable: true });
   await flush();
-  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "again")]));
+  await act(() => void (transcript("default", "c1").items.value = [...confirmed]));
   await flush();
   expect(shown()).toEqual(["unknown:again"]);
+});
+
+test("a steer confirmed by its history row leaves no bubble while the queue snapshot still lists it", async () => {
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1" } as Receipt);
+  await mount();
+  await send("steer now");
+  await flush();
+  const lagging = { ...workData(profileStore("default")).value, queues: { c1: [queued("w1", "steer now", "steer")] } };
+  await act(() => void (workData(profileStore("default")).value = lagging));
+  expect(shown()).toEqual(["queued:steer now"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "steer now", { work_id: "w1", request_id: "req-1" })]));
+  await flush();
+  expect(shown()).toEqual([]);
+});
+
+test("a queued follow-up confirmed by its work id leaves no bubble while the queue snapshot still lists it", async () => {
+  running.value = { default: [] };
+  await mount();
+  await send("next turn");
+  await flush();
+  const lagging = { ...workData(profileStore("default")).value, queues: { c1: [queued("w-req-1", "next turn")] } };
+  await act(() => void (workData(profileStore("default")).value = lagging));
+  expect(shown()).toEqual(["queued:next turn"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "next turn", { work_id: "w-req-1" })]));
+  await flush();
+  expect(shown()).toEqual([]);
+  expect(outbox.value).toEqual({});
+});
+
+test("leaving the queue keeps the bubble while the work runs; a verified cancel removes it", async () => {
+  let status = "running";
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: status } as Receipt);
+  await mount();
+  await send("one");
+  await flush();
+  const queue = (...items: QueueItem[]) => act(() => void (workData(profileStore("default")).value = { ...workData(profileStore("default")).value, queues: { c1: items } }));
+  await queue(queued("w-req-1", "one"));
+  await queue();
+  await flush();
+  expect(shown()).toEqual(["sending:one"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "one", { work_id: "w-req-1" })]));
+  await flush();
+  expect(shown()).toEqual([]);
+  status = "pending";
+  await send("two");
+  await flush();
+  await queue(queued("w-req-2", "two"));
+  expect(shown()).toEqual(["queued:two"]);
+  status = "cancelled";
+  await queue();
+  await flush();
+  expect(shown()).toEqual([]);
+  expect(outbox.value).toEqual({});
+});
+
+test("a request confirmed by its row is settled: the same text sent again gets a fresh request id", async () => {
+  answer = (id) => Promise.resolve({ request_id: id, status: "pending" } as Receipt);
+  await mount();
+  await send("same");
+  await flush();
+  expect(shown()).toEqual(["unknown:same"]);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "same", { request_id: "req-1" })]));
+  await flush();
+  expect(shown()).toEqual([]);
+  expect(receipts.pendingFor(c, "c1")).toBe(undefined);
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}` } as Receipt);
+  await send("same");
+  await flush();
+  // req-1 was re-posted while its receipt stayed pending; the new send is req-2.
+  expect([...new Set(posted.map((p) => p.id))]).toEqual(["req-1", "req-2"]);
+  expect(shown()).toEqual(["sending:same"]);
 });

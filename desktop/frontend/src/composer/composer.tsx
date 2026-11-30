@@ -16,14 +16,13 @@ import { ModelChips, Picker } from "../picker/picker";
 import { commit, loadCatalog, pickerQuery } from "../picker/state";
 import { mutationBlock, softKeys } from "../shell/state";
 import { profileStore, type ProfileStore } from "../state/profile";
-import { newestRead } from "../state/transcript";
 import { reading, readingKey } from "../transcript/reading";
 import { Tooltip } from "../ui";
 import "../ui/composer.css";
 import { ContextGauge } from "./gauge";
 import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
 import { LiveLine, runActive } from "./live";
-import { actions, drop, outboxKey, sentFor, upsert, type Sent } from "./outbox";
+import { actions, drop, outboxKey, sentFor, settled, upsert, type Sent } from "./outbox";
 import * as receipts from "./receipts";
 import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
 
@@ -50,7 +49,7 @@ export interface ComposerProps {
 /** Caption is a local command note (paused commands, /cwd), not delivery state. */
 type Caption = { tone: "ok" | "error"; text: string } | null;
 
-/** delivered applies a send result to the sent message. Work that already finished has its row in history. */
+/** delivered applies a send result to the sent message. */
 function delivered(sent: Sent, result: receipts.SendResult): Sent {
   if ("error" in result) {
     return { ...sent, state: result.keep ? "unknown" : "failed", error: result.error.message };
@@ -61,8 +60,7 @@ function delivered(sent: Sent, result: receipts.SendResult): Sent {
   if (result.receipt.status === "rejected") {
     return { ...sent, state: "failed", error: result.receipt.detail || "rejected" };
   }
-  const { work_id, work_status } = result.receipt;
-  return { ...sent, state: "accepted", error: undefined, workID: work_id, seen: !!work_status && work_status !== "pending" && work_status !== "running" };
+  return { ...sent, state: "accepted", error: undefined, workID: result.receipt.work_id };
 }
 
 export function Composer(props: ComposerProps) {
@@ -130,7 +128,7 @@ export function Composer(props: ComposerProps) {
     el.value = receipts.draft(c, id);
     const left = receipts.pendingFor(c, id);
     if (left && !sentFor(key).some((s) => s.requestID === left.requestID)) {
-      upsert(key, { ...left, after: Infinity, state: "unknown", error: "a message from before may not have been admitted" });
+      upsert(key, { ...left, state: "unknown", error: "a message from before may not have been admitted" });
     }
   }, []);
 
@@ -143,7 +141,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     const snapshot = receipts.pendingFor(c, id)!;
-    const base: Sent = { ...(sent ?? { after: newestRead(profileId, id) }), ...snapshot, state: "sending", error: undefined };
+    const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
     upsert(key, base);
     if (!sent) {
       setText("");
@@ -153,7 +151,10 @@ export function Composer(props: ComposerProps) {
       setInFlight(false);
       // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
-      if (current) {
+      // Work that already finished (a duplicate request) has its row in history or never will.
+      if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
+        drop(key, base.requestID);
+      } else if (current) {
         upsert(key, delivered(current, result));
       }
     });
@@ -189,6 +190,16 @@ export function Composer(props: ComposerProps) {
       setText(el.value ? `${el.value}\n${s.text}` : s.text);
       el.focus();
     },
+    confirmed: (s) => receipts.confirmed(c, id, s.requestID),
+    verify: (s) =>
+      void lookup(s.requestID).then(
+        (r) => {
+          if (settled(r.work_status)) {
+            drop(key, s.requestID);
+          }
+        },
+        () => {},
+      ),
   });
   useEffect(() => () => void actions.delete(key), [key]);
 

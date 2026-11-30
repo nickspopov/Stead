@@ -276,17 +276,21 @@ type Row struct {
 // Source mirrors store.Source (internal/store/store.go): who produced a row,
 // recorded at admission. Kind is owner, assistant, tool, subagent, agent, host
 // or job; the other fields depend on it: Via (owner: local|slack), ID/Name/Relation (agent), ID/Name/
-// Status/Update (subagent), Event (host, tool), ID/Name/JobKind (job).
+// Status/Update (subagent), Event (host, tool), ID/Name/JobKind (job). WorkID is
+// the admitting work (QueueItem.WorkID) of a row that came from the work queue;
+// RequestID the input.submit request (Receipt.RequestID) of local owner input.
 type Source struct {
-	Kind     string `json:"kind"`
-	Via      string `json:"via,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Relation string `json:"relation,omitempty"`
-	Event    string `json:"event,omitempty"`
-	JobKind  string `json:"job_kind,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Update   bool   `json:"update,omitempty"`
+	Kind      string `json:"kind"`
+	Via       string `json:"via,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Relation  string `json:"relation,omitempty"`
+	Event     string `json:"event,omitempty"`
+	JobKind   string `json:"job_kind,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Update    bool   `json:"update,omitempty"`
+	WorkID    string `json:"work_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // Step is one python_repl cell. Code comes from the call Arguments {"code"};

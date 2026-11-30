@@ -5,7 +5,7 @@
 import { useEffect } from "preact/hooks";
 import type { Conversation } from "../bridge/types";
 import { runActive } from "../composer/live";
-import { actions, bubbles, claimed, outboxKey, put, reconcile, sentFor, type Bubble } from "../composer/outbox";
+import { actions, bubbles, inHistory, outboxKey, put, reconcile, sentFor, type Bubble } from "../composer/outbox";
 import { profileStore } from "../state/profile";
 import { transcript } from "../state/transcript";
 import { Button, IconButton } from "../ui";
@@ -31,18 +31,19 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
   const items = transcript(profileId, conversation.id).items.value;
   const queue = workData(profileStore(profileId)).value.queues[conversation.id] ?? [];
   const running = runActive(profileId, conversation);
-  const taken = claimed.get(key) ?? new Set<number>();
-  const { pending } = reconcile(list, items, queue, running, taken);
+  const history = inHistory(items);
+  const { pending } = reconcile(list, history, queue, running);
   useEffect(() => {
     const current = sentFor(key);
-    const next = reconcile(current, items, queue, running, taken);
-    next.rows.forEach((id) => taken.add(id));
-    claimed.set(key, taken);
+    const next = reconcile(current, history, queue, running);
     if (next.pending !== current) {
       put(key, next.pending);
     }
+    const act = actions.get(key);
+    next.confirmed.forEach((s) => act?.confirmed(s));
+    next.verify.forEach((s) => act?.verify(s));
   });
-  const shown = bubbles(pending, queue);
+  const shown = bubbles(pending, queue, history);
   if (!shown.length) {
     return null;
   }

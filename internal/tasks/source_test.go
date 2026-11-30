@@ -68,7 +68,7 @@ func TestEnqueueSourceReachesInputSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.InputSource(ctx, "task:"+a.ID); err != nil || got != want {
+	if got, err := s.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", WorkID: a.ID}) {
 		t.Fatalf("input source %+v %v", got, err)
 	}
 	if got, err := s.InputSource(ctx, "task:unknown"); err != nil || got != (store.Source{}) {
@@ -79,10 +79,11 @@ func TestEnqueueSourceReachesInputSource(t *testing.T) {
 func TestSteeringPassesAdmittedSource(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t, newFake(), nil)
-	want := store.Source{Kind: "owner", Via: "local"}
-	if _, err := s.EnqueueWithMode(ctx, "root", "local:1", "steer me", "steer", want); err != nil {
+	a, err := s.EnqueueWithMode(ctx, "root", "local:1", "steer me", "steer", store.Source{Kind: "owner", Via: "local", RequestID: "1"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	want := store.Source{Kind: "owner", Via: "local", RequestID: "1", WorkID: a.ID}
 	var got store.Source
 	if _, err := s.Steer(ctx, "root", func(_, _ string, source store.Source) error { got = source; return nil }); err != nil || got != want {
 		t.Fatalf("steered source %+v %v", got, err)

@@ -56,6 +56,10 @@ type Source struct {
 	JobKind  string `json:"job_kind,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Update   bool   `json:"update,omitempty"`
+	// WorkID is the task work that admitted the row; RequestID the local
+	// client request (input.submit) behind that work.
+	WorkID    string `json:"work_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 type Store struct {

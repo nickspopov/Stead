@@ -576,7 +576,7 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	if err = h.writeReceipt(durable, *r); err != nil {
 		return Receipt{}, err
 	}
-	a, err := h.Tasks.EnqueueWithMode(durable, req.ConversationID, inputKey(req.RequestID), req.Text, mode, store.Source{Kind: "owner", Via: "local"})
+	a, err := h.Tasks.EnqueueWithMode(durable, req.ConversationID, inputKey(req.RequestID), req.Text, mode, store.Source{Kind: "owner", Via: "local", RequestID: req.RequestID})
 	if err != nil {
 		// Whether the task row committed is decided only by reading it back.
 		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, req.ConversationID, inputKey(req.RequestID))

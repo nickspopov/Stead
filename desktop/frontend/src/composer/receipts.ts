@@ -143,6 +143,15 @@ export function dismiss(c: Composer, conversationID: string): void {
   save(c, conversationID);
 }
 
+/** confirmed forgets the pending snapshot of a request whose history row exists, so the next send gets a fresh id. */
+export function confirmed(c: Composer, conversationID: string, requestID: string): void {
+  load(c, conversationID);
+  if (c.pending[conversationID]?.requestID === requestID) {
+    delete c.pending[conversationID];
+    save(c, conversationID);
+  }
+}
+
 /**
  * keepRequestID tells whether a failed command must be retried with the same
  * request id: only when the outcome is unknown. A "rejected" receipt means

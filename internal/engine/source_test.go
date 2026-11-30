@@ -72,9 +72,11 @@ func TestTaskAndSteeredRowsCarryAdmissionSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.Tasks.EnqueueWithMode(ctx, id, "beat-1", "[heartbeat pulse]\n\ncheck", "steer", job); err != nil {
+	steer, err := e.Tasks.EnqueueWithMode(ctx, id, "beat-1", "[heartbeat pulse]\n\ncheck", "steer", job)
+	if err != nil {
 		t.Fatal(err)
 	}
+	bash.WorkID, job.WorkID = primary.ID, steer.ID
 	if _, started, err := e.TryRespondInput(ctx, id, "task:"+primary.ID, "[bash-done]\n{}"); err != nil || !started {
 		t.Fatal(started, err)
 	}
@@ -133,7 +135,7 @@ func TestBashDoneAdmissionIsHostEvent(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done"}) {
+	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", WorkID: a.ID}) {
 		t.Fatalf("bash-done source %+v %v", got, err)
 	}
 }
@@ -149,7 +151,7 @@ func TestSessionFirstPromptRecordsCreator(t *testing.T) {
 	if err := json.Unmarshal(raw, &created); err != nil || created.Admission.ID == "" {
 		t.Fatalf("create %s %v", raw, err)
 	}
-	want := store.Source{Kind: "agent", ID: creator, Name: "root", Relation: "peer"}
+	want := store.Source{Kind: "agent", ID: creator, Name: "root", Relation: "peer", WorkID: created.Admission.ID}
 	if got, err := e.Tasks.InputSource(ctx, "task:"+created.Admission.ID); err != nil || got != want {
 		t.Fatalf("session prompt source %+v %v", got, err)
 	}
@@ -176,6 +178,7 @@ func TestAgentMessageSourcesMatchTheirLabels(t *testing.T) {
 		if err = work.QueryRow(`SELECT id FROM work WHERE `+c.where, c.arg).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
+		c.want.WorkID = id
 		if got, err := e.Tasks.InputSource(ctx, "task:"+id); err != nil || got != c.want {
 			t.Errorf("%s: source %+v %v, want %+v", c.where, got, err, c.want)
 		}

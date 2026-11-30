@@ -1,8 +1,10 @@
 // Sent owner messages waiting for their transcript row. The transcript shows
-// them as pending bubbles at its tail (transcript/pending.tsx); a message is
-// confirmed, and its bubble gone, when an owner row with the same text arrives
-// after the newest row known at send time. Daemon queue items (work/state.ts)
-// are shown in the same style, merged with the local message of the same work id.
+// them as pending bubbles at its tail (transcript/pending.tsx). A history row
+// carries the ids that admitted it (Source.request_id, Source.work_id): a
+// message is confirmed, and its bubble gone, when a row with its request id or
+// work id is in the transcript. Daemon queue items (work/state.ts) are shown in
+// the same style, merged with the local message of the same work id, until a
+// row with their work id is in the transcript; the queue snapshot may lag.
 
 import { signal } from "@preact/signals";
 import type { InputMode } from "../bridge/types";
@@ -14,15 +16,13 @@ export interface Sent {
   readonly text: string;
   readonly mode: InputMode;
   readonly attachments: readonly string[];
-  /** Newest message id at send time; only later owner rows confirm it. Infinity: no row confirms it. */
-  readonly after: number;
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;
-  /** The admitted work was seen queued or running, or had finished; neither queued nor running now, with no row, it is gone (cancelled or already in history). */
-  readonly seen?: boolean;
-  /** The work was seen in the queue; leaving it with no row means it was cancelled, even while a run is active. */
+  /** The work was seen in the daemon queue. */
   readonly queued?: boolean;
+  /** The admitted work is neither queued nor in history, and its status was asked for (Actions.verify) in this state: `queued|running`. */
+  readonly verified?: string;
 }
 
 export interface Bubble {
@@ -43,11 +43,16 @@ export interface Actions {
   retry(sent: Sent): void;
   dismiss(sent: Sent): void;
   edit(sent: Sent): void;
+  /** The message's row is in history: its request is settled and must not be re-posted. */
+  confirmed(sent: Sent): void;
+  /** Asks the daemon for the work status; the message is dropped only when its work is settled (`settled`). */
+  verify(sent: Sent): void;
 }
 
+/** settled tells whether a work status is final: the work will never write a history row it has not written already. */
+export const settled = (status: string | undefined) => !!status && ["completed", "failed", "interrupted", "cancelled", "deleted"].includes(status);
+
 export const outbox = signal<Readonly<Record<string, readonly Sent[]>>>({});
-/** Row ids that already confirmed a message, per outbox key: a row confirms at most one message, ever. */
-export const claimed = new Map<string, Set<number>>();
 export const actions = new Map<string, Actions>();
 
 export const outboxKey = (profileId: string, conversationId: string) => `${profileId}/${conversationId}`;
@@ -77,56 +82,77 @@ export function drop(key: string, requestID: string): void {
   put(key, sentFor(key).filter((s) => s.requestID !== requestID));
 }
 
-function matches(row: Item, s: Sent): boolean {
-  if (row.kind !== "row" || row.row.kind !== "user" || row.row.source?.kind !== "owner" || row.row.id <= s.after) {
-    return false;
+/** Admitted ids of the history rows: the work ids and local request ids already in the transcript. */
+export interface InHistory {
+  readonly works: ReadonlySet<string>;
+  readonly requests: ReadonlySet<string>;
+}
+
+export function inHistory(items: readonly Item[]): InHistory {
+  const works = new Set<string>();
+  const requests = new Set<string>();
+  for (const i of items) {
+    const source = i.kind === "row" ? i.row.source : undefined;
+    if (source?.work_id) {
+      works.add(source.work_id);
+    }
+    if (source?.request_id) {
+      requests.add(source.request_id);
+    }
   }
-  const text = row.row.text?.text ?? "";
-  return row.row.text?.truncated ? s.text.startsWith(text) : text.trim() === s.text.trim();
+  return { works, requests };
 }
 
 /**
- * reconcile returns the messages still pending and the rows that confirmed
- * messages: an owner row not in `taken` confirms at most one message, in send
- * order; admitted work that left the queue, or was queued or running and is
- * neither now, with no row, was cancelled. A message newly queued or running is marked.
+ * reconcile returns the messages still pending, those confirmed by a history
+ * row with their request or work id, and those whose admitted work is neither
+ * queued nor in history in a state (was queued, run active) not yet verified.
+ * Leaving the queue is no proof of cancellation: the work may have started and
+ * its row not arrived yet, so such a message is verified, never dropped here.
  */
 export function reconcile(
   list: readonly Sent[],
-  items: readonly Item[],
+  history: InHistory,
   queue: readonly QueueItem[],
   running: boolean,
-  taken: ReadonlySet<number> = new Set(),
-): { pending: readonly Sent[]; rows: number[] } {
-  const rows: number[] = [];
+): { pending: readonly Sent[]; confirmed: Sent[]; verify: Sent[] } {
   const queued = new Set(queue.map((q) => q.work_id));
   const out: Sent[] = [];
+  const confirmed: Sent[] = [];
+  const verify: Sent[] = [];
   for (const s of list) {
-    if (s.state !== "failed") {
-      const row = items.find((i) => i.kind === "row" && !taken.has(i.row.id) && !rows.includes(i.row.id) && matches(i, s));
-      if (row?.kind === "row") {
-        rows.push(row.row.id);
-        continue;
-      }
+    if (history.requests.has(s.requestID) || (s.workID && history.works.has(s.workID))) {
+      confirmed.push(s);
+      continue;
     }
-    if (s.state !== "accepted") {
+    if (s.state !== "accepted" || !s.workID) {
       out.push(s);
       continue;
     }
-    const inQueue = !!s.workID && queued.has(s.workID);
-    const live = running || inQueue;
-    if ((s.queued && !inQueue) || (s.seen && !live)) {
+    if (queued.has(s.workID)) {
+      out.push(s.queued ? s : { ...s, queued: true });
       continue;
     }
-    out.push(live && (!s.seen || (inQueue && !s.queued)) ? { ...s, seen: true, ...(inQueue && { queued: true }) } : s);
+    const state = `${!!s.queued}|${running}`;
+    if (s.verified === state) {
+      out.push(s);
+      continue;
+    }
+    const next = { ...s, verified: state };
+    verify.push(next);
+    out.push(next);
   }
-  return { pending: out.length === list.length && out.every((s, i) => s === list[i]) ? list : out, rows };
+  return { pending: out.length === list.length && out.every((s, i) => s === list[i]) ? list : out, confirmed, verify };
 }
 
-/** bubbles orders the pending view: the daemon queue in its order, then the local messages not in it, in send order. */
-export function bubbles(list: readonly Sent[], queue: readonly QueueItem[]): Bubble[] {
+/**
+ * bubbles orders the pending view: the daemon queue in its order, without work
+ * already in history, then the local messages not in it, in send order.
+ */
+export function bubbles(list: readonly Sent[], queue: readonly QueueItem[], history: InHistory): Bubble[] {
   const byWork = new Map(list.filter((s) => s.workID).map((s) => [s.workID!, s]));
-  const queued = new Set(queue.map((q) => q.work_id));
+  const waiting = queue.filter((q) => !history.works.has(q.work_id));
+  const queued = new Set(waiting.map((q) => q.work_id));
   const local = (s: Sent): Bubble => ({
     key: s.requestID,
     text: s.text,
@@ -135,7 +161,7 @@ export function bubbles(list: readonly Sent[], queue: readonly QueueItem[]): Bub
     error: s.error,
     sent: s,
   });
-  const fromQueue = queue.map((q): Bubble => {
+  const fromQueue = waiting.map((q): Bubble => {
     const s = byWork.get(q.work_id);
     return { key: s?.requestID ?? q.work_id, text: s?.text ?? q.preview.text, mode: q.mode, state: "queued", sent: s, item: q };
   });

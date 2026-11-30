@@ -18,6 +18,10 @@ export interface Source {
   job_kind?: string;
   status?: string;
   update?: boolean;
+  /** The admitting work (QueueItem.work_id) of a row from the work queue. */
+  work_id?: string;
+  /** The input.submit request (Receipt.request_id) of local owner input. */
+  request_id?: string;
 }
 
 export interface TranscriptRow extends Row {

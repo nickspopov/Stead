@@ -13,12 +13,15 @@ func TestLocalSubmitIsOwnerInputWhateverItsText(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, &scripted{}, "")
 	conversation := f.create(t, "create", "work")
+	requests := []string{"in-1", "in-2"}
+	works := []string{}
 	for i, text := range []string{"[bash-done]\n{}", `Subagent "x" (id) completed.`} {
-		request := []string{"in-1", "in-2"}[i]
-		if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: request, ConversationID: conversation, Text: text}); err != nil {
+		r, err := f.h.SendInput(ctx, host.InputRequest{RequestID: requests[i], ConversationID: conversation, Text: text})
+		if err != nil {
 			t.Fatal(err)
 		}
-		waitWork(t, f.h, request, "completed")
+		works = append(works, r.WorkID)
+		waitWork(t, f.h, requests[i], "completed")
 	}
 	rows, _, err := f.e.Store.MessagesAfter(ctx, conversation, 0, 10, 1024)
 	if err != nil || len(rows) != 4 {
@@ -27,7 +30,7 @@ func TestLocalSubmitIsOwnerInputWhateverItsText(t *testing.T) {
 	for i, row := range rows {
 		want := store.Source{Kind: "assistant"}
 		if row.Role == "user" {
-			want = store.Source{Kind: "owner", Via: "local"}
+			want = store.Source{Kind: "owner", Via: "local", WorkID: works[i/2], RequestID: requests[i/2]}
 		}
 		if row.Source == nil || *row.Source != want || row.RunID == "" || row.CreatedNS == 0 {
 			t.Errorf("row %d %s: source %+v run %q", i, row.Role, row.Source, row.RunID)

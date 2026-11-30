@@ -490,7 +490,7 @@ func TestContinualExplicitIdleResumeRunsOnceAfterStartup(t *testing.T) {
 		t.Fatal("explicit resume replayed", calls.Load())
 	}
 	rows, _, err := e.Store.MessagesAfter(ctx, id, 0, 10, 64)
-	if err != nil || len(rows) == 0 || rows[0].Source == nil || *rows[0].Source != (store.Source{Kind: "host", Event: "goal-resume"}) {
+	if err != nil || len(rows) == 0 || rows[0].Source == nil || *rows[0].Source != (store.Source{Kind: "host", Event: "goal-resume", WorkID: rows[0].Source.WorkID}) || rows[0].Source.WorkID == "" {
 		t.Fatalf("resume row %+v %v", rows, err)
 	}
 	// `stead goals resume` is a local owner action: its turn has no transport destination.

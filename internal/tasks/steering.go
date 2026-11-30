@@ -55,7 +55,7 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 		return false, err
 	}
 	for _, input := range inputs {
-		source, err := decodeSource(input.source)
+		source, err := rowSource(input.id, input.source)
 		if err != nil {
 			return false, err
 		}

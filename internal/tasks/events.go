@@ -85,14 +85,15 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 // input key was admitted. Work admitted before sources existed reads as zero.
 func (s *Service) InputSource(ctx context.Context, inputKey string) (store.Source, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT source FROM work WHERE id=?`, strings.TrimPrefix(inputKey, "task:")).Scan(&raw)
+	work := strings.TrimPrefix(inputKey, "task:")
+	err := s.db.QueryRowContext(ctx, `SELECT source FROM work WHERE id=?`, work).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Source{}, nil
 	}
 	if err != nil {
 		return store.Source{}, err
 	}
-	return decodeSource(raw)
+	return rowSource(work, raw)
 }
 
 // InputDedupKey returns the dedup key of the host-owned work behind a "task:"
@@ -121,5 +122,15 @@ func decodeSource(raw string) (store.Source, error) {
 		return source, nil
 	}
 	err := json.Unmarshal([]byte(raw), &source)
+	return source, err
+}
+
+// rowSource is the source of the history row for work id: the source
+// recorded at admission, with the work id.
+func rowSource(id, raw string) (store.Source, error) {
+	source, err := decodeSource(raw)
+	if source != (store.Source{}) {
+		source.WorkID = id
+	}
 	return source, err
 }

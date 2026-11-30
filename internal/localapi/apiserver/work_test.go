@@ -91,3 +91,33 @@ func TestAttachmentUploadAndWorkCommands(t *testing.T) {
 		t.Fatalf("snapshot queue %+v %v", snapshot.Queue, err)
 	}
 }
+
+// The owner row of local input carries its admitting work and request ids, so
+// a client links its pending bubble and the queue item to the row by id.
+func TestOwnerRowCarriesWorkAndRequestID(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	conv := createLocal(t, d, "ids", "")
+	accepted, err := d.client.Submit(ctx, "req-ids", conv, "hello", localapi.ModeFollowUp)
+	if err != nil || accepted.WorkID == "" {
+		t.Fatalf("submit %+v %v", accepted, err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		page, err := d.client.HistoryAfter(ctx, conv, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) > 0 {
+			want := localapi.Source{Kind: "owner", Via: "local", WorkID: accepted.WorkID, RequestID: "req-ids"}
+			if row := page.Rows[0]; row.Kind != localapi.RowUser || row.Source == nil || *row.Source != want {
+				t.Fatalf("owner row %+v source %+v", row, row.Source)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("input row not written")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
