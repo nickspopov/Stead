@@ -221,6 +221,14 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	bridgeEnv := providerEnvironment()
 	bridgeEnv = append(bridgeEnv, "STEAD_AUTH_LOCK_PYTHON="+c.Python)
 	bridge, claude := providers(c, authFile, bridgeEnv)
+	requestDumps := filepath.Join(home, "requests")
+	if err = os.MkdirAll(requestDumps, 0o700); err != nil {
+		return err
+	}
+	if err = provider.PruneRequestDumps(requestDumps, 7*24*time.Hour); err != nil {
+		return err
+	}
+	bridge.Bridge.DumpDir = requestDumps
 	d.claude = claude
 	d.defer_("Claude CLI provider", claude.Close)
 	workerPython, err := skillPython(home, c.Python)
@@ -228,7 +236,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	artifactDir := filepath.Join(home, "artifacts")
-	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv}}
+	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps}}
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}

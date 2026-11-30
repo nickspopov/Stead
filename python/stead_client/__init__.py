@@ -49,7 +49,7 @@ def install(module):
         "sessions": ("create", "get", "list", "rename", "delete"),
         "goals": ("create", "get", "pause", "resume", "clear", "complete"),
         "harness": ("create", "get", "list", "update", "delete", "search", "overview"),
-        "context": ("inspect", "compact", "status"),
+        "context": ("inspect", "compact", "status", "dump"),
         "jobs": ("schedule", "update", "list", "pause", "resume", "cancel", "occurrences", "cancel_occurrence"),
         "artifacts": ("publish",),
         "board": ("write", "read", "clear", "templates"),

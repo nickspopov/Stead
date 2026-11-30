@@ -292,3 +292,36 @@ func TestBridgeFrameLimitAndSanitizedStderr(t *testing.T) {
 		t.Fatalf("bad framing/diagnostic error: %v", err)
 	}
 }
+
+func TestBridgeSendsDumpFileForConversationRequestsOnly(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "capture.json")
+	bridge := fakeBridge(t, resultFrame(t, map[string]any{"text": "ok", "toolCalls": []any{}}), "FAKE_MODE=capture", "FAKE_CAPTURE="+capture)
+	bridge.DumpDir = "/dumps"
+	sent := func(req Request) any {
+		t.Helper()
+		_, _ = bridge.Complete(context.Background(), req)
+		raw, err := os.ReadFile(capture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Request map[string]any `json:"request"`
+		}
+		if err = json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Request["dumpFile"]
+	}
+	req := requestFixture()
+	req.Conversation = "c0ffee"
+	if got := sent(req); got != "/dumps/c0ffee.json" {
+		t.Fatalf("conversation request dumpFile %v", got)
+	}
+	summary := req
+	summary.Purpose, summary.ToolsDisabled = "summary", true
+	for name, other := range map[string]Request{"summary": summary, "no conversation": requestFixture(), "unsafe ID": {Provider: "kimi-coding", Model: "k3", Conversation: "../x"}} {
+		if got := sent(other); got != nil {
+			t.Fatalf("%s: dumpFile %v", name, got)
+		}
+	}
+}

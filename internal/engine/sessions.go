@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/sessions"
 	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
@@ -296,6 +298,9 @@ func (e *Engine) cleanupSession(ctx context.Context, id string) error {
 	if err := e.closeSessionKernel(ctx, id); err != nil {
 		return err
 	}
+	if err := e.removeRequestDump(id); err != nil {
+		return err
+	}
 	if e.Tasks == nil {
 		return nil
 	}
@@ -379,7 +384,7 @@ func (e *Engine) DeleteAgentConversation(ctx context.Context, id string) error {
 	// A completed purge has already drained work. Do not run stop hooks that
 	// require a conversation or recreate session state on an idempotent retry.
 	if _, err = e.Store.Messages(ctx, id); errors.Is(err, store.ErrNotFound) {
-		return nil
+		return e.removeRequestDump(id)
 	} else if err != nil {
 		return err
 	}
@@ -394,10 +399,10 @@ func (e *Engine) DeleteAgentConversation(ctx context.Context, id string) error {
 	defer s.eventMu.Unlock()
 	// A concurrent cleanup may have committed while this caller drained.
 	err = e.Store.PurgeConversation(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	return err
+	return e.removeRequestDump(id)
 }
 
 func init() {
@@ -408,4 +413,16 @@ func init() {
 		Capability{"sessions.rename", "Rename a managed root without changing its identity/history.", map[string]string{"id": "root session ID", "name": "unique root name"}},
 		Capability{"sessions.delete", "Cancel and purge another root's history/state; persistent shells survive. Current session deletion requires another root/operator.", map[string]string{"id": "root session ID"}},
 	)
+}
+
+// removeRequestDump deletes the conversation's last provider request file; absence is success.
+func (e *Engine) removeRequestDump(id string) error {
+	path := provider.RequestDumpPath(e.Config.RequestDumps, id)
+	if e.Config.RequestDumps == "" || path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

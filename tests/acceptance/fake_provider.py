@@ -29,6 +29,11 @@ def main():
         response = {"ok": True, "result": {}} if known else {"ok": False, "error": {"code": "unknown_model", "message": "Model is not in the pinned provider catalog"}}
         print(json.dumps({"id": request["id"], **response}), flush=True)
         return
+    if dump := request.get("dumpFile"):
+        # Mirrors the bridge's dump shape; the real final body is covered by provider/test.
+        tool = {"name": "python_repl", "description": "Execute Python code in the persistent Python REPL.", "input_schema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}}
+        body = {"model": request["model"], "system": [{"type": "text", "text": request["system"]}], "tools": [] if request.get("toolsDisabled") else [tool], "messages": request["messages"]}
+        Path(dump).write_text(json.dumps({"provider": request["provider"], "model": request["model"], "api": "fixture", "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "payload": body}), encoding="utf-8")
     messages = request.get("messages", [])
     last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
     if request.get("toolsDisabled"):

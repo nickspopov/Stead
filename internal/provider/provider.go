@@ -8,7 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
 )
 
 type Message struct {
@@ -60,6 +65,8 @@ type Request struct {
 	Conversation string `json:"conversation,omitempty"`
 	// ContextWindow overrides the catalog window pi-ai clamps output against; zero keeps the catalog value.
 	ContextWindow int `json:"contextWindow,omitempty"`
+	// DumpFile is where the bridge writes the final provider request body; set by Bridge.Complete.
+	DumpFile string `json:"dumpFile,omitempty"`
 }
 
 // Model describes a model in the pinned provider catalog, without credentials.
@@ -82,6 +89,19 @@ type Bridge struct {
 	Script   string
 	AuthFile string
 	Env      []string
+	// DumpDir, when set, receives the last conversation request per conversation (RequestDumpPath).
+	DumpDir string
+}
+
+var dumpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// RequestDumpPath is the file holding the last provider request of a conversation,
+// or "" when the conversation ID is not a safe file name.
+func RequestDumpPath(dir, conversation string) string {
+	if !dumpName.MatchString(conversation) {
+		return ""
+	}
+	return filepath.Join(dir, conversation+".json")
 }
 
 func (b *Bridge) request(ctx context.Context, method string, req *Request) (json.RawMessage, error) {
@@ -234,6 +254,10 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 	if req.MaxOutputTokens != nil && (*req.MaxOutputTokens <= 0 || int64(*req.MaxOutputTokens) > 1<<53-1) {
 		return Result{}, errors.New("maxOutputTokens must be a positive safe integer")
 	}
+	req.DumpFile = ""
+	if b.DumpDir != "" && req.Purpose == "" {
+		req.DumpFile = RequestDumpPath(b.DumpDir, req.Conversation)
+	}
 	raw, err := b.request(ctx, "complete", &req)
 	if err != nil {
 		return Result{}, err
@@ -284,4 +308,30 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// PruneRequestDumps deletes request dumps and leftover temporary files older than age.
+func PruneRequestDumps(dir string, age time.Duration) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && time.Since(info.ModTime()) > age {
+			if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }

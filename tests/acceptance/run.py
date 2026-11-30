@@ -93,6 +93,38 @@ class CLIAcceptance(unittest.TestCase):
         self.assertEqual(batch.returncode, 0, batch.stderr)
         self.assertEqual([r["value"] for r in json.loads(batch.stdout)["results"]], ["", "42"])
 
+    def test_context_dump_holds_last_request_without_auth(self):
+        (self.home / "memory/acceptance.md").write_text("# Synthetic root\n\nDUMP-MEMORY-MARKER\n")
+        self.git_commit("acceptance.md")
+        skill = self.home / "skills/dump-fixture"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: dump-fixture\ndescription: DUMP-SKILL-MARKER\n---\n\nBody.\n")
+        result = self.chat({"mode": "echo", "note": "DUMP-USER-MARKER"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        conversation = self.conversation(result)
+        dump_cli = lambda *args: subprocess.run([self.binary, "context", "dump", "--home", str(self.home), *args], text=True, capture_output=True, env=self.env, timeout=15)
+        paths = [dump_cli("--conversation", conversation), dump_cli()]
+        for listed in paths:
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(paths[0].stdout, paths[1].stdout)
+        path = Path(paths[0].stdout.strip())
+        self.assertEqual(path, self.home / "requests" / f"{conversation}.json")
+        raw = path.read_text()
+        dump = json.loads(raw)
+        self.assertEqual((dump["provider"], dump["model"]), ("kimi-coding", "fixture"))
+        self.assertIn("capturedAt", dump)
+        system = dump["payload"]["system"][0]["text"]
+        for marker in ("Current runtime facts", "DUMP-MEMORY-MARKER", "DUMP-SKILL-MARKER"):
+            self.assertIn(marker, system)
+        self.assertEqual([t["name"] for t in dump["payload"]["tools"]], ["python_repl"])
+        self.assertIn("DUMP-USER-MARKER", dump["payload"]["messages"][-1]["text"])
+        self.assertNotIn(self.env["KIMI_API_KEY"], raw)
+        fetched = self.chat({"mode": "tool", "code": "import stead\nstead.context.dump()['path']"}, conversation)
+        self.assertEqual(fetched.returncode, 0, fetched.stderr)
+        self.assertEqual(json.loads(fetched.stdout)["results"][0]["value"], repr(str(path)))
+        missing = dump_cli("--conversation", "0" * 32)
+        self.assertNotEqual(missing.returncode, 0)
+
     def test_invalid_provider_outputs_do_not_dispatch_python(self):
         for mode in ("malformed", "eof", "error", "invalid_arguments", "invalid_tool", "wrong_id", "missing_result"):
             with self.subTest(mode=mode):

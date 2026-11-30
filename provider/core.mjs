@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
@@ -50,7 +51,8 @@ export function toContext(request, model) {
       (request.maxOutputTokens !== undefined && (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens <= 0)) ||
       (request.conversation !== undefined && !nonempty(request.conversation)) ||
       (request.cacheRetention !== undefined && !["none", "short", "long"].includes(request.cacheRetention)) ||
-      (request.contextWindow !== undefined && (!Number.isSafeInteger(request.contextWindow) || request.contextWindow <= 0))) invalid();
+      (request.contextWindow !== undefined && (!Number.isSafeInteger(request.contextWindow) || request.contextWindow <= 0)) ||
+      (request.dumpFile !== undefined && (!nonempty(request.dumpFile) || !isAbsolute(request.dumpFile)))) invalid();
   const context = { messages: [{ role: "system", content: request.system, toolsAdded: request.toolsDisabled ? [] : [TOOL], timestamp: 0 }] };
   const nativeByIndex = new Map();
   const representedCalls = new Map();
@@ -199,7 +201,8 @@ export async function complete(request, adapter) {
   const options = { reasoning,
     ...(request.maxOutputTokens !== undefined ? { maxTokens: request.maxOutputTokens } : {}),
     ...(request.conversation !== undefined ? { sessionId: request.conversation } : {}),
-    ...(request.cacheRetention !== undefined ? { cacheRetention: request.cacheRetention } : {}) };
+    ...(request.cacheRetention !== undefined ? { cacheRetention: request.cacheRetention } : {}),
+    ...(request.dumpFile !== undefined ? { dumpFile: request.dumpFile } : {}) };
   // pi clamps maxTokens against model.contextWindow, so an owner override must reach the stream model.
   const streamModel = request.contextWindow !== undefined ? { ...model, contextWindow: request.contextWindow } : model;
   for await (const event of adapter.stream(streamModel, context, options)) {

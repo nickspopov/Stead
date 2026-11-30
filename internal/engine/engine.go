@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,8 @@ type Config struct {
 	MemoryPrompt string
 	// KernelEnv (KEY=value) is added to every kernel's environment and so to its shells.
 	KernelEnv []string
+	// RequestDumps is the provider bridge's DumpDir, read by context.dump; empty means no dumps.
+	RequestDumps string
 }
 type Engine struct {
 	Context       *contextmanager.Manager
@@ -589,6 +592,23 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			return nil, err
 		}
 		return json.Marshal(status)
+	}
+	if method == "context.dump" {
+		path := provider.RequestDumpPath(e.Config.RequestDumps, id)
+		if e.Config.RequestDumps == "" || path == "" {
+			return nil, errors.New("context.dump: request dumps are not configured for this conversation")
+		}
+		config, err := e.modelConfig(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if config.Provider == provider.ClaudeCLIProvider {
+			return nil, errors.New("context.dump: claude-cli builds its own request; it is not captured")
+		}
+		if _, err := os.Lstat(path); err != nil {
+			return nil, fmt.Errorf("context.dump: no provider request captured for this conversation yet: %w", err)
+		}
+		return json.Marshal(map[string]string{"path": path})
 	}
 	if method == "models.search" {
 		return e.findModels(args)

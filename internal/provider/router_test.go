@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRouterContextWindowOverrideReachesCatalogAndRequest(t *testing.T) {
@@ -36,5 +38,45 @@ func TestRouterContextWindowOverrideReachesCatalogAndRequest(t *testing.T) {
 		if err = json.Unmarshal(raw, &seen); err != nil || seen.Request["contextWindow"] != tc.want {
 			t.Fatalf("%s: contextWindow=%v err=%v", tc.model, seen.Request["contextWindow"], err)
 		}
+	}
+}
+
+func TestRouterClaudeCLIRemovesStaleBridgeDump(t *testing.T) {
+	dir := t.TempDir()
+	stale := RequestDumpPath(dir, "c0ffee")
+	if err := os.WriteFile(stale, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	router := &Router{Bridge: &Bridge{DumpDir: dir}, Claude: &ClaudeCLI{Command: filepath.Join(dir, "missing-claude")}}
+	_, _ = router.Complete(context.Background(), Request{Provider: ClaudeCLIProvider, Model: "sonnet", Conversation: "c0ffee"})
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale bridge dump kept: %v", err)
+	}
+}
+
+func TestPruneRequestDumpsDeletesOnlyOldDumps(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for name, aged := range map[string]bool{"a.json": true, "a.json.1.tmp": true, "b.json": false, "keep.txt": true} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if aged {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := PruneRequestDumps(dir, 7*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	var left []string
+	for _, entry := range entries {
+		left = append(left, entry.Name())
+	}
+	if strings.Join(left, ",") != "b.json,keep.txt" {
+		t.Fatalf("left %v", left)
 	}
 }

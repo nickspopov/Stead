@@ -261,3 +261,14 @@ test("contextWindow replaces the stream model window only when sent and lifts pi
   }
   assert.equal(seen.length, 2);
 });
+
+test("dumpFile reaches the adapter only as an absolute path", async () => {
+  const seen = [];
+  const a = { getModel: () => model, async *stream(_m, _c, options) { seen.push(options.dumpFile); yield { type: "done", reason: "stop", message: message() }; } };
+  await complete({ ...request(), dumpFile: "/tmp/stead-dump.json" }, a);
+  await complete(request(), a);
+  assert.deepEqual(seen, ["/tmp/stead-dump.json", undefined]);
+  for (const dumpFile of ["", "relative.json", null, 1]) {
+    await assert.rejects(complete({ ...request(), dumpFile }, a), { code: "invalid_request" });
+  }
+});

@@ -158,7 +158,9 @@ func TestSessionAdapterDeleteCancelsJobsChildrenAndPurgesRoot(t *testing.T) {
 	if err = e.Store.Append(ctx, target.ID, store.Message{Role: "user", Text: "private target history"}); err != nil {
 		t.Fatal(err)
 	}
+	dumps := writeRequestDumps(t, e, target.ID, caller.ID)
 	sessionCall(t, e, caller.ID, "sessions.delete", map[string]any{"id": target.ID})
+	assertRequestDumps(t, dumps, map[string]bool{target.ID: false, caller.ID: true})
 	if _, err = e.Store.Messages(ctx, target.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("root history retained: %v", err)
 	}
@@ -445,9 +447,11 @@ func TestSessionAdapterChildDeletionPurgesSubtreeHistoryAndRetries(t *testing.T)
 			t.Fatal(err)
 		}
 	}
+	dumps := writeRequestDumps(t, e, child.ID, descendant.ID, parent.ID)
 	if err = e.Tasks.Delete(ctx, parent.ID, child.ID); err != nil {
 		t.Fatal(err)
 	}
+	assertRequestDumps(t, dumps, map[string]bool{child.ID: false, descendant.ID: false, parent.ID: true})
 	for _, id := range []string{child.ID, descendant.ID} {
 		if _, err = e.Store.Messages(ctx, id); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("retained child history %s: %v", id, err)
@@ -475,5 +479,45 @@ func TestSessionAdapterAdmissionDeniesClosedEngine(t *testing.T) {
 	}
 	if err := e.RequireSessionAdmission(context.Background(), root.ID); err == nil {
 		t.Fatal("closed engine admitted session work")
+	}
+}
+
+func writeRequestDumps(t *testing.T, e *Engine, ids ...string) map[string]string {
+	t.Helper()
+	e.Config.RequestDumps = t.TempDir()
+	paths := map[string]string{}
+	for _, id := range ids {
+		paths[id] = provider.RequestDumpPath(e.Config.RequestDumps, id)
+		if err := os.WriteFile(paths[id], []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+func assertRequestDumps(t *testing.T, paths map[string]string, kept map[string]bool) {
+	t.Helper()
+	for id, want := range kept {
+		if _, err := os.Stat(paths[id]); (err == nil) != want {
+			t.Fatalf("request dump of %s kept=%v want %v (%v)", id, err == nil, want, err)
+		}
+	}
+}
+
+func TestContextDumpRejectsClaudeCLI(t *testing.T) {
+	ctx := context.Background()
+	e := sessionEngine(t)
+	id, err := e.Store.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRequestDumps(t, e, id)
+	raw, err := e.capability(ctx, id, "context.dump", nil)
+	if err != nil || !strings.Contains(string(raw), id+".json") {
+		t.Fatalf("dump path %s %v", raw, err)
+	}
+	e.Config.Provider = provider.ClaudeCLIProvider
+	if _, err = e.capability(ctx, id, "context.dump", nil); err == nil || !strings.Contains(err.Error(), "claude-cli") {
+		t.Fatalf("claude-cli dump %v", err)
 	}
 }

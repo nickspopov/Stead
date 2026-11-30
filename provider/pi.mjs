@@ -2,6 +2,7 @@ import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-code
 import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { lstat } from "node:fs/promises";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { BridgeError } from "./core.mjs";
 import { oauthKey, withAuthFile } from "./auth.mjs";
 function rawUsageKnown(usage, provider) {
@@ -16,6 +17,20 @@ function rawUsageKnown(usage, provider) {
     throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
   }
   return required.every((key) => Object.hasOwn(usage, key) && usage[key] !== undefined);
+}
+// The dump is a diagnostic: a failed write must not fail the model request, nor leave an older file
+// that would pass for this request.
+function writeDump(path, dump) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(dump) + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(temporary, path);
+  } catch (error) {
+    process.stderr.write(`warning: request dump not written: ${error.code ?? "error"}\n`);
+    for (const stale of [temporary, path]) {
+      try { rmSync(stale, { force: true }); } catch { /* nothing more to do */ }
+    }
+  }
 }
 export function createAdapter({ authFile, env = process.env, signal = new AbortController().signal, fetch } = {}) {
   const providers = new Map([
@@ -57,7 +72,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
     async checkAuthorization(model) { await keyFor(model, model.provider !== "anthropic"); },
     getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()); },
     getModel(provider, id) { return providers.get(provider)?.getModels().find((m) => m.id === id); },
-    async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention } = {}) {
+    async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention, dumpFile } = {}) {
       const provider = providers.get(model.provider);
       const apiKey = await keyFor(model);
       // Pi pre-fills zero counters even when the service reports no usage.
@@ -99,8 +114,21 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         // otherwise treats that truthy string as enabled/high thinking.
         reasoning: model.provider === "anthropic" && reasoning === "off" ? undefined : reasoning,
         onProviderStreamEvent, maxRetries: 0, transport: "sse",
+        // Pi's request body after it adds its own system blocks and tools, captured just before sending.
+        // It carries no auth headers or tokens. Differences from the wire (README, dumpFile): Anthropic
+        // `betas` is sent as a header, and pi then adds `thread` to the Anthropic body.
+        onPayload: (payload) => {
+          // Anthropic shows the model its system blocks concatenated: start Stead's block on a new
+          // line after the OAuth Claude Code identity block, which stays byte-identical.
+          const [first, second] = model.provider === "anthropic" && Array.isArray(payload.system) ? payload.system : [];
+          if (second && !/^\s/.test(second.text) && !/\s$/.test(first.text)) second.text = "\n" + second.text;
+          if (dumpFile) writeDump(dumpFile, { provider: model.provider, model: model.id, api: model.api, capturedAt: new Date().toISOString(), payload });
+          return payload;
+        },
         ...(maxTokens !== undefined ? { maxTokens } : {}),
-        // Codex: prompt_cache_key and session-id header. Anthropic OAuth ignores it; Kimi ignores it under default retention.
+        // Codex: prompt_cache_key and session-id header. Anthropic: unless retention is none, pi sends
+        // `thread: {type: "create"}` (the id itself stays local; the bridge's one process per request never
+        // continues a thread). Kimi ignores it under default retention.
         ...(sessionId !== undefined ? { sessionId } : {}),
         // none, short (pi-ai default) or long: Anthropic cache_control ttl 1h, Codex long retention.
         ...(cacheRetention !== undefined ? { cacheRetention } : {}),

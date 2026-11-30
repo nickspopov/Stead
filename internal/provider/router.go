@@ -1,6 +1,9 @@
 package provider
 
-import "context"
+import (
+	"context"
+	"os"
+)
 
 // Router sends claude-cli requests to the claude CLI and every other provider
 // to the Node bridge.
@@ -14,6 +17,11 @@ type Router struct {
 
 func (r *Router) Complete(ctx context.Context, req Request) (Result, error) {
 	if req.Provider == ClaudeCLIProvider {
+		// claude-cli builds its own request, which is not captured; drop the conversation's
+		// older bridge dump so it cannot pass for this one.
+		if path := RequestDumpPath(r.Bridge.DumpDir, req.Conversation); r.Bridge.DumpDir != "" && path != "" && req.Purpose == "" {
+			_ = os.Remove(path)
+		}
 		return r.Claude.Complete(ctx, req)
 	}
 	req.ContextWindow = r.ContextWindows[req.Provider+"/"+req.Model]

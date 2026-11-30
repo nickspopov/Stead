@@ -1,6 +1,6 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, chmod, readFile } from "node:fs/promises";
+import { mkdtemp, rm, chmod, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAdapter } from "../pi.mjs";
@@ -153,14 +153,48 @@ test("pinned Anthropic subscription adapter sends Bearer/betas and retains Stead
   assert.match(headers.get("anthropic-beta"), /claude-code-20250219/);
   assert.match(headers.get("user-agent"), /^claude-cli\//);
   // This is an upstream compatibility behavior, NOT Stead product identity or permission evidence.
-  assert.match(body.system[0].text, /^You are Claude Code/);
-  assert.equal(body.system[1].text, req.system);
+  assert.equal(body.system[0].text, "You are Claude Code, Anthropic's official CLI for Claude.");
+  // Separate blocks reach the model concatenated; a newline keeps them apart.
+  assert.equal(body.system[1].text, "\n" + req.system);
   assert.deepEqual(body.tools.map((tool) => tool.name), ["python_repl"]);
   assert.equal(body.stream, true);
-  // The OAuth path ignores the session id: no affinity header and nothing in the body.
+  // The session id itself is never sent (no affinity header, not in the body); it only turns on threads.
   assert.ok(![...headers.keys()].some((key) => /session|affinity|client-request-id/.test(key)));
   assert.ok(!JSON.stringify(body).includes("conv-1"));
   assert.equal(calls.length, 1);
+});
+
+test("Anthropic OAuth dump is the sent body minus pi's later thread, plus betas, with the Claude Code block", async () => {
+  const { adapter, calls } = fixture({ authFile, env: { ANTHROPIC_API_KEY: api } });
+  const dumpFile = join(dir, "dump.json");
+  await complete({ ...req, conversation: "c0ffee", dumpFile }, adapter);
+  const dump = JSON.parse(await readFile(dumpFile, "utf8"));
+  assert.deepEqual([dump.provider, dump.model, dump.api], ["anthropic", req.model, "anthropic-messages"]);
+  assert.ok(Date.now() - Date.parse(dump.capturedAt) < 60_000);
+  // Exactly two documented differences: pi adds `thread` after the hook, and sends `betas` as a header.
+  const { betas, ...captured } = dump.payload;
+  const { thread, ...sent } = calls[0].body;
+  assert.deepEqual(thread, { type: "create" });
+  assert.deepEqual(captured, sent);
+  assert.equal(betas.join(","), calls[0].headers.get("anthropic-beta"));
+  assert.deepEqual(dump.payload.system.map((block) => block.text),
+    ["You are Claude Code, Anthropic's official CLI for Claude.", "\nYou are Stead."]);
+  assert.deepEqual(dump.payload.tools.map((tool) => tool.name), ["python_repl"]);
+  assert.equal(dump.payload.messages.at(-1).content.at(-1).text, "compute");
+  const raw = await readFile(dumpFile, "utf8");
+  for (const token of [oauth, api, "sk-ant-ort01"]) assert.ok(!raw.includes(token));
+});
+
+test("a failed dump write removes the stale dump and still sends the request", async () => {
+  const { adapter, calls } = fixture({ authFile });
+  const dumpFile = join(dir, "stale.json");
+  await complete({ ...req, dumpFile }, adapter);
+  // An existing temporary file makes the exclusive create fail.
+  await writeFile(`${dumpFile}.${process.pid}.tmp`, "");
+  const result = await complete({ ...req, dumpFile }, adapter);
+  assert.equal(result.text, "done");
+  assert.equal(calls.length, 2);
+  await assert.rejects(readFile(dumpFile), { code: "ENOENT" });
 });
 
 test("pinned Anthropic API-key mode has no subscription preamble or Bearer fallback", async () => {

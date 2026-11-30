@@ -96,7 +96,7 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 	// invented options, accidental CamelCase and args copied from another method.
 	cases := map[string][]string{
 		"runtime.info": {}, "models.list": {}, "kernel.checkpoint": {},
-		"context.inspect": {}, "context.compact": {"instructions"}, "context.status": {}, "session.notes.read": {},
+		"context.inspect": {}, "context.compact": {"instructions"}, "context.status": {}, "context.dump": {}, "session.notes.read": {},
 		"memory.read": {"path"}, "memory.search": {"query"}, "recall": {"query", "limit"}, "recall.around": {"message_id", "before", "after"}, "memory.log": {"path", "limit"},
 		"memory.write": {"path", "content", "message"}, "memory.delete": {"path", "message"},
 		"session.notes.write": {"content"}, "agents.spawn": {"name", "prompt", "provider", "model", "thinking", "role", "cwd", "memory", "cache_retention"},
