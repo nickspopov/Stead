@@ -35,6 +35,7 @@ type hostConfig struct {
 	Repository    string `json:"repository"`
 	BridgeScript  string `json:"bridgeScript,omitempty"`
 	ClaudeCommand string `json:"claudeCommand,omitempty"`
+	AgyCommand    string `json:"agyCommand,omitempty"`
 	// DefaultAgent serves the daemon-wide routes (/v1/info, /v1/models, ...); "" is "default".
 	DefaultAgent string `json:"defaultAgent,omitempty"`
 	// Web is the gateway for every profile; its device tokens are <root>/web-tokens.json.
@@ -515,7 +516,7 @@ func (h *steadHost) runProfile(ctx context.Context, p *hostProfile, explicit boo
 	c, name := p.config, p.nameLocked()
 	p.mu.Unlock()
 	c.Python, c.Node, c.Repository = h.config.Python, h.config.Node, h.config.Repository
-	c.BridgeScript, c.ClaudeCommand = h.config.BridgeScript, h.config.ClaudeCommand
+	c.BridgeScript, c.ClaudeCommand, c.AgyCommand = h.config.BridgeScript, h.config.ClaudeCommand, h.config.AgyCommand
 	var slot *slackSlot
 	if slackConfigured(p.id, c) {
 		slot = &slackSlot{}

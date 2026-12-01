@@ -177,6 +177,7 @@ The unit (`~/.config/systemd/user/dev.stead.<hash>.service`, the name is printed
 | `openai-codex` | `stead auth login` (Codex device-code login) |
 | `kimi-coding` | `KIMI_API_KEY` in the daemon's environment |
 | `claude-cli` | the official `claude` CLI, installed and logged in (`claudeCommand` in `config.json` overrides its path) |
+| `agy` | the Google Antigravity `agy` CLI, installed and logged in (`agyCommand` in `config.json` overrides its path; the service's PATH often lacks `~/.local/bin`) |
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 

@@ -30,6 +30,7 @@ type config struct {
 	CacheRetention      string   `json:"cacheRetention,omitempty"`
 	BridgeScript        string   `json:"bridgeScript,omitempty"`
 	ClaudeCommand       string   `json:"claudeCommand,omitempty"`
+	AgyCommand          string   `json:"agyCommand,omitempty"`
 	Provider            string   `json:"provider"`
 	Model               string   `json:"model"`
 	Python              string   `json:"python"`
