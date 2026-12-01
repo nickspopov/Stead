@@ -86,8 +86,11 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 	if err = json.Unmarshal(data, &c); err != nil {
 		return true, errors.New("invalid home configuration")
 	}
-	authDir := filepath.Join(base, "auth")
-	authFile := filepath.Join(authDir, "providers.json")
+	authFile, err := providerAuthFile(base)
+	if err != nil {
+		return true, err
+	}
+	authDir := filepath.Dir(authFile)
 	if args[1] == "status" {
 		stored, err := storedProviders(authDir, authFile)
 		if err != nil {
@@ -183,6 +186,19 @@ func storedProviders(authDir, authFile string) (map[string]bool, error) {
 		}
 	}
 	return stored, nil
+}
+
+// providerAuthFile is $STEAD_AUTH_FILE, else <base>/auth/providers.json. Several
+// roots may name the same file: the bridge serializes refresh under <file>.lock.
+func providerAuthFile(base string) (string, error) {
+	path := os.Getenv("STEAD_AUTH_FILE")
+	if path == "" {
+		return filepath.Join(base, "auth", "providers.json"), nil
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("STEAD_AUTH_FILE must be an absolute path, got %q", path)
+	}
+	return path, nil
 }
 
 func privateAuthPath(path string, directory bool) error {

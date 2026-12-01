@@ -410,6 +410,30 @@ func TestNewHostRequiresInstallationFields(t *testing.T) {
 	}
 }
 
+func TestNewHostEnvironmentOverrides(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "host.json"), []byte(`{"python":"python3","node":"node","repository":"/repo"}`), 0600)
+	h, err := newHost(root)
+	if err != nil || h.authFile != filepath.Join(root, "auth", "providers.json") || h.slackAPIURL != "" {
+		t.Fatalf("defaults: %v %+v", err, h)
+	}
+	shared := filepath.Join(t.TempDir(), "shared", "providers.json")
+	t.Setenv("STEAD_AUTH_FILE", shared)
+	t.Setenv("STEAD_SLACK_API_URL", "http://127.0.0.1:9/api/")
+	if h, err = newHost(root); err != nil || h.authFile != shared || h.slackAPIURL != "http://127.0.0.1:9/api/" {
+		t.Fatalf("overrides: %v %+v", err, h)
+	}
+	t.Setenv("STEAD_SLACK_API_URL", "127.0.0.1:9")
+	if _, err = newHost(root); err == nil || !strings.Contains(err.Error(), "STEAD_SLACK_API_URL") {
+		t.Fatalf("invalid Slack URL accepted: %v", err)
+	}
+	t.Setenv("STEAD_SLACK_API_URL", "")
+	t.Setenv("STEAD_AUTH_FILE", "auth/providers.json")
+	if _, err = newHost(root); err == nil || !strings.Contains(err.Error(), "STEAD_AUTH_FILE must be an absolute path") {
+		t.Fatalf("relative auth file accepted: %v", err)
+	}
+}
+
 func TestHostDaemonRoutesSurviveDefaultFailure(t *testing.T) {
 	bad := config{Provider: "fake", Model: "echo", Mode: "stream"}
 	root := hostRoot(t, map[string]config{"default": bad, "kira": {Provider: "fake", Model: "echo"}, "broken": {}})

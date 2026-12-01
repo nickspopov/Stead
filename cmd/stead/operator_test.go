@@ -102,13 +102,15 @@ printf 'arg:%s\n' "$@"
 	c.Node = fake
 	c.Python = "explicit-python"
 	operatorWriteConfig(t, home, c)
-	for _, key := range []string{"KIMI_API_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "STEAD_AUTH_FILE", "UNRELATED_PRIVATE"} {
+	for _, key := range []string{"KIMI_API_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "UNRELATED_PRIVATE"} {
 		t.Setenv(key, "synthetic-secret")
 	}
 	canonical, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// STEAD_AUTH_FILE selects the file, passed as --auth-file; the variable itself is not forwarded.
+	t.Setenv("STEAD_AUTH_FILE", filepath.Join(canonical, "auth", "providers.json"))
 	for _, tc := range []struct {
 		args     []string
 		provider string
@@ -161,6 +163,25 @@ func TestOperatorLoginUnderHostRootUsesRootAuth(t *testing.T) {
 	_, err, out, _ = operatorCall("auth", "status", "--home", home)
 	if err != nil || !strings.Contains(out, "Auth file: "+authFile+"\n") {
 		t.Fatalf("hosted status: %v %s", err, out)
+	}
+
+	// $STEAD_AUTH_FILE names a file shared with other roots, for login and status alike.
+	shared := filepath.Join(t.TempDir(), "shared", "providers.json")
+	t.Setenv("STEAD_AUTH_FILE", shared)
+	_, err, out, diagnostic = operatorCall("auth", "login", "--home", home)
+	if err != nil || !strings.Contains(out, "arg:--auth-file\narg:"+shared+"\n") {
+		t.Fatalf("shared login: %v %q %s", err, out, diagnostic)
+	}
+	if err = os.WriteFile(shared, []byte(`{"version":1,"anthropic":{"access":"synthetic"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err, out, _ = operatorCall("auth", "status", "--home", home)
+	if err != nil || !strings.Contains(out, "Auth file: "+shared+"\n") || !strings.Contains(out, "Anthropic: stored login present") {
+		t.Fatalf("shared status: %v %s", err, out)
+	}
+	t.Setenv("STEAD_AUTH_FILE", "shared/providers.json")
+	if _, err, _, _ = operatorCall("auth", "status", "--home", home); err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("relative STEAD_AUTH_FILE accepted: %v", err)
 	}
 }
 

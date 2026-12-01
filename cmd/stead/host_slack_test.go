@@ -168,11 +168,11 @@ func TestHostRunsOneSlackAppPerProfile(t *testing.T) {
 	stderr := os.Stderr
 	os.Stderr = logs
 	defer func() { os.Stderr = stderr }()
+	t.Setenv("STEAD_SLACK_API_URL", server.URL+"/api/") // the fake also hands out the Socket Mode URLs
 	h, err := newHost(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.slackAPIURL = server.URL + "/api/"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errc := make(chan error, 1)

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -121,8 +122,9 @@ func hostedRoot(home string) (string, bool) {
 
 // steadHost is one process serving every profile under a root.
 type steadHost struct {
-	root   string
-	config hostConfig
+	root     string
+	config   hostConfig
+	authFile string // provider logins shared by every profile (providerAuthFile)
 	// slackTokens resolves a configured profile's Slack tokens (see slackConfigured).
 	slackTokens func(ctx context.Context, id string, c config) (bot, app string, err error)
 	slackAPIURL string        // "" is Slack's production API
@@ -155,7 +157,29 @@ func newHost(root string) (*steadHost, error) {
 	if c.Python == "" || c.Node == "" || c.Repository == "" {
 		return nil, errors.New("host.json: python, node and repository are required")
 	}
-	return &steadHost{root: absolute, config: c, slackTokens: resolveSlackTokens, slackRetry: 5 * time.Second, profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
+	authFile, err := providerAuthFile(absolute)
+	if err != nil {
+		return nil, err
+	}
+	slackURL, err := slackAPIURL()
+	if err != nil {
+		return nil, err
+	}
+	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
+}
+
+// slackAPIURL is $STEAD_SLACK_API_URL, the Slack Web API base for a fake
+// server; "" is Slack's production API. apps.connections.open on that server
+// supplies the Socket Mode WebSocket URL.
+func slackAPIURL() (string, error) {
+	raw := os.Getenv("STEAD_SLACK_API_URL")
+	if raw == "" {
+		return "", nil
+	}
+	if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("STEAD_SLACK_API_URL must be an absolute http(s) URL, got %q", raw)
+	}
+	return raw, nil
 }
 
 // hostProfile is one profile's lifecycle inside the host.
@@ -525,7 +549,7 @@ func (h *steadHost) runProfile(ctx context.Context, p *hostProfile, explicit boo
 	p.slack = slot
 	p.mu.Unlock()
 	d = &daemonRuntime{command: "host", home: p.home, config: c, owner: owner, root: h.root, profile: p.id, system: systemPrompt(name, slackCommand(p.id, c), slot != nil, false), childSystem: systemPrompt(name, slackCommand(p.id, c), slot != nil, true),
-		authFile: filepath.Join(h.root, "auth", "providers.json"), slackSlot: slot}
+		authFile: h.authFile, slackSlot: slot}
 	if err = d.compose(ctx); err != nil {
 		fail(err)
 		return

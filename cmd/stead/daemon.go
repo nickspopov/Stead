@@ -53,7 +53,7 @@ type daemonRuntime struct {
 	profile     string     // profile id served by the local API; "" is DefaultProfile
 	system      string     // root system prompt; "" is the default profile's prompt
 	childSystem string     // subagent system prompt, set with system
-	authFile    string     // provider logins; "" is <home>/auth/providers.json
+	authFile    string     // provider logins; "" is providerAuthFile(home)
 	slackSlot   *slackSlot // Slack callbacks that follow the host's Slack loop
 }
 
@@ -185,7 +185,10 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		childSystem = systemPrompt(name, command, d.command == "slack", true)
 	}
 	if authFile == "" {
-		authFile = filepath.Join(home, "auth", "providers.json")
+		var err error
+		if authFile, err = providerAuthFile(home); err != nil {
+			return err
+		}
 	}
 	skillPaths := c.SkillPaths
 	var kernelEnv []string
@@ -325,7 +328,11 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		if c.OwnerUserID == "" || c.WorkspaceID == "" {
 			return errors.New("Slack ownerUserId/workspaceId not configured")
 		}
-		slackService, err := slack.New(slack.Config{BotToken: os.Getenv("SLACK_BOT_TOKEN"), AppToken: os.Getenv("SLACK_APP_TOKEN"), OwnerUserID: c.OwnerUserID, WorkspaceID: c.WorkspaceID, PeerUserIDs: c.SlackPeerUserIDs, DBPath: filepath.Join(home, "slack.sqlite"), ArtifactDir: artifactDir,
+		apiURL, err := slackAPIURL()
+		if err != nil {
+			return err
+		}
+		slackService, err := slack.New(slack.Config{BotToken: os.Getenv("SLACK_BOT_TOKEN"), AppToken: os.Getenv("SLACK_APP_TOKEN"), OwnerUserID: c.OwnerUserID, WorkspaceID: c.WorkspaceID, PeerUserIDs: c.SlackPeerUserIDs, DBPath: filepath.Join(home, "slack.sqlite"), ArtifactDir: artifactDir, APIURL: apiURL,
 			Command: slackCommand(localapi.DefaultProfile, c), ChannelMentionOnly: slackChannelMentionOnly(localapi.DefaultProfile, c)}, runtime)
 		if err != nil {
 			return err

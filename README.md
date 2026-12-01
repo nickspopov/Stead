@@ -181,6 +181,13 @@ The unit (`~/.config/systemd/user/dev.stead.<hash>.service`, the name is printed
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
+**Environment overrides** (for isolated test roots; neither reaches the Python kernel):
+
+| Variable | Effect |
+|---|---|
+| `STEAD_AUTH_FILE` | Absolute path of the provider auth file used by `stead host`, `stead daemon`/`slack` and `stead auth login`/`status` instead of `<root or home>/auth/providers.json`. Several roots may name the same file: refreshes are serialized under `<file>.lock`. Do not copy or hard-link the file. The same 0700 directory / 0600 file ownership rules apply; a relative path is an error. |
+| `STEAD_SLACK_API_URL` | Absolute `http(s)` base URL of the Slack Web API (default `https://slack.com/api/`) for `stead host` and `stead slack`, e.g. a local fake server. Socket Mode connects to the WebSocket URL that server returns from `apps.connections.open`. |
+
 **Several agents.** Create `~/.stead/host.json` with `python`, `node` and `repository` (the same values as in `config.json`), then:
 
 ```sh
