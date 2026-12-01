@@ -91,7 +91,7 @@ func run() error {
 		return nil
 	}
 	args := os.Args[2:]
-	if command := os.Args[1]; command != "agent" && command != "host" && command != "process-monitor" {
+	if command := os.Args[1]; command != "agent" && command != "host" && command != "process-monitor" && command != "agy-mcp" {
 		var err error
 		if args, err = selectAgent(args); err != nil {
 			return err
@@ -102,6 +102,8 @@ func run() error {
 		timestampStderr() // service logs
 	}
 	switch os.Args[1] {
+	case "agy-mcp":
+		return runAgyMCP(args)
 	case "process-monitor":
 		if len(args) != 2 {
 			return errors.New("process-monitor requires root and ID")

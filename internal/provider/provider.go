@@ -77,6 +77,8 @@ type Model struct {
 	ContextWindow int      `json:"contextWindow"`
 	Input         []string `json:"input"`
 	Reasoning     bool     `json:"reasoning"`
+	// ThinkingLevels, when set, are the model's accepted thinking values, lowest first.
+	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
 }
 type Client interface {
 	Complete(context.Context, Request) (Result, error)

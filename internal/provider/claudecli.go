@@ -41,13 +41,13 @@ var claudeCLIModels = []Model{
 // The CLI's --effort choices, lowest first. Unsupported Stead levels fail instead of being clamped.
 var claudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-// ThinkingLevels lists the thinking levels provider accepts, lowest first, or
-// nil when only the provider bridge knows them (they depend on each model).
-func ThinkingLevels(provider string) []string {
-	if provider == ClaudeCLIProvider {
+// ThinkingLevels lists the thinking levels a model accepts, lowest first, or
+// nil when only the provider bridge knows them.
+func ThinkingLevels(m Model) []string {
+	if m.Provider == ClaudeCLIProvider {
 		return slices.Clone(claudeEfforts)
 	}
-	return nil
+	return m.ThinkingLevels
 }
 
 var claudeTool = map[string]any{
@@ -78,17 +78,20 @@ type ClaudeCLI struct {
 // ClaudeCLIEnvironment selects the variables the CLI needs to find its own
 // login. Provider API keys and backend overrides are never passed.
 func ClaudeCLIEnvironment(environ []string) []string {
-	allowed := map[string]bool{"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "LANG": true, "TMPDIR": true, "SSL_CERT_FILE": true, "CLAUDE_CONFIG_DIR": true}
+	return cliEnvironment(environ, "PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SSL_CERT_FILE", "CLAUDE_CONFIG_DIR")
+}
+
+func cliEnvironment(environ []string, allowed ...string) []string {
 	var env []string
 	seen := map[string]bool{}
 	for _, v := range environ {
 		key, _, _ := strings.Cut(v, "=")
-		if allowed[key] {
+		if slices.Contains(allowed, key) {
 			env = append(env, v)
 			seen[key] = true
 		}
 	}
-	// The CLI reports logged out without USER (for example under launchd).
+	// CLIs report logged out without USER (for example under launchd).
 	if !seen["USER"] {
 		if u, err := user.Current(); err == nil {
 			env = append(env, "USER="+u.Username, "LOGNAME="+u.Username)

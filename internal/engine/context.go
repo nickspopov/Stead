@@ -20,6 +20,11 @@ func (e *Engine) ConfigureContext() error {
 		if loadErr != nil {
 			return contextmanager.Config{}, nil, loadErr
 		}
+		if e.PrepareModel != nil {
+			if err := e.PrepareModel(ctx, config.Provider, config.Model); err != nil {
+				return contextmanager.Config{}, nil, err
+			}
+		}
 		contextTokens := 1_000_000
 		if config.Model == "k3-256k" || config.Model == "kimi-for-coding-highspeed" {
 			contextTokens = 262_144
@@ -27,7 +32,7 @@ func (e *Engine) ConfigureContext() error {
 		if config.Provider == "openai-codex" {
 			contextTokens = 200_000
 		}
-		for _, model := range e.Models {
+		for _, model := range e.Catalog() {
 			if model.Provider == config.Provider && model.ID == config.Model {
 				contextTokens = model.ContextWindow
 				break

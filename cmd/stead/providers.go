@@ -8,7 +8,7 @@ import (
 )
 
 // providers builds the model provider router: the Node bridge for API
-// providers and the claude CLI for claude-cli. authFile may be empty for
+// providers, the claude CLI for claude-cli and the agy CLI for agy. authFile may be empty for
 // credential-free resolution.
 func providers(c config, authFile string, bridgeEnv []string) (*provider.Router, *provider.ClaudeCLI) {
 	script := c.BridgeScript
@@ -20,6 +20,9 @@ func providers(c config, authFile string, bridgeEnv []string) (*provider.Router,
 		command = "claude"
 	}
 	claude := &provider.ClaudeCLI{Command: command, Env: provider.ClaudeCLIEnvironment(os.Environ())}
+	// agy reaches python_repl through this binary's hidden agy-mcp relay.
+	self, _ := os.Executable()
+	agy := &provider.Agy{Command: "agy", Env: provider.AgyEnvironment(os.Environ()), MCPCommand: []string{self, "agy-mcp"}}
 	bridge := &provider.Bridge{Node: c.Node, Script: script, AuthFile: authFile, Env: bridgeEnv}
-	return &provider.Router{Bridge: bridge, Claude: claude, ContextWindows: c.ContextWindows}, claude
+	return &provider.Router{Bridge: bridge, Claude: claude, Agy: agy, ContextWindows: c.ContextWindows}, claude
 }

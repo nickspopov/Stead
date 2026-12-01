@@ -45,6 +45,7 @@ type daemonRuntime struct {
 	host      *host.Host
 	hub       *engine.Hub
 	claude    *provider.ClaudeCLI
+	agy       *provider.Agy
 	closers   []closer
 
 	// Host-mode composition (stead host); zero values keep the single-home layout.
@@ -231,6 +232,8 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	bridge.Bridge.DumpDir = requestDumps
 	d.claude = claude
 	d.defer_("Claude CLI provider", claude.Close)
+	d.agy = bridge.Agy
+	d.defer_("agy provider", bridge.Agy.Close)
 	workerPython, err := skillPython(home, c.Python)
 	if err != nil {
 		return err
@@ -258,6 +261,8 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return fmt.Errorf("model catalog: %w", err)
 	}
 	runtime.Models = catalog
+	runtime.LoadedModels, runtime.PrepareModel = bridge.Agy.Models, bridge.PrepareModel
+	bridge.Agy.SweepStale()
 	if err = runtime.ConfigureSessions(); err != nil {
 		return err
 	}
@@ -411,6 +416,7 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 			fmt.Fprintln(os.Stderr, "Kernel maintenance failed:", err)
 		}
 		d.claude.EvictIdle()
+		d.agy.EvictIdle()
 	})
 	return nil
 }

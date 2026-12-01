@@ -884,9 +884,9 @@ func (s *server) model(w http.ResponseWriter, r *http.Request) error {
 
 func (s *server) models(w http.ResponseWriter, r *http.Request) error {
 	catalog := localapi.ModelCatalog{Models: []localapi.CatalogModel{}}
-	for _, m := range s.Engine.Models {
+	for _, m := range s.Engine.Catalog() {
 		catalog.Models = append(catalog.Models, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow,
-			Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m.Provider)})
+			Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 	}
 	return writeJSON(w, http.StatusOK, catalog)
 }

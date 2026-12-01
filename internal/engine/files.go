@@ -99,7 +99,7 @@ func captureEncodedImages(ctx context.Context, images []map[string]string) error
 
 func (e *Engine) newCellImages(config Config) *cellImages {
 	capture := &cellImages{}
-	for _, model := range e.Models {
+	for _, model := range e.Catalog() {
 		if model.Provider == config.Provider && model.ID == config.Model {
 			for _, input := range model.Input {
 				if input == "image" {

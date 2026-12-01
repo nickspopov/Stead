@@ -12,7 +12,7 @@ import (
 
 func TestRouterContextWindowOverrideReachesCatalogAndRequest(t *testing.T) {
 	catalog := `{"id":"request-1","ok":true,"result":[{"provider":"openai-codex","id":"gpt-x","name":"X","contextWindow":272000,"input":["text"],"reasoning":true},{"provider":"kimi-coding","id":"k3","name":"K3","contextWindow":262144,"input":["text"],"reasoning":true}]}` + "\n"
-	router := &Router{Bridge: fakeBridge(t, catalog), Claude: &ClaudeCLI{}, ContextWindows: map[string]int{"openai-codex/gpt-x": 872000}}
+	router := &Router{Bridge: fakeBridge(t, catalog), Claude: &ClaudeCLI{}, Agy: &Agy{Command: filepath.Join(t.TempDir(), "missing-agy")}, ContextWindows: map[string]int{"openai-codex/gpt-x": 872000}}
 	models, err := router.Models(context.Background())
 	if err != nil || models[0].ContextWindow != 872000 || models[1].ContextWindow != 262144 {
 		t.Fatalf("models=%+v err=%v", models, err)
@@ -47,7 +47,7 @@ func TestRouterClaudeCLIRemovesStaleBridgeDump(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	router := &Router{Bridge: &Bridge{DumpDir: dir}, Claude: &ClaudeCLI{Command: filepath.Join(dir, "missing-claude")}}
+	router := &Router{Bridge: &Bridge{DumpDir: dir}, Claude: &ClaudeCLI{Command: filepath.Join(dir, "missing-claude")}, Agy: &Agy{Command: filepath.Join(dir, "missing-agy")}}
 	_, _ = router.Complete(context.Background(), Request{Provider: ClaudeCLIProvider, Model: "sonnet", Conversation: "c0ffee"})
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("stale bridge dump kept: %v", err)

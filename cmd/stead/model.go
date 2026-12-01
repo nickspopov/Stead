@@ -207,7 +207,7 @@ func offlineModel(ctx context.Context, home, command, conversation, selector, th
 		}
 		catalog := make([]localapi.CatalogModel, 0, len(models))
 		for _, m := range models {
-			catalog = append(catalog, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m.Provider)})
+			catalog = append(catalog, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 		}
 		return printCatalog(out, catalog, localapi.ModelSelection{Provider: c.Provider, Model: c.Model, Thinking: c.Thinking}, asJSON)
 	}

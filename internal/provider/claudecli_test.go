@@ -414,7 +414,7 @@ func TestClaudeCLIStatusAndValidation(t *testing.T) {
 }
 
 func TestRouterResolvesClaudeCLI(t *testing.T) {
-	router := &Router{Bridge: fakeBridge(t, `{"id":"request-1","ok":true,"result":[{"provider":"anthropic","id":"claude-sonnet-x","name":"Sonnet","contextWindow":200000,"input":["text"],"reasoning":true}]}`+"\n"), Claude: &ClaudeCLI{}}
+	router := &Router{Bridge: fakeBridge(t, `{"id":"request-1","ok":true,"result":[{"provider":"anthropic","id":"claude-sonnet-x","name":"Sonnet","contextWindow":200000,"input":["text"],"reasoning":true}]}`+"\n"), Claude: &ClaudeCLI{}, Agy: &Agy{Command: filepath.Join(t.TempDir(), "missing-agy")}}
 	for selector, want := range map[string]string{"claude-cli/opus": "claude-cli/opus", "opus": "claude-cli/opus", "claude-sonnet-x": "anthropic/claude-sonnet-x"} {
 		p, m, err := router.ResolveModel(context.Background(), selector)
 		if err != nil || p+"/"+m != want {

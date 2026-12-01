@@ -23,7 +23,7 @@ func (e *Engine) findModels(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	result := []provider.Model{}
 	query := strings.ToLower(a.Query)
-	for _, model := range e.Models {
+	for _, model := range e.Catalog() {
 		if strings.Contains(strings.ToLower(model.Provider+"/"+model.ID+" "+model.Name), query) {
 			result = append(result, model)
 			if len(result) == a.Limit {
@@ -34,5 +34,5 @@ func (e *Engine) findModels(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(result)
 }
 func init() {
-	registerCapabilities(Capability{"models.search", "Search the pinned supported catalog loaded at runtime startup; metadata is not proof of credentials or account access.", map[string]string{"query": "substring in provider, model ID or name", "limit": "integer 1..20, default8"}})
+	registerCapabilities(Capability{"models.search", "Search the supported catalog loaded at runtime startup, plus agy models once an agy model was used; metadata is not proof of credentials or account access.", map[string]string{"query": "substring in provider, model ID or name", "limit": "integer 1..20, default8"}})
 }

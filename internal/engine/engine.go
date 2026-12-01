@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,10 @@ type Engine struct {
 	Config        Config
 	// PersistDefault saves a new home default selection (config.json).
 	PersistDefault func(provider, model, thinking string) error
+	// LoadedModels, when set, returns models a provider loads after startup (agy, on first use).
+	LoadedModels func() []provider.Model
+	// PrepareModel, when set, loads such a model's catalog entry before its context is sized.
+	PrepareModel func(ctx context.Context, provider, model string) error
 	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
 	defaultMu  sync.RWMutex
 	mu         sync.Mutex
@@ -614,7 +619,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		return e.findModels(args)
 	}
 	if method == "models.list" {
-		return json.Marshal(e.Models)
+		return json.Marshal(e.Catalog())
 	}
 	if strings.HasPrefix(method, "mcp.") {
 		return e.mcpCapability(ctx, method, args)
@@ -954,4 +959,12 @@ func intOr(value *int, fallback int) int {
 		return fallback
 	}
 	return *value
+}
+
+// Catalog is the startup catalog plus the models providers loaded since.
+func (e *Engine) Catalog() []provider.Model {
+	if e.LoadedModels == nil {
+		return e.Models
+	}
+	return append(slices.Clone(e.Models), e.LoadedModels()...)
 }

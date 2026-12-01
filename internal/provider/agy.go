@@ -1,0 +1,1122 @@
+package provider
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	// AgyProvider routes requests to the owner's logged-in Google Antigravity CLI
+	// (agy) over ACP. agy owns the model loop and its conversation; Stead offers
+	// python_repl as an MCP tool and mirrors the conversation in its history.
+	AgyProvider = "agy"
+	// agyToolName is how agy names the python_repl tool of the MCP server "stead".
+	agyToolName = "mcp_stead_python_repl"
+)
+
+var agyEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// agyToolDeadline is how long a held tools/call can still be answered: agy
+// 1.5.21 abandons an MCP call after 3 minutes and continues the turn without
+// it. An older call is replayed in a fresh session instead.
+var agyToolDeadline = 3*time.Minute - 10*time.Second
+
+// AgyEnvironment selects the variables agy needs to find its own login. API
+// keys are never passed, so agy cannot switch to key-based billing.
+func AgyEnvironment(environ []string) []string {
+	return cliEnvironment(environ, "PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SSL_CERT_FILE")
+}
+
+// Agy runs one `agy acp` process and session per Stead conversation, parked
+// between steps like ClaudeCLI. A model tool call reaches Stead as an MCP
+// tools/call through MCPCommand (a relay to a per-process unix socket); the
+// call stays open until the next step brings Stead's result.
+type Agy struct {
+	Command string
+	Env     []string
+	// MCPCommand is the argv of the stdio-to-socket relay; "--socket PATH" is appended.
+	MCPCommand []string
+	// MaxParked bounds parked processes (default 4); IdleTimeout reaps them (default 10 minutes).
+	MaxParked   int
+	IdleTimeout time.Duration
+
+	mu      sync.Mutex
+	parked  map[string]*agyProc
+	active  map[*agyProc]bool
+	parkSeq uint64
+	closed  bool
+	catalog []Model
+}
+
+// agyModelEntry is one of ACP session/new's availableModels.
+type agyModelEntry struct {
+	ModelID string `json:"modelId"`
+	Name    string `json:"name"`
+}
+
+// agyCatalog turns agy's model ids into base models: an effort suffix becomes
+// a thinking level of its base model.
+func agyCatalog(available []agyModelEntry) []Model {
+	var models []Model
+	index := map[string]int{}
+	for _, m := range available {
+		id, name, level := m.ModelID, m.Name, ""
+		for _, effort := range agyEfforts {
+			if base, ok := strings.CutSuffix(id, "-"+effort); ok {
+				id, level = base, effort
+				if i := strings.LastIndex(name, " ("); i > 0 {
+					name = name[:i]
+				}
+				break
+			}
+		}
+		i, ok := index[id]
+		if !ok {
+			// Status replaces the window with the one agy reports.
+			index[id], i = len(models), len(models)
+			models = append(models, Model{Provider: AgyProvider, ID: id, Name: name + " (agy)", ContextWindow: 200000, Input: []string{"text", "image"}})
+		}
+		if level != "" && !slices.Contains(models[i].ThinkingLevels, level) {
+			models[i].ThinkingLevels = append(models[i].ThinkingLevels, level)
+			models[i].Reasoning = true
+		}
+	}
+	for i := range models {
+		slices.SortFunc(models[i].ThinkingLevels, func(a, b string) int { return slices.Index(agyEfforts, a) - slices.Index(agyEfforts, b) })
+	}
+	return models
+}
+
+// Status starts agy in a throw-away data dir and opens a session without a
+// prompt: the session lists the account's models, or fails when logged out.
+// Selecting each model makes agy report its context window. It makes no model
+// request.
+func (a *Agy) Status(ctx context.Context) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	p, err := a.start(ctx, agyConfig{toolsDisabled: true})
+	if err != nil {
+		return nil, err
+	}
+	defer p.reap()
+	// The model switches below are bounded like the handshake.
+	stopped := context.AfterFunc(ctx, p.stop)
+	defer stopped()
+	var available []agyModelEntry
+	if json.Unmarshal(p.models, &available) != nil || len(available) == 0 {
+		return nil, errors.New("provider failed (agy_protocol): agy listed no models")
+	}
+	models := agyCatalog(available)
+	// agy sends usage_update with the window only when it changes, after the
+	// config_option_update of the model switch that changed it.
+	windows := map[string]int{}
+	current, size := "", 0
+	p.observe = func(params json.RawMessage) {
+		var update struct {
+			Update struct {
+				Kind    string `json:"sessionUpdate"`
+				Size    int    `json:"size"`
+				Options []struct {
+					ID    string `json:"id"`
+					Value string `json:"currentValue"`
+				} `json:"configOptions"`
+			} `json:"update"`
+		}
+		_ = json.Unmarshal(params, &update)
+		switch update.Update.Kind {
+		case "usage_update":
+			size = update.Update.Size
+		case "config_option_update":
+			for _, o := range update.Update.Options {
+				if o.ID == "model" && o.Value != current {
+					if current != "" {
+						windows[current] = size
+					}
+					current = o.Value
+				}
+			}
+		}
+	}
+	// The repeated first model flushes the updates of the last switch.
+	for _, m := range append(slices.Clone(models), models[0]) {
+		if _, err = p.call(ctx, "session/set_config_option", map[string]any{"sessionId": p.session, "configId": "model", "value": m.ID}); err != nil {
+			return nil, err
+		}
+	}
+	if current != "" {
+		windows[current] = size
+	}
+	for i := range models {
+		if w := windows[models[i].ID]; w > 0 {
+			models[i].ContextWindow = w
+		}
+	}
+	a.mu.Lock()
+	a.catalog = models
+	a.mu.Unlock()
+	return slices.Clone(models), nil
+}
+
+// Models returns the catalog loaded so far, without starting agy: agy needs
+// the network and a login, so it is loaded only once an agy model is asked for.
+func (a *Agy) Models() []Model {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.catalog)
+}
+
+// load returns the cached catalog, loading it on first use.
+func (a *Agy) load(ctx context.Context) ([]Model, error) {
+	if models := a.Models(); models != nil {
+		return models, nil
+	}
+	return a.Status(ctx)
+}
+
+func (a *Agy) ValidateModel(ctx context.Context, provider, model, thinking string) error {
+	models, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	var found *Model
+	for i := range models {
+		if models[i].ID == model {
+			found = &models[i]
+		}
+	}
+	if provider != AgyProvider || found == nil {
+		return errors.New("provider failed (unknown_model): model is not in the agy catalog")
+	}
+	if thinking != "" && !slices.Contains(found.ThinkingLevels, thinking) {
+		return fmt.Errorf("provider failed (unsupported_thinking): agy %s supports %s", model, strings.Join(found.ThinkingLevels, ", "))
+	}
+	return nil
+}
+
+func (a *Agy) ValidateAuthorization(ctx context.Context, provider, model, thinking string) error {
+	if _, err := a.Status(ctx); err != nil {
+		return err
+	}
+	return a.ValidateModel(ctx, provider, model, thinking)
+}
+
+// agyConfig is what a process was started with; any change needs a new process.
+type agyConfig struct {
+	system, model, thinking string
+	toolsDisabled           bool
+}
+
+// agyCall is a tools/call held open on the MCP connection until Stead's result arrives.
+type agyCall struct {
+	id    string
+	code  string
+	since time.Time
+	reply func(result any) error
+}
+
+// agyProc is one `agy acp` process with one session. seen is the encoded
+// request history of its last step, last that step's result and pending the
+// call it returned.
+type agyProc struct {
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	lines    chan []byte
+	calls    chan agyCall
+	ready    chan struct{}
+	halt     chan struct{}
+	done     chan struct{}
+	exited   chan struct{}
+	stop     func()
+	reap     func()
+	config   agyConfig
+	session  string
+	models   json.RawMessage
+	nextID   int
+	promptID int
+	started  time.Time
+	used     time.Time
+	seen     [][]byte
+	last     Result
+	pending  *agyCall
+	// parking is the token of the current parking (0 when not parked) and
+	// disarm cancels its retirement; both are guarded by Agy.mu.
+	parking uint64
+	disarm  func()
+	// observe sees the session updates read while waiting for a response.
+	observe func(params json.RawMessage)
+}
+
+func randomID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// agyAgent is the custom agent: Stead's system prompt replaces agy's, built-in
+// tools and the owner's customizations are excluded, and the only MCP server
+// is the private data dir's "stead".
+func agyAgent(cfg agyConfig) string {
+	inherit := "false"
+	if !cfg.toolsDisabled {
+		inherit = "true"
+	}
+	return "---\nname: stead\ndescription: Stead conversation agent\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ninheritCustomizations: false\ninheritMcp: " +
+		inherit + "\ntools: []\n---\n# Stead\n\n" + cfg.system + "\n"
+}
+
+func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
+	dir, err := os.MkdirTemp("", "stead-agy-")
+	if err != nil {
+		return nil, err
+	}
+	work, gemini := filepath.Join(dir, "work"), filepath.Join(dir, "gemini")
+	agents := filepath.Join(work, ".agents", "agents")
+	if err = os.MkdirAll(agents, 0o700); err == nil {
+		err = os.MkdirAll(filepath.Join(gemini, "config"), 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(agents, "stead.md"), []byte(agyAgent(cfg)), 0o600)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, agyOwnerFile), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
+	var listener net.Listener
+	p := &agyProc{lines: make(chan []byte, 64), calls: make(chan agyCall), ready: make(chan struct{}), halt: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{}), config: cfg}
+	if err == nil && !cfg.toolsDisabled {
+		socket := filepath.Join(dir, "mcp.sock")
+		server := map[string]any{"command": a.MCPCommand[0], "args": append(slices.Clone(a.MCPCommand[1:]), "--socket", socket)}
+		data, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"stead": server}})
+		if err = os.WriteFile(filepath.Join(gemini, "config", "mcp_config.json"), data, 0o600); err == nil {
+			listener, err = net.Listen("unix", socket)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	cmd := exec.Command(a.Command, "acp", "--gemini-dir", gemini, "--disable-telemetry", "--include-default-customizations=false", "--agent", "stead")
+	cmd.Dir, cmd.Env = work, a.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	var stdout io.ReadCloser
+	if err == nil {
+		stdout, err = cmd.StdoutPipe()
+	}
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		if listener != nil {
+			listener.Close()
+		}
+		os.RemoveAll(dir)
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("provider failed (agy_missing): agy is not installed or not on PATH")
+		}
+		return nil, fmt.Errorf("start agy: %w", err)
+	}
+	now := time.Now()
+	p.cmd, p.stdin, p.started, p.used = cmd, stdin, now, now
+	group := -cmd.Process.Pid
+	var stopOnce, reapOnce sync.Once
+	var deadline time.Time
+	var killTimer *time.Timer
+	p.stop = func() {
+		stopOnce.Do(func() {
+			close(p.halt)
+			deadline = time.Now().Add(5 * time.Second)
+			_ = syscall.Kill(group, syscall.SIGTERM)
+			_ = stdin.Close()
+			killTimer = time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(group, syscall.SIGKILL) })
+		})
+	}
+	groupAlive := func() bool { return syscall.Kill(group, 0) == nil }
+	// reap returns when the process group is gone; removing the dir deletes
+	// agy's conversation files with it.
+	p.reap = func() {
+		reapOnce.Do(func() {
+			p.stop()
+			close(p.done)
+			if listener != nil {
+				listener.Close()
+			}
+			_ = cmd.Wait()
+			<-p.exited
+			for groupAlive() && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if groupAlive() {
+				_ = syscall.Kill(group, syscall.SIGKILL)
+				for i := 0; groupAlive() && i < 50; i++ {
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			killTimer.Stop()
+			os.RemoveAll(dir)
+		})
+	}
+	go func() {
+		defer close(p.exited)
+		defer close(p.lines)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64<<10), 64<<20)
+		for scanner.Scan() {
+			select {
+			case p.lines <- slices.Clone(scanner.Bytes()):
+			case <-p.done:
+				return
+			}
+		}
+	}()
+	if listener != nil {
+		go p.serveMCP(listener)
+	}
+	// The handshake is bounded; stopping the process unblocks a stalled write.
+	hctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	stopped := context.AfterFunc(hctx, p.stop)
+	err = p.handshake(hctx)
+	if !stopped() && err == nil {
+		err = hctx.Err()
+	}
+	if err != nil {
+		p.reap()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, errors.New("provider failed (agy_timeout): agy did not start a session within a minute")
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+// serveMCP is the MCP server agy reaches through the relay. It answers the
+// handshake itself and hands each tools/call to the running step.
+func (p *agyProc) serveMCP(listener net.Listener) {
+	var readyOnce sync.Once
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer conn.Close()
+			go func() { <-p.halt; conn.Close() }()
+			var mu sync.Mutex
+			send := func(id json.RawMessage, key string, value any) error {
+				data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, key: value})
+				if err != nil {
+					return err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_, err = conn.Write(append(data, '\n'))
+				return err
+			}
+			scanner := bufio.NewScanner(conn)
+			scanner.Buffer(make([]byte, 64<<10), 64<<20)
+			for scanner.Scan() {
+				var msg struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						ProtocolVersion string `json:"protocolVersion"`
+						Name            string `json:"name"`
+						Arguments       struct {
+							Code *string `json:"code"`
+						} `json:"arguments"`
+					} `json:"params"`
+				}
+				if json.Unmarshal(scanner.Bytes(), &msg) != nil || len(msg.ID) == 0 {
+					continue
+				}
+				switch msg.Method {
+				case "initialize":
+					send(msg.ID, "result", map[string]any{"protocolVersion": msg.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "stead", "version": "1"}})
+				case "tools/list":
+					tool := maps.Clone(claudeTool)
+					// Without alwaysLoad agy hides the tool behind a lazy loader the agent cannot use.
+					tool["_meta"] = map[string]bool{"antigravity/alwaysLoad": true}
+					send(msg.ID, "result", map[string]any{"tools": []any{tool}})
+					readyOnce.Do(func() { close(p.ready) })
+				case "ping":
+					send(msg.ID, "result", map[string]any{})
+				case "tools/call":
+					if msg.Params.Name != "python_repl" || msg.Params.Arguments.Code == nil {
+						send(msg.ID, "error", map[string]any{"code": -32602, "message": "unknown tool or missing code"})
+						continue
+					}
+					id := msg.ID
+					call := agyCall{id: "agy_" + randomID(), code: *msg.Params.Arguments.Code, since: time.Now(), reply: func(result any) error { return send(id, "result", result) }}
+					select {
+					case p.calls <- call:
+					case <-p.done:
+						return
+					}
+				default:
+					send(msg.ID, "error", map[string]any{"code": -32601, "message": "method not found"})
+				}
+			}
+		}()
+	}
+}
+
+type acpMessage struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (p *agyProc) write(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if _, err = p.stdin.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("write agy input: %w", err)
+	}
+	return nil
+}
+
+func (p *agyProc) request(method string, params any) (int, error) {
+	p.nextID++
+	return p.nextID, p.write(map[string]any{"jsonrpc": "2.0", "id": p.nextID, "method": method, "params": params})
+}
+
+func (p *agyProc) next(ctx context.Context) (acpMessage, error) {
+	select {
+	case <-ctx.Done():
+		return acpMessage{}, ctx.Err()
+	case line, ok := <-p.lines:
+		if !ok {
+			return acpMessage{}, errors.New("provider failed (agy_exited): agy exited unexpectedly")
+		}
+		var msg acpMessage
+		if json.Unmarshal(line, &msg) != nil {
+			return acpMessage{}, errors.New("provider failed (agy_protocol): agy wrote malformed JSON-RPC")
+		}
+		return msg, nil
+	}
+}
+
+func acpFailure(method string, e *struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}) error {
+	if e.Code == -32000 && strings.Contains(e.Message, "Authentication required") {
+		return errors.New("provider failed (agy_logged_out): run agy and sign in with Google")
+	}
+	// agy's message is not passed on: it is upstream text Stead cannot vet.
+	return fmt.Errorf("provider failed (agy_error): agy %s failed with JSON-RPC error %d", method, e.Code)
+}
+
+// agyStops maps ACP stop reasons other than end_turn to failure codes.
+var agyStops = map[string]string{"max_tokens": "agy_max_tokens", "max_turn_requests": "agy_max_turn_requests", "refusal": "agy_refusal", "cancelled": "agy_cancelled"}
+
+// call sends a request and waits for its response; nothing else is in flight
+// during the handshake, so other messages are notifications to skip.
+func (p *agyProc) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id, err := p.request(method, params)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		msg, err := p.next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if msg.Method != "" && len(msg.ID) > 0 {
+			p.reject(msg)
+			continue
+		}
+		if msg.Method == "session/update" && p.observe != nil {
+			p.observe(msg.Params)
+		}
+		if msg.Method == "" && string(msg.ID) == fmt.Sprint(id) {
+			if msg.Error != nil {
+				return nil, acpFailure(method, msg.Error)
+			}
+			return msg.Result, nil
+		}
+	}
+}
+
+func (p *agyProc) handshake(ctx context.Context) error {
+	if _, err := p.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false}}); err != nil {
+		return err
+	}
+	raw, err := p.call(ctx, "session/new", map[string]any{"cwd": p.cmd.Dir, "mcpServers": []any{}})
+	if err != nil {
+		return err
+	}
+	var session struct {
+		SessionID string `json:"sessionId"`
+		Models    struct {
+			Available json.RawMessage `json:"availableModels"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
+		return errors.New("provider failed (agy_protocol): agy returned no session")
+	}
+	p.session, p.models = session.SessionID, session.Models.Available
+	if p.config.model == "" {
+		return nil
+	}
+	options := [][2]string{{"model", p.config.model}}
+	if p.config.thinking != "" {
+		options = append(options, [2]string{"thought_level", p.config.thinking})
+	}
+	for _, o := range options {
+		if _, err = p.call(ctx, "session/set_config_option", map[string]any{"sessionId": p.session, "configId": o[0], "value": o[1]}); err != nil {
+			return err
+		}
+	}
+	if p.config.toolsDisabled {
+		return nil
+	}
+	// agy fixes the agent's tools when a turn starts; prompting before the MCP
+	// server listed its tools would run the turn without python_repl.
+	select {
+	case <-p.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.exited:
+		return errors.New("provider failed (agy_exited): agy exited during startup")
+	case <-time.After(30 * time.Second):
+		return errors.New("provider failed (agy_mcp_unavailable): agy did not load the python_repl MCP server")
+	}
+}
+
+// reject answers an agy request Stead does not serve.
+func (p *agyProc) reject(msg acpMessage) {
+	if msg.Method == "session/request_permission" {
+		_ = p.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": permissionOption(msg.Params, "reject_once")}}})
+		return
+	}
+	_ = p.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "method not supported by Stead"}})
+}
+
+func permissionOption(params json.RawMessage, kind string) string {
+	var req struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(params, &req)
+	for _, o := range req.Options {
+		if o.Kind == kind {
+			return o.OptionID
+		}
+	}
+	return ""
+}
+
+type agyUsage struct {
+	Input      *int64 `json:"inputTokens"`
+	Output     *int64 `json:"outputTokens"`
+	CacheRead  *int64 `json:"cachedReadTokens"`
+	CacheWrite *int64 `json:"cachedWriteTokens"`
+	Total      *int64 `json:"totalTokens"`
+}
+
+// step runs until agy calls python_repl or the prompt turn ends. The caller
+// stops the process on cancellation.
+func (p *agyProc) step(ctx context.Context) (Result, error) {
+	var text strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case call := <-p.calls:
+			if p.config.toolsDisabled {
+				return Result{}, errors.New("provider returned tools when disabled")
+			}
+			p.pending = &call
+			arguments, _ := json.Marshal(map[string]string{"code": call.code})
+			// agy reports usage once per prompt turn, on the step that ends it.
+			return Result{Text: text.String(), ToolCalls: []ToolCall{{ID: call.id, Name: "python_repl", Arguments: arguments}}, Usage: &Usage{}}, nil
+		case line, ok := <-p.lines:
+			if !ok {
+				return Result{}, errors.New("provider failed (agy_exited): agy exited unexpectedly")
+			}
+			var msg acpMessage
+			if json.Unmarshal(line, &msg) != nil {
+				return Result{}, errors.New("provider failed (agy_protocol): agy wrote malformed JSON-RPC")
+			}
+			switch {
+			case msg.Method == "session/update":
+				var update struct {
+					Update struct {
+						Kind    string `json:"sessionUpdate"`
+						Content struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"update"`
+				}
+				_ = json.Unmarshal(msg.Params, &update)
+				if update.Update.Kind == "agent_message_chunk" && update.Update.Content.Type == "text" {
+					text.WriteString(update.Update.Content.Text)
+				}
+			case msg.Method == "session/request_permission":
+				var req struct {
+					ToolCall struct {
+						Name string `json:"name"`
+					} `json:"toolCall"`
+				}
+				_ = json.Unmarshal(msg.Params, &req)
+				if req.ToolCall.Name != agyToolName || p.config.toolsDisabled {
+					p.reject(msg)
+					continue
+				}
+				if err := p.write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": permissionOption(msg.Params, "allow_once")}}}); err != nil {
+					return Result{}, err
+				}
+			case msg.Method != "" && len(msg.ID) > 0:
+				p.reject(msg)
+			case msg.Method == "" && string(msg.ID) == fmt.Sprint(p.promptID):
+				p.promptID = 0
+				if msg.Error != nil {
+					return Result{}, acpFailure("session/prompt", msg.Error)
+				}
+				var turn struct {
+					StopReason string    `json:"stopReason"`
+					Usage      *agyUsage `json:"usage"`
+				}
+				if json.Unmarshal(msg.Result, &turn) != nil {
+					return Result{}, errors.New("provider failed (agy_protocol): malformed prompt result")
+				}
+				if turn.StopReason != "end_turn" {
+					code, known := agyStops[turn.StopReason]
+					if !known {
+						code = "agy_stopped"
+					}
+					return Result{}, fmt.Errorf("provider failed (%s): agy ended the turn without an answer", code)
+				}
+				result := Result{Text: text.String(), ToolCalls: []ToolCall{}}
+				// ACP reports usage per prompt turn: all of agy's model calls since the user input.
+				if u := turn.Usage; u != nil && u.Input != nil && u.Output != nil && u.CacheRead != nil && u.CacheWrite != nil && u.Total != nil {
+					result.Usage = &Usage{Input: *u.Input, Output: *u.Output, CacheRead: *u.CacheRead, CacheWrite: *u.CacheWrite, TotalTokens: *u.Total}
+				}
+				return result, nil
+			}
+		}
+	}
+}
+
+// prompt starts a turn with the given content blocks.
+func (p *agyProc) prompt(blocks []any) error {
+	id, err := p.request("session/prompt", map[string]any{"sessionId": p.session, "prompt": blocks})
+	p.promptID = id
+	return err
+}
+
+func agyImages(raw json.RawMessage) []claudeImage {
+	var images []claudeImage
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &images)
+	}
+	return images
+}
+
+// agyInput renders user rows as ACP prompt blocks.
+func agyInput(rows []Message) []any {
+	var blocks []any
+	for _, row := range rows {
+		if row.Text != "" {
+			blocks = append(blocks, map[string]string{"type": "text", "text": row.Text})
+		}
+		for _, img := range agyImages(row.Images) {
+			blocks = append(blocks, map[string]string{"type": "image", "mimeType": img.MimeType, "data": img.Data})
+		}
+	}
+	return blocks
+}
+
+// agyTranscript renders history agy has not seen as labeled plain text: agy
+// cannot load native history.
+func agyTranscript(rows []Message) string {
+	var b strings.Builder
+	b.WriteString("[Stead transcript: the earlier part of this conversation, replayed as plain text because this session cannot load it natively. Tool calls in it already ran; do not repeat them.]\n")
+	for _, row := range rows {
+		images := ""
+		if n := len(agyImages(row.Images)); n > 0 {
+			images = fmt.Sprintf("\n[%d image(s) not replayed]", n)
+		}
+		switch {
+		case row.Role == "assistant" && row.ToolCallID != "":
+			var args struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal([]byte(row.Arguments), &args)
+			fmt.Fprintf(&b, "\n<tool_call id=%q name=%q>\n%s\n</tool_call>\n", row.ToolCallID, row.ToolName, args.Code)
+		case row.Role == "tool":
+			fmt.Fprintf(&b, "\n<tool_result id=%q>\n%s%s\n</tool_result>\n", row.ToolCallID, row.Text, images)
+		case row.Text != "" || images != "":
+			fmt.Fprintf(&b, "\n<%s>\n%s%s\n</%s>\n", row.Role, row.Text, images, row.Role)
+		}
+	}
+	b.WriteString("\n[End of transcript.]\n")
+	return b.String()
+}
+
+// freshInput is the first prompt of a new session: the transcript of all rows
+// before the trailing user rows, then those rows.
+func freshInput(rows []Message) []any {
+	n := len(rows)
+	for n > 0 && rows[n-1].Role == "user" {
+		n--
+	}
+	var blocks []any
+	if n > 0 {
+		blocks = append(blocks, map[string]string{"type": "text", "text": agyTranscript(rows[:n])})
+	}
+	if n == len(rows) {
+		return append(blocks, map[string]string{"type": "text", "text": "Continue from the end of the transcript."})
+	}
+	return append(blocks, agyInput(rows[n:])...)
+}
+
+func encodeRows(rows []Message) [][]byte {
+	out := make([][]byte, len(rows))
+	for i, row := range rows {
+		row.ProviderData = nil
+		out[i], _ = json.Marshal(row)
+	}
+	return out
+}
+
+// resume checks that rows extend what the process has seen by exactly the
+// recorded step: its assistant row, then either the pending call and its
+// result, or new user rows after a finished turn. It returns the result row or
+// the user rows. A request without the step's rows discarded it.
+func (p *agyProc) resume(rows []Message, cfg agyConfig) (*Message, []Message, bool) {
+	if cfg != p.config || p.pending != nil && time.Since(p.pending.since) > agyToolDeadline || len(rows) <= len(p.seen)+1 {
+		return nil, nil, false
+	}
+	for i, encoded := range encodeRows(rows[:len(p.seen)]) {
+		if string(encoded) != string(p.seen[i]) {
+			return nil, nil, false
+		}
+	}
+	if step := rows[len(p.seen)]; step.Role != "assistant" || step.ToolCallID != "" || step.Text != p.last.Text {
+		return nil, nil, false
+	}
+	rest := rows[len(p.seen)+1:]
+	if p.pending != nil {
+		call := p.last.ToolCalls[0]
+		if len(rest) != 2 || rest[0].Role != "assistant" || rest[0].ToolCallID != call.ID || rest[0].ToolName != call.Name || rest[0].Arguments != string(call.Arguments) ||
+			rest[1].Role != "tool" || rest[1].ToolCallID != call.ID {
+			return nil, nil, false
+		}
+		return &rest[1], nil, true
+	}
+	if slices.ContainsFunc(rest, func(m Message) bool { return m.Role != "user" }) {
+		return nil, nil, false
+	}
+	return nil, rest, true
+}
+
+func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
+	if req.Purpose == "summary" {
+		return Result{}, errors.New("provider failed (agy_summary_unsupported): Stead does not compact agy conversations; agy compacts its own session")
+	}
+	if req.Purpose != "" {
+		return Result{}, errors.New("purpose must be summary with tools disabled, or omitted")
+	}
+	if err := a.ValidateModel(ctx, req.Provider, req.Model, req.Thinking); err != nil {
+		return Result{}, err
+	}
+	if len(req.Messages) == 0 {
+		return Result{}, errors.New("provider failed (invalid_request): empty history")
+	}
+	cfg := agyConfig{system: req.System, model: req.Model, thinking: req.Thinking, toolsDisabled: req.ToolsDisabled}
+	var p *agyProc
+	var toolResult *Message
+	var input []Message
+	if req.Conversation != "" {
+		if p = a.take(req.Conversation); p != nil {
+			var ok bool
+			if toolResult, input, ok = p.resume(req.Messages, cfg); !ok {
+				p.reap()
+				p = nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		if p != nil {
+			p.reap()
+		}
+		return Result{}, err
+	}
+	var err error
+	delivered := false
+	if p != nil && toolResult != nil {
+		content := []any{map[string]string{"type": "text", "text": toolResult.Text}}
+		for _, img := range agyImages(toolResult.Images) {
+			content = append(content, map[string]string{"type": "image", "data": img.Data, "mimeType": img.MimeType})
+		}
+		if !a.enter(p) {
+			p.reap()
+			return Result{}, errors.New("provider failed (agy_closed): the agy provider is shut down")
+		}
+		// Stopping the process closes the MCP connection, which ends a stalled write.
+		stopped := context.AfterFunc(ctx, p.stop)
+		err = p.pending.reply(map[string]any{"content": content})
+		if !stopped() && err == nil {
+			err = ctx.Err()
+		}
+		a.leave(p)
+		if err != nil {
+			p.reap()
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			// agy closed the call; the result goes to a fresh session's transcript.
+			p, err = nil, nil
+		} else {
+			p.pending, delivered = nil, true
+		}
+	}
+	fresh := p == nil
+	if fresh {
+		if p, err = a.start(ctx, cfg); err != nil {
+			return Result{}, err
+		}
+	}
+	if !a.enter(p) {
+		p.reap()
+		return Result{}, errors.New("provider failed (agy_closed): the agy provider is shut down")
+	}
+	stopped := context.AfterFunc(ctx, p.stop)
+	switch {
+	case fresh:
+		err = p.prompt(freshInput(req.Messages))
+	case !delivered:
+		err = p.prompt(agyInput(input))
+	}
+	var result Result
+	if err == nil {
+		result, err = p.step(ctx)
+	}
+	if !stopped() && err == nil {
+		err = ctx.Err()
+	}
+	a.leave(p)
+	if err != nil || req.Conversation == "" {
+		p.reap()
+		return result, err
+	}
+	p.seen, p.last = encodeRows(req.Messages), result
+	p.used = time.Now()
+	a.park(ctx, req.Conversation, p)
+	return result, nil
+}
+
+// enter registers an in-flight process so Close can stop it.
+func (a *Agy) enter(p *agyProc) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return false
+	}
+	if a.active == nil {
+		a.active = map[*agyProc]bool{}
+	}
+	a.active[p] = true
+	return true
+}
+
+func (a *Agy) leave(p *agyProc) {
+	a.mu.Lock()
+	delete(a.active, p)
+	a.mu.Unlock()
+}
+
+func (a *Agy) take(conversation string) *agyProc {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.parked[conversation]
+	if p != nil {
+		a.unparkLocked(conversation)
+	}
+	return p
+}
+
+// unparkLocked removes the conversation's process from the parked set and
+// cancels its retirement; a.mu is held.
+func (a *Agy) unparkLocked(conversation string) {
+	p := a.parked[conversation]
+	delete(a.parked, conversation)
+	p.parking = 0
+	if p.disarm != nil {
+		p.disarm()
+		p.disarm = nil
+	}
+}
+
+// retire reaps p if it is still parked under token for the conversation.
+func (a *Agy) retire(conversation string, p *agyProc, token uint64) {
+	a.mu.Lock()
+	parked := a.parked[conversation] == p && p.parking == token
+	if parked {
+		a.unparkLocked(conversation)
+	}
+	a.mu.Unlock()
+	if parked {
+		p.reap()
+	}
+}
+
+// park keeps p for the conversation, evicting the least recently used process
+// beyond MaxParked. A process holding a call keeps agy's prompt turn open: it
+// is retired when the run that owns the call ends, or when agy would abandon
+// the call, unless the next step takes it first. Publishing and arming happen
+// under one lock, and the parking token fences a retirement armed for an
+// earlier parking of the same process.
+func (a *Agy) park(ctx context.Context, conversation string, p *agyProc) {
+	limit := a.MaxParked
+	if limit == 0 {
+		limit = 4
+	}
+	var evicted []*agyProc
+	a.mu.Lock()
+	if a.closed {
+		evicted = append(evicted, p)
+	} else {
+		if a.parked == nil {
+			a.parked = map[string]*agyProc{}
+		}
+		if a.parked[conversation] != nil {
+			evicted = append(evicted, a.parked[conversation])
+			a.unparkLocked(conversation)
+		}
+		a.parkSeq++
+		token := a.parkSeq
+		a.parked[conversation], p.parking = p, token
+		if p.pending != nil {
+			retire := func() { a.retire(conversation, p, token) }
+			stopRun := context.AfterFunc(ctx, retire)
+			timer := time.AfterFunc(time.Until(p.pending.since.Add(agyToolDeadline)), retire)
+			p.disarm = func() { stopRun(); timer.Stop() }
+		}
+		for len(a.parked) > limit {
+			oldest := ""
+			for key, q := range a.parked {
+				if oldest == "" || q.used.Before(a.parked[oldest].used) {
+					oldest = key
+				}
+			}
+			evicted = append(evicted, a.parked[oldest])
+			a.unparkLocked(oldest)
+		}
+	}
+	a.mu.Unlock()
+	reapAgy(evicted)
+}
+
+func reapAgy(procs []*agyProc) {
+	var wg sync.WaitGroup
+	for _, p := range procs {
+		wg.Add(1)
+		go func() { defer wg.Done(); p.reap() }()
+	}
+	wg.Wait()
+}
+
+// EvictIdle reaps parked processes unused for IdleTimeout (default 10 minutes).
+func (a *Agy) EvictIdle() {
+	timeout := a.IdleTimeout
+	if timeout == 0 {
+		timeout = 10 * time.Minute
+	}
+	var evicted []*agyProc
+	a.mu.Lock()
+	for key, p := range a.parked {
+		if time.Since(p.used) >= timeout {
+			evicted = append(evicted, p)
+			a.unparkLocked(key)
+		}
+	}
+	a.mu.Unlock()
+	reapAgy(evicted)
+}
+
+// Close reaps every parked process, stops in-flight ones (their steps fail
+// and reap them) and stops parking.
+func (a *Agy) Close() {
+	a.mu.Lock()
+	a.closed = true
+	var procs []*agyProc
+	for key, p := range a.parked {
+		procs = append(procs, p)
+		a.unparkLocked(key)
+	}
+	for p := range a.active {
+		p.stop()
+	}
+	a.mu.Unlock()
+	reapAgy(procs)
+}
+
+const agyOwnerFile = "owner.pid"
+
+// SweepStale removes work dirs that a crashed Stead left behind: those whose
+// owner process is gone, or without an owner record and older than IdleTimeout.
+func (a *Agy) SweepStale() {
+	timeout := a.IdleTimeout
+	if timeout == 0 {
+		timeout = 10 * time.Minute
+	}
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "stead-agy-*"))
+	for _, dir := range dirs {
+		data, err := os.ReadFile(filepath.Join(dir, agyOwnerFile))
+		if err == nil {
+			if pid, err := strconv.Atoi(string(data)); err == nil && pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				continue
+			}
+		} else if info, err := os.Stat(dir); err != nil || time.Since(info.ModTime()) < timeout {
+			continue
+		}
+		os.RemoveAll(dir)
+	}
+}
+
+// AgyMCPRelay connects agy's MCP stdio to the provider's socket.
+func AgyMCPRelay(socket string, stdin io.Reader, stdout io.Writer) error {
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	go func() {
+		_, _ = io.Copy(conn, stdin)
+		conn.Close()
+	}()
+	_, err = io.Copy(stdout, conn)
+	return err
+}
