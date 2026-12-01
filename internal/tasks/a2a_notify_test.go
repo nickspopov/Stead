@@ -107,7 +107,10 @@ func TestParentMessageSteeredIntoRunningChildNotifiesOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		steered, err := s.SteerExcept(ctx, child.ID, "task:"+primary.id, func(key, _ string, _ store.Source) error { engine.receipts[key] = "running"; return nil })
+		steered, err := s.SteerExcept(ctx, child.ID, "task:"+primary.id, func(key, _ string, _ store.Source, _ *FinalDelivery) error {
+			engine.receipts[key] = "running"
+			return nil
+		})
 		if err != nil || !steered {
 			t.Fatalf("steer %v %v", steered, err)
 		}

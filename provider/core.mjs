@@ -23,7 +23,8 @@ export function checkCall(call) {
   return { id: call.id, name: call.name, arguments: call.arguments };
 }
 export const TOOL = {
-  name: "python_repl", description: "Execute Python code in the persistent Python REPL.",
+  name: "python_repl",
+  description: "Execute Python code in the persistent Python REPL on the owner's local host; top-level await works. Preloaded names:\n- bash(command) starts a fresh bash process per call and returns a handle immediately. Use bash(\"\"\"...\"\"\") with f-strings, not subprocess/os.system: those block the kernel and hide processes from the host. os.chdir and os.environ changes in the kernel apply to later calls. bash(..., persistent=True) only for jobs that must survive restart.\n- await of a handle waits at most 10 seconds by default (yield_after=) and returns running/exit_code/output/handle; a command still running keeps running.\n- A later [bash-done] host event carries status and exit_code, not output: read that with the handle or stead.call(\"shell.output\", id=...). It does not come when your cell already saw the command finish, or after kill or Stop.\n- edit(path=..., old_str=..., new_str=...) synchronously replaces one exact, unique match in a file; read the file first.\n- attach_image(*paths) shows local images to you.\n- stead: stead.discover(query), stead.describe(method), stead.call(method, **args). await stead.acall(method, **args) or stead.a.<namespace>.<method>(...) run independent calls with asyncio.gather, never dependent mutations. help(stead) lists the namespace shortcuts and positional arguments.",
   parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"], additionalProperties: false },
 };
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,

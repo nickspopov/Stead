@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nickspopov/stead/internal/store"
@@ -19,17 +20,26 @@ type InputReceipts interface {
 // only durably append to that run; it must not reenter the task service. The task
 // transaction prevents a worker from simultaneously dispatching the same input.
 func (s *Service) Steer(ctx context.Context, conversation string, appendInput func(inputKey, text string, source store.Source) error) (bool, error) {
-	return s.steer(ctx, conversation, "", false, appendInput)
+	return s.steer(ctx, conversation, "", false, ignorePrimary(appendInput))
 }
 
 // SteerExcept requires the caller to hold the conversation's engine gate.
 // A claimed work item cannot pass that gate, so it remains eligible unless it
 // is the active run's own primary input. No dispatch mutex spans model work.
-func (s *Service) SteerExcept(ctx context.Context, conversation, primaryInputKey string, appendInput func(inputKey, text string, source store.Source) error) (bool, error) {
+// appendInput also gets where the primary run's final text goes once it has
+// absorbed that input (nil when the primary is not task work), since a
+// steered input shares that final.
+func (s *Service) SteerExcept(ctx context.Context, conversation, primaryInputKey string, appendInput func(inputKey, text string, source store.Source, primary *FinalDelivery) error) (bool, error) {
 	return s.steer(ctx, conversation, primaryInputKey, true, appendInput)
 }
 
-func (s *Service) steer(ctx context.Context, conversation, primaryInputKey string, includeClaimed bool, appendInput func(inputKey, text string, source store.Source) error) (bool, error) {
+func ignorePrimary(appendInput func(inputKey, text string, source store.Source) error) func(string, string, store.Source, *FinalDelivery) error {
+	return func(key, text string, source store.Source, _ *FinalDelivery) error {
+		return appendInput(key, text, source)
+	}
+}
+
+func (s *Service) steer(ctx context.Context, conversation, primaryInputKey string, includeClaimed bool, appendInput func(inputKey, text string, source store.Source, primary *FinalDelivery) error) (bool, error) {
 	// Absorb only work whose answer goes where the active run's answer goes
 	// (a task run's destination, else the conversation's own, e.g. a Slack
 	// turn); other work stays queued and runs as its own turn.
@@ -66,16 +76,24 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 		if err != nil {
 			return false, err
 		}
-		if err = appendInput("task:"+input.id, input.text, source); err != nil {
-			return false, err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=CASE WHEN started_ns=0 THEN ? ELSE started_ns END WHERE id=? AND status IN ('pending','running')`, time.Now().UnixNano(), input.id); err != nil {
-			return false, err
-		}
 		// The absorbed input settles without a notice of its own, so the run that
 		// answers it inherits the duty to notify the parent. notify_parent=2 marks a
 		// run answering the parent's own message: a done notice, even when empty.
 		if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=MAX(notify_parent,CASE WHEN (SELECT sender_id FROM work WHERE id=?)=(SELECT parent_id FROM agents WHERE id=?) THEN 2 ELSE 1 END) WHERE ('task:' || id)=? AND conversation_id=? AND EXISTS (SELECT 1 FROM work WHERE id=? AND notify_parent<>0)`, input.id, conversation, primaryInputKey, conversation, input.id); err != nil {
+			return false, err
+		}
+		primary, ok, err := finalDelivery(ctx, tx, strings.TrimPrefix(primaryInputKey, "task:"))
+		if err != nil {
+			return false, err
+		}
+		var route *FinalDelivery
+		if ok {
+			route = &primary
+		}
+		if err = appendInput("task:"+input.id, input.text, source, route); err != nil {
+			return false, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=CASE WHEN started_ns=0 THEN ? ELSE started_ns END WHERE id=? AND status IN ('pending','running')`, time.Now().UnixNano(), input.id); err != nil {
 			return false, err
 		}
 	}

@@ -273,6 +273,7 @@ class HostBridge:
                     self.pending.pop(response["callId"]).set_result(response["result"])
 
     def call(self, method, /, **arguments):
+        """Call host capability method with keyword arguments and return its result."""
         future = self._submit(method, arguments)
         # The event loop cannot run while this synchronous API blocks. Drive
         # the same decoder, also resolving any outstanding async call replies.
@@ -291,6 +292,7 @@ class HostBridge:
         return future.result()
 
     async def acall(self, method, /, **arguments):
+        """Async stead.call: await it, or gather independent calls (never dependent mutations)."""
         return await asyncio.shield(self._submit(method, arguments))
 
     async def drain(self):
@@ -307,7 +309,7 @@ class Session:
         bridge.module.load_skill = self.skill_loader.load
         self.namespace = {"__name__": "__main__", "__builtins__": __builtins__, "stead": bridge.module}
         self.namespace.update(bash=bridge.module.bash, attach_image=bridge.module.attach_image,
-                              edit=bridge.module.files.edit)
+                              edit=bridge.module.edit)
         self.used = False
         self.compiler_flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
         self.loop = asyncio.new_event_loop()

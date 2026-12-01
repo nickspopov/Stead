@@ -49,11 +49,12 @@ type daemonRuntime struct {
 	closers   []closer
 
 	// Host-mode composition (stead host); zero values keep the single-home layout.
-	root      string     // the host root; "" in single-home mode
-	profile   string     // profile id served by the local API; "" is DefaultProfile
-	system    string     // system prompt; "" is the default profile's prompt
-	authFile  string     // provider logins; "" is <home>/auth/providers.json
-	slackSlot *slackSlot // Slack callbacks that follow the host's Slack loop
+	root        string     // the host root; "" in single-home mode
+	profile     string     // profile id served by the local API; "" is DefaultProfile
+	system      string     // root system prompt; "" is the default profile's prompt
+	childSystem string     // subagent system prompt, set with system
+	authFile    string     // provider logins; "" is <home>/auth/providers.json
+	slackSlot   *slackSlot // Slack callbacks that follow the host's Slack loop
 }
 
 func (d *daemonRuntime) defer_(name string, f func()) {
@@ -177,9 +178,11 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if c.Mode != "" && c.Mode != localapi.ModeHarness {
 		return fmt.Errorf("config: mode %q is not supported; the only mode is %q", c.Mode, localapi.ModeHarness)
 	}
-	system, authFile := d.system, d.authFile
+	system, childSystem, authFile := d.system, d.childSystem, d.authFile
 	if system == "" {
-		system = systemPrompt(profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c), d.command == "slack")
+		name, command := profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c)
+		system = systemPrompt(name, command, d.command == "slack", false)
+		childSystem = systemPrompt(name, command, d.command == "slack", true)
 	}
 	if authFile == "" {
 		authFile = filepath.Join(home, "auth", "providers.json")
@@ -239,7 +242,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	artifactDir := filepath.Join(home, "artifacts")
-	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps}}
+	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps}}
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
@@ -285,6 +288,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		taskConfig.JobOccurred = h.JobOccurred
 		runtime.SendFile = h.SendFile
 		runtime.Slack = h.Slack
+		runtime.SlackThread = h.SlackThread
 		runtime.Config.ArtifactDirectory = artifactDir
 	}
 	scheduler, err := tasks.Open(taskConfig)

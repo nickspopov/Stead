@@ -165,6 +165,7 @@ func TestMemoryNoneChildPromptOmitsMemorySection(t *testing.T) {
 	e, _, parent := memoryModeEngine(t)
 	section := "# Memory\n- MEMORY-RULE-MARKER"
 	e.Config.System = "BASE\n\n" + section + "\n\n# Tail\n- TAIL-MARKER"
+	e.Config.ChildSystem = "CHILD\n\n" + section + "\n\n# Tail\n- TAIL-MARKER"
 	e.Config.MemoryPrompt = section
 	full, err := spawnWithRole(t, e, parent, `{"name":"thinker","prompt":"why"}`)
 	if err != nil {
@@ -181,13 +182,13 @@ func TestMemoryNoneChildPromptOmitsMemorySection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{parent, full.ID} {
-		if !strings.Contains(recorder.system[id], "BASE\n\n"+section+"\n\n# Tail") {
-			t.Fatalf("memory section missing for %s:\n%s", id, recorder.system[id])
+	for id, base := range map[string]string{parent: "BASE", full.ID: "CHILD"} {
+		if !strings.HasPrefix(recorder.system[id], base+"\n\n"+section+"\n\n# Tail") {
+			t.Fatalf("root or child prompt with memory section missing for %s:\n%s", id, recorder.system[id])
 		}
 	}
 	noneSystem := recorder.system[none.ID]
-	if strings.Contains(noneSystem, "# Memory\n") || strings.Contains(noneSystem, "MEMORY-RULE-MARKER") || !strings.Contains(noneSystem, "BASE\n\n# Tail\n- TAIL-MARKER") {
+	if strings.Contains(noneSystem, "# Memory\n") || strings.Contains(noneSystem, "MEMORY-RULE-MARKER") || !strings.HasPrefix(noneSystem, "CHILD\n\n# Tail\n- TAIL-MARKER") {
 		t.Fatalf("none child prompt kept the memory section:\n%s", noneSystem)
 	}
 }

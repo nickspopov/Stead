@@ -13,7 +13,7 @@ import { panelStack } from "../src/panel/state";
 import { info } from "../src/shell/data";
 import { profiles, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI, loadEarlier, transcript, type TranscriptStore } from "../src/state/transcript";
-import { noticeText } from "../src/transcript/body";
+import { bashDone, noticeText } from "../src/transcript/body";
 import type { Item, TranscriptPage, TranscriptRow, TranscriptSnapshot } from "../src/transcript/completeness";
 import { runOpen, setRunsOpen } from "../src/transcript/ledger";
 import { maxMounted, Transcript, TranscriptView } from "../src/transcript/rows";
@@ -171,6 +171,17 @@ test("noticeText drops the host label and the subagent preamble, keeps everythin
   expect(noticeText("[heartbeat inbox-check]\nCheck DMs")).toBe("Check DMs");
   expect(noticeText("[goal continuation 1/3] Host message, keep me")).toBe("[goal continuation 1/3] Host message, keep me");
   expect(noticeText("plain [x] text")).toBe("plain [x] text");
+});
+
+test("noticeText and bashDone skip the reply/note lines under the label, in old and new history", () => {
+  const route = "reply: Slack thread - final text is not posted; send a result, blocker or decision the owner must see with stead.slack.reply(text)";
+  const json = '{"id":"h1","command":"go test ./...","exit_code":0}';
+  expect(bashDone("[bash-done]\n" + json)).toBe("go test ./... · exit 0");
+  expect(bashDone("[bash-done]\n" + route + '\nnote: output is not included; read it with the handle or stead.call("shell.output", id="h1")\n' + json)).toBe("go test ./... · exit 0");
+  expect(noticeText('[subagent-done worker]\n' + route + '\n\nSubagent "worker" (abc) completed.\nResult:\nDone; report in /tmp/r.md')).toBe("Done; report in /tmp/r.md");
+  expect(noticeText("[job nightly]\n" + route + "\n\ncheck the build")).toBe("check the build");
+  expect(noticeText("[agent-message from sibling:helper]\nreply: none - x\nnote: y\n\nhi")).toBe("hi");
+  expect(noticeText("[subagent-done w]\n\nSubagent \"w\" (c) completed.\nResult:\nreply: kept as data")).toBe("reply: kept as data");
 });
 
 test("run headers, end alerts, and the run panel", async () => {

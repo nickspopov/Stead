@@ -127,10 +127,10 @@ func TestHeartbeatSteersSameRunWhileFollowUpWaitsAndReceiptsSettle(t *testing.T)
 	var sawSteer, sawFollow bool
 	for len(bridge.requests) > 0 {
 		request := <-bridge.requests
-		if len(request.Messages) == 2 && request.Messages[1].Text == "[heartbeat steer]\n\nsteering heartbeat" {
+		if len(request.Messages) == 2 && request.Messages[1].Text == "[heartbeat steer]\n"+routeLocalOwner+"\n\nsteering heartbeat" {
 			sawSteer = true
 		}
-		if request.Messages[len(request.Messages)-1].Text == "[heartbeat follow]\n\nfollow up heartbeat" {
+		if request.Messages[len(request.Messages)-1].Text == "[heartbeat follow]\n"+routeLocal+"\n\nfollow up heartbeat" {
 			sawFollow = true
 			if len(request.Messages) < 4 {
 				t.Fatal("follow up did not wait for final answer")
@@ -319,7 +319,7 @@ func TestAgentMessageDefaultsToSteeringBusyParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history) != 3 || history[1].Text != "child progress message" || history[2].Text != "heartbeat handled" {
+	if len(history) != 3 || !strings.HasPrefix(history[1].Text, "child progress message\n"+routeLocalOwner+"\nnote: your final text does not answer the sender") || history[2].Text != "heartbeat handled" {
 		t.Fatalf("message was not appended to foreground %+v", history)
 	}
 }

@@ -68,8 +68,8 @@
       "id": 96,
       "kind": "user",
       "text": {
-        "text": "[subagent-done critic]\n\nSubagent \"critic\" (c4110000000000000000000000000004) completed.\nVerdict: NONBLOCKING.",
-        "bytes": 109
+        "text": "[subagent-done critic]\nreply: local - use your final text; leave it empty if the owner needs nothing\n\nSubagent \"critic\" (c4110000000000000000000000000004) completed.\nVerdict: NONBLOCKING.",
+        "bytes": 187
       },
       "source": {
         "kind": "subagent",
@@ -100,11 +100,12 @@
       "id": 98,
       "kind": "user",
       "text": {
-        "text": "[bash-done]\n{\"id\":\"5be11000000000000000000000000051\",\"command\":\"go test ./...\",\"exit_code\":1}",
-        "bytes": 93
+        "text": "[bash-done]\nreply: local - use your final text; leave it empty if the owner needs nothing\nnote: output is not included; read it with the handle or stead.call(\"shell.output\", id=\"5be11000000000000000000000000051\")\n{\"id\":\"5be11000000000000000000000000051\",\"command\":\"go test ./...\",\"exit_code\":1}",
+        "bytes": 294
       },
       "source": {
         "kind": "host",
+        "id": "5be11000000000000000000000000051",
         "event": "bash-done"
       },
       "created_at": "2026-11-26T09:40:00Z",

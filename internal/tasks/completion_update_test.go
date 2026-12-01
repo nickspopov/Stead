@@ -348,11 +348,11 @@ func TestChildProviderFailureStreakRejectsSendUntilSuccess(t *testing.T) {
 	}
 	settle()
 	notices = parentNotices(t, s, "root")
-	if len(notices) != 2 || !strings.Contains(notices[1], "provider failures in a row: 2.") || !strings.Contains(notices[1], "agents.send to it is rejected") {
+	if len(notices) != 2 || !strings.Contains(notices[1], "provider failures in a row: 2.") || !strings.Contains(notices[1], "Do not resend: agents.send to it is rejected") {
 		t.Fatalf("second failure notice %q", notices)
 	}
 	_, err = s.Send(ctx, "root", child.ID, "retry", "again")
-	if err == nil || err.Error() != "tasks: child flaky failed on its provider 2 times in a row; spawn a replacement child with another model (agents.spawn model=...) or ask the owner" {
+	if err == nil || err.Error() != "tasks: child flaky failed on its provider 2 times in a row; do not resend: spawn a replacement child with another model (agents.spawn model=...) or ask the owner" {
 		t.Fatalf("send to failing child: %v", err)
 	}
 	if _, err = s.Enqueue(ctx, child.ID, "proc-2", "recovered", store.Source{}); err != nil {

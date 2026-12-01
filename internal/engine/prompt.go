@@ -12,6 +12,15 @@ type skillCatalogKey struct{}
 
 func (e *Engine) basePrompt(ctx context.Context, id string, config Config) (string, error) {
 	system := config.System
+	if e.Tasks != nil {
+		_, child, err := e.Tasks.Parent(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if child {
+			system = config.ChildSystem
+		}
+	}
 	if config.MemoryPrompt != "" {
 		none, err := e.memoryNone(ctx, id)
 		if err != nil {

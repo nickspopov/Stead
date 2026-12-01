@@ -524,7 +524,7 @@ func (h *steadHost) runProfile(ctx context.Context, p *hostProfile, explicit boo
 	p.mu.Lock()
 	p.slack = slot
 	p.mu.Unlock()
-	d = &daemonRuntime{command: "host", home: p.home, config: c, owner: owner, root: h.root, profile: p.id, system: systemPrompt(name, slackCommand(p.id, c), slot != nil),
+	d = &daemonRuntime{command: "host", home: p.home, config: c, owner: owner, root: h.root, profile: p.id, system: systemPrompt(name, slackCommand(p.id, c), slot != nil, false), childSystem: systemPrompt(name, slackCommand(p.id, c), slot != nil, true),
 		authFile: filepath.Join(h.root, "auth", "providers.json"), slackSlot: slot}
 	if err = d.compose(ctx); err != nil {
 		fail(err)

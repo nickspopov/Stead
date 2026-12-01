@@ -52,9 +52,34 @@ class AsyncCapabilityNamespace(CapabilityNamespace):
             raise TypeError("stead.a." + self._prefix + " is a namespace, not a method")
         return await self._call(self._prefix, **_arguments(self._prefix, args, arguments))
 
+STEAD_DOC = """Stead host capabilities for this conversation; every call is authorized by the host per execution.
+
+stead.discover(query) searches capabilities; stead.describe(method) returns one capability's
+description and exact argument names; stead.call(method, **args) calls it.
+
+Namespaces are shortcuts with snake_case keyword arguments: stead.memory.read(path=...) is
+stead.call("memory.read", path=...). These take their main argument positionally:
+slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
+recall(query), recall.around(message_id), skills.read(name), files.read(path),
+agents.progress(text). Namespaces: agents, memory, recall, reflection, runtime, skills, models,
+sessions, goals, harness, context, jobs, artifacts, board, slack, files, mcp.
+
+await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
+forms: run independent calls together with asyncio.gather, never dependent mutations.
+
+stead.load_skill(name) returns a preloaded Python skill module.
+Kernel globals beside stead: bash, edit, attach_image (see help() of each)."""
+
+
 def install(module):
-    module.describe = lambda method: module.call("capabilities.describe", method=method)
-    module.discover = lambda query="": module.call("capabilities.search", query=query)
+    module.__doc__ = STEAD_DOC
+    def describe(method):
+        """Return one capability's description and exact argument names."""
+        return module.call("capabilities.describe", method=method)
+    def discover(query=""):
+        """Search capabilities by name or description; an empty query lists all."""
+        return module.call("capabilities.search", query=query)
+    module.describe, module.discover = describe, discover
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
         "memory": ("read", "write", "search", "delete", "log", "list"),
@@ -85,8 +110,14 @@ def install(module):
     from .processes import bind
     module.bash = bind(module.call, module.acall)
     def attach_image(*paths):
+        """Show local PNG/JPEG/GIF/WebP images to the model after this cell (not as base64 text)."""
         return module.call("images.attach", paths=list(paths))
     module.attach_image = attach_image
+    def edit(path, old_str, new_str):
+        """Replace exactly one unique match of old_str with new_str in a local UTF-8 file, preserving
+        its mode. Synchronous; read the file first so old_str matches it exactly."""
+        return module.call("files.edit", path=path, old_str=old_str, new_str=new_str)
+    module.edit = edit
     def load_skill(name):
         """Return a configured preimported Python skill; never install or bypass discovery."""
         import sys

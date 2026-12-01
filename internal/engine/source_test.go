@@ -135,7 +135,7 @@ func TestBashDoneAdmissionIsHostEvent(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", WorkID: a.ID}) {
+	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", ID: "h1", WorkID: a.ID}) {
 		t.Fatalf("bash-done source %+v %v", got, err)
 	}
 }

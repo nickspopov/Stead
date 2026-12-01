@@ -1,1 +1,0 @@
-import"./purify.es-CUU92urD.js";import{t as e}from"./main-BIUQIp_8.js";e(document.getElementById(`app`));

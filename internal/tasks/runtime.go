@@ -386,7 +386,7 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 		}
 		var target WatchSpec
 		_ = json.Unmarshal([]byte(w.watchSpec), &target)
-		deliveryText = fmt.Sprintf("[watch %s]\n%s", target.Target, state)
+		deliveryText = fmt.Sprintf("[watch %s]\n%s", strings.NewReplacer("\n", " ", "\r", " ").Replace(target.Target), state)
 		// Only an observation error posts. A state change wakes the conversation
 		// as a host event; the model decides whether the owner must see it.
 		if changed && runErr == nil {
@@ -408,8 +408,7 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 	// owner must see with slack.reply. Failures, watch observation errors and a
 	// host stop note (step limit, goal pause) still post. Only a delivered row
 	// carries the note: a child's parent notice keeps its full final text.
-	ownerInput := sender == "" && w.jobID == "" && (strings.HasPrefix(key, "local:") || strings.HasPrefix(key, "session-create:"))
-	if runErr == nil && !ownerInput && w.kind != "watch" {
+	if runErr == nil && !ownerInput(sender, w.jobID, key) && w.kind != "watch" {
 		if deliver && stopNote != "" {
 			deliveryText = stopNote
 		} else {
@@ -488,18 +487,18 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id<>a.parent_id AND w.notify_parent<>2 FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
 	if err != nil {
 		return err
 	}
 	type notice struct {
-		id, child, parent, name, status, result, err, destination string
-		update                                                    bool
+		id, child, parent, name, status, result, err, destination, sender string
+		notify                                                            int
 	}
 	notices := []notice{}
 	for rows.Next() {
 		var n notice
-		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.update); err != nil {
+		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify); err != nil {
 			rows.Close()
 			return err
 		}
@@ -511,19 +510,20 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	for _, n := range notices {
+		update := noticeIsUpdate(n.sender, n.parent, n.notify)
 		// A host-event turn of the child that ended without text wakes nobody;
 		// the kickoff completion always notifies, even when empty.
-		if n.update && n.status == "completed" && strings.TrimSpace(n.result) == "" {
+		if update && n.status == "completed" && strings.TrimSpace(n.result) == "" {
 			if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
 				return err
 			}
 			continue
 		}
 		prompt := fmt.Sprintf("[subagent-done %s]\n\nSubagent %q (%s) %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
-		if n.update {
+		if update {
 			prompt = fmt.Sprintf("[subagent-update %s]\n\nSubagent %q (%s) update: %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
 		}
-		source := store.Source{Kind: "subagent", ID: n.child, Name: n.name, Status: n.status, Update: n.update}
+		source := store.Source{Kind: "subagent", ID: n.child, Name: n.name, Status: n.status, Update: update}
 		if n.err != "" {
 			prompt += "\nError: " + n.err
 		}
@@ -536,7 +536,7 @@ func (s *Service) notifyParents(ctx context.Context) error {
 				prompt += fmt.Sprintf("\nThis child's provider failures in a row: %d.", failures)
 			}
 			if failures >= providerFailureLimit {
-				prompt += " agents.send to it is rejected; spawn a replacement child with another model (agents.spawn model=...) or ask the owner."
+				prompt += " Do not resend: agents.send to it is rejected; spawn a replacement child with another model (agents.spawn model=...) or ask the owner."
 			}
 		}
 		var nested, cancelled int

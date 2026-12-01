@@ -77,12 +77,18 @@ export function firstLine(text: string): string {
 }
 
 /**
- * noticeText strips the host preamble of a host notice: the leading "[label …]" line and, for subagent
- * notices (internal/tasks/runtime.go), the line 'Subagent "NAME" (ID) STATUS.' or '… update: STATUS.' and a "Result:" line.
+ * hostEnvelope is a host notice's leading "[label …]" line and the "reply: …" / "note: …" lines the host
+ * writes directly under it (internal/engine/event_notes.go); history from before those lines has none.
+ */
+const hostEnvelope = /^\[[^\]\n]*\][ \t]*(?:\n(?:reply|note): [^\n]*)*(?:\n|$)/;
+
+/**
+ * noticeText strips the host preamble of a host notice: the envelope and, for subagent notices
+ * (internal/tasks/runtime.go), the line 'Subagent "NAME" (ID) STATUS.' or '… update: STATUS.' and a "Result:" line.
  */
 export function noticeText(text: string): string {
   return text
-    .replace(/^\[[^\]\n]*\][ \t]*(?:\n|$)/, "")
+    .replace(hostEnvelope, "")
     .replace(/^\s*Subagent "(?:[^"\\\n]|\\.)*" \([^)\n]*\) (?:update: )?[^\n]*\.(?:\n|$)(?:Result:[ \t]*(?:\n|$))?/, "")
     .trim();
 }
@@ -90,7 +96,7 @@ export function noticeText(text: string): string {
 /** bashDone summarises a [bash-done] host message: command · exit N. */
 export function bashDone(text: string): string {
   try {
-    const body = JSON.parse(text.slice(text.indexOf("\n") + 1)) as { command?: string; exit_code?: number | null };
+    const body = JSON.parse(text.replace(hostEnvelope, "")) as { command?: string; exit_code?: number | null };
     return [body.command, body.exit_code !== undefined && body.exit_code !== null ? `exit ${body.exit_code}` : ""].filter(Boolean).join(" · ");
   } catch {
     return "";

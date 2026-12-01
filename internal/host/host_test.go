@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,6 +66,7 @@ func (p *scripted) Complete(ctx context.Context, r provider.Request) (provider.R
 }
 
 type fakeSlack struct {
+	off   atomic.Bool // the Slack transport is down: deliveries fail and are retried
 	mu    sync.Mutex
 	sent  []string
 	files []string
@@ -72,6 +74,9 @@ type fakeSlack struct {
 }
 
 func (f *fakeSlack) deliver(_ context.Context, conversation, text, _ string) error {
+	if f.off.Load() {
+		return host.ErrTransportDisabled
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, conversation+": "+text)
@@ -135,6 +140,7 @@ func newFixture(t *testing.T, p provider.Client, python string) *fixture {
 	}
 	e.Tasks, h.Tasks = service, service
 	e.SendFile = h.SendFile
+	e.SlackThread = h.SlackThread
 	e.Config.ArtifactDirectory = h.ArtifactDir
 	daemon, cancel := context.WithCancel(context.Background())
 	if err = service.Start(daemon); err != nil {

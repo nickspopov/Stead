@@ -17,6 +17,20 @@ def _seconds(value, name):
 
 
 class ShellHandle:
+    """A managed bash process started by bash().
+
+    Fields: id, pid, command; running (polls the host). Methods: output() and tail(n) read
+    bounded captured output, poll() returns a result once finished else None, kill(grace=5)
+    terminates the process group. `await handle` (or handle.wait(yield_after=...)) waits at
+    most yield_after seconds, 10 by default, and returns a result with running, status,
+    exit_code, output, stdout, stderr, truncated, duration and handle; a command still
+    running keeps running.
+
+    When the command finishes unobserved, a [bash-done] host event later starts or joins a
+    turn here with status and exit_code but not output: read output with the handle or
+    stead.call("shell.output", id=...). No [bash-done] comes when a cell already saw the
+    command finish (await, poll, output), or after kill or Stop.
+    """
     def __init__(self, call, snapshot, yield_seconds=10, acall=None):
         self._call = call
         self._acall = acall
@@ -103,7 +117,14 @@ class ShellHandle:
 
 def bind(call, acall=None):
     def bash(command, persistent=False, yield_after=10, cwd=None, env=None):
-        """Start a fresh managed bash process. Await waits at most yield_after seconds."""
+        """Start command in a fresh bash process and return a ShellHandle immediately.
+
+        Each call is a new process: the kernel's current os.getcwd() and os.environ (so earlier
+        os.chdir and os.environ changes) apply, unless cwd or env (merged over os.environ) is
+        given. Await the handle to wait at most yield_after seconds (default 10). Use bash, not
+        subprocess or os.system: those block the kernel and hide processes from the host.
+        persistent=True only for jobs that must survive a runtime restart.
+        """
         seconds = _seconds(10 if yield_after is None else yield_after, "yield_after")
         # The worker environment is credential-filtered before this module runs.
         # Explicit cell exports and cwd changes apply to subsequent shells.

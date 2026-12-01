@@ -34,7 +34,9 @@ type Config struct {
 	KernelIdleTimeout                                                         time.Duration
 	// CacheRetention is the home default prompt-cache retention; empty means long.
 	CacheRetention string
-	// MemoryPrompt is the memory-rules section of System, omitted for memory "none" children.
+	// ChildSystem replaces System for subagent conversations.
+	ChildSystem string
+	// MemoryPrompt is the memory-rules section of System and ChildSystem, omitted for memory "none" children.
 	MemoryPrompt string
 	// KernelEnv (KEY=value) is added to every kernel's environment and so to its shells.
 	KernelEnv []string
@@ -57,8 +59,11 @@ type Engine struct {
 	Models        []provider.Model
 	SendFile      func(context.Context, string, string, string) error
 	Slack         func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
-	Observer      Observer
-	Config        Config
+	// SlackThread reports whether stored routing binds conversation to a Slack
+	// thread, so host deliveries go there; nil means never.
+	SlackThread func(ctx context.Context, conversation string) (bool, error)
+	Observer    Observer
+	Config      Config
 	// PersistDefault saves a new home default selection (config.json).
 	PersistDefault func(provider, model, thinking string) error
 	// LoadedModels, when set, returns models a provider loads after startup (agy, on first use).
@@ -205,6 +210,17 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, err
 		}
 	}
+	facts, err := e.routeFacts(ctx, id)
+	if err != nil {
+		return "", started, err
+	}
+	route, err := e.runRoute(ctx, id, inputKey, facts)
+	if err != nil {
+		return "", started, err
+	}
+	if text, err = e.withEventNote(ctx, text, route, source); err != nil {
+		return "", started, err
+	}
 	run, inputID, err := e.Store.StartRunMessage(ctx, id, store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}, inputKey)
 	if err != nil {
 		return "", started, err
@@ -249,7 +265,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
-		if _, err = e.taskSteering(ctx, id, run, inputKey); err != nil {
+		if _, err = e.taskSteering(ctx, id, run, inputKey, facts, &route); err != nil {
 			return "", started, err
 		}
 		if next != nil {
@@ -336,7 +352,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
-		taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey)
+		taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
 		if steerErr != nil {
 			return "", started, steerErr
 		}
@@ -395,7 +411,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				if cueErr != nil {
 					return "", started, cueErr
 				}
-				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: store.Source{Kind: "host", Event: "goal-continuation"}, RunID: run}}
+				cueSource := store.Source{Kind: "host", Event: "goal-continuation"}
+				if cue, err = e.withEventNote(ctx, cue, route, cueSource); err != nil {
+					return "", started, err
+				}
+				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: cueSource, RunID: run}}
 				var ids []int64
 				if ids, err = e.Store.AppendBatch(ctx, id, continuation); err != nil {
 					return "", started, err

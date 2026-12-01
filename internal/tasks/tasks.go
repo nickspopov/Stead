@@ -603,7 +603,7 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 			if upward != 0 {
 				return Admission{}, fmt.Errorf("tasks: parent %s: its provider failed %d times in a row recently; wait or ask the owner", recipientName, failures)
 			}
-			return Admission{}, fmt.Errorf("tasks: child %s failed on its provider %d times in a row; spawn a replacement child with another model (agents.spawn model=...) or ask the owner", recipientName, failures)
+			return Admission{}, fmt.Errorf("tasks: child %s failed on its provider %d times in a row; do not resend: spawn a replacement child with another model (agents.spawn model=...) or ask the owner", recipientName, failures)
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return Admission{}, err

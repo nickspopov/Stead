@@ -180,6 +180,15 @@ func (h *Host) origin(ctx context.Context, conversation string) (string, error) 
 	return OriginLocal, nil
 }
 
+// SlackThread is engine.Engine.SlackThread: a Slack-routed root by stored
+// routing (a canonical thread or a pending /new anchor), the routing Deliver
+// follows. Transport state is not consulted: a final queued now may be
+// delivered after the transport returns.
+func (h *Host) SlackThread(ctx context.Context, conversation string) (bool, error) {
+	origin, err := h.origin(ctx, conversation)
+	return origin == OriginSlack, err
+}
+
 // ResolveDestination is tasks.Config.ResolveDestination: Slack roots keep their
 // conversation ID as transport destination; local roots and children have none,
 // so their results stay in history and the work row.

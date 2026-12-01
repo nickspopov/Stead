@@ -30,7 +30,7 @@ assert child["model"] == "alternate/child"
 print(child["id"])`})
 		return provider.Result{ToolCalls: []provider.ToolCall{{ID: "spawn", Name: "python_repl", Arguments: arguments}}}, nil
 	}
-	if last.Text == "[task from parent]\n\nsynthetic child task" {
+	if last.Text == "[task from parent]\n"+routeParent+"\n\nsynthetic child task" {
 		p.childRequest <- r
 		return provider.Result{Text: "child complete"}, nil
 	}
