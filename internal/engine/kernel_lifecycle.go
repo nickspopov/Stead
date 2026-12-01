@@ -176,7 +176,7 @@ func (e *Engine) evictKernelLocked(ctx context.Context, id string, s *session, r
 	checkpoint, err := s.kernel.Save(ctx)
 	var data []byte
 	if err == nil {
-		data, err = json.Marshal(checkpoint)
+		data, err = kernel.EncodeCheckpoint(checkpoint)
 	}
 	if err == nil {
 		if e.Store == nil {

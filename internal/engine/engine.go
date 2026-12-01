@@ -543,7 +543,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if saveErr != nil {
 				return "", started, saveErr
 			}
-			checkpointData, saveErr := json.Marshal(checkpoint)
+			checkpointData, saveErr := kernel.EncodeCheckpoint(checkpoint)
 			if saveErr != nil {
 				return "", started, saveErr
 			}

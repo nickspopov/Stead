@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,7 +82,7 @@ number + 1`)
 func TestCheckpointBoundsAndValidation(t *testing.T) {
 	t.Run("oversized variables explicitly omitted", func(t *testing.T) {
 		k := startKernel(t)
-		result := run(t, k, "large = 'x' * (1024*1024+1)\nsmall = 7")
+		result := run(t, k, fmt.Sprintf("large = 'x' * %d\nsmall = 7", MaxCheckpointBytes+1))
 		if result.Error != "" {
 			t.Fatal(result.Error)
 		}
@@ -126,4 +127,33 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 			t.Fatal(result)
 		}
 	})
+}
+
+func TestNearLimitCheckpointWithHTMLCharactersRestores(t *testing.T) {
+	first := startKernel(t)
+	if result := run(t, first, fmt.Sprintf("text = '<>&' * %d", (MaxCheckpointBytes-4096)/3)); result.Error != "" {
+		t.Fatal(result.Error)
+	}
+	checkpoint, err := first.Save(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := EncodeCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) > MaxCheckpointBytes {
+		t.Fatalf("stored checkpoint is %d bytes", len(stored))
+	}
+	var reopened Checkpoint
+	if err := json.Unmarshal(stored, &reopened); err != nil {
+		t.Fatal(err)
+	}
+	second := startKernel(t)
+	if err := second.Restore(context.Background(), reopened); err != nil {
+		t.Fatal(err)
+	}
+	if result := run(t, second, "len(text)"); result.Value != fmt.Sprint((MaxCheckpointBytes-4096)/3*3) {
+		t.Fatal(result)
+	}
 }

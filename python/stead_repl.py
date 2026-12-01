@@ -19,9 +19,9 @@ import threading
 import traceback
 import types
 
-MAX_FRAME_BYTES = 2 * 1024 * 1024
+MAX_FRAME_BYTES = 8 * 1024 * 1024
 MAX_CODE_BYTES = 256 * 1024
-MAX_CHECKPOINT_BYTES = 1024 * 1024
+MAX_CHECKPOINT_BYTES = 5 * 1024 * 1024
 MAX_DATA_DEPTH = 32
 MAX_OUTPUT_BYTES = 64 * 1024
 TRUNCATION = "\n[output truncated]"

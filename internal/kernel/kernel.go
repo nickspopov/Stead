@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	MaxFrameBytes      = 2 * 1024 * 1024
+	MaxFrameBytes      = 8 * 1024 * 1024
 	MaxCodeBytes       = 256 * 1024
 	MaxOutputBytes     = 64 * 1024
-	MaxCheckpointBytes = 1024 * 1024
+	MaxCheckpointBytes = 5 * 1024 * 1024
 	MaxHostBytes       = 256 * 1024
 	// MaxBoardHostBytes bounds board.* calls: 1 MiB of encoded board content plus 256 KiB of UI state and envelope.
 	MaxBoardHostBytes = 1536 * 1024
@@ -520,6 +520,12 @@ func boundedError(message string) string {
 	// Drop a possibly split final UTF-8 sequence before appending the marker.
 	text := string(bytes.ToValidUTF8(prefix, nil))
 	return text + suffix
+}
+
+// EncodeCheckpoint encodes a checkpoint for storage without HTML escaping, so
+// the stored bytes are the size Restore measures.
+func EncodeCheckpoint(checkpoint Checkpoint) ([]byte, error) {
+	return encodeJSON(checkpoint)
 }
 
 func encodeJSON(value any) ([]byte, error) {

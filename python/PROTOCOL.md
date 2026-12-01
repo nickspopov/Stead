@@ -6,7 +6,7 @@
 
 - Child FD 3: Go-to-worker requests and host-call replies.
 - Child FD 4: worker-to-Go results and host calls.
-- Each message: unsigned 32-bit big-endian byte length, then that many UTF-8 JSON bytes. Length must be 1..2,097,152 inclusive. No newline framing.
+- Each message: unsigned 32-bit big-endian byte length, then that many UTF-8 JSON bytes. Length must be 1..8,388,608 inclusive. No newline framing.
 - Protocol descriptors are marked non-inheritable for subsequent execs. Ordinary stdout/stderr, including `os.write(1/2, ...)`, cannot become protocol messages. Deliberate writes to the private protocol FDs are not prevented by a sandbox.
 - First worker frame: `{"kind":"ready","version":1}`. Unsupported Python returns `{"kind":"error","error":"CPython >=3.11 is required"}` and exits.
 - One operation at a time. Go assigns a positive increasing `id`; every frame during that operation references it. A malformed, incomplete, oversized or mismatched response permanently closes the Kernel.
@@ -38,7 +38,7 @@ Async tasks progress while a cell's event loop runs, not while the worker waits 
 
 Go APIs: `Save(ctx) (Checkpoint,error)` and `Restore(ctx,Checkpoint) error`. The caller owns durable, protected storage. Restore requires a fresh worker before any Execute or earlier successful Restore. All variables are validated before any are installed.
 
-Format: version 1, `variables` map of JSON data, `omitted` array of names. A checkpoint is limited to 1,048,576 encoded JSON bytes. Supported values are exact built-in None/bool/int/finite-float/str, lists, and string-keyed dicts. Maximum nesting depth is 32. Subclasses, tuples, cycles, functions, modules, tasks, sockets and arbitrary objects are omitted, not serialized with hooks. Oversized variables are omitted. If even the omitted-name list exceeds the bound, Save fails visibly. Only valid Python identifier names are saved. `__name__` and `__builtins__` are runtime metadata, not checkpointed; reserved `stead` is omitted and rebuilt.
+Format: version 1, `variables` map of JSON data, `omitted` array of names. A checkpoint is limited to 5,242,880 encoded JSON bytes. Supported values are exact built-in None/bool/int/finite-float/str, lists, and string-keyed dicts. Maximum nesting depth is 32. Subclasses, tuples, cycles, functions, modules, tasks, sockets and arbitrary objects are omitted, not serialized with hooks. Oversized variables are omitted. If even the omitted-name list exceeds the bound, Save fails visibly. Only valid Python identifier names are saved. `__name__` and `__builtins__` are runtime metadata, not checkpointed; reserved `stead` is omitted and rebuilt.
 
 Shared object identity, tasks, functions, compiler flags and executable state are not restored. JSON integer-string limits of the selected CPython still apply. No pickle, arbitrary serializer, or cell replay is used.
 
