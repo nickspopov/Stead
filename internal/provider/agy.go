@@ -91,7 +91,7 @@ func agyCatalog(available []agyModelEntry) []Model {
 		if !ok {
 			// Status replaces the window with the one agy reports.
 			index[id], i = len(models), len(models)
-			models = append(models, Model{Provider: AgyProvider, ID: id, Name: name + " (agy)", ContextWindow: 200000, Input: []string{"text", "image"}})
+			models = append(models, Model{Provider: AgyProvider, ID: id, Name: name + " (agy)", ContextWindow: 200000, Input: []string{"text", "image"}, OwnsContext: true})
 		}
 		if level != "" && !slices.Contains(models[i].ThinkingLevels, level) {
 			models[i].ThinkingLevels = append(models[i].ThinkingLevels, level)
@@ -757,48 +757,99 @@ func agyInput(rows []Message) []any {
 	return blocks
 }
 
-// agyTranscript renders history agy has not seen as labeled plain text: agy
-// cannot load native history.
-func agyTranscript(rows []Message) string {
-	var b strings.Builder
-	b.WriteString("[Stead transcript: the earlier part of this conversation, replayed as plain text because this session cannot load it natively. Tool calls in it already ran; do not repeat them.]\n")
-	for _, row := range rows {
-		images := ""
-		if n := len(agyImages(row.Images)); n > 0 {
-			images = fmt.Sprintf("\n[%d image(s) not replayed]", n)
+// agyRow renders one history row of the transcript.
+func agyRow(row Message) string {
+	images := ""
+	if n := len(agyImages(row.Images)); n > 0 {
+		images = fmt.Sprintf("\n[%d image(s) not replayed]", n)
+	}
+	switch {
+	case row.Role == "assistant" && row.ToolCallID != "":
+		var args struct {
+			Code string `json:"code"`
 		}
-		switch {
-		case row.Role == "assistant" && row.ToolCallID != "":
-			var args struct {
-				Code string `json:"code"`
-			}
-			_ = json.Unmarshal([]byte(row.Arguments), &args)
-			fmt.Fprintf(&b, "\n<tool_call id=%q name=%q>\n%s\n</tool_call>\n", row.ToolCallID, row.ToolName, args.Code)
-		case row.Role == "tool":
-			fmt.Fprintf(&b, "\n<tool_result id=%q>\n%s%s\n</tool_result>\n", row.ToolCallID, row.Text, images)
-		case row.Text != "" || images != "":
-			fmt.Fprintf(&b, "\n<%s>\n%s%s\n</%s>\n", row.Role, row.Text, images, row.Role)
+		_ = json.Unmarshal([]byte(row.Arguments), &args)
+		return fmt.Sprintf("\n<tool_call id=%q name=%q>\n%s\n</tool_call>\n", row.ToolCallID, row.ToolName, args.Code)
+	case row.Role == "tool":
+		return fmt.Sprintf("\n<tool_result id=%q>\n%s%s\n</tool_result>\n", row.ToolCallID, row.Text, images)
+	case row.Text != "" || images != "":
+		return fmt.Sprintf("\n<%s>\n%s%s\n</%s>\n", row.Role, row.Text, images, row.Role)
+	}
+	return ""
+}
+
+const (
+	agyTranscriptHead = "[Stead transcript: the earlier part of this conversation, replayed as plain text because this session cannot load it natively. Tool calls in it already ran; do not repeat them.]\n"
+	agyTranscriptTail = "\n[End of transcript.]\n"
+)
+
+// agyTranscript renders history agy has not seen as labeled plain text (agy
+// cannot load native history) in at most limit bytes where possible. The first
+// user row and the newest row, with the tool calls its results answer, always
+// stay; the oldest other rows are replaced by a note, and a cut never leaves a
+// tool result without its call.
+func agyTranscript(rows []Message, limit int) string {
+	parts := make([]string, len(rows))
+	size := len(agyTranscriptHead) + len(agyTranscriptTail)
+	for i, row := range rows {
+		parts[i] = agyRow(row)
+		size += len(parts[i])
+	}
+	first := slices.IndexFunc(rows, func(m Message) bool { return m.Role == "user" })
+	call := func(i int) bool { return rows[i].Role == "tool" || rows[i].ToolCallID != "" }
+	tail := len(rows) - 1
+	for tail > 0 && call(tail) && call(tail-1) {
+		tail--
+	}
+	var candidates []int
+	for i := 0; i < tail; i++ {
+		if i != first {
+			candidates = append(candidates, i)
 		}
 	}
-	b.WriteString("\n[End of transcript.]\n")
+	dropped := 0
+	for dropped < len(candidates) && (size > limit || rows[candidates[dropped]].Role == "tool" && dropped > 0) {
+		size -= len(parts[candidates[dropped]])
+		dropped++
+	}
+	omit := map[int]bool{}
+	for _, i := range candidates[:dropped] {
+		omit[i] = true
+	}
+	var b strings.Builder
+	b.WriteString(agyTranscriptHead)
+	noted := false
+	for i, part := range parts {
+		if !omit[i] {
+			b.WriteString(part)
+		} else if !noted {
+			fmt.Fprintf(&b, "\n[%d earlier rows omitted to fit the context window.]\n", dropped)
+			noted = true
+		}
+	}
+	b.WriteString(agyTranscriptTail)
 	return b.String()
 }
 
 // freshInput is the first prompt of a new session: the transcript of all rows
-// before the trailing user rows, then those rows.
-func freshInput(rows []Message) []any {
+// before the trailing user rows, bounded so that it and those rows take at
+// most limit bytes where possible, then those rows.
+func freshInput(rows []Message, limit int) []any {
 	n := len(rows)
 	for n > 0 && rows[n-1].Role == "user" {
 		n--
 	}
-	var blocks []any
-	if n > 0 {
-		blocks = append(blocks, map[string]string{"type": "text", "text": agyTranscript(rows[:n])})
-	}
+	tail := agyInput(rows[n:])
 	if n == len(rows) {
-		return append(blocks, map[string]string{"type": "text", "text": "Continue from the end of the transcript."})
+		tail = []any{map[string]string{"type": "text", "text": "Continue from the end of the transcript."}}
 	}
-	return append(blocks, agyInput(rows[n:])...)
+	if n == 0 {
+		return tail
+	}
+	for _, block := range tail {
+		limit -= len(block.(map[string]string)["text"])
+	}
+	return append([]any{map[string]string{"type": "text", "text": agyTranscript(rows[:n], limit)}}, tail...)
 }
 
 func encodeRows(rows []Message) [][]byte {
@@ -855,6 +906,12 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 		return Result{}, errors.New("provider failed (invalid_request): empty history")
 	}
 	cfg := agyConfig{system: req.System, model: req.Model, thinking: req.Thinking, toolsDisabled: req.ToolsDisabled}
+	window := req.ContextWindow
+	for _, m := range a.Models() {
+		if m.ID == req.Model && window == 0 {
+			window = m.ContextWindow
+		}
+	}
 	var p *agyProc
 	var toolResult *Message
 	var input []Message
@@ -915,7 +972,8 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 	stopped := context.AfterFunc(ctx, p.stop)
 	switch {
 	case fresh:
-		err = p.prompt(freshInput(req.Messages))
+		// A replayed transcript takes at most about half of the window (one token per byte, as Stead estimates).
+		err = p.prompt(freshInput(req.Messages, window/2))
 	case !delivered:
 		err = p.prompt(agyInput(input))
 	}

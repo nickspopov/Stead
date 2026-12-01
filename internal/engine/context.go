@@ -20,10 +20,9 @@ func (e *Engine) ConfigureContext() error {
 		if loadErr != nil {
 			return contextmanager.Config{}, nil, loadErr
 		}
-		if e.PrepareModel != nil {
-			if err := e.PrepareModel(ctx, config.Provider, config.Model); err != nil {
-				return contextmanager.Config{}, nil, err
-			}
+		model, err := e.catalogModel(ctx, config)
+		if err != nil {
+			return contextmanager.Config{}, nil, err
 		}
 		contextTokens := 1_000_000
 		if config.Model == "k3-256k" || config.Model == "kimi-for-coding-highspeed" {
@@ -32,11 +31,8 @@ func (e *Engine) ConfigureContext() error {
 		if config.Provider == "openai-codex" {
 			contextTokens = 200_000
 		}
-		for _, model := range e.Catalog() {
-			if model.Provider == config.Provider && model.ID == config.Model {
-				contextTokens = model.ContextWindow
-				break
-			}
+		if model.ContextWindow > 0 {
+			contextTokens = model.ContextWindow
 		}
 		summarize := func(ctx context.Context, text string) (string, error) {
 			goalID, goalErr := e.GoalUsageTarget(ctx, id)
@@ -56,11 +52,27 @@ func (e *Engine) ConfigureContext() error {
 			}
 			return result.Text, nil
 		}
-		return contextmanager.Config{ContextTokens: contextTokens, Model: config.Provider + "/" + config.Model}, summarize, nil
+		return contextmanager.Config{ContextTokens: contextTokens, Model: config.Provider + "/" + config.Model, NoCompaction: model.OwnsContext}, summarize, nil
 	})
 	if err != nil {
 		return err
 	}
 	e.Context = manager
 	return nil
+}
+
+// catalogModel loads a lazily loaded provider's catalog (PrepareModel) and
+// returns the selected model's entry; zero when the catalog lacks it.
+func (e *Engine) catalogModel(ctx context.Context, config Config) (provider.Model, error) {
+	if e.PrepareModel != nil {
+		if err := e.PrepareModel(ctx, config.Provider, config.Model); err != nil {
+			return provider.Model{}, err
+		}
+	}
+	for _, model := range e.Catalog() {
+		if model.Provider == config.Provider && model.ID == config.Model {
+			return model, nil
+		}
+	}
+	return provider.Model{}, nil
 }

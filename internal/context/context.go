@@ -43,7 +43,14 @@ type Config struct {
 	PromptVersion        string
 	// Model is the provider/model selector; reported usage of another model is not reused.
 	Model string
+	// NoCompaction: the provider keeps and compacts the conversation itself.
+	// Builds return the whole active history whatever the estimate; explicit
+	// compaction fails with ErrNoCompaction.
+	NoCompaction bool
 }
+
+// ErrNoCompaction rejects explicit compaction of a conversation whose provider compacts it.
+var ErrNoCompaction = errors.New("this conversation's provider keeps and compacts its own context; Stead does not compact it")
 
 // MaxImageBytes is the decoded-image aggregate admitted by the provider bridge.
 const MaxImageBytes = 10 << 20
@@ -545,6 +552,9 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 	if err != nil {
 		return Assembly{}, err
 	}
+	if cfg.NoCompaction && force {
+		return Assembly{}, ErrNoCompaction
+	}
 	snapshot, err := m.memory.Snapshot(ctx)
 	if err != nil {
 		return Assembly{}, fmt.Errorf("committed memory: %w", err)
@@ -583,7 +593,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 			return Assembly{}, err
 		}
 		system := systemText(baseSystem, snapshot, notes, s)
-		if !readonly && EstimateTokens(system) >= inputLimit {
+		if !readonly && !cfg.NoCompaction && EstimateTokens(system) >= inputLimit {
 			if attempt == nil {
 				attempt = &CompactionAttempt{LimitBytes: cfg.SummaryTokens}
 			}
@@ -602,7 +612,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 		}
 		imagePressure := imageBytes > MaxImageBytes
 		var parts []group
-		if !readonly && (force || estimated > inputLimit || imagePressure) {
+		if !readonly && !cfg.NoCompaction && (force || estimated > inputLimit || imagePressure) {
 			if attempt == nil {
 				attempt = &CompactionAttempt{LimitBytes: cfg.SummaryTokens}
 			}
@@ -612,7 +622,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem string, force, reado
 				return Assembly{}, err
 			}
 		}
-		if readonly || estimated <= inputLimit && !imagePressure && (!force || len(parts) <= cfg.TailGroups) {
+		if readonly || cfg.NoCompaction || estimated <= inputLimit && !imagePressure && (!force || len(parts) <= cfg.TailGroups) {
 			ids := make([]int64, len(active))
 			for i, msg := range active {
 				ids[i] = msg.ID

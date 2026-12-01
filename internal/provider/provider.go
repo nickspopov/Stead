@@ -79,6 +79,9 @@ type Model struct {
 	Reasoning     bool     `json:"reasoning"`
 	// ThinkingLevels, when set, are the model's accepted thinking values, lowest first.
 	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
+	// OwnsContext marks a model whose provider keeps and compacts the
+	// authoritative conversation itself (agy); Stead never compacts it.
+	OwnsContext bool `json:"ownsContext,omitempty"`
 }
 type Client interface {
 	Complete(context.Context, Request) (Result, error)

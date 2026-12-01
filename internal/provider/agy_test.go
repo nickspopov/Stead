@@ -614,3 +614,52 @@ func TestAgyRetirementFencedByParking(t *testing.T) {
 		t.Fatal("stale retirement reaped the reparked process")
 	}
 }
+
+func TestAgyFreshTranscriptFitsHalfTheWindow(t *testing.T) {
+	rows := []Message{{Role: "user", Text: "TASK: build the thing"}}
+	for i := 0; i < 50; i++ {
+		rows = append(rows, Message{Role: "assistant", Text: fmt.Sprintf("step %02d %s", i, strings.Repeat("x", 1000))})
+	}
+	rows = append(rows, Message{Role: "user", Text: "latest"})
+	blocks := freshInput(rows, 10000)
+	transcript := blocks[0].(map[string]string)["text"]
+	if len(transcript)+len("latest") > 10000 || blocks[1].(map[string]string)["text"] != "latest" {
+		t.Fatalf("transcript %d bytes, blocks %d", len(transcript), len(blocks))
+	}
+	for _, want := range []string{"<user>\nTASK: build the thing\n</user>", "earlier rows omitted to fit the context window.]", "step 49 "} {
+		if !strings.Contains(transcript, want) {
+			t.Fatalf("transcript lacks %q", want)
+		}
+	}
+	if strings.Contains(transcript, "step 00 ") {
+		t.Fatal("oldest middle row kept")
+	}
+	var omitted int
+	if _, err := fmt.Sscanf(transcript[strings.Index(transcript, "\n[")+1:], "[%d earlier rows omitted", &omitted); err != nil || omitted+strings.Count(transcript, "<assistant>") != 50 {
+		t.Fatalf("omitted = %d (%v), kept %d", omitted, err, strings.Count(transcript, "<assistant>"))
+	}
+	// A transcript within the limit is replayed whole.
+	if whole := freshInput(rows[:3], 10000)[0].(map[string]string)["text"]; strings.Contains(whole, "omitted") || !strings.Contains(whole, "step 00 ") {
+		t.Fatalf("short transcript = %q", whole)
+	}
+}
+
+func TestAgyTranscriptEdges(t *testing.T) {
+	big := strings.Repeat("x", 5000)
+	render := func(rows []Message, limit int) string { return agyTranscript(rows, limit) }
+	// The newest row and its call always stay, even alone over the limit.
+	got := render([]Message{{Role: "user", Text: "TASK"}, {Role: "assistant", Text: "a1"}, {Role: "assistant", ToolCallID: "c9", ToolName: "python_repl", Arguments: `{"code":"show()"}`}, {Role: "tool", ToolCallID: "c9", ToolName: "python_repl", Text: big}}, 1000)
+	if !strings.Contains(got, "TASK") || !strings.Contains(got, big) || !strings.Contains(got, `<tool_call id="c9"`) || !strings.Contains(got, "[1 earlier rows omitted") {
+		t.Fatalf("newest group lost: %.300q", got)
+	}
+	// Rows before the first user row are dropped first and counted.
+	got = render([]Message{{Role: "assistant", Text: "pre0 " + big}, {Role: "assistant", Text: "pre1 " + big}, {Role: "user", Text: "TASK"}, {Role: "assistant", Text: "mid " + big}, {Role: "assistant", Text: "new"}}, 7000)
+	if strings.Contains(got, "pre0") || strings.Contains(got, "pre1") || !strings.Contains(got, "mid ") || !strings.Contains(got, "[2 earlier rows omitted") {
+		t.Fatalf("leading rows: %.400q", strings.ReplaceAll(got, big, "…"))
+	}
+	// A cut never leaves a tool result without its call.
+	got = render([]Message{{Role: "user", Text: "TASK"}, {Role: "assistant", ToolCallID: "c1", ToolName: "python_repl", Arguments: `{"code":"` + big + `"}`}, {Role: "tool", ToolCallID: "c1", ToolName: "python_repl", Text: "r1"}, {Role: "assistant", Text: "new"}}, 1000)
+	if strings.Contains(got, `<tool_result id="c1"`) || !strings.Contains(got, "[2 earlier rows omitted") {
+		t.Fatalf("orphan result: %.400q", got)
+	}
+}

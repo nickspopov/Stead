@@ -69,14 +69,19 @@ func (e *Engine) modelConfig(ctx context.Context, id string) (Config, error) {
 }
 
 func (e *Engine) selectedConfig(ctx context.Context, id string) (Config, error) {
-	config := e.runConfig(ctx, id)
-	if config.CacheRetention == "" {
-		config.CacheRetention = "long"
-	}
 	if e.Tasks != nil {
 		if err := e.Tasks.RequireActive(ctx, id); err != nil {
 			return Config{}, err
 		}
+	}
+	return e.selection(ctx, id)
+}
+
+// selection is the model selection of id, without session admission.
+func (e *Engine) selection(ctx context.Context, id string) (Config, error) {
+	config := e.runConfig(ctx, id)
+	if config.CacheRetention == "" {
+		config.CacheRetention = "long"
 	}
 	metadata, managed, err := e.RootSessionConfig(ctx, id)
 	if err != nil {

@@ -13,7 +13,8 @@ type Router struct {
 	Claude *ClaudeCLI
 	Agy    *Agy
 	// ContextWindows maps "provider/model" to a token window that replaces the
-	// bridge catalog value; the CLI providers have no window control and ignore it.
+	// bridge catalog value; for agy it bounds only a replayed transcript, and
+	// claude-cli ignores it.
 	ContextWindows map[string]int
 }
 
@@ -25,6 +26,7 @@ func (r *Router) Complete(ctx context.Context, req Request) (Result, error) {
 			_ = os.Remove(path)
 		}
 		if req.Provider == AgyProvider {
+			req.ContextWindow = r.ContextWindows[req.Provider+"/"+req.Model]
 			return r.Agy.Complete(ctx, req)
 		}
 		return r.Claude.Complete(ctx, req)

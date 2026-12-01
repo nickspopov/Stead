@@ -90,6 +90,15 @@ func (e *Engine) requestCompaction(ctx context.Context, id, instructions string)
 	if len(instructions) > contextmanager.MaxCompactionInstructionsBytes {
 		return CompactionStatus{}, fmt.Errorf("compaction instructions exceed %d UTF-8 bytes", contextmanager.MaxCompactionInstructionsBytes)
 	}
+	config, err := e.selection(ctx, id)
+	if err != nil {
+		return CompactionStatus{}, err
+	}
+	if model, err := e.catalogModel(ctx, config); err != nil {
+		return CompactionStatus{}, err
+	} else if model.OwnsContext {
+		return CompactionStatus{}, fmt.Errorf("context.compact: %s/%s: %w", config.Provider, config.Model, contextmanager.ErrNoCompaction)
+	}
 	e.compactMu.Lock()
 	defer e.compactMu.Unlock()
 	status, err := e.CompactionStatus(ctx, id)
@@ -212,13 +221,17 @@ func (e *Engine) applyPendingCompaction(ctx context.Context, id, baseSystem stri
 		built, err = e.Context.CompactWithInstructions(ctx, id, baseSystem, status.Instructions)
 	}
 	status.Pending = false
-	if err != nil {
+	switch {
+	case errors.Is(err, contextmanager.ErrNoCompaction):
+		// The request predates a switch to a model that compacts itself; nothing failed.
+		status.Status, status.LastError = "idle", ""
+	case err != nil:
 		status.Status = "failed"
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			status.Pending, status.Status = true, "pending"
 		}
 		status.LastError = manualCompactionFailure(status.Pending)
-	} else {
+	default:
 		status.Status, status.LastError, status.LastManifest = "completed", "", &built.Manifest
 	}
 	if !status.Pending {
@@ -236,7 +249,8 @@ func (e *Engine) applyPendingCompaction(ctx context.Context, id, baseSystem stri
 		return "", err
 	}
 	notice := compactionDiagnostic(status)
-	if compactErr != nil && e.Context != nil {
+	// A provider that compacts its own context is never over Stead's budget.
+	if compactErr != nil && e.Context != nil && !errors.Is(compactErr, contextmanager.ErrNoCompaction) {
 		inspection, inspectErr := e.Context.Inspect(ctx, id, baseSystem+notice)
 		if inspectErr != nil {
 			return "", inspectErr

@@ -846,3 +846,26 @@ func TestCompactionInstructionsBoundedAndSubordinate(t *testing.T) {
 		t.Fatalf("focused summary failed: %#v %v", built.Manifest, err)
 	}
 }
+
+// A provider that compacts its own context gets the whole active history even
+// far over budget; explicit compaction is refused, and nothing is summarized.
+func TestNoCompactionReturnsWholeHistoryAndRefusesCompact(t *testing.T) {
+	ctx := context.Background()
+	state := &fakeState{messages: longHistory()}
+	cfg := testConfig()
+	cfg.NoCompaction = true
+	m, _ := manager(t, state, func(context.Context, string) (string, error) {
+		t.Fatal("summarized a conversation whose provider compacts it")
+		return "", nil
+	}, cfg)
+	built, err := m.Build(ctx, "a", strings.Repeat("s", 3000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(built.History) != 9 || built.Manifest.SummaryThrough != 0 || built.Manifest.Budget.EstimatedInputTokens <= built.Manifest.Budget.InputLimit {
+		t.Fatalf("manifest = %+v, history %d", built.Manifest, len(built.History))
+	}
+	if _, err = m.Compact(ctx, "a", "base"); !errors.Is(err, ErrNoCompaction) {
+		t.Fatalf("compact err = %v", err)
+	}
+}
