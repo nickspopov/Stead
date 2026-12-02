@@ -62,7 +62,8 @@ stead.call("memory.read", path=...). These take their main argument positionally
 slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
 recall(query), recall.around(message_id), skills.read(name), files.read(path),
 agents.progress(text). Namespaces: agents, memory, recall, reflection, runtime, skills, models,
-sessions, goals, harness, context, jobs, artifacts, board, slack, files, mcp.
+sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
+cache, kernel, board, slack, files, mcp.
 
 await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
 forms: run independent calls together with asyncio.gather, never dependent mutations.
@@ -94,6 +95,8 @@ def install(module):
         "context": ("inspect", "compact", "status", "dump"),
         "jobs": ("schedule", "update", "list", "pause", "resume", "cancel", "occurrences", "cancel_occurrence"),
         "artifacts": ("publish",),
+        "cache": ("retention",),
+        "kernel": ("checkpoint",),
         "board": ("write", "read", "clear", "templates"),
         "slack": ("whereami", "thread", "history", "channels", "members", "users", "user", "permalink",
                   "canvas_read", "canvas_sections", "list_items", "list_info",
@@ -103,7 +106,8 @@ def install(module):
         setattr(module, prefix, CapabilityNamespace(module.call, prefix, methods))
     module.files = CapabilityNamespace(module.call, "files", ("read", "write", "edit", "list", "search", "send"))
     module.mcp = CapabilityNamespace(module.call, "mcp", ("list_plugins", "search_plugins", "list_connections", "list_tools", "describe_tool", "search_tools", "call_tool"))
-    module.a = SimpleNamespace()
+    module.session = SimpleNamespace(notes=CapabilityNamespace(module.call, "session.notes", ("read", "write")))
+    module.a = SimpleNamespace(session=SimpleNamespace(notes=AsyncCapabilityNamespace(module.acall, "session.notes", ("read", "write"))))
     for name, namespace in list(vars(module).items()):
         if isinstance(namespace, CapabilityNamespace):
             setattr(module.a, name, AsyncCapabilityNamespace(module.acall, namespace._prefix, namespace._methods))

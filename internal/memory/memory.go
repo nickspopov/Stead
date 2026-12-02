@@ -181,6 +181,27 @@ func (m *Memory) lock(ctx context.Context) (func(), error) {
 	}
 }
 
+// workingStyleSeed holds the starter defaults a new owner would want; they are
+// ordinary memory, edited or deleted like any other file.
+const workingStyleSeed = `# Working style
+
+Starter defaults from Stead. Edit, replace or delete them as the owner's preferences become known.
+
+## Replies
+- Reply in the owner's language. Outcome first, short sentences, exact names and paths; reuse the terms already established.
+- State assumptions and changed constants in one line. With a question open, put the recommended option first.
+- Give the time zone with any time.
+- While long work runs, report real progress only; do not repeat an unchanged status.
+
+## The owner's machine and repositories
+- Commit or push only when asked; no amend, force-push or skipped hooks.
+- Install dependencies only when the owner asks.
+- Run another project in its own environment (its virtualenv, uv run, its package scripts); what fails there is the finding.
+
+## Code
+- Make the smallest change that solves the task: no speculative fallbacks, compatibility shims or handling for cases that cannot happen, no comments that repeat the code, and only the tests that prove the change.
+`
+
 // Init seeds generic identity only. It never imports another agent's state.
 func (m *Memory) Init(ctx context.Context) error {
 	entries, err := os.ReadDir(m.root)
@@ -228,9 +249,10 @@ func (m *Memory) Init(ctx context.Context) error {
 		}
 	}
 	seeds := map[string]string{
-		"MEMORY.md":  "# Agent memory\n\nThis is a new, clean Stead agent. Root Markdown is durable core memory.\nNested Markdown is deferred memory, read only when relevant.\nOnly committed changes on main activate future requests.\n",
-		"persona.md": "# Persona\n\nBe helpful, clear, and honest. State uncertainty. Follow explicit owner instructions and keep credentials private.\n",
-		"human.md":   "# Human\n\nNo personal facts have been recorded. Ask rather than assume.\n",
+		"MEMORY.md":        "# Agent memory\n\nThis is a new, clean Stead agent. Root Markdown is durable core memory.\nNested Markdown is deferred memory, read only when relevant.\nOnly committed changes on main activate future requests.\n",
+		"persona.md":       "# Persona\n\nBe helpful, clear, and honest. State uncertainty. Follow explicit owner instructions and keep credentials private.\n",
+		"human.md":         "# Human\n\nNo personal facts have been recorded. Ask rather than assume.\n",
+		"working-style.md": workingStyleSeed,
 	}
 	_, err = m.commit(ctx, "", seeds, nil, "Initialize clean Stead memory")
 	return err

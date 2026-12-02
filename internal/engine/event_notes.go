@@ -115,6 +115,13 @@ func (e *Engine) withEventNote(ctx context.Context, text, route string, source s
 		if reflector {
 			lines = append(lines, "note: reflection finished; no answer needed unless it failed")
 		}
+		busy, err := e.childShellsUnsettled(ctx, source)
+		if err != nil {
+			return "", err
+		}
+		if busy {
+			lines = append(lines, fmt.Sprintf("note: the child still has a running process that will wake it; its later result arrives as [subagent-update %s]; do not redo its work", tasks.LabelName(source.Name)))
+		}
 	case "job":
 	default:
 		return text, nil
@@ -124,6 +131,21 @@ func (e *Engine) withEventNote(ctx context.Context, text, route string, source s
 		return text + "\n" + strings.Join(lines, "\n"), nil
 	}
 	return label + "\n" + strings.Join(lines, "\n") + "\n" + body, nil
+}
+
+// childShellsUnsettled reports whether the child that sent a notice still has a
+// running ordinary process, or a finished one whose [bash-done] is pending: either
+// wakes the child again. It reads only the process and conversation stores, as
+// steering must not reenter the task service.
+func (e *Engine) childShellsUnsettled(ctx context.Context, source store.Source) (bool, error) {
+	if e.Processes == nil || source.ID == "" {
+		return false, nil
+	}
+	generation, err := e.ProcessGeneration(ctx, source.ID)
+	if err != nil {
+		return false, err
+	}
+	return e.Processes.Unsettled(ctx, source.ID, generation)
 }
 
 // reflectionDone reports a completion (not an update) of a host-started

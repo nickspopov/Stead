@@ -462,7 +462,7 @@ func (c Catalog) Prompt() string {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("\nAvailable skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill):\n")
+	out.WriteString("\nAvailable skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill; a skill with python_import is preloaded in the REPL under that name (if it exports run, await name(...) runs it), and stead.load_skill(name) returns the module):\n")
 	for _, skill := range c.Skills {
 		metadata := struct {
 			Name         string `json:"name"`

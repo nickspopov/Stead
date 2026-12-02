@@ -91,7 +91,7 @@ func TestCommitAtIsAtomicAndCompareAndSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(paths, ","); got != "MEMORY.md,a/all.md,human.md,persona.md" {
+	if got := strings.Join(paths, ","); got != "MEMORY.md,a/all.md,human.md,persona.md,working-style.md" {
 		t.Fatal(got)
 	}
 	if _, err = os.Stat(m.root + "/a/one.md"); !os.IsNotExist(err) {

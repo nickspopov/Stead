@@ -77,7 +77,7 @@ func TestMemoryListCapabilityBrowseAndDiscover(t *testing.T) {
 		t.Fatal(err)
 	}
 	rootListing := memoryListCall(t, e, ctx, `{}`)
-	if rootListing.Revision != snapshot.Revision || rootListing.Dir != "" || rootListing.Index == "" || rootListing.Total != 3 {
+	if rootListing.Revision != snapshot.Revision || rootListing.Dir != "" || rootListing.Index == "" || rootListing.Total != 4 {
 		t.Fatalf("root listing: %+v", rootListing)
 	}
 	if explicit := memoryListCall(t, e, ctx, `{"dir":""}`); !reflect.DeepEqual(explicit, rootListing) {

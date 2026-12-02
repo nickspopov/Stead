@@ -5,15 +5,22 @@ import time
 from datetime import datetime
 from types import SimpleNamespace
 
-MAX_WAIT_SECONDS = 300
+MAX_GRACE_SECONDS = 300
+# A cell that waits longer holds the turn; the host wakes the conversation with
+# [bash-done] instead.
+MAX_YIELD_SECONDS = 15
 
 
-def _seconds(value, name):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite number between 0 and 300")
-    if not math.isfinite(value) or not 0 <= value <= MAX_WAIT_SECONDS:
-        raise ValueError(f"{name} must be a finite number between 0 and 300")
+def _seconds(value, name, maximum=MAX_GRACE_SECONDS, hint=""):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or not 0 <= value <= maximum):
+        raise ValueError(f"{name} must be a finite number between 0 and {maximum}{hint}")
     return value
+
+
+def _yield(value):
+    return _seconds(value, "yield_after", MAX_YIELD_SECONDS,
+                    "; for longer work end the turn: [bash-done] wakes this conversation when the command finishes")
 
 
 class ShellHandle:
@@ -22,7 +29,7 @@ class ShellHandle:
     Fields: id, pid, command; running (polls the host). Methods: output() and tail(n) read
     bounded captured output, poll() returns a result once finished else None, kill(grace=5)
     terminates the process group. `await handle` (or handle.wait(yield_after=...)) waits at
-    most yield_after seconds, 10 by default, and returns a result with running, status,
+    most yield_after seconds, 10 by default and 15 at most, and returns a result with running, status,
     exit_code, output, stdout, stderr, truncated, duration and handle; a command still
     running keeps running.
 
@@ -35,7 +42,7 @@ class ShellHandle:
         self._call = call
         self._acall = acall
         self._snapshot = snapshot
-        self._yield = _seconds(yield_seconds, "yield_after")
+        self._yield = _yield(yield_seconds)
         self._started = time.monotonic()
 
     @property
@@ -100,7 +107,7 @@ class ShellHandle:
         return SimpleNamespace(**values)
 
     async def wait(self, yield_after=None):
-        seconds = self._yield if yield_after is None else _seconds(yield_after, "yield_after")
+        seconds = self._yield if yield_after is None else _yield(yield_after)
         if self._acall is None:
             raise RuntimeError("Awaiting shell handles requires the host async bridge (acall)")
         self._snapshot = await self._acall("shell.wait", id=self.id, yield_seconds=seconds)
@@ -121,11 +128,12 @@ def bind(call, acall=None):
 
         Each call is a new process: the kernel's current os.getcwd() and os.environ (so earlier
         os.chdir and os.environ changes) apply, unless cwd or env (merged over os.environ) is
-        given. Await the handle to wait at most yield_after seconds (default 10). Use bash, not
+        given. Await the handle to wait at most yield_after seconds (default 10, at most 15; for
+        longer work end the turn and let [bash-done] wake you). Use bash, not
         subprocess or os.system: those block the kernel and hide processes from the host.
         persistent=True only for jobs that must survive a runtime restart.
         """
-        seconds = _seconds(10 if yield_after is None else yield_after, "yield_after")
+        seconds = _yield(10 if yield_after is None else yield_after)
         # The worker environment is credential-filtered before this module runs.
         # Explicit cell exports and cwd changes apply to subsequent shells.
         variables = dict(os.environ)

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nickspopov/stead/internal/processes"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
@@ -165,5 +166,49 @@ func TestSteeredParentMessageCarriesUpgradedRoute(t *testing.T) {
 	}
 	if !strings.HasPrefix(history[0].Text, primaryText[:len("[agent-message from sibling:helper]")]+"\n"+routeNone) || steered != "[agent-message from parent:main]\n"+routeParent+"\n\nmore work" {
 		t.Fatalf("routes: primary %q, steered %q", history[0].Text, steered)
+	}
+}
+
+// A child whose turn ended while its own process still runs will report again;
+// the parent's notice says so, derived from the process store (eval
+// parallel-children: the parent redid the work).
+func TestSubagentNoticeNotesChildRunningProcess(t *testing.T) {
+	ctx := context.Background()
+	e := sessionEngine(t)
+	e.Provider = textProvider("ok")
+	shells, err := processes.Open(processes.Config{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shells.Close()
+	e.Processes = shells
+	parent, _ := e.StartConversation(ctx)
+	child, err := e.Tasks.Spawn(ctx, parent, "worker", "[task from parent]\n\nbrief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := shells.Start(ctx, child.ID, "sleep 30", processes.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := store.Source{Kind: "subagent", ID: child.ID, Name: "worker"}
+	note := "\nnote: the child still has a running process that will wake it; its later result arrives as [subagent-update worker]; do not redo its work\n"
+	text := "[subagent-done worker]\n\nResult:\nstarted the build"
+	first, err := e.Tasks.Enqueue(ctx, parent, "done-1", text, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runInput(t, e, parent, first, text); !strings.Contains(got, note) {
+		t.Errorf("notice while the child's process runs: %q", got)
+	}
+	if _, err = shells.Kill(ctx, child.ID, h.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.Tasks.Enqueue(ctx, parent, "done-2", text, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runInput(t, e, parent, second, text); strings.Contains(got, "note: the child still has") {
+		t.Errorf("notice after the process was killed: %q", got)
 	}
 }

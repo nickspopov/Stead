@@ -38,7 +38,7 @@ func TestCleanInitAndReopen(t *testing.T) {
 	m := fresh(t)
 	ctx := context.Background()
 	first := mustSnapshot(t, m)
-	for _, want := range []string{"MEMORY.md", "persona.md", "human.md", "No personal facts"} {
+	for _, want := range []string{"MEMORY.md", "persona.md", "human.md", "No personal facts", "working-style.md", "Commit or push only when asked"} {
 		if !strings.Contains(first.Text, want) {
 			t.Fatalf("missing %q", want)
 		}
@@ -314,7 +314,7 @@ func TestUnicodeLimitsDeleteAndSearch(t *testing.T) {
 	if err = m.Delete(ctx, "missing.md", "missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"MEMORY.md", "persona.md", "human.md"} {
+	for _, path := range []string{"MEMORY.md", "persona.md", "human.md", "working-style.md"} {
 		if err = m.Delete(ctx, path, "remove root"); err != nil {
 			t.Fatal(err)
 		}

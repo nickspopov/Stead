@@ -64,19 +64,21 @@ class ShellTests(unittest.IsolatedAsyncioTestCase):
         handle = self.bash("printf hello", yield_after=None)
         await handle.wait(0)
         self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 0)
-        await handle.wait(300)
-        self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 300)
+        await handle.wait(15)
+        self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 15)
         await handle
         self.assertEqual(self.host.calls[-2][1]["yield_seconds"], 10)
 
     async def test_invalid_yield_rejected_before_admission_or_wait(self):
-        for value in (-1, 300.01, float("inf"), float("nan"), True, "10"):
+        for value in (-1, 15.01, 60, float("inf"), float("nan"), True, "10"):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     self.bash("printf hello", yield_after=value)
+        with self.assertRaisesRegex(ValueError, r"between 0 and 15; for longer work end the turn: \[bash-done\] wakes"):
+            self.bash("printf hello", yield_after=60)
         self.assertEqual(self.host.calls, [])
         handle = self.bash("printf hello")
-        for value in (-1, 301, float("inf"), float("nan"), False, "1"):
+        for value in (-1, 16, float("inf"), float("nan"), False, "1"):
             with self.assertRaises(ValueError):
                 await handle.wait(value)
         self.assertEqual(len(self.host.calls), 1)

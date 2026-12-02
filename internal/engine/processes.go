@@ -54,8 +54,8 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		if a.YieldSeconds != nil {
 			seconds = *a.YieldSeconds
 		}
-		if seconds < 0 || seconds > 300 {
-			return nil, errors.New("yield_seconds must be 0..300")
+		if seconds < 0 || seconds > maxYieldSeconds {
+			return nil, errors.New("yield_seconds must be 0..15; for longer work end the turn: [bash-done] wakes this conversation when the command finishes")
 		}
 		value, err = e.Processes.Await(ctx, owner, a.ID, time.Duration(seconds*float64(time.Second)))
 	case "shell.output":
@@ -126,6 +126,10 @@ func (e *Engine) observeTerminalProcess(ctx context.Context, owner, id string) e
 // Leave room for bridge envelope metadata below the host payload limit.
 const shellResultBudget = kernel.MaxHostBytes - 1024
 
+// maxYieldSeconds bounds shell.wait: a longer wait holds the turn, and the host
+// wakes the conversation with [bash-done] instead.
+const maxYieldSeconds = 15
+
 func boundedShellOutput(output processes.Output) (json.RawMessage, error) {
 	for {
 		raw, err := json.Marshal(output)
@@ -165,7 +169,7 @@ func boundedShellTail(text string, truncated bool) (json.RawMessage, error) {
 func init() {
 	registerCapabilities(
 		Capability{"shell.start", "Start a managed local bash command; returns immediately. Fresh shell, explicit cwd/env; persistent only for jobs that must survive runtime restart.", map[string]string{"command": "string required", "cwd": "absolute path", "env": "string map", "persistent": "bool default false"}},
-		Capability{"shell.wait", "Wait at most yield_seconds; a running result does not cancel the command.", map[string]string{"id": "process handle ID", "yield_seconds": "number default10 max300"}},
+		Capability{"shell.wait", "Wait at most yield_seconds; a running result does not cancel the command.", map[string]string{"id": "process handle ID", "yield_seconds": "number default 10, max 15; end the turn for longer work"}},
 		Capability{"shell.poll", "Read current process state without waiting.", map[string]string{"id": "process ID"}},
 		Capability{"shell.output", "Read bounded captured stdout/stderr and truncation flag.", map[string]string{"id": "process ID"}},
 		Capability{"shell.tail", "Read bounded last output lines.", map[string]string{"id": "process ID", "lines": "integer default50"}},

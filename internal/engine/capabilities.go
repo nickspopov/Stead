@@ -30,4 +30,22 @@ func capabilitiesMatching(query string) []Capability {
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	return items
 }
+
+// CapabilityNamespaces lists the registered namespaces (the part of a method name
+// before its first dot) that the Python client offers as stead.<namespace>,
+// sorted. capabilities, images and shell are reached through stead.discover and
+// stead.describe, attach_image and bash instead.
+func CapabilityNamespaces() []string {
+	seen := map[string]bool{"capabilities": true, "images": true, "shell": true}
+	names := []string{}
+	for name := range capabilityCatalog {
+		namespace, _, _ := strings.Cut(name, ".")
+		if !seen[namespace] {
+			seen[namespace] = true
+			names = append(names, namespace)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
 func decodeArguments(raw json.RawMessage, out any) error { return json.Unmarshal(raw, out) }

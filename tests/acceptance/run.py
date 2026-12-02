@@ -476,8 +476,8 @@ class CLIAcceptance(unittest.TestCase):
             rows = db.execute("SELECT text FROM messages WHERE conversation_id=? AND role='assistant'", (conversation,)).fetchall()
             db.close()
             answers[profile] = json.loads(rows[-1][0])["system"]
-        self.assertTrue(answers["default"].startswith("You are Stead, the owner's personal assistant running in Stead. There is one model tool"))
-        self.assertTrue(answers["kira"].startswith("You are Kira, the owner's personal assistant running in Stead. There is one model tool"))
+        self.assertTrue(answers["default"].startswith("You are Stead. You live in Stead, a personal-agent harness"))
+        self.assertTrue(answers["kira"].startswith("You are Kira. You live in Stead, a personal-agent harness"))
         # An unqualified stead CLI run from kira's kernel targets kira's home, not agents/default.
         code = f"import subprocess\nsubprocess.run([{self.binary!r}, 'status'], capture_output=True, text=True).stdout"
         status, created = self.host_request(socket_path, "POST", "/v1/profiles/kira/commands", {"request_id": "create-cli", "type": "conversation.create", "payload": {"name": "cli"}})
