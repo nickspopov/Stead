@@ -208,7 +208,7 @@ export async function complete(request, adapter) {
   const streamModel = request.contextWindow !== undefined ? { ...model, contextWindow: request.contextWindow } : model;
   for await (const event of adapter.stream(streamModel, context, options)) {
     if (terminal) throw new BridgeError("invalid_completion", "Provider emitted events after terminal completion");
-    if (event.type === "error") throw new BridgeError("provider_failed", "Provider request failed or was cancelled");
+    if (event.type === "error") throw providerFailure(event);
     if (event.type === "done") {
       if (!["stop", "toolUse"].includes(event.reason) || event.message?.stopReason !== event.reason) {
         throw new BridgeError("incomplete_completion", "Provider did not complete the response");
@@ -243,6 +243,15 @@ export async function complete(request, adapter) {
   return { text, toolCalls, ...(usage && usageReported !== false ? { usage } : {}),
     ...(typeof served === "string" && served !== model.id ? { servedModel: served } : {}),
     providerData: { version: 1, provider: model.provider, model: model.id, message: terminal } };
+}
+// Upstream error text may echo credentials, so only a status code and known class names leave the bridge.
+const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|Connection error|Request timed out|ECONNRESET|ETIMEDOUT|terminated)\b/;
+export function providerFailure(event) {
+  const raw = typeof event.error?.errorMessage === "string" ? event.error.errorMessage : "";
+  const status = raw.match(/^\s*([1-5]\d\d)\b/)?.[1];
+  const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1]]
+    .filter(Boolean).join(", ");
+  return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""));
 }
 export function publicError(error) {
   if (error instanceof BridgeError) return { code: error.code, message: error.message };

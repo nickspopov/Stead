@@ -105,6 +105,44 @@ func TestBridgeRejectsMalformedOrIncompleteTerminalFrames(t *testing.T) {
 	}
 }
 
+func TestBridgeRetriesTransientProviderFailures(t *testing.T) {
+	saved := transientRetryDelays
+	transientRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { transientRetryDelays = saved })
+	failure := func(message string) string {
+		return frame(t, map[string]any{"id": "request-1", "ok": false, "error": map[string]any{"code": "provider_failed", "message": message}})
+	}
+	ok := resultFrame(t, map[string]any{"text": "answer", "toolCalls": []any{}})
+	cases := []struct {
+		name      string
+		responses []string
+		calls     int
+		succeeds  bool
+	}{
+		{"overload then success", []string{failure("Provider request failed or was cancelled (HTTP 529, overloaded_error)"), ok}, 2, true},
+		{"rate limit until budget ends", []string{failure("Provider request failed or was cancelled (HTTP 429, rate_limit_error)")}, 3, false},
+		{"bad request is not retried", []string{failure("Provider request failed or was cancelled (HTTP 400, invalid_request_error)")}, 1, false},
+		{"unclassified failure is not retried", []string{failure("Provider request failed or was cancelled")}, 1, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "import os, sys\nsys.stdin.readline()\ncount = os.path.join(" + strconv.Quote(dir) + ", 'n')\n" +
+				"n = int(open(count).read()) if os.path.exists(count) else 0\nopen(count, 'w').write(str(n + 1))\n" +
+				"responses = " + strconv.Quote(frame(t, c.responses)) + "\nimport json\nresponses = json.loads(responses)\nsys.stdout.write(responses[min(n, len(responses) - 1)])\n"
+			path := filepath.Join(dir, "bridge.py")
+			if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := (&Bridge{Node: boundaryPython(t), Script: path, Env: []string{}}).Complete(context.Background(), requestFixture())
+			calls, _ := os.ReadFile(filepath.Join(dir, "n"))
+			if string(calls) != strconv.Itoa(c.calls) || (err == nil) != c.succeeds {
+				t.Fatalf("calls %s, err %v", calls, err)
+			}
+		})
+	}
+}
+
 func TestBridgeValidatesEveryPythonToolCall(t *testing.T) {
 	cases := map[string][]any{
 		"duplicate IDs":   {callFixture(), callFixture()},

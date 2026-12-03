@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { complete, toContext, TOOL, publicError } from "../core.mjs";
+import { complete, toContext, TOOL, publicError, providerFailure } from "../core.mjs";
 import { createAdapter } from "../pi.mjs";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 const model = { provider: "kimi-coding", id: "kimi-for-coding", api: "openai-completions" };
@@ -45,6 +45,14 @@ test("partial, length, upstream errors and post-terminal events cannot succeed",
     [{ type: "done", reason: "stop", message: message() }, { type: "text_delta", delta: "late" }]]) {
     await assert.rejects(complete(request(), adapter(events)));
   }
+});
+test("provider failures name status and class but never echo upstream text", () => {
+  const failure = providerFailure({ type: "error", reason: "error",
+    error: { errorMessage: '529 {"type":"error","error":{"type":"overloaded_error","message":"secret sk-ant-123"}}' } });
+  assert.equal(failure.code, "provider_failed");
+  assert.equal(failure.message, "Provider request failed or was cancelled (HTTP 529, overloaded_error)");
+  assert.equal(providerFailure({ type: "error", reason: "aborted", error: {} }).message, "Provider request failed or was cancelled (aborted)");
+  assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: "secret" } }).message, "Provider request failed or was cancelled");
 });
 test("malformed or unsupported tool calls never execute", async () => {
   for (const broken of [{ ...call("a", "1"), name: "shell" },

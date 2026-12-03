@@ -166,7 +166,7 @@ func (b *Bridge) request(ctx context.Context, method string, req *Request) (json
 			return nil, errors.New("provider response correlation mismatch")
 		}
 		if !response.OK {
-			return nil, fmt.Errorf("provider failed (%s): %s", response.Error.Code, response.Error.Message)
+			return nil, &bridgeFailure{response.Error.Code, response.Error.Message}
 		}
 		return response.Result, nil
 	}
@@ -252,6 +252,22 @@ func resolveModel(models []Model, selector string) (string, string, error) {
 	return match.Provider, match.ID, nil
 }
 
+type bridgeFailure struct{ code, message string }
+
+func (f *bridgeFailure) Error() string {
+	return fmt.Sprintf("provider failed (%s): %s", f.code, f.message)
+}
+
+// transientFailure matches the status and class the bridge reports for rate
+// limits, overload, server errors and dropped connections.
+var transientFailure = regexp.MustCompile(`\(.*(HTTP 429|HTTP 5\d\d|rate_limit_error|overloaded_error|api_error|timeout_error|Connection error|Request timed out|ECONNRESET|ETIMEDOUT|terminated)`)
+
+func (f *bridgeFailure) transient() bool {
+	return f.code == "provider_failed" && transientFailure.MatchString(f.message)
+}
+
+var transientRetryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
+
 func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 	if req.Purpose != "" && (req.Purpose != "summary" || !req.ToolsDisabled) {
 		return Result{}, errors.New("purpose must be summary with tools disabled, or omitted")
@@ -264,6 +280,20 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 		req.DumpFile = RequestDumpPath(b.DumpDir, req.Conversation)
 	}
 	raw, err := b.request(ctx, "complete", &req)
+	// The bridge returns nothing before its terminal frame, so a failed request
+	// produced no output and can be sent again.
+	for _, delay := range transientRetryDelays {
+		var failure *bridgeFailure
+		if !errors.As(err, &failure) || !failure.transient() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(delay):
+		}
+		raw, err = b.request(ctx, "complete", &req)
+	}
 	if err != nil {
 		return Result{}, err
 	}
