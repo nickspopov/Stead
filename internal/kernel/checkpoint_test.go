@@ -94,6 +94,20 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 			t.Fatalf("%+v", checkpoint)
 		}
 	})
+	t.Run("data filling the bound leaves room for omitted names", func(t *testing.T) {
+		k := startKernel(t)
+		result := run(t, k, fmt.Sprintf("a = 'x' * %d\nfor i in range(200):\n    globals()[f'z{i}'] = object", MaxCheckpointBytes-1024))
+		if result.Error != "" {
+			t.Fatal(result.Error)
+		}
+		checkpoint, err := k.Save(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(checkpoint.Omitted, "z199") {
+			t.Fatalf("z199 not omitted: %v", checkpoint.Omitted)
+		}
+	})
 	t.Run("invalid restore is atomic", func(t *testing.T) {
 		k := startKernel(t)
 		checkpoint := Checkpoint{Version: 1, Variables: map[string]json.RawMessage{

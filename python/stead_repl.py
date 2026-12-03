@@ -338,29 +338,27 @@ class Session:
         return ""
 
     def checkpoint(self):
-        variables, omitted = {}, []
-        size = len(json_bytes({"version": 1, "variables": {}, "omitted": []}))
         if any(type(name) is not str for name in self.namespace):
             raise ValueError("cannot checkpoint non-string namespace names")
-        for name, value in sorted(self.namespace.items()):
-            if name in ("__name__", "__builtins__"):
-                continue
+        names = [name for name in sorted(self.namespace) if name not in ("__name__", "__builtins__")]
+        # Reserve room to name every variable first, so data never crowds out the omitted list.
+        size = len(json_bytes({"version": 1, "variables": {}, "omitted": names}))
+        if size > MAX_CHECKPOINT_BYTES:
+            raise ValueError("checkpoint omitted-name list exceeds size bound")
+        variables, omitted = {}, []
+        for name in names:
+            value = self.namespace[name]
             encoded = None
             if name != "stead" and name.isidentifier() and supported_data(value):
                 try:
                     encoded = json_bytes(value)
                 except (ValueError, OverflowError):
                     pass
-            cost = len(json_bytes(name)) + 1 + (len(encoded) if encoded is not None else 0)
-            cost += bool(variables)
-            if encoded is not None and size + cost <= MAX_CHECKPOINT_BYTES:
+            if encoded is not None and size + len(encoded) + 2 <= MAX_CHECKPOINT_BYTES:
                 variables[name] = value
-                size += cost
+                size += len(encoded) + 2
             else:
-                size += len(json_bytes(name)) + bool(omitted)
                 omitted.append(name)
-                if size > MAX_CHECKPOINT_BYTES:
-                    raise ValueError("checkpoint omitted-name list exceeds size bound")
         checkpoint = {"version": 1, "variables": variables, "omitted": omitted}
         if len(json_bytes(checkpoint)) > MAX_CHECKPOINT_BYTES:
             raise ValueError("checkpoint exceeds size bound")
