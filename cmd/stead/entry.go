@@ -27,6 +27,7 @@ Run:
   web token          create|list|revoke device tokens of the web gateway (config "web")
   chat               interactive console chat (stopped runtime only)
   ask                send a message to the running agent; --follow streams until done; --stop
+  deliver            admit a channel message from another program as non-owner work
   tasks              list conversations with their state (working, failed, idle)
   events             print or follow a conversation's progress (--after CURSOR), and its state
   daemon | slack     run the runtime in the foreground (slack adds Slack)

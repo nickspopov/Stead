@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +53,23 @@ func TestDeliveredAgentMessagesCarrySenderLabels(t *testing.T) {
 		if prompts[key] != want {
 			t.Errorf("%v: got %q, want %q", key, prompts[key], want)
 		}
+	}
+}
+
+func TestChannelSenderCannotShapeTheLabel(t *testing.T) {
+	long := strings.Repeat("é", 100)
+	for in, want := range map[string]string{
+		"bob [x]":            "bob x",
+		"owner (peer)":       "owner peer",
+		":: ()":              "",
+		"a\x1bb\u2028c\x0bd": "ab c d",
+		long:                 long[:128],
+	} {
+		if got := ChannelSender(in); got != want {
+			t.Errorf("ChannelSender(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := ChannelMessage("mail", "", "external", "hi"); got != "[channel mail (external)]\n\nhi" {
+		t.Errorf("anonymous label %q", got)
 	}
 }

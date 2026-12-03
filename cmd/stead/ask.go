@@ -699,6 +699,7 @@ type event struct {
 	Source    string    `json:"source,omitempty"`
 	State     string    `json:"state,omitempty"`
 	Status    string    `json:"status,omitempty"`
+	Duplicate bool      `json:"duplicate,omitempty"`
 	ExitCode  *int      `json:"exit_code,omitempty"`
 	Text      string    `json:"text,omitempty"`
 	Error     string    `json:"error,omitempty"`

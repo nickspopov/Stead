@@ -72,6 +72,10 @@ func (s *server) submit(ctx context.Context, requestID, conversation string, p l
 	return receipt(s.Host.SendInput(ctx, host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs}))
 }
 
+func (s *server) deliver(ctx context.Context, requestID, conversation string, p localapi.ChannelPayload) (localapi.Receipt, error) {
+	return receipt(s.Host.SendChannel(ctx, host.ChannelRequest{RequestID: requestID, ConversationID: conversation, Channel: p.Channel, ID: p.ID, Sender: p.Sender, Trust: p.Trust, Text: p.Text}))
+}
+
 func (s *server) stop(ctx context.Context, requestID, conversation string, p localapi.StopPayload) (localapi.Receipt, error) {
 	return receipt(s.Host.Stop(ctx, host.StopRequest{RequestID: requestID, ConversationID: conversation, ExpectedRunID: p.ExpectedRunID, Subtree: p.Scope == localapi.StopScopeSubtree}))
 }

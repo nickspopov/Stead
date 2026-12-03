@@ -299,6 +299,12 @@ func (c *Client) Submit(ctx context.Context, requestID, conv, text, mode string)
 	return c.command(ctx, requestID, localapi.CommandInputSubmit, conv, localapi.InputPayload{Text: text, Mode: mode})
 }
 
+// Deliver admits a channel message (localapi.CommandChannelDeliver) under its
+// derived request ID.
+func (c *Client) Deliver(ctx context.Context, conv string, p localapi.ChannelPayload) (localapi.Receipt, error) {
+	return c.command(ctx, localapi.ChannelRequestID(p.Channel, p.ID), localapi.CommandChannelDeliver, conv, p)
+}
+
 // Stop is the broad conversation stop (see localapi.StopPayload); the caller
 // must have shown that scope to the owner.
 func (c *Client) Stop(ctx context.Context, requestID, conv, expectedRunID string) (localapi.Receipt, error) {

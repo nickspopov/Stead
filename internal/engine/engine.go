@@ -730,7 +730,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if loadErr != nil {
 			return nil, loadErr
 		}
-		value = runtimeReport(ctx, config)
+		info := runtimeReport(ctx, config)
+		info.Conversation = id
+		value = info
 	case "cache.retention":
 		value, err = e.cacheRetentionCall(ctx, id, args)
 	case "files.send":

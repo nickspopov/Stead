@@ -28,7 +28,7 @@ func TestRuntimeFactsIdentifyActiveModelAndHost(t *testing.T) {
 	if err = json.Unmarshal(raw, &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.Provider != "openai-codex" || info.Model != "gpt-6-astra" || info.WorkingDirectory == "" || info.OS == "" {
+	if info.Provider != "openai-codex" || info.Model != "gpt-6-astra" || info.WorkingDirectory == "" || info.OS == "" || info.Conversation != id {
 		t.Fatalf("incomplete info: %+v", info)
 	}
 }

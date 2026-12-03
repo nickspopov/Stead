@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"strings"
+	"unicode"
 
 	"github.com/nickspopov/stead/internal/tasks"
 )
@@ -11,6 +13,37 @@ const taskFromParentLabel = "[task from parent]"
 
 func labelled(header, body string) string {
 	return header + "\n\n" + body
+}
+
+// ChannelSender is a sender name safe for a channel label: control
+// characters, ( ) [ ] : and commas dropped, whitespace collapsed, at most 64
+// runes; empty when nothing is left.
+func ChannelSender(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r) || strings.ContainsRune("()[]:,", r):
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.Join(strings.Fields(name), " ")
+	if runes := []rune(name); len(runes) > 64 {
+		name = strings.TrimSpace(string(runes[:64]))
+	}
+	return name
+}
+
+// ChannelMessage labels a message delivered over a channel: [channel NAME
+// from SENDER (TRUST)], without "from SENDER" when the sender is unknown.
+// channel and sender must be label-safe.
+func ChannelMessage(channel, sender, trust, body string) string {
+	header := "[channel " + channel
+	if sender != "" {
+		header += " from " + sender
+	}
+	return labelled(header+" ("+trust+")]", body)
 }
 
 // senderName is the label-safe name of a sender: a subagent's name or a root

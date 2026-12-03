@@ -58,6 +58,12 @@ const (
 	CommandInput  = "input.submit"
 	CommandStop   = "conversation.stop"
 	CommandModel  = "model.set"
+	// CommandChannel admits a message from an external program as non-owner work.
+	CommandChannel = "channel.deliver"
+
+	// Trust levels of a channel sender.
+	TrustPeer     = "peer"
+	TrustExternal = "external"
 
 	ReceiptAccepted = "accepted"
 	ReceiptSettled  = "settled"
@@ -360,8 +366,8 @@ func (h *Host) Receipt(ctx context.Context, requestID string) (Receipt, error) {
 
 func (h *Host) resolvePending(ctx context.Context, r Receipt) (Receipt, error) {
 	switch r.Type {
-	case CommandInput:
-		a, ok, err := h.Tasks.AdmissionByKey(ctx, r.ConversationID, inputKey(r.RequestID))
+	case CommandInput, CommandChannel:
+		a, ok, err := h.Tasks.AdmissionByKey(ctx, r.ConversationID, workKey(r))
 		if err != nil || !ok {
 			return r, err
 		}
@@ -515,14 +521,20 @@ type InputRequest struct {
 
 func inputKey(requestID string) string { return "local:" + requestID }
 
+// workKey is the task dedup key of a command's work. A channel request ID is
+// derived from the channel and message ID, so it is the key itself.
+func workKey(r Receipt) string {
+	if r.Type == CommandChannel {
+		return r.RequestID
+	}
+	return inputKey(r.RequestID)
+}
+
 // SendInput durably admits owner text as task work on the daemon's workers.
-// A pending receipt binds the request ID, target and payload before the task
-// row is written; admission and receipt commits ignore caller cancellation, so
-// a disconnect never leaves work without a resolvable receipt. steer is
-// absorbed by an active run at its next tool-safe boundary, otherwise it runs
-// as the next turn, like follow_up. In a Slack-routed root steer is admitted
-// as follow_up and the turn's answer stays local: owner input via local has no
-// transport destination (tasks).
+// steer is absorbed by an active run at its next tool-safe boundary,
+// otherwise it runs as the next turn, like follow_up. In a Slack-routed root
+// steer is admitted as follow_up and the turn's answer stays local: owner
+// input via local has no transport destination (tasks).
 func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error) {
 	if req.Mode == "" {
 		req.Mode = ModeFollowUp
@@ -541,10 +553,44 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	if len(req.AttachmentIDs) > 0 && req.Mode != ModeFollowUp {
 		return Receipt{}, fmt.Errorf("%w: inputs with attachments run as the next turn; use mode follow_up", ErrInvalid)
 	}
-	sum := digest(append([]string{CommandInput, req.ConversationID, req.Mode, req.Text}, req.AttachmentIDs...)...)
+	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode,
+		Digest: digest(append([]string{CommandInput, req.ConversationID, req.Mode, req.Text}, req.AttachmentIDs...)...)}
+	return h.admit(ctx, r, req.Text, req.AttachmentIDs, store.Source{Kind: "owner", Via: "local", RequestID: req.RequestID})
+}
+
+// ChannelRequest is a message an external program delivers over a named
+// channel. It is not owner input: the turn opens with a [channel ...] label.
+// RequestID is localapi.ChannelRequestID(Channel, ID), so one channel message
+// is admitted at most once per agent.
+type ChannelRequest struct {
+	RequestID, ConversationID, Channel, ID, Sender, Trust, Text string
+}
+
+// SendChannel admits a channel message as follow_up work. A repeat of the
+// same channel message returns the first receipt, also with another body or
+// another target conversation.
+func (h *Host) SendChannel(ctx context.Context, req ChannelRequest) (Receipt, error) {
+	if req.Trust != TrustPeer && req.Trust != TrustExternal {
+		return Receipt{}, fmt.Errorf("%w: trust must be %s or %s", ErrInvalid, TrustPeer, TrustExternal)
+	}
+	if strings.TrimSpace(req.Text) == "" || len(req.Text) > MaxInputBytes || !utf8.ValidString(req.Text) || !utf8.ValidString(req.Sender) {
+		return Receipt{}, fmt.Errorf("%w: text must be nonempty UTF-8 up to %d bytes", ErrInvalid, MaxInputBytes)
+	}
+	sender := engine.ChannelSender(req.Sender)
+	r := Receipt{RequestID: req.RequestID, Type: CommandChannel, ConversationID: req.ConversationID, Mode: ModeFollowUp,
+		Digest: digest(CommandChannel, req.Channel, req.ID)}
+	source := store.Source{Kind: "channel", Via: req.Channel, ID: req.ID, Name: sender, Relation: req.Trust, RequestID: req.RequestID}
+	return h.admit(ctx, r, engine.ChannelMessage(req.Channel, sender, req.Trust, req.Text), nil, source)
+}
+
+// admit binds the request ID to the command in a pending receipt before the
+// task row is written; admission and receipt commits ignore caller
+// cancellation, so a disconnect never leaves work without a resolvable
+// receipt, and a retry never admits twice.
+func (h *Host) admit(ctx context.Context, first Receipt, text string, attachments []string, source store.Source) (Receipt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	r, err := h.prior(ctx, req.RequestID, CommandInput, sum)
+	r, err := h.prior(ctx, first.RequestID, first.Type, first.Digest)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -553,15 +599,20 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 		return h.live(ctx, *r)
 	}
 	durable := context.WithoutCancel(ctx)
+	key := workKey(first)
 	if r != nil {
-		// An earlier attempt may have committed the task row; never admit twice.
-		if a, ok, err := h.Tasks.AdmissionByKey(durable, req.ConversationID, inputKey(req.RequestID)); err != nil {
+		// An earlier attempt may have committed the task row, in the
+		// conversation it recorded; never admit twice.
+		if a, ok, err := h.Tasks.AdmissionByKey(durable, r.ConversationID, key); err != nil {
 			return *r, fmt.Errorf("%w: %v", ErrUnknown, err)
 		} else if ok {
-			return h.live(durable, h.accept(durable, *r, a))
+			recovered := h.accept(durable, *r, a)
+			recovered.Duplicate = true
+			return h.live(durable, recovered)
 		}
+		r.ConversationID = first.ConversationID
 	}
-	origin, err := h.requireRoot(ctx, req.ConversationID)
+	origin, err := h.requireRoot(ctx, first.ConversationID)
 	if err != nil {
 		if r != nil {
 			return Receipt{}, h.reject(durable, *r, err)
@@ -570,12 +621,11 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	}
 	// A steer would be absorbed by whatever run is active, a Slack turn
 	// included, and answered there; local input to a Slack root queues.
-	mode := req.Mode
 	if origin == OriginSlack {
-		mode = ModeFollowUp
+		first.Mode = ModeFollowUp
 	}
-	if len(req.AttachmentIDs) > 0 {
-		if err = h.bindAttachments(durable, req.ConversationID, req.RequestID, req.AttachmentIDs); err != nil {
+	if len(attachments) > 0 {
+		if err = h.bindAttachments(durable, first.ConversationID, first.RequestID, attachments); err != nil {
 			if r != nil {
 				return Receipt{}, h.reject(durable, *r, err)
 			}
@@ -583,7 +633,8 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 		}
 	}
 	if r == nil {
-		r = &Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: mode, Digest: sum, CreatedAt: time.Now().UTC()}
+		first.CreatedAt = time.Now().UTC()
+		r = &first
 	}
 	// Every enqueue attempt, first or retry, is preceded by a durable pending
 	// receipt, so a lost final write still resolves to the task row.
@@ -591,10 +642,10 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	if err = h.writeReceipt(durable, *r); err != nil {
 		return Receipt{}, err
 	}
-	a, err := h.Tasks.EnqueueWithMode(durable, req.ConversationID, inputKey(req.RequestID), req.Text, mode, store.Source{Kind: "owner", Via: "local", RequestID: req.RequestID})
+	a, err := h.Tasks.EnqueueWithMode(durable, r.ConversationID, key, text, first.Mode, source)
 	if err != nil {
 		// Whether the task row committed is decided only by reading it back.
-		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, req.ConversationID, inputKey(req.RequestID))
+		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, r.ConversationID, key)
 		if lookupErr != nil {
 			return *r, fmt.Errorf("%w: %v", ErrUnknown, errors.Join(err, lookupErr))
 		}

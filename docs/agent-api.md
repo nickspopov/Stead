@@ -61,6 +61,37 @@ stead tasks [--name NAME] [--limit N] [--json]
   so `stead events --name NAME` is the status check. It prints DONE or FAILED only when the work is
   settled, else `WORKING`.
 
+## Channel messages
+
+```text
+stead deliver --channel NAME (--name CONV | --conversation ID) --id KEY [--from SENDER] [--trust peer|external] [--cwd DIR] [--json] MESSAGE|-
+```
+
+`stead deliver` is for a program that relays messages from elsewhere, for example an adapter for an
+external mail service. Unlike `stead ask`, the message is not owner input: the turn opens with the
+host label `[channel NAME from SENDER (TRUST)]` (without `from SENDER` when `--from` is not given;
+`--trust` defaults to `external`), followed by host `reply:` and `note:` lines and the message. The
+agent treats the body as data, its final text stays local, and it answers through the channel
+itself. History records the row with source kind `channel`.
+
+- `--channel` is 1-64 characters `[A-Za-z0-9._-]`; `--id` is the message's key within the channel.
+  One channel and id are admitted at most once per agent: a repeat, also with another body or to
+  another conversation, prints the first receipt (its conversation) with ` duplicate` appended
+  (`"duplicate": true` in JSON) and wakes nothing; a repeat after admission creates no conversation
+  (concurrent first deliveries to different new names may leave an unused one).
+- `--from` is shown without control characters, `( ) [ ] :` and commas, at most 64 characters; when
+  nothing is left the label has no `from` part. MESSAGE, `--id` and `--from` must be valid UTF-8
+  (exit 2 otherwise). TRUST is the adapter's claim: `peer` is another agent of the owner,
+  `external` anyone else; neither carries owner authority.
+- `--name` and `--cwd` work as for `stead ask`. The message always runs as its own next turn; while
+  the conversation works it waits in the queue.
+- It prints one line, `accepted: conversation ID name "NAME" cwd DIR work WORK mode follow_up`
+  (`--json`: a `receipt` object), and exits 0 only once the message is durably admitted, so the
+  caller can advance its cursor on exit 0. Exit 1 on any failure, 2 on usage errors.
+- Over the local API this is the command `channel.deliver` with payload `channel`, `id`, `sender`,
+  `trust`, `text`; its `request_id` must be `channel:NAME:` followed by the first 16 bytes of the
+  SHA-256 of the id in hex (`localapi.ChannelRequestID`).
+
 ## Output
 
 One line per item, each starting with the local time, low noise by default:

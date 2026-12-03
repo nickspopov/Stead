@@ -30,6 +30,7 @@ export function role(row: TranscriptRow, trigger: boolean): Role {
     case "host":
     case "job":
     case "agent":
+    case "channel":
       return trigger || !row.run_id ? "event" : "ledger";
     default:
       return "legacy";

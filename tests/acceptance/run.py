@@ -615,6 +615,40 @@ class CLIAcceptance(unittest.TestCase):
         self.assertEqual({t["name"]: t["state"] for t in listed}, {"task-1": "idle", "task-2": "failed", "task-3": "failed"})
         self.assertEqual(listed[0]["name"], "task-3")
 
+    def test_deliver_admits_a_channel_message_once_as_non_owner_work(self):
+        stead = self.start_coder_host()
+        untimed = lambda text: re.sub(r"(?m)^\[\d\d:\d\d:\d\d\] ", "", text).splitlines()
+        ready, release = self.root / "deliver-ready", self.root / "deliver-release"
+        code = f"import pathlib, time\npathlib.Path({str(ready)!r}).write_text('ready')\nwhile not pathlib.Path({str(release)!r}).exists():\n    time.sleep(0.05)"
+        busy = stead("ask", "--name", "inbox", json.dumps({"mode": "tool", "code": code}))
+        self.assertEqual(busy.returncode, 0, busy.stdout + busy.stderr)
+        deadline = time.monotonic() + 15
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists())
+        # While the conversation works the message waits as follow-up work; a repeat admits nothing.
+        first = stead("deliver", "--channel", "mail", "--name", "inbox", "--id", "<m1@example.com>", "--from", "bob", "-", input="hello")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        again = stead("deliver", "--channel", "mail", "--name", "inbox", "--id", "<m1@example.com>", "--from", "bob", "hello")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        (line,), (repeat,) = untimed(first.stdout), untimed(again.stdout)
+        self.assertRegex(line, r'^accepted: conversation \S+ name "inbox" cwd \S+ work \S+ mode follow_up$')
+        self.assertEqual(repeat, line + " duplicate")
+        # A repeat aimed at another conversation is the same duplicate and creates nothing.
+        moved = stead("deliver", "--channel", "mail", "--name", "elsewhere", "--id", "<m1@example.com>", "--json", "hello")
+        self.assertEqual(moved.returncode, 0, moved.stdout + moved.stderr)
+        receipt = json.loads(moved.stdout)
+        self.assertEqual((receipt["name"], receipt["duplicate"], receipt["work_id"]), ("inbox", True, line.split(" work ")[1].split()[0]))
+        self.assertNotIn("elsewhere", stead("tasks").stdout)
+        release.write_text("go")
+        done = stead("events", "--name", "inbox", "--after", "0", "--follow", "-v", "--json")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        events = [json.loads(line) for line in done.stdout.splitlines()]
+        channel = [e for e in events if e["type"] == "event" and e["source"] == "channel"]
+        self.assertEqual(len(channel), 1, events)
+        self.assertTrue(channel[0]["text"].startswith("[channel mail from bob (external)]\nreply: local - "), channel)
+        self.assertEqual(stead("deliver", "--channel", "mail", "--name", "inbox", "hello").returncode, 2)
+
     def test_follow_ends_only_when_the_daemon_reports_the_subtree_settled(self):
         stead = self.start_coder_host()
         untimed = lambda text: re.sub(r"(?m)^\[\d\d:\d\d:\d\d\] ", "", text).splitlines()

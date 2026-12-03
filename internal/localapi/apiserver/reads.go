@@ -106,7 +106,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		ProtocolVersion: localapi.ProtocolVersion, DaemonInstance: s.Instance, PID: os.Getpid(), State: "running", Home: s.home,
 		Product: "Stead", DefaultModel: localapi.ModelSelection{Provider: defaultProvider, Model: defaultModel, Thinking: defaultThinking},
 		SlackEnabled: s.SlackEnabled, Limits: limits,
-		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault,
+		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
 			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled"},
 	}

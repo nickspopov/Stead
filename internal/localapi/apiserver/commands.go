@@ -74,6 +74,21 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 			return apiError(http.StatusRequestEntityTooLarge, localapi.CodeTooLarge, "input text exceeds max_input_bytes")
 		}
 		receipt, err = s.submit(ctx, command.RequestID, command.ConversationID, p)
+	case localapi.CommandChannelDeliver:
+		var p localapi.ChannelPayload
+		if err = decodeStrict(payload, &p); err != nil {
+			return err
+		}
+		if !localapi.ValidChannelName(p.Channel) || p.ID == "" || len(p.ID) > localapi.MaxChannelIDBytes || !utf8.ValidString(p.ID) {
+			return invalid("channel must be 1..64 characters [A-Za-z0-9._-] and id 1..%d bytes of UTF-8", localapi.MaxChannelIDBytes)
+		}
+		if command.RequestID != localapi.ChannelRequestID(p.Channel, p.ID) {
+			return invalid("request_id of channel.deliver must be ChannelRequestID(channel, id)")
+		}
+		if len(p.Text) > limits.MaxInputBytes {
+			return apiError(http.StatusRequestEntityTooLarge, localapi.CodeTooLarge, "input text exceeds max_input_bytes")
+		}
+		receipt, err = s.deliver(ctx, command.RequestID, command.ConversationID, p)
 	case localapi.CommandConversationStop:
 		var p localapi.StopPayload
 		if err = decodeStrict(payload, &p); err != nil {

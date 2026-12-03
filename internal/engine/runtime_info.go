@@ -20,6 +20,8 @@ type RuntimeInfo struct {
 	WorkingDirectory  string `json:"workingDirectory"`
 	Python            string `json:"python"`
 	Execution         string `json:"execution"`
+	// Conversation is the conversation that asked; set by runtime.info only.
+	Conversation string `json:"conversation,omitempty"`
 	// ProjectInstructions lists the files projected into the prompt; empty without a conversation cwd.
 	ProjectInstructions []string `json:"projectInstructions,omitempty"`
 }

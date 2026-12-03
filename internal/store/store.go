@@ -44,8 +44,10 @@ type Message struct {
 	RunID     string `json:"-"`
 }
 
-// Source records who or what produced a history row. The zero value is
-// stored as an empty string, which is also how pre-provenance rows read.
+// Source records who or what produced a history row (kinds in
+// localapi.Source; a channel row has Via channel, ID message id, Name sender
+// and Relation trust). The zero value is stored as an empty string, which is
+// also how pre-provenance rows read.
 type Source struct {
 	Kind     string `json:"kind,omitempty"`
 	Via      string `json:"via,omitempty"`
@@ -57,7 +59,7 @@ type Source struct {
 	Status   string `json:"status,omitempty"`
 	Update   bool   `json:"update,omitempty"`
 	// WorkID is the task work that admitted the row; RequestID the local
-	// client request (input.submit) behind that work.
+	// client request (input.submit, channel.deliver) behind that work.
 	WorkID    string `json:"work_id,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
 }
