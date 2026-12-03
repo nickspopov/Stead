@@ -260,13 +260,14 @@ func (f *bridgeFailure) Error() string {
 
 // transientFailure matches the status and class the bridge reports for rate
 // limits, overload, server errors and dropped connections.
-var transientFailure = regexp.MustCompile(`\(.*(HTTP 429|HTTP 5\d\d|rate_limit_error|overloaded_error|api_error|timeout_error|Connection error|Request timed out|ECONNRESET|ETIMEDOUT|terminated)`)
+var transientFailure = regexp.MustCompile(`\(.*(HTTP 429|HTTP 5\d\d|rate_limit_error|overloaded_error|api_error|timeout_error|Connection error|Request timed out|timed out|fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|terminated)`)
 
 func (f *bridgeFailure) transient() bool {
 	return f.code == "provider_failed" && transientFailure.MatchString(f.message)
 }
 
-var transientRetryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
+// About eight minutes in all: provider and network outages of several minutes were seen.
+var transientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second}
 
 func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 	if req.Purpose != "" && (req.Purpose != "summary" || !req.ToolsDisabled) {

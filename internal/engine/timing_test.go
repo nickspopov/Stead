@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/provider"
@@ -101,7 +102,7 @@ func TestRunRecordsModelAndToolTimings(t *testing.T) {
 	for _, event := range all {
 		if event.Kind == "model" {
 			modelEvents++
-			if event.Status != "error" {
+			if event.Status != "error" || !strings.Contains(event.Detail, " error: ") {
 				t.Fatalf("failed call not recorded: %+v", event)
 			}
 		}

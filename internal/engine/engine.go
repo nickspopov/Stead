@@ -342,6 +342,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
 			}
 		}
+		if callErr != nil {
+			modelDetail += " error: " + clipText(callErr.Error(), 512)
+		}
 		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
 		if callErr != nil {
 			return "", started, callErr

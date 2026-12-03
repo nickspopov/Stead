@@ -53,6 +53,10 @@ test("provider failures name status and class but never echo upstream text", () 
   assert.equal(failure.message, "Provider request failed or was cancelled (HTTP 529, overloaded_error)");
   assert.equal(providerFailure({ type: "error", reason: "aborted", error: {} }).message, "Provider request failed or was cancelled (aborted)");
   assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: "secret" } }).message, "Provider request failed or was cancelled");
+  assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: "OpenAI API error (503): secret" } }).message,
+    "Provider request failed or was cancelled (HTTP 503)");
+  assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: "Connection error. (fetch failed: connect ECONNREFUSED 10.0.0.1:443)" } }).message,
+    "Provider request failed or was cancelled (Connection error)");
 });
 test("malformed or unsupported tool calls never execute", async () => {
   for (const broken of [{ ...call("a", "1"), name: "shell" },

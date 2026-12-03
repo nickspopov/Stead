@@ -245,10 +245,11 @@ export async function complete(request, adapter) {
     providerData: { version: 1, provider: model.provider, model: model.id, message: terminal } };
 }
 // Upstream error text may echo credentials, so only a status code and known class names leave the bridge.
-const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|Connection error|Request timed out|ECONNRESET|ETIMEDOUT|terminated)\b/;
+const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|usage_limit_reached|usage limit|Connection error|Request timed out|timed out|fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|terminated)\b/;
 export function providerFailure(event) {
   const raw = typeof event.error?.errorMessage === "string" ? event.error.errorMessage : "";
-  const status = raw.match(/^\s*([1-5]\d\d)\b/)?.[1];
+  // Anthropic starts with the status ("529 {...}"); OpenAI-style providers put it in parentheses after a label.
+  const status = (raw.match(/^\s*([1-5]\d\d)\b/) ?? raw.match(/^[^:]*\(([1-5]\d\d)\):/))?.[1];
   const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1]]
     .filter(Boolean).join(", ");
   return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""));
