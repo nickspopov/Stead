@@ -42,7 +42,7 @@ const reflectionBrief = `You are the background reflector for conversation %s. Y
 Turn the transcript slice below into durable memory. Priority: corrections > preferences and patterns > new facts > contradictions with current memory > procedures. Procedures and skills: only name them in your report.
 
 Rules:
-- Follow the # Memory rules of your system prompt.
+- Follow the # Memory rules of your system prompt. A permission or owner preference you would have to propose goes in your report, not into memory.
 - Edit in place and fix contradictions at the source. No dated logs, no near-duplicates, nothing recall already gives, no secrets.
 - Persona files only surgically. Lessons about the harness or its instructions go in your report, never into memory.
 - Read a file in one cell and write it in a later cell: a read in the same cell as a write returns the old content.
