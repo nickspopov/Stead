@@ -34,7 +34,7 @@ func (f *fixture) withContext(t *testing.T) *atomic.Int32 {
 	manager, err := contextmanager.New(mem, f.e.Store, func(context.Context, string) (string, error) {
 		summaries.Add(1)
 		return "Earlier context summarized.", nil
-	}, contextmanager.Config{TailGroups: 1})
+	}, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func (f *fixture) blockingContext(t *testing.T) (started, release chan struct{},
 			<-release
 		}
 		return "Earlier context summarized.", nil
-	}, contextmanager.Config{TailGroups: 1})
+	}, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestCompactionRequestDuringAttemptIsNotOverwritten(t *testing.T) {
 	// Only an attempt applying generation 2 clears pending; the first attempt
 	// finishing must not overwrite the second request with its own focus.
 	status := waitCompaction(t, f.e, conversation)
-	if status.Status != "completed" || status.Instructions != "second" || status.Generation != 2 || !strings.Contains(prompts()[0], `"requestedFocus":"first"`) {
+	if status.Status != "completed" || status.Instructions != "second" || status.Generation != 2 || !strings.Contains(prompts()[0], "\nfirst\nREQUESTED FOCUS") {
 		t.Fatalf("second request lost: status %+v", status)
 	}
 }

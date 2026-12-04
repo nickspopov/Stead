@@ -97,7 +97,7 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 	cases := map[string][]string{
 		"runtime.info": {}, "models.list": {}, "kernel.checkpoint": {},
 		"context.inspect": {}, "context.compact": {"instructions"}, "context.status": {}, "context.dump": {}, "session.notes.read": {},
-		"memory.read": {"path"}, "memory.search": {"query"}, "recall": {"query", "limit"}, "recall.around": {"message_id", "before", "after"}, "memory.log": {"path", "limit"},
+		"memory.read": {"path"}, "memory.search": {"query"}, "recall.search": {"query", "scope", "limit"}, "recall.read": {"message_id", "through", "before", "after", "offset", "max_bytes"}, "recall.summaries": {"conversation", "from", "offset", "max_bytes"}, "memory.log": {"path", "limit"},
 		"memory.write": {"path", "content", "message"}, "memory.delete": {"path", "message"},
 		"session.notes.write": {"content"}, "agents.spawn": {"name", "prompt", "provider", "model", "thinking", "role", "cwd", "memory", "cache_retention"},
 		"jobs.cancel_occurrence": {"occurrence_id"},

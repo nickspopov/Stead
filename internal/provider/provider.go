@@ -266,6 +266,36 @@ func (f *bridgeFailure) transient() bool {
 	return f.code == "provider_failed" && transientFailure.MatchString(f.message)
 }
 
+var (
+	failureCode   = regexp.MustCompile(`provider failed \(([a-z_]+)\)`)
+	failureDetail = regexp.MustCompile(`\(([^()]*)\)$`)
+)
+
+// FailureClass names a provider error without upstream text, safe to persist:
+// the failure code and, from the bridge, its status and class names. It is
+// empty for errors that are not provider failures.
+func FailureClass(err error) string {
+	var failure *bridgeFailure
+	if errors.As(err, &failure) {
+		if detail := failureDetail.FindStringSubmatch(failure.message); detail != nil {
+			return failure.code + ": " + detail[1]
+		}
+		return failure.code
+	}
+	if err == nil {
+		return ""
+	}
+	if code := failureCode.FindStringSubmatch(err.Error()); code != nil {
+		return code[1]
+	}
+	return ""
+}
+
+// ContextOverflow reports a provider rejecting a request as longer than the model's window.
+func ContextOverflow(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "context_overflow")
+}
+
 // About eight minutes in all: provider and network outages of several minutes were seen.
 var transientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second}
 

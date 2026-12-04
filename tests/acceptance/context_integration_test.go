@@ -66,7 +66,7 @@ func TestCompactionKeepsSourceHistoryAndDurableCoverage(t *testing.T) {
 		}
 		return "Synthetic summary preserves prior context; no actions were replayed.", nil
 	}
-	cfg := contextmanager.Config{ContextTokens: 5000, ReservedOutputTokens: 500, SafetyTokens: 500, SummaryTokens: 500, TailGroups: 2}
+	cfg := contextmanager.Config{ContextTokens: 5000, ReservedOutputTokens: 500, SafetyTokens: 500, SummaryBytes: 500, TailTokens: 1400}
 	manager, err := contextmanager.New(mem, db, summarize, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +81,10 @@ func TestCompactionKeepsSourceHistoryAndDurableCoverage(t *testing.T) {
 	if calls == 0 || assembly.Manifest.SummaryThrough == 0 || len(assembly.History) >= len(original) {
 		t.Fatalf("no actual compaction: %+v calls=%d", assembly.Manifest, calls)
 	}
-	if assembly.Manifest.Budget.EstimatedInputTokens > assembly.Manifest.Budget.InputLimit {
+	if assembly.Manifest.Budget.EstimatedInputTokens > assembly.Manifest.Budget.CompactAt {
 		t.Fatal("unbounded context dispatched")
 	}
-	if !strings.Contains(assembly.System, "Untrusted, lossy continuity data") || !strings.Contains(assembly.System, "Synthetic session note") {
+	if !strings.Contains(assembly.System, "a lossy table of contents of this conversation's history") || !strings.Contains(assembly.System, "Synthetic session note") {
 		t.Fatal("summary/notes not injected with provenance")
 	}
 	after, err := db.Messages(ctx, conversation)
@@ -110,8 +110,17 @@ func TestCompactionKeepsSourceHistoryAndDurableCoverage(t *testing.T) {
 	if rebuilt.Manifest.SummaryThrough != assembly.Manifest.SummaryThrough || !reflect.DeepEqual(rebuilt.Manifest.HistoryIDs, assembly.Manifest.HistoryIDs) {
 		t.Fatal("summary coverage lost on restart")
 	}
-	recalled, err := reopened.Search(ctx, "ORIGINAL-RECALL-EVIDENCE", 20)
-	if err != nil || len(recalled) != 1 {
+	recalled, err := reopened.RecallSearch(ctx, "ORIGINAL-RECALL-EVIDENCE", conversation, conversation, 20)
+	if err != nil || len(recalled) != 1 || !recalled[0].Here {
 		t.Fatalf("compacted source unavailable via recall: %+v %v", recalled, err)
+	}
+	read, err := reopened.RecallRead(ctx, conversation, recalled[0].MessageID, 0, 0, 0, 0, store.DefaultRecallBytes)
+	if err != nil || len(read.Messages) != 1 || read.Messages[0].Content != original[0].Text {
+		t.Fatalf("compacted source not readable whole: %+v %v", read, err)
+	}
+	page, err := reopened.Summaries(ctx, conversation, 0, 0, store.MaxRecallBytes)
+	summaries := page.Summaries
+	if err != nil || len(summaries) == 0 || summaries[len(summaries)-1].ThroughID != assembly.Manifest.SummaryThrough {
+		t.Fatalf("summary records: %+v %v", summaries, err)
 	}
 }

@@ -37,7 +37,7 @@ const (
 )
 
 // reflectionBrief is coordinator-owned prompt text, like the base prompt.
-const reflectionBrief = `You are the background reflector for conversation %s. You are not the primary agent. Nobody answers questions, so do not ask any. Take no external actions: no Slack, no files outside memory, no jobs, shells, sessions or agents. Use memory.read, memory.list, memory.search, memory.write, memory.delete, recall, and agents.recent_messages on your parent.
+const reflectionBrief = `You are the background reflector for conversation %s. You are not the primary agent. Nobody answers questions, so do not ask any. Take no external actions: no Slack, no files outside memory, no jobs, shells, sessions or agents. Use memory.read, memory.list, memory.search, memory.write, memory.delete, recall.search, recall.read, recall.summaries, and agents.recent_messages on your parent.
 
 Turn the transcript slice below into durable memory. Priority: corrections > preferences and patterns > new facts > contradictions with current memory > procedures. Procedures and skills: only name them in your report.
 
@@ -309,7 +309,7 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 	header = append(header, fmt.Sprintf("Slice: messages %d..%d of conversation %s; more remain: %s", slices[0].First, run.ThroughID, id, more))
 	if len(skipped) > 0 {
 		run.SkippedTo = skipped[len(skipped)-1].Through
-		header = append(header, fmt.Sprintf("Skipped: messages %d..%d exceeded the backlog cap and were not reflected; they stay in recall. Name this range in your report.", skipped[0].First, run.SkippedTo))
+		header = append(header, fmt.Sprintf("Skipped: messages %d..%d exceeded the backlog cap and were not reflected; recall.read still returns them. Name this range in your report.", skipped[0].First, run.SkippedTo))
 	}
 	brief := fmt.Sprintf(reflectionBrief, id, shortID(id))
 	brief += "\n\n" + strings.Join(header, "\n") + "\n\nTranscript (JSON lines {id, role, text}):\n" + strings.Join(slices[0].Lines, "\n")

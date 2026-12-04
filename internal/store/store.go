@@ -62,6 +62,9 @@ type Source struct {
 	// client request (input.submit, channel.deliver) behind that work.
 	WorkID    string `json:"work_id,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
+	// HostTextAt is the byte offset in an input row's text where lines the
+	// host appended (attachment paths and errors) begin; zero when none.
+	HostTextAt int `json:"host_text_at,omitempty"`
 }
 
 type Store struct {
@@ -146,6 +149,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 		}
 		if err == nil {
 			err = ensureArtifactsTable(tx)
+		}
+		if err == nil {
+			_, err = tx.Exec(summariesSchema)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -385,7 +391,7 @@ func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message,
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,provider_data,images FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,provider_data,images,source FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
@@ -394,8 +400,14 @@ func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message,
 	for rows.Next() {
 		var m Message
 		var providerData, images []byte
-		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images); err != nil {
+		var source string
+		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &source); err != nil {
 			return nil, fmt.Errorf("read messages: %w", err)
+		}
+		if source != "" {
+			if err := json.Unmarshal([]byte(source), &m.Source); err != nil {
+				return nil, fmt.Errorf("read messages: message %d source: %w", m.ID, err)
+			}
 		}
 		m.ProviderData = json.RawMessage(providerData)
 		m.Images = json.RawMessage(images)

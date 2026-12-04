@@ -11,7 +11,7 @@ import (
 )
 
 func TestForegroundCompactionFailureIsSafeAndDelivered(t *testing.T) {
-	cause := &contextmanager.CompactionError{Kind: "oversized", SummaryBytes: 4100, LimitBytes: 4096, Attempts: 2}
+	cause := &contextmanager.CompactionError{Kind: "empty", Attempts: 1}
 	h := &testHandler{respond: func(context.Context, string, string) (string, error) {
 		return "private partial answer", fmt.Errorf("private provider token: %w", cause)
 	}}
@@ -26,7 +26,7 @@ func TestForegroundCompactionFailureIsSafeAndDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"summary exceeded", "4100", "4096", "summary calls: 2", "Source history was preserved", "No automatic tool replay", "stead context status"} {
+	for _, want := range []string{"the summary was empty", "summary calls: 1", "Source history was preserved", "No automatic tool replay", "stead context status"} {
 		if !strings.Contains(delivery.Text, want) {
 			t.Fatalf("missing %q: %s", want, delivery.Text)
 		}

@@ -130,13 +130,13 @@ test("summary cap reaches pinned Kimi wire while normal calls retain SDK default
   assert.equal(bodies[1].tools, undefined);
 });
 
-test("capped Kimi length stop still rejects partial and reasoning-only summaries", async () => {
+test("capped Kimi length stop rejects partial and reasoning-only summaries as output_limit", async () => {
   for (const delta of [{ content: "partial summary" }, { reasoning_content: "private reasoning" }]) {
     const a = createAdapter({ env: { KIMI_API_KEY: "fake-key" }, fetch: async () => sse([
       { index: 0, delta, finish_reason: null },
       { index: 0, delta: {}, finish_reason: "length" },
     ]) });
-    await assert.rejects(complete({ ...req, toolsDisabled: true, maxOutputTokens: 8192 }, a), { code: "incomplete_completion" });
+    await assert.rejects(complete({ ...req, toolsDisabled: true, maxOutputTokens: 8192 }, a), { code: "output_limit" });
   }
 });
 

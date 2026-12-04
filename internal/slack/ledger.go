@@ -229,6 +229,10 @@ func openLedger(path string) (*ledger, error) {
 	return l, nil
 }
 func (l *ledger) inputID(seq int64) string { return "slack:" + l.id + ":" + strconv.FormatInt(seq, 10) }
+
+// peer reports whether a queued event came from an allowed peer agent rather
+// than the owner; the engine records the row's sender from it.
+func (s *Service) peer(e inbound) bool { return e.User != "" && e.User != s.cfg.OwnerUserID }
 func (l *ledger) close() error {
 	err := l.db.Close()
 	e := l.lock.Close()

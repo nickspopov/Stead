@@ -53,7 +53,7 @@ func TestDirectOwnerInputSources(t *testing.T) {
 	if _, err := e.RespondInput(ctx, slack, "slack:L1:1", "hi"); err != nil {
 		t.Fatal(err)
 	}
-	checkRows(t, sourceRows(t, e, slack), store.Source{Kind: "owner", Via: "slack"}, assistantSource)
+	checkRows(t, sourceRows(t, e, slack), store.Source{Kind: "owner", Via: "slack", Relation: "owner"}, assistantSource)
 	cli, _ := e.StartConversation(ctx)
 	if _, err := e.Respond(ctx, cli, "hi"); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestSteeredSlackInputIsOwnerInsideTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := store.Source{Kind: "owner", Via: "slack"}
+	owner := store.Source{Kind: "owner", Via: "slack", Relation: "owner"}
 	checkRows(t, sourceRows(t, e, id), owner, owner, assistantSource)
 }
 

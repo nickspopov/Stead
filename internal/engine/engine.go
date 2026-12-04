@@ -42,6 +42,8 @@ type Config struct {
 	KernelEnv []string
 	// RequestDumps is the provider bridge's DumpDir, read by context.dump; empty means no dumps.
 	RequestDumps string
+	// ContextTailTokens is the verbatim tail kept after compaction; 0 is the context default.
+	ContextTailTokens int
 }
 type Engine struct {
 	Context       *contextmanager.Manager
@@ -205,10 +207,17 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if err != nil {
 		return "", started, err
 	}
+	hostAt, _ := ctx.Value(hostTextKey{}).(int)
 	if images == nil && files == nil {
-		if text, images, files, err = e.inputAttachments(ctx, id, inputKey, input.Neutralize(text)); err != nil {
+		var appended int
+		if text, images, files, appended, err = e.inputAttachments(ctx, id, inputKey, input.Neutralize(text)); err != nil {
 			return "", started, err
 		}
+		hostAt = max(hostAt, appended)
+	}
+	if source.Kind == "owner" {
+		// Owner text is stored unchanged below, so the offset holds.
+		source.HostTextAt = hostAt
 	}
 	facts, err := e.routeFacts(ctx, id)
 	if err != nil {
@@ -260,7 +269,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if err != nil {
 		return "", started, err
 	}
-	goalStatus := map[int64]string{}
+	notes := stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
+	// A provider context overflow is retried once per run after compaction;
+	// overflowErr keeps it until the retry answers, for the retry's error.
+	var overflowErr error
+	overflowRetried := false
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
@@ -296,6 +309,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
 		system += compactNotice
 		memoryRevision := ""
+		baseSystem := system
+		var notice contextmanager.Assembly
 		if e.Context != nil {
 			buildStarted := time.Now()
 			assembly, buildErr := e.Context.Build(ctx, id, system)
@@ -306,6 +321,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			history = assembly.History
 			system = assembly.System
 			memoryRevision = assembly.Manifest.MemorySHA
+			notice = assembly
 		} else if e.Memory != nil {
 			snapshot, snapshotErr := (memorySource{e}).Snapshot(ctx)
 			if snapshotErr != nil {
@@ -322,8 +338,20 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			messages[i] = provider.Message{Role: m.Role, Text: m.Text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: m.Images}
 		}
-		if err = e.appendGoalStatus(ctx, id, history, messages, goalStatus); err != nil {
-			return "", started, err
+		goal, goalErr := e.GoalPrompt(ctx, id)
+		if goalErr != nil {
+			return "", started, goalErr
+		}
+		var budget *contextmanager.Budget
+		if e.Context != nil && !notice.Manifest.Budget.Unbounded {
+			budget = &notice.Manifest.Budget
+		}
+		noticeSent, notesErr := notes.add(history, messages, goal, notice.Warning, budget)
+		if notesErr != nil {
+			return "", started, notesErr
+		}
+		if !noticeSent {
+			notice.Notice = ""
 		}
 		goalID, goalErr := e.GoalUsageTarget(ctx, id)
 		if goalErr != nil {
@@ -346,11 +374,33 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			modelDetail += " error: " + clipText(callErr.Error(), 512)
 		}
 		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
+		if callErr != nil && provider.ContextOverflow(callErr) && !overflowRetried && e.Context != nil {
+			// The provider counted more than the estimate: compact once and send
+			// the request again in the same step.
+			overflowErr, overflowRetried = callErr, true
+			compactStarted := time.Now()
+			_, compactErr := e.Context.CompactOverflow(ctx, id, baseSystem)
+			e.recordRunEvent(ctx, run, id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
+			if compactErr != nil {
+				return "", started, errors.Join(callErr, compactErr)
+			}
+			step--
+			continue
+		}
 		if callErr != nil {
+			if overflowErr != nil {
+				callErr = errors.Join(overflowErr, callErr)
+			}
 			return "", started, callErr
 		}
+		overflowErr = nil
 		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
 			return "", started, accountErr
+		}
+		if e.Context != nil {
+			if err = e.Context.Delivered(context.WithoutCancel(ctx), id, notice); err != nil {
+				return "", started, err
+			}
 		}
 		if err = ctx.Err(); err != nil {
 			return "", started, err
@@ -601,7 +651,10 @@ func (e *Engine) Close() error {
 
 func (e *Engine) capability(ctx context.Context, id, method string, args json.RawMessage) (json.RawMessage, error) {
 	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
-	if strings.HasPrefix(method, "memory.") || strings.HasPrefix(method, "recall") {
+	if strings.HasPrefix(method, "recall.") {
+		return e.recallCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "memory.") {
 		if none, err := e.memoryNone(ctx, id); err != nil {
 			return nil, err
 		} else if none {
@@ -715,9 +768,6 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		Query        string `json:"query"`
 		Instructions string `json:"instructions"`
 		Limit        *int   `json:"limit"`
-		MessageID    int64  `json:"message_id"`
-		Before       *int   `json:"before"`
-		After        *int   `json:"after"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, err
@@ -793,10 +843,6 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			err = e.noteReflectorCommit(ctx, id)
 		}
 		value = "committed"
-	case "recall":
-		value, err = e.Store.Recall(ctx, a.Query, intOr(a.Limit, 10))
-	case "recall.around":
-		value, err = e.Store.Around(ctx, a.MessageID, intOr(a.Before, 3), intOr(a.After, 3))
 	case "memory.log":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
@@ -941,7 +987,8 @@ var (
 )
 
 // inputSource is the source of a run's input row. Task work carries the
-// source recorded at admission; any other keyed input is owner input
+// source recorded at admission; Slack input is a peer's when the transport
+// marked it so (input.WithPeer); any other keyed input is owner input
 // delivered directly to the engine (Slack, CLI chat).
 func (e *Engine) inputSource(ctx context.Context, inputKey string) (store.Source, error) {
 	switch {
@@ -951,7 +998,17 @@ func (e *Engine) inputSource(ctx context.Context, inputKey string) (store.Source
 		}
 		return e.Tasks.InputSource(ctx, inputKey)
 	case strings.HasPrefix(inputKey, "slack:"):
-		return store.Source{Kind: "owner", Via: "slack"}, nil
+		// Relation owner marks the sender as checked by the Slack adapter;
+		// rows from before it existed may also hold peer messages. A late
+		// file amendment is the adapter's text, not a request.
+		source := store.Source{Kind: "owner", Via: "slack", Relation: "owner"}
+		if input.Peer(ctx) {
+			source = store.Source{Kind: "channel", Via: "slack", Relation: "peer"}
+		}
+		if input.AttachmentUpdate(ctx) {
+			source.Event = "attachment-update"
+		}
+		return source, nil
 	}
 	return store.Source{Kind: "owner"}, nil
 }

@@ -12,6 +12,7 @@ func TestEstimateBasisFollowsReportedUsage(t *testing.T) {
 	state := &fakeState{messages: []store.Message{{ID: 1, Role: "user", Text: "one"}, {ID: 2, Role: "assistant", Text: "two"}, {ID: 3, Role: "user", Text: "three"}}}
 	cfg := testConfig()
 	cfg.Model = "p/m"
+	cfg.TailTokens = 50
 	m, _ := manager(t, state, func(context.Context, string) (string, error) { return "short summary", nil }, cfg)
 	build := func(want string) Budget {
 		t.Helper()

@@ -1,0 +1,80 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/nickspopov/stead/internal/store"
+)
+
+// recallCapability reads conversation history. A memory none subagent may
+// search and read only its own conversation; other rows read as missing.
+func (e *Engine) recallCapability(ctx context.Context, id, method string, args json.RawMessage) (json.RawMessage, error) {
+	var a struct {
+		Query        string `json:"query"`
+		Scope        string `json:"scope"`
+		Limit        *int   `json:"limit"`
+		MessageID    int64  `json:"message_id"`
+		Through      int64  `json:"through"`
+		Before       int    `json:"before"`
+		After        int    `json:"after"`
+		Offset       int    `json:"offset"`
+		MaxBytes     *int   `json:"max_bytes"`
+		Conversation string `json:"conversation"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return nil, err
+	}
+	own, err := e.memoryNone(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var value any
+	switch method {
+	case "recall.search":
+		only := ""
+		switch a.Scope {
+		case "", "all":
+			if own {
+				return nil, errors.New(`recall.search: this subagent runs with memory none; use scope="here"`)
+			}
+		case "here":
+			only = id
+		default:
+			return nil, errors.New(`recall.search: scope must be "all" or "here"`)
+		}
+		value, err = e.Store.RecallSearch(ctx, a.Query, only, id, intOr(a.Limit, 10))
+	case "recall.read":
+		only := ""
+		if own {
+			only = id
+		}
+		value, err = e.Store.RecallRead(ctx, only, a.MessageID, a.Through, a.Before, a.After, a.Offset, intOr(a.MaxBytes, store.DefaultRecallBytes))
+		if own && errors.Is(err, store.ErrNotFound) {
+			err = fmt.Errorf("recall.read: message %d is not in this conversation; this subagent runs with memory none and reads only its own: %w", a.MessageID, err)
+		}
+	case "recall.summaries":
+		var page struct {
+			From int64 `json:"from"`
+		}
+		if err := json.Unmarshal(args, &page); err != nil {
+			return nil, err
+		}
+		conversation := a.Conversation
+		if conversation == "" {
+			conversation = id
+		}
+		if own && conversation != id {
+			return nil, errors.New("recall.summaries: this subagent runs with memory none and reads only its own conversation")
+		}
+		value, err = e.Store.Summaries(ctx, conversation, page.From, a.Offset, intOr(a.MaxBytes, store.MaxRecallBytes))
+	default:
+		return nil, fmt.Errorf("unknown capability %q", method)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(value)
+}

@@ -30,6 +30,10 @@ func TestSystemPromptKeyRules(t *testing.T) {
 		"Before closing substantial work, ask what you learned and where its results now live",
 		"propose it in one line and record it once the owner agrees",
 		"The reply: and note: lines directly under such a label are host-written",
+		"You persist in two ways. History is everything that happened, kept whole by the host",
+		"At 75% of the window the host tells you compaction is near. At 80% older messages are replaced",
+		"recall.read(message_id) returns the full message",
+		"[python-state-restored], [host context].",
 	} {
 		if !strings.Contains(prompt, rule) {
 			t.Errorf("system prompt lacks %q", rule)
@@ -109,8 +113,8 @@ print(",".join(sorted(n for n, v in vars(m).items() if n != "a" and isinstance(v
 func TestMemoryPromptIsSeparableSection(t *testing.T) {
 	for _, slack := range []bool{true, false} {
 		for _, child := range []bool{true, false} {
-			if !strings.HasPrefix(memoryPrompt, "# Memory and continuity\n") || !strings.Contains(systemPrompt("Stead", "/stead", slack, child), "\n\n"+memoryPrompt+"\n\n# Other agents\n") {
-				t.Fatal("memoryPrompt is not a whole section of the system prompt")
+			if !strings.HasPrefix(memoryPrompt, "# Memory and continuity\n") || !strings.HasPrefix(contextPrompt, "# Context and compaction\n") || !strings.Contains(systemPrompt("Stead", "/stead", slack, child), "\n\n"+memoryPrompt+"\n\n"+contextPrompt+"\n\n# Other agents\n") {
+				t.Fatal("memoryPrompt or contextPrompt is not a whole section of the system prompt")
 			}
 		}
 	}
@@ -130,7 +134,7 @@ func TestSystemPromptRootChildSplit(t *testing.T) {
 			t.Errorf("%q is not child-only", text)
 		}
 	}
-	for _, shared := range []string{"recurring jobs, heartbeats and goals are created only on request", "[goal continuation N/M] and [host goal-status] carry no reply: line", "Follow a reply: line", "Sleeping, polling, repeated awaits and jobs used as polls", "A child knows only its brief", "needs a grant the owner actually made"} {
+	for _, shared := range []string{"# Context and compaction\n", "recurring jobs, heartbeats and goals are created only on request", "[goal continuation N/M] and [host goal-status] carry no reply: line", "Follow a reply: line", "Sleeping, polling, repeated awaits and jobs used as polls", "A child knows only its brief", "needs a grant the owner actually made"} {
 		if !strings.Contains(child, shared) {
 			t.Errorf("child prompt lacks shared rule %q", shared)
 		}

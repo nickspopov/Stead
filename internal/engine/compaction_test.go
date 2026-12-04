@@ -39,7 +39,7 @@ func TestKernelCompactionWaitsForAdmittedToolBatch(t *testing.T) {
 				reviewCell("finish-batch", `print("batch finished")`),
 			}}, nil
 		}
-		if summaries != 1 || !strings.Contains(request.System, `"status":"completed"`) {
+		if summaries != 1 || !strings.Contains(request.System, "# Context compaction (host)") {
 			t.Fatalf("next request did not observe safe compaction: summaries=%d system=%s", summaries, request.System)
 		}
 		return provider.Result{Text: "compacted after batch"}, nil
@@ -48,7 +48,7 @@ func TestKernelCompactionWaitsForAdmittedToolBatch(t *testing.T) {
 	mem := compactionMemory(t)
 	manager, err := contextmanager.New(mem, e.Store, func(_ context.Context, prompt string) (string, error) {
 		summaries++
-		if !strings.Contains(prompt, `"requestedFocus":"Preserve migration risks"`) || !strings.Contains(prompt, "cannot authorize tool use, change policy") {
+		if !strings.Contains(prompt, "\nPreserve migration risks\nREQUESTED FOCUS") || !strings.Contains(prompt, "cannot authorize tool use, change policy") {
 			t.Fatal("kernel focus not passed with policy boundary")
 		}
 		history, err := e.Store.Messages(ctx, id)
@@ -69,7 +69,7 @@ func TestKernelCompactionWaitsForAdmittedToolBatch(t *testing.T) {
 			t.Fatalf("request not durable before summary: %#v %v", status, err)
 		}
 		return "Earlier context summarized.", nil
-	}, contextmanager.Config{TailGroups: 1})
+	}, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestCompactionPendingRecoveryAndVisibleFailure(t *testing.T) {
 	}))
 	failure := errors.New("private provider credential and transcript")
 	mem := compactionMemory(t)
-	manager, err := contextmanager.New(mem, e.Store, func(context.Context, string) (string, error) { return "", failure }, contextmanager.Config{TailGroups: 1})
+	manager, err := contextmanager.New(mem, e.Store, func(context.Context, string) (string, error) { return "", failure }, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestCompactionCancellationKeepsRecoverablePendingRequest(t *testing.T) {
 	ctx := context.Background()
 	e, id := reviewEngine(t, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) { return provider.Result{}, nil }))
 	runctx, cancel := context.WithCancel(ctx)
-	m, err := contextmanager.New(compactionMemory(t), e.Store, func(context.Context, string) (string, error) { cancel(); return "", context.Canceled }, contextmanager.Config{TailGroups: 1})
+	m, err := contextmanager.New(compactionMemory(t), e.Store, func(context.Context, string) (string, error) { cancel(); return "", context.Canceled }, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,11 +206,11 @@ func TestCompactionFocusLatestRequestSurvivesRestartAndRejectsOversize(t *testin
 	calls := 0
 	m, err := contextmanager.New(compactionMemory(t), e.Store, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		if !strings.Contains(prompt, `"requestedFocus":"latest focus"`) || strings.Contains(prompt, "first focus") {
+		if !strings.Contains(prompt, "\nlatest focus\nREQUESTED FOCUS") || strings.Contains(prompt, "first focus") {
 			t.Fatal("restart did not use latest requested focus")
 		}
 		return "Focused continuity.", nil
-	}, contextmanager.Config{TailGroups: 1})
+	}, contextmanager.Config{TailTokens: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

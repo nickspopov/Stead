@@ -3,10 +3,8 @@ from types import SimpleNamespace
 
 # Methods whose single main argument may be passed positionally.
 POSITIONAL = {"slack.reply": "text", "memory.read": "path", "memory.list": "dir", "memory.log": "path",
-              "memory.search": "query", "memory.delete": "path", "recall": "query", "recall.around": "message_id",
+              "memory.search": "query", "memory.delete": "path", "recall.search": "query", "recall.read": "message_id",
               "skills.read": "name", "files.read": "path", "agents.progress": "text"}
-# Namespaces that are also a method: stead.recall(query) beside stead.recall.around(message_id).
-CALLABLE = {"recall"}
 
 def _arguments(method, args, arguments):
     if args:
@@ -33,10 +31,6 @@ class CapabilityNamespace:
         operation.__name__ = name
         operation.__doc__ = "Call " + self._prefix + "." + name + "; use stead.describe for its schema."
         return operation
-    def __call__(self, *args, **arguments):
-        if self._prefix not in CALLABLE:
-            raise TypeError("stead." + self._prefix + " is a namespace, not a method")
-        return self._call(self._prefix, **_arguments(self._prefix, args, arguments))
 
 class AsyncCapabilityNamespace(CapabilityNamespace):
     def __getattr__(self, name):
@@ -47,10 +41,6 @@ class AsyncCapabilityNamespace(CapabilityNamespace):
             return await self._call(method, **_arguments(method, args, arguments))
         operation.__name__ = name
         return operation
-    async def __call__(self, *args, **arguments):
-        if self._prefix not in CALLABLE:
-            raise TypeError("stead.a." + self._prefix + " is a namespace, not a method")
-        return await self._call(self._prefix, **_arguments(self._prefix, args, arguments))
 
 STEAD_DOC = """Stead host capabilities for this conversation; every call is authorized by the host per execution.
 
@@ -60,7 +50,7 @@ description and exact argument names; stead.call(method, **args) calls it.
 Namespaces are shortcuts with snake_case keyword arguments: stead.memory.read(path=...) is
 stead.call("memory.read", path=...). These take their main argument positionally:
 slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
-recall(query), recall.around(message_id), skills.read(name), files.read(path),
+recall.search(query), recall.read(message_id), skills.read(name), files.read(path),
 agents.progress(text). Namespaces: agents, memory, recall, reflection, runtime, skills, models,
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
 cache, kernel, board, slack, files, mcp.
@@ -84,7 +74,7 @@ def install(module):
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
         "memory": ("read", "write", "search", "delete", "log", "list"),
-        "recall": ("around",),
+        "recall": ("search", "read", "summaries"),
         "reflection": ("settings", "run"),
         "runtime": ("info",),
         "skills": ("list", "read", "create", "update", "delete", "scaffold", "python_modules"),

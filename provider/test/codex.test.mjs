@@ -60,7 +60,8 @@ test("actual pinned Codex adapter uses only explicit protected token and rejects
   assert.equal(result.providerData.message.provider, "openai-codex");
   assert.ok(result.providerData.message.content[0].textSignature);
   status = "incomplete";
-  await assert.rejects(complete(req, a), { code: "incomplete_completion" });
+  // pi reports an incomplete Codex response as a length stop.
+  await assert.rejects(complete(req, a), { code: "output_limit" });
 });
 
 test("actual pinned Codex serializes tool-result images and applies catalog thinking aliases", async (t) => {

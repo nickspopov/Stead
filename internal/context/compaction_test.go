@@ -1,12 +1,9 @@
 package context
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,166 +11,48 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-func TestInvalidSummaryRepairAndDurableSuccess(t *testing.T) {
-	for _, rejected := range []string{"  ", strings.Repeat("界", 101)} {
-		for _, explicit := range []bool{false, true} {
-			t.Run(fmt.Sprintf("bytes%d_explicit%t", len(rejected), explicit), func(t *testing.T) {
-				state := &fakeState{messages: longHistory()}
-				original := append([]store.Message(nil), state.messages...)
-				cfg := testConfig()
-				if explicit {
-					cfg.ContextTokens = 7000
-				}
-				calls := 0
-				var initial string
-				m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
-					calls++
-					if len(prompt) > cfg.ContextTokens-max(cfg.SummaryTokens, cfg.ReservedOutputTokens)-cfg.SafetyTokens {
-						t.Fatal("request exceeds budget")
-					}
-					if calls == 1 {
-						initial = prompt
-						return rejected, nil
-					}
-					if calls == 2 {
-						if prompt == initial || !strings.Contains(prompt, "at most 150 UTF-8 bytes") {
-							t.Fatal("repair did not change target")
-						}
-						if strings.Contains(prompt, strings.Repeat("界", 101)) {
-							t.Fatal("repair contains rejected response")
-						}
-						// Both requests carry exactly the same source and focus.
-						firstSource := initial[strings.Index(initial, "\n\n")+2:]
-						repairSource := prompt[strings.Index(prompt, "\n\n")+2:]
-						if firstSource != repairSource {
-							t.Fatal("repair changed source prefix")
-						}
-					}
-					// The shorter target is a generation request, not a new
-					// acceptance bound: this exceeds 150 but fits 300 bytes.
-					return strings.Repeat("s", 180), nil
-				}, cfg)
-				var built Assembly
-				var err error
-				if explicit {
-					built, err = m.CompactWithInstructions(context.Background(), "a", "base", "preserve pending work")
-				} else {
-					built, err = m.Build(context.Background(), "a", "base")
-				}
-				if err != nil || calls < 2 {
-					t.Fatalf("repair failed: calls=%d err=%v", calls, err)
-				}
-				if !reflect.DeepEqual(state.messages, original) {
-					t.Fatal("canonical history changed")
-				}
-				receipt, err := ReadLastCompaction(context.Background(), state, "a")
-				if err != nil || receipt.Status != "completed" || receipt.Kind != "" || receipt.Error != "" || receipt.Attempts != calls || receipt.SummaryBytes != 180 || receipt.LimitBytes != 300 || receipt.Through != built.Manifest.SummaryThrough {
-					t.Fatalf("receipt: %#v %v", receipt, err)
-				}
-				restarted, _ := manager(t, state, nil, cfg)
-				read, err := restarted.LastCompaction(context.Background(), "a")
-				if err != nil || read != receipt {
-					t.Fatalf("receipt after restart: %#v %v", read, err)
-				}
-				before := append([]byte(nil), state.values["context:compaction:a"]...)
-				if _, err = restarted.Inspect(context.Background(), "a", "base"); err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(before, state.values["context:compaction:a"]) {
-					t.Fatal("inspection modified receipt")
-				}
-			})
-		}
-	}
-}
-
-func TestRepeatedInvalidSummaryPreservesProjectionAndSafeReceipt(t *testing.T) {
-	for _, tc := range []struct{ name, text, kind string }{
-		{"empty", " \n", "empty"}, {"oversizedUnicode", strings.Repeat("界", 101), "oversized"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state := &fakeState{messages: longHistory()}
-			cfg := testConfig()
-			cfg.ContextTokens = 7000
-			seed, _ := manager(t, state, nil, cfg)
-			if _, err := seed.Build(context.Background(), "a", "base"); err != nil {
-				t.Fatal(err)
-			}
-			previous := append([]byte(nil), state.values["context:projection:a"]...)
-			original := append([]store.Message(nil), state.messages...)
-			calls := 0
-			m, _ := manager(t, state, func(context.Context, string) (string, error) { calls++; return tc.text, nil }, cfg)
-			_, err := m.Compact(context.Background(), "a", "base")
-			var invalid *CompactionError
-			if !errors.As(err, &invalid) || invalid.Kind != tc.kind || invalid.SummaryBytes != len(tc.text) || invalid.LimitBytes != 300 || invalid.Attempts != 2 || invalid.Through == 0 || calls != 2 {
-				t.Fatalf("invalid diagnostic: %#v calls=%d err=%v", invalid, calls, err)
-			}
-			if !bytes.Equal(previous, state.values["context:projection:a"]) || !reflect.DeepEqual(original, state.messages) {
-				t.Fatal("failed compaction changed projection/history")
-			}
-			receipt, err := m.LastCompaction(context.Background(), "a")
-			if err != nil || receipt.Status != "failed" || receipt.Kind != tc.kind || receipt.Attempts != 2 || receipt.SummaryBytes != len(tc.text) || receipt.Error != invalid.Error() {
-				t.Fatalf("receipt: %#v %v", receipt, err)
-			}
-			if strings.Contains(string(state.values["context:compaction:a"]), strings.Repeat("界", 101)) {
-				t.Fatal("receipt contains summary")
-			}
-		})
-	}
-}
-
-func TestOnlyOneRepairAcrossMultipleSummaryChunks(t *testing.T) {
+// A summary longer than the target is kept; only an empty one is rejected,
+// without a repair call.
+func TestLongSummaryIsKeptAndEmptySummaryFails(t *testing.T) {
+	long := strings.Repeat("界", 3000)
 	state := &fakeState{messages: longHistory()}
-	cfg := testConfig()
-	cfg.ContextTokens = 1700
 	calls := 0
-	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
-		calls++
-		if len(prompt) > cfg.ContextTokens-max(cfg.SummaryTokens, cfg.ReservedOutputTokens)-cfg.SafetyTokens {
-			t.Fatal("repair exceeds original model input budget")
-		}
-		if calls == 2 {
-			return "valid intermediate summary", nil
-		}
-		return "", nil
-	}, cfg)
-	_, err := m.Compact(context.Background(), "a", "base")
-	var invalid *CompactionError
-	if !errors.As(err, &invalid) || calls != 3 || invalid.Attempts != 3 {
-		t.Fatalf("repair allowance reset between chunks: calls=%d err=%v", calls, err)
+	m, _ := manager(t, state, func(context.Context, string) (string, error) { calls++; return long, nil }, testConfig())
+	built, err := m.Compact(context.Background(), "a", "base")
+	receipt, _ := ReadLastCompaction(context.Background(), state, "a")
+	if err != nil || calls != 1 || !strings.Contains(built.System, long) || receipt.Status != "completed" || receipt.SummaryBytes != len(long) || receipt.Attempts != 1 {
+		t.Fatalf("long summary: calls %d receipt %#v %v", calls, receipt, err)
 	}
-	if state.values["context:projection:a"] != nil {
-		t.Fatal("intermediate summary published")
+	state = &fakeState{messages: longHistory()}
+	calls = 0
+	m, _ = manager(t, state, func(context.Context, string) (string, error) { calls++; return " \n", nil }, testConfig())
+	_, err = m.Compact(context.Background(), "a", "base")
+	var invalid *CompactionError
+	receipt, _ = ReadLastCompaction(context.Background(), state, "a")
+	if !errors.As(err, &invalid) || invalid.Kind != "empty" || calls != 1 || receipt.Status != "failed" || receipt.Kind != "empty" || receipt.Error != invalid.Error() || state.values["context:projection:a"] != nil {
+		t.Fatalf("empty summary: calls %d receipt %#v %v", calls, receipt, err)
 	}
 }
 
 func TestSummaryProviderErrorsAndCancellationAreNotRetried(t *testing.T) {
-	failure := errors.New("private provider response must not reach receipt")
-	for _, kind := range []string{"provider", "cancelFirst", "cancelRepair", "providerRepair"} {
+	failure := &SummaryFailure{Class: "provider_failed: HTTP 529, overloaded_error", Err: errors.New("private provider response must not reach receipt")}
+	for _, kind := range []string{"provider", "cancel"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			state := &fakeState{messages: longHistory()}
-			cfg := testConfig()
-			cfg.ContextTokens = 7000
 			calls := 0
 			m, _ := manager(t, state, func(context.Context, string) (string, error) {
 				calls++
-				if kind == "provider" || kind == "providerRepair" && calls == 2 {
+				if kind == "provider" {
 					return "", failure
 				}
-				if kind == "cancelFirst" || kind == "cancelRepair" && calls == 2 {
-					cancel()
-				}
+				cancel()
 				return "", nil
-			}, cfg)
+			}, testConfig())
 			_, err := m.Compact(ctx, "a", "base")
-			expectedCalls := 1
 			expectedKind := "provider"
-			if strings.HasSuffix(kind, "Repair") {
-				expectedCalls = 2
-			}
-			if strings.HasPrefix(kind, "cancel") {
+			if kind == "cancel" {
 				expectedKind = "canceled"
 				if !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
@@ -182,13 +61,25 @@ func TestSummaryProviderErrorsAndCancellationAreNotRetried(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt, readErr := m.LastCompaction(context.Background(), "a")
-			if readErr != nil || calls != expectedCalls || receipt.Attempts != calls || receipt.Kind != expectedKind || receipt.Status != "failed" {
+			if readErr != nil || calls != 1 || receipt.Attempts != 1 || receipt.Kind != expectedKind || receipt.Status != "failed" {
 				t.Fatalf("calls=%d receipt=%#v err=%v", calls, receipt, readErr)
 			}
 			if strings.Contains(string(state.values["context:compaction:a"]), "private provider") || state.values["context:projection:a"] != nil {
 				t.Fatal("unsafe failure persistence")
 			}
 		})
+	}
+}
+
+// A summary cut at the output limit fails with its own class and is not used.
+func TestTruncatedSummaryIsDiscardedWithItsClass(t *testing.T) {
+	state := &fakeState{messages: longHistory()}
+	truncated := &SummaryFailure{Class: "output_limit", Err: errors.New("provider failed (output_limit): stopped at the output token limit")}
+	m, _ := manager(t, state, func(context.Context, string) (string, error) { return "", truncated }, testConfig())
+	_, err := m.Compact(context.Background(), "a", "base")
+	receipt, _ := ReadLastCompaction(context.Background(), state, "a")
+	if !errors.Is(err, truncated) || receipt.Class != "output_limit" || receipt.Status != "failed" || !strings.Contains(receipt.Error, "output token limit") || len(state.summaries) != 0 {
+		t.Fatalf("truncated summary: %#v %v", receipt, err)
 	}
 }
 
@@ -202,6 +93,12 @@ func (s *failingCompactionState) PutStates(ctx context.Context, values map[strin
 		return s.batchErr
 	}
 	return s.fakeState.PutStates(ctx, values)
+}
+func (s *failingCompactionState) AddSummary(ctx context.Context, r store.SummaryRecord, states func(int64) (map[string]json.RawMessage, error)) (int64, error) {
+	if s.batchErr != nil {
+		return 0, s.batchErr
+	}
+	return s.fakeState.AddSummary(ctx, r, states)
 }
 func (s *failingCompactionState) PutState(ctx context.Context, key string, value json.RawMessage) error {
 	if strings.HasPrefix(key, "context:compaction:") && s.receiptErr != nil {
@@ -218,7 +115,7 @@ func TestCompactionStorageFailuresNeverPublishSuccess(t *testing.T) {
 			state.receiptErr = failure
 		}
 		cfg := testConfig()
-		cfg.ContextTokens = 7000
+		cfg.ContextTokens = 16000
 		m, _ := manager(t, state, func(context.Context, string) (string, error) { return "valid", nil }, cfg)
 		if _, err := m.Compact(context.Background(), "a", "base"); !errors.Is(err, failure) {
 			t.Fatal(err)
@@ -236,7 +133,7 @@ func TestCompactionStorageFailuresNeverPublishSuccess(t *testing.T) {
 	}
 	state := &failingCompactionState{fakeState: fakeState{messages: longHistory()}, receiptErr: failure}
 	cfg := testConfig()
-	cfg.ContextTokens = 7000
+	cfg.ContextTokens = 16000
 	m, _ := manager(t, state, func(context.Context, string) (string, error) { return "", nil }, cfg)
 	_, err := m.Compact(context.Background(), "a", "base")
 	var invalid *CompactionError
@@ -245,24 +142,20 @@ func TestCompactionStorageFailuresNeverPublishSuccess(t *testing.T) {
 	}
 }
 
-func TestSummaryRequestsReserveProviderOutputAllowance(t *testing.T) {
+func TestSummaryRequestsReserveSummaryOutputAllowance(t *testing.T) {
 	cfg := testConfig()
-	cfg.ContextTokens, cfg.ReservedOutputTokens = 2300, 900
+	cfg.SummaryOutputTokens = 9000
 	state := &fakeState{messages: longHistory()}
 	calls := 0
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		limit := cfg.ContextTokens - max(cfg.SummaryTokens, cfg.ReservedOutputTokens) - cfg.SafetyTokens
-		if len(prompt) > limit {
+		if limit := cfg.ContextTokens - cfg.SummaryOutputTokens - cfg.SafetyTokens; len(prompt) > limit {
 			t.Fatalf("summary request %d exceeds input allowance %d", len(prompt), limit)
-		}
-		if calls == 1 {
-			return "", nil
 		}
 		return "valid short summary", nil
 	}, cfg)
 	if _, err := m.Compact(context.Background(), "a", "base"); err != nil || calls < 2 {
-		t.Fatalf("output reservation/repair: calls=%d err=%v", calls, err)
+		t.Fatalf("output reservation: calls=%d err=%v", calls, err)
 	}
 }
 
@@ -288,13 +181,9 @@ func TestCompactionReceiptRecordsCompletionAndFinishTime(t *testing.T) {
 	}
 }
 
-func TestDefaultSummaryLimitIs20KiB(t *testing.T) {
-	cfg, err := normalizeConfig(Config{ContextTokens: 200000})
-	if err != nil || cfg.SummaryTokens != 20480 {
-		t.Fatalf("summary limit %d %v", cfg.SummaryTokens, err)
-	}
-	prompt, err := summaryPrompt(summary{}, nil, cfg.SummaryTokens, "")
-	if err != nil || !strings.Contains(prompt, "at most 20480 UTF-8 bytes") {
-		t.Fatalf("prompt does not state the limit: %.80s %v", prompt, err)
+func TestSummaryPromptStatesTokenTarget(t *testing.T) {
+	prompt, err := summaryPrompt(summary{}, []store.Message{{ID: 1, Role: "user", Text: "hello"}}, "")
+	if err != nil || !strings.Contains(prompt, "Aim for about 5k tokens; if the material needs more, up to 20k tokens.") || strings.Contains(prompt, "UTF-8 bytes") {
+		t.Fatalf("prompt does not state the token target: %v", err)
 	}
 }

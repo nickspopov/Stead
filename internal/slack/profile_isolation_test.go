@@ -39,9 +39,14 @@ func TestCombinedTwoHomeProfileIsolation(t *testing.T) {
 		for _, p := range profiles {
 			var history []store.Message
 			for i := 0; i < 8; i++ {
+				response := "synthetic completed response"
+				if i == 0 {
+					// Older than the verbatim tail the default budget keeps.
+					response = strings.Repeat(response+" ", 1200)
+				}
 				history = append(history,
 					store.Message{Role: "user", Text: fmt.Sprintf("%s %d", profileMarker(p.tag, "HISTORY"), i)},
-					store.Message{Role: "assistant", Text: "synthetic completed response"})
+					store.Message{Role: "assistant", Text: response})
 			}
 			_, err := p.engine.Store.AppendBatch(ctx, p.route.Conversation, history)
 			profileOK(t, err)

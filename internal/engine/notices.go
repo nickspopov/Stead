@@ -1,34 +1,73 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/kernel"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/skills"
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// appendGoalStatus adds the per-step goal block to the request's latest
-// message and re-applies the blocks sent earlier in this run to their
-// messages, so every request extends the previous one byte for byte. sent maps
-// message IDs to blocks and lives for one run; nothing is stored, so the
-// pinned system prompt and the stored history stay byte-stable.
-func (e *Engine) appendGoalStatus(ctx context.Context, id string, history []store.Message, messages []provider.Message, sent map[int64]string) error {
-	text, err := e.GoalPrompt(ctx, id)
-	if err != nil {
-		return err
+// stepNotes are the host notes a run adds to the latest message of each
+// request: the goal block and the context notice. They are re-applied to their
+// messages on later requests of the run, so every request extends the previous
+// one byte for byte; nothing is stored, so the pinned system prompt and the
+// stored history stay byte-stable.
+type stepNotes struct{ goal, context map[int64]string }
+
+func (n stepNotes) size(history []store.Message) int {
+	total := 0
+	for _, m := range history {
+		total += len(n.goal[m.ID]) + len(n.context[m.ID])
 	}
-	if text != "" && len(history) > 0 {
-		sent[history[len(history)-1].ID] = "\n\n[host goal-status] " + text
+	return total
+}
+
+// add attaches this step's goal block and notice to the latest message and
+// applies every note to the request. With a budget, notes retained from
+// earlier steps are dropped first when the request would exceed the hard
+// input limit, then the notice; if the goal block alone does not fit, the
+// request is not sent.
+func (n stepNotes) add(history []store.Message, messages []provider.Message, goal, notice string, budget *contextmanager.Budget) (noticeSent bool, err error) {
+	if len(history) == 0 {
+		return false, nil
+	}
+	if goal != "" {
+		goal = "\n\n[host goal-status] " + goal
+	}
+	if notice != "" {
+		notice = "\n\n" + notice
+	}
+	last := history[len(history)-1].ID
+	if budget != nil {
+		delete(n.goal, last)
+		delete(n.context, last)
+		fits := func(extra int) bool { return budget.EstimatedInputTokens+extra <= budget.InputLimit }
+		if !fits(n.size(history) + len(goal) + len(notice)) {
+			clear(n.goal)
+			clear(n.context)
+		}
+		if !fits(len(goal) + len(notice)) {
+			notice = ""
+		}
+		if !fits(len(goal)) {
+			return false, fmt.Errorf("the goal status needs %d more bytes than the %d-token input limit leaves: %w", budget.EstimatedInputTokens+len(goal)-budget.InputLimit, budget.InputLimit, contextmanager.ErrBudget)
+		}
+	}
+	if goal != "" {
+		n.goal[last] = goal
+	}
+	if notice != "" {
+		n.context[last] = notice
 	}
 	for i, m := range history {
-		messages[i].Text += sent[m.ID]
+		messages[i].Text += n.context[m.ID] + n.goal[m.ID]
 	}
-	return nil
+	return notice != "", nil
 }
 
 // Names that every fresh kernel defines itself; they are never user state.

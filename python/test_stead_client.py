@@ -190,16 +190,16 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         module.memory.list("notes/2026/")
         module.memory.log("MEMORY.md", limit=5)
         module.memory.read(path="MEMORY.md")
-        module.recall("Kira")
-        module.recall.around(42, before=1)
-        await module.a.recall("async")
+        module.recall.search("Kira", scope="here")
+        module.recall.read(42, before=1)
+        await module.a.recall.summaries()
         module.reflection.settings()
         module.runtime.info()
         module.agents.progress("halfway")
         self.assertEqual(calls, [
             ("memory.list", dict(dir="notes/2026/")), ("memory.log", dict(path="MEMORY.md", limit=5)),
-            ("memory.read", dict(path="MEMORY.md")), ("recall", dict(query="Kira")),
-            ("recall.around", dict(message_id=42, before=1)), ("recall", dict(query="async")),
+            ("memory.read", dict(path="MEMORY.md")), ("recall.search", dict(query="Kira", scope="here")),
+            ("recall.read", dict(message_id=42, before=1)), ("recall.summaries", {}),
             ("reflection.settings", {}), ("runtime.info", {}), ("agents.progress", dict(text="halfway"))])
         calls.clear()
         with self.assertRaises(TypeError):
@@ -207,6 +207,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         with self.assertRaises(TypeError):
             module.memory("x")
+        with self.assertRaises(TypeError):
+            module.recall("x")
         with self.assertRaises(TypeError):
             module.memory.write("MEMORY.md", "text")
 

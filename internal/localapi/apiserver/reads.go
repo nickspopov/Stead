@@ -497,8 +497,8 @@ func rows(messages []store.MessageView) []localapi.Row {
 func row(m store.MessageView, kind string, text *localapi.BoundedText, step *localapi.Step) localapi.Row {
 	r := localapi.Row{ID: m.ID, Kind: kind, Text: text, Step: step, CreatedAt: nsTime(m.CreatedNS), RunID: m.RunID}
 	if m.Source != nil {
-		source := localapi.Source(*m.Source)
-		r.Source = &source
+		s := m.Source
+		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID}
 	}
 	return r
 }

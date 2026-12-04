@@ -353,6 +353,10 @@ func TestNormalizePeerAgentMentionsAndDMsOnly(t *testing.T) {
 	if e, err = s.normalize([]byte(dm)); err != nil || e == nil || !e.Direct {
 		t.Fatal("peer DM rejected")
 	}
+	// The sender class travels beside the durable input key, which is the same for both.
+	if !s.peer(*e) || s.peer(event("x", "1", "", "hi")) {
+		t.Fatal("peer and owner events not told apart")
+	}
 	for _, raw := range []string{
 		strings.Replace(mention, `"type":"app_mention"`, `"type":"message"`, 1),
 		strings.Replace(mention, `"UPEER"`, `"UOTHER"`, 1),

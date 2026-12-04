@@ -265,7 +265,7 @@ assert results[1] == 'ready'
 	}
 	t.Cleanup(func() { _ = service.Close() })
 	e.Processes = service
-	for _, message := range []store.Message{{Role: "user", Text: "earlier question"}, {Role: "assistant", Text: "earlier answer"}, {Role: "user", Text: "second question"}, {Role: "assistant", Text: "second answer"}} {
+	for _, message := range []store.Message{{Role: "user", Text: "earlier question"}, {Role: "assistant", Text: strings.Repeat("earlier answer ", 2500)}, {Role: "user", Text: "second question"}, {Role: "assistant", Text: "second answer"}} {
 		if err := e.Store.Append(context.Background(), id, message); err != nil {
 			t.Fatal(err)
 		}

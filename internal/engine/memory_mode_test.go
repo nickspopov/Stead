@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -105,17 +107,39 @@ func TestSpawnMemoryNoneHidesMemoryFromPromptAndCapabilities(t *testing.T) {
 		"memory.search": `{"query":"ROOT"}`,
 		"memory.write":  `{"path":"x.md","content":"# X\n"}`,
 		"memory.delete": `{"path":"facts.md"}`,
-		"recall":        `{"query":"go"}`,
-		"recall.around": `{"message_id":1}`,
-		"recall.future": `{}`,
 		"memory.log":    `{}`,
+		"recall.search": `{"query":"go"}`,
 	}
+	for _, conversation := range []string{parent, none.ID} {
+		if err = e.Store.Append(ctx, conversation, store.Message{Role: "user", Text: "go marker in " + conversation}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	messageIn := func(conversation string) int64 {
+		history, err := e.Store.Messages(ctx, conversation)
+		if err != nil || len(history) == 0 {
+			t.Fatalf("history of %s: %v", conversation, err)
+		}
+		return history[len(history)-1].ID
+	}
+	calls["recall.read"] = fmt.Sprintf(`{"message_id":%d}`, messageIn(parent))
+	calls["recall.summaries"] = fmt.Sprintf(`{"conversation":%q}`, parent)
 	for method, args := range calls {
 		if _, err = e.capability(ctx, none.ID, method, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "memory none") {
 			t.Errorf("%s from none child: %v", method, err)
 		}
 	}
-	for _, method := range []string{"memory.read", "memory.search", "recall", "memory.log"} {
+	// A memory none child reads its own conversation.
+	for method, args := range map[string]string{
+		"recall.search":    `{"query":"go marker","scope":"here"}`,
+		"recall.read":      fmt.Sprintf(`{"message_id":%d}`, messageIn(none.ID)),
+		"recall.summaries": `{}`,
+	} {
+		if _, err = e.capability(ctx, none.ID, method, json.RawMessage(args)); err != nil {
+			t.Errorf("%s of its own conversation from none child: %v", method, err)
+		}
+	}
+	for _, method := range []string{"memory.read", "memory.search", "recall.search", "recall.read", "recall.summaries", "memory.log"} {
 		if _, err = e.capability(ctx, full.ID, method, json.RawMessage(calls[method])); err != nil {
 			t.Errorf("%s from full child: %v", method, err)
 		}

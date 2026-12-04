@@ -99,17 +99,14 @@ func TestCompactionRecoveryRealEngineParentAndChildren(t *testing.T) {
 					if len(request.Messages) != 1 {
 						t.Fatal("summary is not a separate text-only request")
 					}
-					if summaries <= 2 && !strings.Contains(request.Messages[0].Text, "historical-effect") {
-						t.Fatal("repair dropped the original source prefix")
-					}
-					if summaries == 1 {
-						return provider.Result{Text: strings.Repeat("ω", 65536)}, nil
+					if summaries == 1 && !strings.Contains(request.Messages[0].Text, "historical cells must never replay") {
+						t.Fatal("summary dropped the original source prefix")
 					}
 					return provider.Result{Text: "Decision saved. Historical effect completed; unfinished work remains uncertain."}, nil
 				}
 				foreground++
-				if summaries < 2 || !strings.Contains(request.System, "Historical effect completed") {
-					t.Fatal("foreground ran without a validated repaired summary")
+				if summaries < 1 || !strings.Contains(request.System, "Historical effect completed") {
+					t.Fatal("foreground ran without a summary")
 				}
 				for _, message := range request.Messages {
 					if message.ToolCallID == "historical-effect" {
@@ -131,11 +128,11 @@ func TestCompactionRecoveryRealEngineParentAndChildren(t *testing.T) {
 	}
 }
 
-func TestCompactionRecoveryTwiceInvalidBlocksForeground(t *testing.T) {
+func TestCompactionRecoveryEmptySummaryBlocksForeground(t *testing.T) {
 	for _, scenario := range []struct {
 		invalid string
 		manual  bool
-	}{{"oversized", false}, {"empty", false}, {"oversized", true}, {"empty", true}} {
+	}{{"empty", false}, {"empty", true}} {
 		t.Run(fmt.Sprintf("%s/manual-%t", scenario.invalid, scenario.manual), func(t *testing.T) {
 			invalid := scenario.invalid
 			ctx := context.Background()
@@ -160,10 +157,7 @@ func TestCompactionRecoveryTwiceInvalidBlocksForeground(t *testing.T) {
 					return provider.Result{Text: "must not run"}, nil
 				}
 				summaries++
-				if invalid == "empty" {
-					return provider.Result{Text: " \n\t"}, nil
-				}
-				return provider.Result{Text: strings.Repeat("界", 65536)}, nil
+				return provider.Result{Text: " \n\t"}, nil
 			})
 			if scenario.manual {
 				if _, err := e.requestCompaction(ctx, id, "Keep completed effects and uncertainty."); err != nil {
@@ -172,11 +166,11 @@ func TestCompactionRecoveryTwiceInvalidBlocksForeground(t *testing.T) {
 			}
 			_, err = e.Respond(ctx, id, "Continue safely.")
 			var compactErr *contextmanager.CompactionError
-			if !errors.As(err, &compactErr) || compactErr.Kind != invalid || compactErr.Attempts != 2 {
-				t.Fatalf("two invalid summaries did not produce typed diagnostics: %v", err)
+			if !errors.As(err, &compactErr) || compactErr.Kind != invalid || compactErr.Attempts != 1 {
+				t.Fatalf("empty summary did not produce typed diagnostics: %v", err)
 			}
-			if summaries != 2 || foreground != 0 {
-				t.Fatalf("expected one repair and no foreground request; summaries=%d foreground=%d", summaries, foreground)
+			if summaries != 1 || foreground != 0 {
+				t.Fatalf("expected one summary call and no foreground request; summaries=%d foreground=%d", summaries, foreground)
 			}
 			assertRecoveryHistory(t, e, id, before, 1)
 			projectionAfter, err := e.Store.GetState(ctx, "context:projection:"+id)
@@ -186,14 +180,14 @@ func TestCompactionRecoveryTwiceInvalidBlocksForeground(t *testing.T) {
 			// The diagnostic reader has no provider, context manager, or memory.
 			reader := &Engine{Store: e.Store}
 			status, err := reader.CompactionStatus(ctx, id)
-			if err != nil || status.LastAttempt == nil || status.LastAttempt.Status != "failed" || status.LastAttempt.Attempts != 2 {
+			if err != nil || status.LastAttempt == nil || status.LastAttempt.Status != "failed" || status.LastAttempt.Attempts != 1 {
 				t.Fatalf("automatic failure lacks durable attempt diagnostics: %+v %v", status, err)
 			}
 			diagnostic, err := json.Marshal(status.LastAttempt)
 			if err != nil || bytes.Contains(diagnostic, []byte("Evidence 0")) || bytes.Contains(diagnostic, []byte("界界")) {
 				t.Fatal("diagnostics copied source or invalid summary content")
 			}
-			if summaries != 2 || foreground != 0 {
+			if summaries != 1 || foreground != 0 {
 				t.Fatal("reading diagnostics invoked the provider")
 			}
 			// Failure must not poison the next owner turn or require history deletion.

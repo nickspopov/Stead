@@ -281,7 +281,8 @@ type Row struct {
 
 // Source mirrors store.Source (internal/store/store.go): who produced a row,
 // recorded at admission. Kind is owner, assistant, tool, subagent, agent, host,
-// job or channel; the other fields depend on it: Via (owner: local|slack), ID/Name/Relation (agent), ID/Name/
+// job or channel; the other fields depend on it: Via (owner: local|slack; Relation owner on Slack rows whose sender
+// the adapter checked), a Slack peer agent is channel slack with Relation peer, ID/Name/Relation (agent), ID/Name/
 // Status/Update (subagent), Event (host, tool), ID/Name/JobKind (job), Via/ID/
 // Name/Relation = channel/message id/sender/trust (channel). WorkID is
 // the admitting work (QueueItem.WorkID) of a row that came from the work queue;

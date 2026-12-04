@@ -14,6 +14,7 @@ import (
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/input"
 )
 
 type Handler interface {
@@ -351,6 +352,7 @@ func (s *Service) foreground(ctx context.Context) error {
 		s.activeEvent = q.Event
 		s.mu.Unlock()
 		s.setStatus(ctx, q.Event, StatusProcessing, q.Seq)
+		turnCtx = input.WithAttachmentUpdate(input.WithPeer(turnCtx, s.peer(q.Event)), q.Event.Kind == "attachment_update")
 		input := s.inputContext(turnCtx, q.Event) + q.Event.Text
 		attachments := s.attachments(turnCtx, q.Event.Files)
 		var text string
@@ -403,13 +405,10 @@ func executionFailure(err error) string {
 		return "Execution failed. Check local diagnostics; no automatic replay was attempted."
 	}
 	reason := "context compaction could not complete"
-	switch compactErr.Kind {
-	case "empty":
+	if compactErr.Kind == "empty" {
 		reason = "the summary was empty"
-	case "oversized":
-		reason = "the summary exceeded its byte limit"
 	}
-	return fmt.Sprintf("Execution stopped: %s (summary bytes: %d; limit: %d; summary calls: %d). Source history was preserved. No automatic tool replay was attempted. Check local diagnostics with `stead context status --home PATH --conversation ID`.", reason, compactErr.SummaryBytes, compactErr.LimitBytes, compactErr.Attempts)
+	return fmt.Sprintf("Execution stopped: %s (summary calls: %d). Source history was preserved. No automatic tool replay was attempted. Check local diagnostics with `stead context status --home PATH --conversation ID`.", reason, compactErr.Attempts)
 }
 
 func (s *Service) controls(ctx context.Context) error {

@@ -8,7 +8,7 @@ import (
 
 type memoryConversationKey struct{}
 
-const noMemoryNotice = "# Agent memory\nThis subagent runs with memory \"none\": committed memory and recall are unavailable. Work from the brief."
+const noMemoryNotice = "# Agent memory\nThis subagent runs with memory \"none\": committed memory is unavailable, and recall reads only this conversation. Work from the brief."
 
 // memorySource serves the committed snapshot, or the notice for a memory "none" conversation.
 type memorySource struct{ engine *Engine }

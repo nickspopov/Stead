@@ -30,7 +30,7 @@ func (s *Service) steering(root queued, r route) func(context.Context, bool) ([]
 		}
 		inputs := make([]SteeringInput, 0, len(pending))
 		for _, q := range pending {
-			inputs = append(inputs, SteeringInput{InputKey: s.ledger.inputID(q.Seq), Text: s.inputContext(ctx, q.Event) + q.Event.Text, Attachments: s.attachments(ctx, q.Event.Files)})
+			inputs = append(inputs, SteeringInput{InputKey: s.ledger.inputID(q.Seq), Text: s.inputContext(ctx, q.Event) + q.Event.Text, Attachments: s.attachments(ctx, q.Event.Files), Peer: s.peer(q.Event)})
 		}
 		return inputs, nil
 	}

@@ -33,7 +33,7 @@ func TestCompactionStatusReadsAutomaticReceiptWithoutContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 9; i++ {
-		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("h", 300)}); err != nil {
+		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("h", 1400)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,14 +44,14 @@ func TestCompactionStatusReadsAutomaticReceiptWithoutContext(t *testing.T) {
 	calls := 0
 	manager, err := contextmanager.New(diagnosticMemory{}, db, func(context.Context, string) (string, error) {
 		calls++
-		return strings.Repeat("private summary", 30), nil
-	}, contextmanager.Config{ContextTokens: 2400, ReservedOutputTokens: 200, SafetyTokens: 100, TailGroups: 2, SummaryTokens: 300})
+		return " ", nil
+	}, contextmanager.Config{ContextTokens: 12000, ReservedOutputTokens: 200, SafetyTokens: 100, TailTokens: 2400, SummaryBytes: 300})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = manager.Build(ctx, id, "base")
 	var compactErr *contextmanager.CompactionError
-	if !errors.As(err, &compactErr) || calls != 2 {
+	if !errors.As(err, &compactErr) || calls != 1 {
 		t.Fatalf("automatic failure: calls=%d error=%v", calls, err)
 	}
 	reader := &Engine{Store: db}
@@ -59,7 +59,7 @@ func TestCompactionStatusReadsAutomaticReceiptWithoutContext(t *testing.T) {
 	if err != nil || status.Status != "idle" || status.Pending || status.LastAttempt == nil {
 		t.Fatalf("automatic receipt requires manual request/context: %#v %v", status, err)
 	}
-	if status.LastAttempt.Status != "failed" || status.LastAttempt.Kind != "oversized" || status.LastAttempt.Attempts != 2 {
+	if status.LastAttempt.Status != "failed" || status.LastAttempt.Kind != "empty" || status.LastAttempt.Attempts != 1 {
 		t.Fatalf("incorrect receipt: %#v", status.LastAttempt)
 	}
 	if notice := compactionDiagnostic(status); !strings.Contains(notice, "lastAttempt") || strings.Contains(notice, "private summary") {
@@ -133,8 +133,8 @@ func TestPendingCompactionOverBudgetDoesNotRetryThroughAutomaticBuild(t *testing
 	calls := 0
 	manager, err := contextmanager.New(diagnosticMemory{}, e.Store, func(context.Context, string) (string, error) {
 		calls++
-		return strings.Repeat("s", 301), nil
-	}, contextmanager.Config{ContextTokens: 24000, ReservedOutputTokens: 200, SafetyTokens: 100, TailGroups: 2, SummaryTokens: 300})
+		return "", nil
+	}, contextmanager.Config{ContextTokens: 24000, ReservedOutputTokens: 200, SafetyTokens: 100, TailTokens: 6100, SummaryBytes: 300})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +149,11 @@ func TestPendingCompactionOverBudgetDoesNotRetryThroughAutomaticBuild(t *testing
 	}
 	_, err = e.Respond(ctx, id, "continue")
 	var invalid *contextmanager.CompactionError
-	if !errors.As(err, &invalid) || calls != 2 || foreground != 0 {
+	if !errors.As(err, &invalid) || calls != 1 || foreground != 0 {
 		t.Fatalf("pending failure retried through Build: calls=%d foreground=%d err=%v", calls, foreground, err)
 	}
 	status, err := e.CompactionStatus(ctx, id)
-	if err != nil || status.Pending || status.Status != "failed" || status.LastAttempt == nil || status.LastAttempt.Attempts != 2 {
+	if err != nil || status.Pending || status.Status != "failed" || status.LastAttempt == nil || status.LastAttempt.Attempts != 1 {
 		t.Fatalf("failure receipt not durable: %#v %v", status, err)
 	}
 }

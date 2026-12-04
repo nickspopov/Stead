@@ -57,6 +57,8 @@ test("provider failures name status and class but never echo upstream text", () 
     "Provider request failed or was cancelled (HTTP 503)");
   assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: "Connection error. (fetch failed: connect ECONNREFUSED 10.0.0.1:443)" } }).message,
     "Provider request failed or was cancelled (Connection error)");
+  assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}' } }).message,
+    "Provider request failed or was cancelled (HTTP 400, invalid_request_error, context_overflow)");
 });
 test("malformed or unsupported tool calls never execute", async () => {
   for (const broken of [{ ...call("a", "1"), name: "shell" },
@@ -283,4 +285,14 @@ test("dumpFile reaches the adapter only as an absolute path", async () => {
   for (const dumpFile of ["", "relative.json", null, 1]) {
     await assert.rejects(complete({ ...request(), dumpFile }, a), { code: "invalid_request" });
   }
+});
+test("summary output is clamped to the model limit and a length stop is a distinct failure", async () => {
+  const limited = { ...model, maxTokens: 16000 };
+  const seen = [];
+  const a = (events) => ({ getModel: () => limited, async *stream(_m, _c, options) { seen.push(options.maxTokens); yield* events; } });
+  const summary = { ...request([{ role: "user", text: "summarize" }]), purpose: "summary", toolsDisabled: true, maxOutputTokens: 32768 };
+  await complete(summary, a([{ type: "done", reason: "stop", message: message() }]));
+  await complete({ ...summary, maxOutputTokens: 4000 }, a([{ type: "done", reason: "stop", message: message() }]));
+  assert.deepEqual(seen, [16000, 4000]);
+  await assert.rejects(complete(summary, a([{ type: "done", reason: "length", message: message(undefined, "length") }])), { code: "output_limit" });
 });

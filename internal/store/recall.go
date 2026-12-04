@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,18 +14,22 @@ import (
 const recallSnippetBytes = 300
 
 // RecallHit is one model-visible recall match: identifiers and a snippet of
-// the message text around the first match, never provider data or images.
+// the matching text or tool arguments, never provider data or images.
 type RecallHit struct {
 	ConversationID string `json:"conversation_id"`
 	MessageID      int64  `json:"message_id"`
 	Role           string `json:"role"`
 	CreatedAt      string `json:"created_at,omitempty"`
+	ToolName       string `json:"tool_name,omitempty"`
 	Snippet        string `json:"snippet"`
+	Here           bool   `json:"here"`
 }
 
-// Recall finds literal substrings in message text with SQLite LIKE (ASCII
-// case-insensitive) across all conversations, newest first, unranked.
-func (s *Store) Recall(ctx context.Context, query string, limit int) ([]RecallHit, error) {
+// RecallSearch finds literal substrings (SQLite LIKE, ASCII case-insensitive)
+// in message text, tool arguments and tool results, newest first, unranked.
+// An empty only searches every conversation; otherwise only that one. here
+// marks hits in the caller's conversation.
+func (s *Store) RecallSearch(ctx context.Context, query, only, here string, limit int) ([]RecallHit, error) {
 	if query == "" {
 		return nil, errors.New("store: empty recall query")
 	}
@@ -32,7 +37,13 @@ func (s *Store) Recall(ctx context.Context, query string, limit int) ([]RecallHi
 		return nil, errors.New("store: recall limit must be 1..50")
 	}
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query) + "%"
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,text,COALESCE(created_ns,0) FROM messages WHERE text LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT ?`, pattern, limit)
+	where := `(text LIKE ?1 ESCAPE '\' OR arguments LIKE ?1 ESCAPE '\')`
+	args := []any{pattern, limit}
+	if only != "" {
+		where += ` AND conversation_id=?3`
+		args = append(args, only)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,tool_name,text,arguments,COALESCE(created_ns,0) FROM messages WHERE `+where+` ORDER BY id DESC LIMIT ?2`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("recall: %w", err)
 	}
@@ -40,15 +51,19 @@ func (s *Store) Recall(ctx context.Context, query string, limit int) ([]RecallHi
 	hits := []RecallHit{}
 	for rows.Next() {
 		var hit RecallHit
-		var text string
+		var text, arguments string
 		var created int64
-		if err := rows.Scan(&hit.ConversationID, &hit.MessageID, &hit.Role, &text, &created); err != nil {
+		if err := rows.Scan(&hit.ConversationID, &hit.MessageID, &hit.Role, &hit.ToolName, &text, &arguments, &created); err != nil {
 			return nil, fmt.Errorf("recall: %w", err)
 		}
 		if created > 0 {
 			hit.CreatedAt = time.Unix(0, created).UTC().Format(time.RFC3339)
 		}
+		if !strings.Contains(asciiLower(text), asciiLower(query)) && arguments != "" {
+			text = arguments
+		}
 		hit.Snippet = Snippet(text, query, recallSnippetBytes)
+		hit.Here = hit.ConversationID == here
 		hits = append(hits, hit)
 	}
 	if err := rows.Err(); err != nil {
@@ -88,40 +103,215 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// RecallWindow is a message and its neighbours in one conversation.
-type RecallWindow struct {
-	ConversationID string        `json:"conversation_id"`
-	Messages       []MessageView `json:"messages"`
+const (
+	// MaxRecallBytes bounds the JSON encoding of one recall.read or
+	// recall.summaries page, under the 256 KiB host result bound with room
+	// for the result envelope.
+	MaxRecallBytes     = 200000
+	DefaultRecallBytes = 50000
+	// MinRecallBytes holds a message's metadata and at least one character.
+	MinRecallBytes    = 2048
+	maxRecallMessages = 200
+)
+
+// RecallMessage is one whole history row without provider data. Content is
+// the row's text, or its tool arguments for a tool call. When Offset or
+// Partial is set, Content is the slice [Offset, Offset+len) of ContentBytes.
+type RecallMessage struct {
+	ID           int64       `json:"id"`
+	Role         string      `json:"role"`
+	Source       *Source     `json:"source,omitempty"`
+	CreatedAt    string      `json:"created_at,omitempty"`
+	ToolCallID   string      `json:"tool_call_id,omitempty"`
+	ToolName     string      `json:"tool_name,omitempty"`
+	Content      string      `json:"content"`
+	ContentBytes int         `json:"content_bytes"`
+	Offset       int         `json:"offset,omitempty"`
+	Partial      bool        `json:"partial,omitempty"`
+	Images       []ImageInfo `json:"images,omitempty"`
 }
 
-// aroundBudget bounds the clipped field bytes of one window, so the result
-// stays under the 256 KiB host result bound even when JSON escaping doubles it.
-const aroundBudget = 120000
+// RecallCursor continues a recall.read page; pass its fields back unchanged.
+type RecallCursor struct {
+	MessageID int64 `json:"message_id"`
+	Through   int64 `json:"through"`
+	Offset    int   `json:"offset,omitempty"`
+}
 
-// Around returns up to before rows preceding messageID, the row itself and up
-// to after rows following it, chronologically. Each of the six clipped fields
-// gets at most 2000 bytes, less for wide windows to stay within aroundBudget.
-func (s *Store) Around(ctx context.Context, messageID int64, before, after int) (RecallWindow, error) {
-	if before < 0 || before > 10 || after < 0 || after > 10 {
-		return RecallWindow{}, errors.New("store: before and after must be 0..10")
+// RecallPage is a chronological run of whole messages from one conversation.
+type RecallPage struct {
+	ConversationID string          `json:"conversation_id"`
+	Messages       []RecallMessage `json:"messages"`
+	Next           *RecallCursor   `json:"next"`
+}
+
+func validRecallBytes(maxBytes int) error {
+	if maxBytes < MinRecallBytes || maxBytes > MaxRecallBytes {
+		return fmt.Errorf("store: max_bytes must be %d..%d", MinRecallBytes, MaxRecallBytes)
 	}
-	bytes := min(2000, aroundBudget/(6*(before+after+1)))
-	var window RecallWindow
-	err := s.db.QueryRowContext(ctx, `SELECT conversation_id FROM messages WHERE id=?`, messageID).Scan(&window.ConversationID)
+	return nil
+}
+
+// encodedLen is the size of s as a JSON string body (encoding/json escaping).
+func encodedLen(s string) int {
+	n := 0
+	for _, r := range s {
+		n += runeEncodedLen(r)
+	}
+	return n
+}
+
+func runeEncodedLen(r rune) int {
+	switch {
+	case r == '"' || r == '\\' || r == '\n' || r == '\r' || r == '\t' || r == '\b' || r == '\f':
+		return 2
+	case r < 0x20 || r == '<' || r == '>' || r == '&' || r == utf8.RuneError || r == '\u2028' || r == '\u2029':
+		return 6
+	}
+	return utf8.RuneLen(r)
+}
+
+// encodedPrefix returns the longest prefix of s, cut on a rune boundary, whose
+// JSON string body fits budget bytes.
+func encodedPrefix(s string, budget int) int {
+	used := 0
+	for i, r := range s {
+		used += runeEncodedLen(r)
+		if used > budget {
+			return i
+		}
+	}
+	return len(s)
+}
+
+// RecallRead returns messageID and the rows around it in its conversation:
+// before earlier rows, then through the row with ID through when it is set,
+// else after later rows. Rows are whole while the JSON page fits maxBytes; a
+// single larger row pages by byte offset. Next is nil on the last page and
+// always advances. With only set, rows of other conversations read as missing.
+func (s *Store) RecallRead(ctx context.Context, only string, messageID, through int64, before, after, offset, maxBytes int) (RecallPage, error) {
+	if before < 0 || before > maxRecallMessages || after < 0 || after > maxRecallMessages || offset < 0 {
+		return RecallPage{}, fmt.Errorf("store: before and after must be 0..%d and offset non-negative", maxRecallMessages)
+	}
+	if err := validRecallBytes(maxBytes); err != nil {
+		return RecallPage{}, err
+	}
+	if through != 0 && (through < messageID || after != 0) {
+		return RecallPage{}, errors.New("store: through must be at or after message_id and excludes after")
+	}
+	if offset > 0 && before > 0 {
+		return RecallPage{}, errors.New("store: offset continues one message and excludes before")
+	}
+	page := RecallPage{Messages: []RecallMessage{}}
+	err := s.db.QueryRowContext(ctx, `SELECT conversation_id FROM messages WHERE id=?1 AND (?2='' OR conversation_id=?2)`, messageID, only).Scan(&page.ConversationID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return RecallWindow{}, fmt.Errorf("message %d: %w", messageID, ErrNotFound)
+		return RecallPage{}, fmt.Errorf("message %d: %w", messageID, ErrNotFound)
 	}
 	if err != nil {
-		return RecallWindow{}, fmt.Errorf("recall around: %w", err)
+		return RecallPage{}, fmt.Errorf("recall read: %w", err)
 	}
-	older, _, err := s.MessagePage(ctx, window.ConversationID, messageID, max(before, 1), bytes)
+	first := messageID
+	if before > 0 {
+		if err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(id),?2) FROM (SELECT id FROM messages WHERE conversation_id=?1 AND id<?2 ORDER BY id DESC LIMIT ?3)`, page.ConversationID, messageID, before).Scan(&first); err != nil {
+			return RecallPage{}, fmt.Errorf("recall read: %w", err)
+		}
+	}
+	last := through
+	if last == 0 {
+		if err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),?2) FROM (SELECT id FROM messages WHERE conversation_id=?1 AND id>?2 ORDER BY id LIMIT ?3)`, page.ConversationID, messageID, after).Scan(&last); err != nil {
+			return RecallPage{}, fmt.Errorf("recall read: %w", err)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,COALESCE(images,''),source,COALESCE(created_ns,0) FROM messages WHERE conversation_id=? AND id>=? AND id<=? ORDER BY id LIMIT ?`, page.ConversationID, first, last, maxRecallMessages+1)
 	if err != nil {
-		return RecallWindow{}, err
+		return RecallPage{}, fmt.Errorf("recall read: %w", err)
 	}
-	newer, _, err := s.MessagesAfter(ctx, window.ConversationID, messageID-1, after+1, bytes)
-	if err != nil {
-		return RecallWindow{}, err
+	defer rows.Close()
+	// The envelope and a cursor take at most this much.
+	used := 200 + len(page.ConversationID)
+	for rows.Next() {
+		var m RecallMessage
+		var text, arguments, images, source string
+		var created int64
+		if err := rows.Scan(&m.ID, &m.Role, &text, &m.ToolCallID, &m.ToolName, &arguments, &images, &source, &created); err != nil {
+			return RecallPage{}, fmt.Errorf("recall read: %w", err)
+		}
+		if len(page.Messages) == maxRecallMessages {
+			page.Next = &RecallCursor{MessageID: m.ID, Through: last}
+			break
+		}
+		if m.Images, err = imageInfo(images); err != nil {
+			return RecallPage{}, fmt.Errorf("message %d images: %w", m.ID, err)
+		}
+		if source != "" {
+			m.Source = &Source{}
+			if err := json.Unmarshal([]byte(source), m.Source); err != nil {
+				return RecallPage{}, fmt.Errorf("message %d source: %w", m.ID, err)
+			}
+		}
+		if created > 0 {
+			m.CreatedAt = time.Unix(0, created).UTC().Format(time.RFC3339)
+		}
+		content := text
+		if content == "" {
+			content = arguments
+		}
+		m.ContentBytes = len(content)
+		if m.ID == messageID {
+			m.Offset = min(offset, len(content))
+			for m.Offset < len(content) && !utf8.RuneStart(content[m.Offset]) {
+				m.Offset++
+			}
+		}
+		content = content[m.Offset:]
+		m.Partial = true // reserves the field's bytes in the metadata size
+		metadata, err := json.Marshal(m)
+		if err != nil {
+			return RecallPage{}, fmt.Errorf("recall read: %w", err)
+		}
+		m.Partial = false
+		room := maxBytes - used - len(metadata) - 1
+		if size := encodedLen(content); size <= room {
+			used += len(metadata) + size + 1
+		} else {
+			if len(page.Messages) > 0 {
+				page.Next = &RecallCursor{MessageID: m.ID, Through: last}
+				break
+			}
+			end := encodedPrefix(content, room)
+			if end == 0 {
+				return RecallPage{}, fmt.Errorf("store: max_bytes %d cannot hold message %d's metadata and one character", maxBytes, m.ID)
+			}
+			content, m.Partial = content[:end], true
+			page.Next = &RecallCursor{MessageID: m.ID, Through: last, Offset: m.Offset + end}
+		}
+		m.Content = content
+		page.Messages = append(page.Messages, m)
+		if page.Next != nil {
+			break
+		}
 	}
-	window.Messages = append(older[len(older)-min(before, len(older)):], newer...)
-	return window, nil
+	if err := rows.Err(); err != nil {
+		return RecallPage{}, fmt.Errorf("recall read: %w", err)
+	}
+	return page, nil
+}
+
+// imageInfo describes stored images by MIME type and decoded size, never bytes.
+func imageInfo(raw string) ([]ImageInfo, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var images []struct {
+		MIME string `json:"mimeType"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &images); err != nil {
+		return nil, err
+	}
+	out := make([]ImageInfo, len(images))
+	for i, image := range images {
+		out[i] = ImageInfo{MIME: image.MIME, Bytes: len(image.Data) / 4 * 3}
+	}
+	return out, nil
 }

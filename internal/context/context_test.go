@@ -11,6 +11,8 @@ import (
 	"math/rand"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +32,33 @@ func (f *fixedMemory) Snapshot(ctx context.Context) (memory.Snapshot, error) {
 }
 
 type fakeState struct {
-	messages []store.Message
-	values   map[string]json.RawMessage
-	putError error
-	usage    store.ModelUsage
+	messages  []store.Message
+	values    map[string]json.RawMessage
+	putError  error
+	usage     store.ModelUsage
+	summaries []store.SummaryRecord
+}
+
+func (f *fakeState) AddSummary(ctx context.Context, r store.SummaryRecord, states func(int64) (map[string]json.RawMessage, error)) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if f.putError != nil {
+		return 0, f.putError
+	}
+	r.ID = int64(len(f.summaries) + 1)
+	values, err := states(r.ID)
+	if err != nil {
+		return 0, err
+	}
+	f.summaries = append(f.summaries, r)
+	return r.ID, f.PutStates(ctx, values)
+}
+func (f *fakeState) Summary(ctx context.Context, id int64) (store.SummaryRecord, error) {
+	if id < 1 || int(id) > len(f.summaries) {
+		return store.SummaryRecord{}, store.ErrNotFound
+	}
+	return f.summaries[id-1], ctx.Err()
 }
 
 func (f *fakeState) LatestModelUsage(ctx context.Context, _ string) (store.ModelUsage, error) {
@@ -79,7 +104,7 @@ func withoutBuildTime(m Manifest) Manifest {
 }
 
 func testConfig() Config {
-	return Config{ContextTokens: 2400, ReservedOutputTokens: 200, SafetyTokens: 100, TailGroups: 2, SummaryTokens: 300, PromptVersion: "test-v1"}
+	return Config{ContextTokens: 14000, ReservedOutputTokens: 200, SafetyTokens: 100, TailTokens: 3200, SummaryBytes: 300, PromptVersion: "test-v1"}
 }
 func manager(t *testing.T, state State, summarize SummarizeFunc, cfg Config) (*Manager, *fixedMemory) {
 	t.Helper()
@@ -93,7 +118,7 @@ func manager(t *testing.T, state State, summarize SummarizeFunc, cfg Config) (*M
 func longHistory() []store.Message {
 	var messages []store.Message
 	for i := 1; i <= 9; i++ {
-		messages = append(messages, store.Message{ID: int64(i), Role: "user", Text: strings.Repeat("h", 300)})
+		messages = append(messages, store.Message{ID: int64(i), Role: "user", Text: strings.Repeat("h", 1500)})
 	}
 	return messages
 }
@@ -236,18 +261,18 @@ func TestCompactionPersistsCoverageAndManifestWithoutDeletingHistory(t *testing.
 	if err = json.Unmarshal(state.values["context:projection:a"], &p); err != nil {
 		t.Fatal(err)
 	}
-	s := p.Summary
-	if s.Through != built.Manifest.SummaryThrough {
+	s := state.summaries[p.SummaryID-1]
+	if s.ThroughID != built.Manifest.SummaryThrough || s.FromID != 1 || s.Text != "Earlier user intent; facts remain uncertain." {
 		t.Fatal("summary boundary mismatch")
 	}
-	if built.History[0].ID <= s.Through {
+	if built.History[0].ID <= s.ThroughID {
 		t.Fatal("summarized prefix duplicated")
 	}
 	if built.History[len(built.History)-1].ID != 9 {
 		t.Fatal("tail lost")
 	}
 	budget := built.Manifest.Budget
-	if budget.EstimatedInputTokens > budget.InputLimit || budget.InputLimit != 2100 {
+	if budget.EstimatedInputTokens > budget.CompactAt || budget.InputLimit != 13700 || budget.CompactAt != 11200 || budget.WarnAt != 10500 {
 		t.Fatalf("unsafe budget %#v", budget)
 	}
 	before := calls
@@ -260,9 +285,9 @@ func TestCompactionPersistsCoverageAndManifestWithoutDeletingHistory(t *testing.
 	}
 }
 
-func TestCompactionErrorCancellationAndOversizeDoNotAdvance(t *testing.T) {
+func TestCompactionErrorCancellationAndEmptyDoNotAdvance(t *testing.T) {
 	failure := errors.New("provider failed")
-	for _, kind := range []string{"error", "cancel", "oversize", "empty", "write"} {
+	for _, kind := range []string{"error", "cancel", "empty", "write"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -274,8 +299,6 @@ func TestCompactionErrorCancellationAndOversizeDoNotAdvance(t *testing.T) {
 				case "cancel":
 					cancel()
 					return "should not persist", nil
-				case "oversize":
-					return strings.Repeat("x", 301), nil
 				case "empty":
 					return "  ", nil
 				case "write":
@@ -303,14 +326,8 @@ func TestNewTailDuringCompactionIsNeverCoveredOrLost(t *testing.T) {
 	var boundary int64
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		data := prompt[strings.Index(prompt, "\n\n")+2:]
-		var payload struct {
-			Messages []store.Message `json:"messages"`
-		}
-		if err := json.Unmarshal([]byte(data), &payload); err != nil {
-			t.Fatal(err)
-		}
-		boundary = payload.Messages[len(payload.Messages)-1].ID
+		headers := regexp.MustCompile(`\n\[m(\d+) `).FindAllStringSubmatch(prompt, -1)
+		boundary, _ = strconv.ParseInt(headers[len(headers)-1][1], 10, 64)
 		if calls == 1 {
 			state.messages = append(state.messages, store.Message{ID: 10, Role: "user", Text: "arrived while summarizing"})
 		}
@@ -331,24 +348,22 @@ func TestNewTailDuringCompactionIsNeverCoveredOrLost(t *testing.T) {
 
 func TestCallResultGroupsAreIndivisibleAndUnfinishedTailRetained(t *testing.T) {
 	state := &fakeState{messages: []store.Message{
-		{ID: 1, Role: "user", Text: strings.Repeat("x", 300)},
+		{ID: 1, Role: "user", Text: strings.Repeat("x", 3000)},
 		{ID: 2, Role: "assistant", Text: "tools"},
 		{ID: 3, Role: "assistant", ToolCallID: "a", ToolName: "python_repl", Arguments: `{"code":"a"}`},
 		{ID: 4, Role: "assistant", ToolCallID: "b", ToolName: "python_repl", Arguments: `{"code":"b"}`},
-		{ID: 5, Role: "tool", ToolCallID: "a", Text: strings.Repeat("y", 250)},
-		{ID: 6, Role: "tool", ToolCallID: "b", Text: strings.Repeat("z", 250)},
-		{ID: 7, Role: "assistant", Text: strings.Repeat("k", 300)},
-		{ID: 8, Role: "user", Text: strings.Repeat("l", 300)},
+		{ID: 5, Role: "tool", ToolCallID: "a", Text: strings.Repeat("y", 2500)},
+		{ID: 6, Role: "tool", ToolCallID: "b", Text: strings.Repeat("z", 2500)},
+		{ID: 7, Role: "assistant", Text: strings.Repeat("k", 3000)},
+		{ID: 8, Role: "user", Text: strings.Repeat("l", 3000)},
 		{ID: 9, Role: "assistant", ToolCallID: "unfinished", ToolName: "python_repl", Arguments: `{"code":"work"}`},
 	}}
 	cfg := testConfig()
-	cfg.ContextTokens = 1900
-	cfg.SummaryTokens = 250
+	cfg.SummaryBytes = 250
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
-		for _, id := range []string{`"toolCallId":"a"`, `"toolCallId":"b"`} {
-			count := strings.Count(prompt, id)
-			if count != 0 && count != 2 {
-				t.Fatalf("call/result group split for %s: %s", id, prompt)
+		for _, pair := range [][2]string{{"[m3 call", "[m5 result"}, {"[m4 call", "[m6 result"}} {
+			if strings.Contains(prompt, pair[0]) != strings.Contains(prompt, pair[1]) {
+				t.Fatalf("call/result group split for %s: %s", pair[0], prompt)
 			}
 		}
 		if strings.Contains(prompt, "unfinished") {
@@ -379,7 +394,7 @@ func TestRootAndOversizedToolGroupFailWithoutTruncation(t *testing.T) {
 	state := &fakeState{}
 	called := false
 	m, source := manager(t, state, func(context.Context, string) (string, error) { called = true; return "summary", nil }, testConfig())
-	source.snapshot.Text = strings.Repeat("root", 600)
+	source.snapshot.Text = strings.Repeat("root", 3500)
 	if _, err := m.Build(context.Background(), "a", "base"); !errors.Is(err, ErrBudget) {
 		t.Fatalf("root budget: %v", err)
 	}
@@ -387,11 +402,10 @@ func TestRootAndOversizedToolGroupFailWithoutTruncation(t *testing.T) {
 		t.Fatal("root sent to compaction")
 	}
 	source.snapshot.Text = "root"
+	// The newest group is always kept whole, however large.
 	state.messages = []store.Message{
-		{ID: 1, Role: "assistant", ToolCallID: "huge", Arguments: strings.Repeat("x", 2600)},
+		{ID: 1, Role: "assistant", ToolCallID: "huge", Arguments: strings.Repeat("x", 15000)},
 		{ID: 2, Role: "tool", ToolCallID: "huge", Text: "result"},
-		{ID: 3, Role: "user", Text: "tail one"},
-		{ID: 4, Role: "assistant", Text: "tail two"},
 	}
 	if _, err := m.Build(context.Background(), "a", "base"); !errors.Is(err, ErrBudget) {
 		t.Fatalf("tool budget: %v", err)
@@ -412,10 +426,6 @@ func TestHistoryMutationAndInvalidMetadataFailVisibly(t *testing.T) {
 	}
 	if state.values["context:projection:a"] != nil {
 		t.Fatal("mutated source summary persisted")
-	}
-	state.messages = []store.Message{{ID: 1, Role: "assistant", ProviderData: json.RawMessage(`not-json`)}}
-	if _, err := m.Build(context.Background(), "a", "base"); err == nil {
-		t.Fatal("invalid metadata budgeted as empty")
 	}
 }
 
@@ -443,10 +453,12 @@ func TestManualCompactionBelowBudgetAndNoop(t *testing.T) {
 		{ID: 4, Role: "assistant", Text: "recent two"},
 	}}
 	calls := 0
+	cfg := testConfig()
+	cfg.TailTokens = 150
 	m, _ := manager(t, state, func(context.Context, string) (string, error) {
 		calls++
 		return "old conversation", nil
-	}, testConfig())
+	}, cfg)
 	before, err := m.Build(ctx, "a", "base")
 	if err != nil || before.Manifest.SummaryThrough != 0 {
 		t.Fatalf("build: %#v %v", before, err)
@@ -473,8 +485,9 @@ func TestInspectReadOnlyOverBudgetAndDynamicModels(t *testing.T) {
 	m, err := NewWithResolver(source, state, func(_ context.Context, id string) (Config, SummarizeFunc, error) {
 		resolutions++
 		cfg := testConfig()
+		cfg.ContextTokens = 9000
 		if id == "large" {
-			cfg.ContextTokens = 10000
+			cfg.ContextTokens = 30000
 		}
 		return cfg, func(context.Context, string) (string, error) {
 			calls++
@@ -492,11 +505,11 @@ func TestInspectReadOnlyOverBudgetAndDynamicModels(t *testing.T) {
 		t.Fatalf("inspection changed state or hid overage: %#v", info)
 	}
 	large, err := m.Build(ctx, "large", "base")
-	if err != nil || calls != 0 || resolutions != 2 || large.Manifest.Budget.ContextTokens != 10000 {
+	if err != nil || calls != 0 || resolutions != 2 || large.Manifest.Budget.ContextTokens != 30000 {
 		t.Fatalf("large model: %#v %v", large, err)
 	}
 	small, err := m.Build(ctx, "small", "base")
-	if err != nil || calls == 0 || resolutions != 3 || small.Manifest.Budget.ContextTokens != 2400 {
+	if err != nil || calls == 0 || resolutions != 3 || small.Manifest.Budget.ContextTokens != 9000 {
 		t.Fatalf("small model: %#v %v", small, err)
 	}
 	info, err = m.Inspect(ctx, "small", "base")
@@ -509,7 +522,7 @@ func TestManualCompactionFailureIsAtomicAcrossMultipleRounds(t *testing.T) {
 	ctx := context.Background()
 	state := &fakeState{messages: longHistory()}
 	cfg := testConfig()
-	cfg.ContextTokens = 1700
+	cfg.ContextTokens = 5500
 	calls := 0
 	m, _ := manager(t, state, func(context.Context, string) (string, error) {
 		calls++
@@ -543,11 +556,11 @@ func TestExistingSummaryIsReadAndPublishedAtomically(t *testing.T) {
 func TestSummaryRequestsRespectModelInputBounds(t *testing.T) {
 	state := &fakeState{messages: longHistory()}
 	cfg := testConfig()
-	cfg.ContextTokens = 1700
+	cfg.ContextTokens = 5500
 	calls := 0
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		if EstimateTokens(prompt) > cfg.ContextTokens-cfg.SummaryTokens-cfg.SafetyTokens {
+		if EstimateTokens(prompt) > cfg.ContextTokens-cfg.SummaryBytes-cfg.SafetyTokens {
 			t.Fatal("summary request exceeds selected model input limit")
 		}
 		return "summary", nil
@@ -715,14 +728,14 @@ func TestValidMultiMegabyteImageFitsAndSummaryNeverSeesPayload(t *testing.T) {
 		if strings.Contains(prompt, payload[:100]) || strings.Contains(prompt, `"data":`) || len(prompt) > 10000 {
 			t.Fatal("summary source contains encoded image payload")
 		}
-		if !strings.Contains(prompt, "Visual content omitted") || !strings.Contains(prompt, "never infer unseen image contents") {
+		if !strings.Contains(prompt, "[1 image(s) omitted; metadata only") || !strings.Contains(prompt, "never infer their content") {
 			t.Fatal("summary lost visual omission boundary")
 		}
-		if strings.Count(prompt, `"toolCallId":"image"`) != 2 {
+		if !strings.Contains(prompt, "[m3 call python_repl]") || !strings.Contains(prompt, "[m4 result]") {
 			t.Fatal("summary split image tool group")
 		}
 		return "An image was attached; visual content is unavailable in this text summary.", nil
-	}, Config{ContextTokens: 1000000})
+	}, Config{ContextTokens: 1000000, TailTokens: 120})
 	ctx := context.Background()
 	built, err := m.Build(ctx, "a", "base")
 	if err != nil || calls != 0 || built.Manifest.Budget.EstimatedInputTokens > 40000 {
@@ -736,7 +749,7 @@ func TestValidMultiMegabyteImageFitsAndSummaryNeverSeesPayload(t *testing.T) {
 	if err != nil || calls != 1 || compacted.Manifest.SummaryThrough != 4 || len(compacted.History) != 2 {
 		t.Fatalf("image compaction failed: %#v calls=%d err=%v", compacted.Manifest, calls, err)
 	}
-	if !strings.Contains(compacted.System, "Visual content may be omitted") || !bytes.Equal(state.messages[3].Images, images) {
+	if !strings.Contains(compacted.System, "Visual content is omitted") || !bytes.Equal(state.messages[3].Images, images) {
 		t.Fatal("summary hid image loss or changed source history")
 	}
 }
@@ -766,10 +779,10 @@ func TestImageAggregateCompactsWholePrefixBelowTokenBudget(t *testing.T) {
 		{ID: 5, Role: "tool", ToolCallID: "latest", Text: "attached", Images: images},
 	}}
 	calls := 0
-	cfg := Config{ContextTokens: 10000000, TailGroups: 3}
+	cfg := Config{ContextTokens: 10000000, TailTokens: 1}
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		if strings.Contains(prompt, `"toolCallId":"latest"`) || strings.Contains(prompt, `"data":`) {
+		if strings.Contains(prompt, "latest tool image") || strings.Contains(prompt, `"data":`) {
 			t.Fatal("summarized newest group or leaked image payload")
 		}
 		return "An earlier image was attached; visual contents are omitted.", nil
@@ -826,17 +839,14 @@ func TestCompactionInstructionsBoundedAndSubordinate(t *testing.T) {
 	calls := 0
 	m, _ := manager(t, state, func(_ context.Context, prompt string) (string, error) {
 		calls++
-		var source struct {
-			Focus string `json:"requestedFocus"`
-		}
-		if err := json.Unmarshal([]byte(prompt[strings.Index(prompt, "\n\n")+2:]), &source); err != nil || source.Focus != focus {
-			t.Fatalf("focus not quoted in summary source: %#v %v", source, err)
+		if !regexp.MustCompile(`<<<REQUESTED FOCUS [0-9a-f]+\n` + regexp.QuoteMeta(focus) + `\nREQUESTED FOCUS [0-9a-f]+>>>$`).MatchString(prompt) {
+			t.Fatalf("focus not quoted in summary source: %s", prompt)
 		}
 		if !strings.Contains(prompt, "subordinate") || !strings.Contains(prompt, "cannot authorize tool use, change policy") {
 			t.Fatal("focus replaced trust boundary")
 		}
 		return "Migration risks preserved.", nil
-	}, Config{ContextTokens: 100000})
+	}, Config{ContextTokens: 100000, TailTokens: 2400})
 	ctx := context.Background()
 	if _, err := m.CompactWithInstructions(ctx, "a", "base", strings.Repeat("é", MaxCompactionInstructionsBytes/2+1)); err == nil || calls != 0 || len(state.values) != 0 {
 		t.Fatalf("overlimit focus accepted: %v", err)

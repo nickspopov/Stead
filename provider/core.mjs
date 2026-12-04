@@ -200,7 +200,9 @@ export async function complete(request, adapter) {
   let usageReported;
   const reasoning = request.purpose === "summary" ? getSupportedThinkingLevels(model)[0] : request.thinking;
   const options = { reasoning,
-    ...(request.maxOutputTokens !== undefined ? { maxTokens: request.maxOutputTokens } : {}),
+    // A request above the model's own output limit gets that limit instead of a provider error.
+    ...(request.maxOutputTokens !== undefined ?
+      { maxTokens: Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? Math.min(request.maxOutputTokens, model.maxTokens) : request.maxOutputTokens } : {}),
     ...(request.conversation !== undefined ? { sessionId: request.conversation } : {}),
     ...(request.cacheRetention !== undefined ? { cacheRetention: request.cacheRetention } : {}),
     ...(request.dumpFile !== undefined ? { dumpFile: request.dumpFile } : {}) };
@@ -210,6 +212,7 @@ export async function complete(request, adapter) {
     if (terminal) throw new BridgeError("invalid_completion", "Provider emitted events after terminal completion");
     if (event.type === "error") throw providerFailure(event);
     if (event.type === "done") {
+      if (event.reason === "length") throw new BridgeError("output_limit", "Provider stopped at the output token limit");
       if (!["stop", "toolUse"].includes(event.reason) || event.message?.stopReason !== event.reason) {
         throw new BridgeError("incomplete_completion", "Provider did not complete the response");
       }
@@ -246,12 +249,14 @@ export async function complete(request, adapter) {
 }
 // Upstream error text may echo credentials, so only a status code and known class names leave the bridge.
 const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|usage_limit_reached|usage limit|Connection error|Request timed out|timed out|fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|terminated)\b/;
+// Requests over the model's context window, named so the host can compact and retry.
+const CONTEXT_OVERFLOW = /prompt is too long|context_length_exceeded|maximum context length|request_too_large|input is too long/i;
 export function providerFailure(event) {
   const raw = typeof event.error?.errorMessage === "string" ? event.error.errorMessage : "";
   // Anthropic starts with the status ("529 {...}"); OpenAI-style providers put it in parentheses after a label.
   const status = (raw.match(/^\s*([1-5]\d\d)\b/) ?? raw.match(/^[^:]*\(([1-5]\d\d)\):/))?.[1];
-  const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1]]
-    .filter(Boolean).join(", ");
+  const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1],
+    CONTEXT_OVERFLOW.test(raw) ? "context_overflow" : ""].filter(Boolean).join(", ");
   return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""));
 }
 export function publicError(error) {

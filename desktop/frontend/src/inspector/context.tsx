@@ -11,7 +11,7 @@ import { hhmm } from "../shell/time";
 import { Button } from "../ui/Button";
 
 export const explainer =
-  "The model sees committed memory, a rolling summary and the most recent history. When the estimate exceeds the input limit, older history is replaced by a tool-free summary at the next safe model-request boundary; Compact now does it at once, or when the active run ends. SQLite history is never deleted. A failed compaction leaves the previous projection intact.";
+  "The model sees committed memory, a rolling summary and the most recent history. At 75% of the context window the model is warned once; at 80%, or when a request would exceed the input limit, older history is replaced by a tool-free summary at the next safe model-request boundary; Compact now does it at once, or when the active run ends. SQLite history is never deleted. A failed compaction leaves the previous projection intact.";
 
 /** Compaction is the last attempt and the Compact now button (Context panel). */
 export function Compaction({ props, state }: { props: ConversationProps; state: cap.ContextState | null }) {

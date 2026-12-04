@@ -720,6 +720,8 @@ func (s *claudeSession) finish(model string) (Result, error) {
 		if s.stopReason != "tool_use" {
 			return Result{}, fmt.Errorf("provider failed (claude_cli_failed): unexpected tool boundary (%s)", s.stopReason)
 		}
+	} else if s.stopReason == "max_tokens" {
+		return Result{}, errors.New("provider failed (output_limit): claude CLI stopped at the output token limit")
 	} else if final.Type != "result" || final.Subtype != "success" || final.IsError {
 		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", final.Subtype)
 	}
