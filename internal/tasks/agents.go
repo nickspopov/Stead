@@ -46,7 +46,7 @@ func (s *Service) Observe(ctx context.Context, viewer, target string) (Agent, er
 		return Agent{}, err
 	}
 	var a Agent
-	err := s.db.QueryRowContext(ctx, `SELECT id,parent_id,name,status,result,error,model,thinking,progress FROM agents WHERE id=?`, target).Scan(&a.ID, &a.ParentID, &a.Name, &a.Status, &a.Result, &a.Error, &a.Model, &a.Thinking, &a.Progress)
+	err := s.db.QueryRowContext(ctx, `SELECT id,parent_id,name,`+agentStatus+`,result,error,model,thinking,progress FROM agents WHERE id=?`, target).Scan(&a.ID, &a.ParentID, &a.Name, &a.Status, &a.Result, &a.Error, &a.Model, &a.Thinking, &a.Progress)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Root conversations live in the engine, not the subagent table.
 		return Agent{ID: target, Status: "conversation"}, nil

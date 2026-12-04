@@ -298,7 +298,7 @@ func (e *Engine) compactionHostState(ctx context.Context, id string) string {
 		children, err := e.Tasks.Collect(ctx, id)
 		var live []string
 		for _, child := range children {
-			if child.Status == "pending" || child.Status == "running" {
+			if child.Status == "pending" || child.Status == "running" || child.Status == "waiting" {
 				live = append(live, fmt.Sprintf("%s (%s) %s", quote(child.Name), child.ID, child.Status))
 			}
 		}

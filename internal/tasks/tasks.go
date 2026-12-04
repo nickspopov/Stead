@@ -88,6 +88,8 @@ type Agent struct {
 	ToolCount      int     `json:"tool_count"`
 	LastTool       string  `json:"last_tool,omitempty"`
 	ElapsedSeconds float64 `json:"elapsed_seconds"`
+	// WaitingOn lists what a waiting child waits on: its running commands and children.
+	WaitingOn []string `json:"waiting_on,omitempty"`
 }
 
 type AgentOptions struct {
@@ -151,6 +153,16 @@ func parentOf(ctx context.Context, tx *sql.Tx, id string) (string, error) {
 	}
 	return parent, err
 }
+
+// CommandEngine reports whether a conversation still owns commands whose
+// completion will wake it. A child's completion notice waits for them.
+type CommandEngine interface {
+	CommandsUnsettled(ctx context.Context, conversation string) (bool, error)
+}
+
+// agentStatus derives the status a waiting child shows: its last turn ended
+// while its commands or children still ran, and its completion is deferred.
+const agentStatus = `CASE WHEN status='completed' AND deferred_work<>'' THEN 'waiting' ELSE status END`
 
 // AgentEngine resolves and validates per-conversation model settings before work admission.
 type AgentEngine interface {
@@ -331,6 +343,13 @@ func (s *Service) Start(parent context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	// An interrupted turn of a waiting child is its terminal notice: the wait ends.
+	if _, err = tx.ExecContext(parent, `UPDATE work SET notify_parent=2,notified=0 WHERE status IN ('running','receipt_unknown') AND conversation_id IN (SELECT id FROM agents WHERE deferred_work<>'')`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(parent, `UPDATE agents SET deferred_work='' WHERE deferred_work<>'' AND EXISTS (SELECT 1 FROM work WHERE conversation_id=agents.id AND status IN ('running','receipt_unknown'))`); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(parent, `UPDATE work SET status='interrupted',error='execution interrupted; effects may have occurred',delivery_status=CASE WHEN destination<>'' THEN 'pending' ELSE '' END WHERE status IN ('running','receipt_unknown')`); err != nil {
 		return err
 	}
@@ -616,7 +635,8 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 		var unfinished int
 		if err = tx.QueryRowContext(ctx, `SELECT parent_destination,
 			(SELECT COUNT(*) FROM work WHERE conversation_id=agents.id AND (status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (notify_parent<>0 AND notified=0)))
-			+ (SELECT COUNT(*) FROM agents c WHERE c.parent_id=agents.id AND c.status IN ('pending','running'))
+			+ (SELECT COUNT(*) FROM agents c WHERE c.parent_id=agents.id AND (c.status IN ('pending','running') OR c.deferred_work<>''))
+			+ (deferred_work<>'')
 			FROM agents WHERE id=?`, recipientID).Scan(&current, &unfinished); err != nil {
 			return Admission{}, err
 		}
@@ -652,7 +672,7 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 }
 
 func (s *Service) Collect(ctx context.Context, parentID string) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,status,result,error,model,thinking,memory,progress FROM agents WHERE parent_id=? ORDER BY name`, parentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,`+agentStatus+`,result,error,model,thinking,memory,progress FROM agents WHERE parent_id=? ORDER BY name`, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +726,7 @@ func (s *Service) Cancel(ctx context.Context, parentID, childID string) error {
 		return err
 	}
 	for _, child := range children {
-		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='cancelled by parent' WHERE id=? AND status<>'deleted'`, child); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='cancelled by parent',deferred_work='' WHERE id=? AND status<>'deleted'`, child); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='cancelled by parent' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, child); err != nil {

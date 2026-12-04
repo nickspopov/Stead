@@ -132,7 +132,7 @@ func (s *Service) CollectTargets(ctx context.Context, parent string, targets []s
 		}
 		settled := true
 		for _, a := range selected {
-			if a.Status == "pending" || a.Status == "running" {
+			if a.Status == "pending" || a.Status == "running" || a.Status == "waiting" {
 				settled = false
 			}
 		}

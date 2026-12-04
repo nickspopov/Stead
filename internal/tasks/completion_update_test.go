@@ -233,8 +233,10 @@ func TestNestedNoticeContinuationReportsUpwardOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// middle's kickoff ends while leaf still runs: it waits, and the turn woken
+	// by leaf's notice is its one completion.
 	notices := parentNotices(t, s, "root")
-	if len(notices) != 2 || !strings.HasPrefix(notices[1], "[subagent-update middle]\n\nSubagent \"middle\" ("+middle.ID+") update: completed.") || !strings.Contains(notices[1], `Subagent "leaf"`) {
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[subagent-done middle]\n\nSubagent \"middle\" ("+middle.ID+") completed.") || !strings.Contains(notices[0], `Subagent "leaf"`) {
 		t.Fatalf("root notices %q", notices)
 	}
 	var leafWork, pending int

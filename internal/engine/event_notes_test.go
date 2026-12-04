@@ -192,7 +192,7 @@ func TestSubagentNoticeNotesChildRunningProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := store.Source{Kind: "subagent", ID: child.ID, Name: "worker"}
-	note := "\nnote: the child still has a running process that will wake it; its later result arrives as [subagent-update worker]; do not redo its work\n"
+	note := "\nnote: the child still has a running process that will wake it; its result will reach you; do not redo its work\n"
 	text := "[subagent-done worker]\n\nResult:\nstarted the build"
 	first, err := e.Tasks.Enqueue(ctx, parent, "done-1", text, source)
 	if err != nil {

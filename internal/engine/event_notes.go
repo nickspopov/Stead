@@ -120,7 +120,7 @@ func (e *Engine) withEventNote(ctx context.Context, text, route string, source s
 			return "", err
 		}
 		if busy {
-			lines = append(lines, fmt.Sprintf("note: the child still has a running process that will wake it; its later result arrives as [subagent-update %s]; do not redo its work", tasks.LabelName(source.Name)))
+			lines = append(lines, "note: the child still has a running process that will wake it; its result will reach you; do not redo its work")
 		}
 	case "channel":
 		if source.Via == "slack" {
@@ -141,19 +141,27 @@ func (e *Engine) withEventNote(ctx context.Context, text, route string, source s
 	return label + "\n" + strings.Join(lines, "\n") + "\n" + body, nil
 }
 
-// childShellsUnsettled reports whether the child that sent a notice still has a
-// running ordinary process, or a finished one whose [bash-done] is pending: either
-// wakes the child again. It reads only the process and conversation stores, as
-// steering must not reenter the task service.
+// childShellsUnsettled reports CommandsUnsettled of the child that sent a notice.
 func (e *Engine) childShellsUnsettled(ctx context.Context, source store.Source) (bool, error) {
-	if e.Processes == nil || source.ID == "" {
+	if source.ID == "" {
 		return false, nil
 	}
-	generation, err := e.ProcessGeneration(ctx, source.ID)
+	return e.CommandsUnsettled(ctx, source.ID)
+}
+
+// CommandsUnsettled reports whether conversation still has a running ordinary
+// process, or a finished one whose [bash-done] is pending: either wakes it
+// again. It reads only the process and conversation stores, as steering must
+// not reenter the task service.
+func (e *Engine) CommandsUnsettled(ctx context.Context, conversation string) (bool, error) {
+	if e.Processes == nil {
+		return false, nil
+	}
+	generation, err := e.ProcessGeneration(ctx, conversation)
 	if err != nil {
 		return false, err
 	}
-	return e.Processes.Unsettled(ctx, source.ID, generation)
+	return e.Processes.Unsettled(ctx, conversation, generation)
 }
 
 // reflectionDone reports a completion (not an update) of a host-started

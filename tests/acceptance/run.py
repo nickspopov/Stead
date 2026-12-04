@@ -779,11 +779,11 @@ class CLIAcceptance(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(coder / "state.sqlite")) as db:
             settled_id = output(log)[0].split("conversation ", 1)[1].split()[0]
             self.assertEqual(db.execute("SELECT COUNT(*) FROM state WHERE key=?", ("host/v1/stopped/" + settled_id,)).fetchone()[0], 0)
-        # A running grandchild under a finished child, behind more finished children than any listing bound.
+        # A running grandchild under a waiting child, behind more finished children than any listing bound.
         grand = json.dumps({"mode": "tool", "code": "import stead\nstead.call('agents.spawn', name='grand', prompt='{\"mode\":\"wait\"}')"})
         spawn = f"import stead\nstead.call('agents.spawn', name='middle', prompt={grand!r})"
         process, log = follow("deep", {"mode": "tool", "code": spawn})
-        wait_for(lambda: "child middle done" in output(log), "middle never finished")
+        wait_for(lambda: "child middle waiting" in output(log), "middle never waited")
         root_id = output(log)[0].split("conversation ", 1)[1].split()[0]
         with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
             db.executemany("INSERT INTO agents(id,parent_id,name,status,result) VALUES(?,?,?,'completed','old result')", [(f"old-{i:03}", root_id, f"old-{i:03}") for i in range(300)])
@@ -799,7 +799,7 @@ class CLIAcceptance(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(coder / "tasks.sqlite")) as db, db:
             statuses = dict(db.execute("SELECT name, status FROM agents WHERE name IN ('middle','grand')").fetchall())
             untouched = db.execute("SELECT COUNT(*) FROM agents WHERE parent_id=? AND status='completed' AND result='old result'", (root_id,)).fetchone()[0]
-        self.assertEqual((statuses, untouched), ({"middle": "completed", "grand": "cancelled"}, 300))
+        self.assertEqual((statuses, untouched), ({"middle": "cancelled", "grand": "cancelled"}, 300))
         after_stop = stead("events", "--name", "deep")
         self.assertEqual((after_stop.returncode, untimed(after_stop.stdout)[-1]), (1, "FAILED: stopped"))
 

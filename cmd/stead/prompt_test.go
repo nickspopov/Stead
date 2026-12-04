@@ -122,7 +122,7 @@ func TestMemoryPromptIsSeparableSection(t *testing.T) {
 
 func TestSystemPromptRootChildSplit(t *testing.T) {
 	rootOnly := []string{"A message with a [Slack: ...] header, from the owner or a peer agent", "a board beside the chat (stead.board)", "To change models, give the owner the command", "/stead model provider/model", "[Slack message from peer agent", "A [board action: LABEL] is the owner's click"}
-	childOnly := []string{"# You are a subagent", "Treat the brief as complete", "unlike a root you wait for the commands you start"}
+	childOnly := []string{"# You are a subagent", "Treat the brief as complete", "Ending a turn while your commands or children still run does not report you as done; their completion wakes you, and your parent hears from you when you finish.", "Except when answering a parent message, the text of such a turn is not sent, so the whole report belongs in the turn that finishes", "bash(..., persistent=True)"}
 	root, child := systemPrompt("Stead", "/stead", true, false), systemPrompt("Stead", "/stead", true, true)
 	for _, text := range rootOnly {
 		if !strings.Contains(root, text) || strings.Contains(child, text) {

@@ -1,5 +1,6 @@
 // Deterministic provider bridge for daemon tests. No network, no credentials.
-// "sleep:N text" answers after N seconds; "py:CODE" runs one Python cell.
+// "sleep:N text" answers after N seconds; "py:CODE" runs one Python cell, also
+// after a host label (a subagent's brief).
 import { createInterface } from "node:readline";
 
 const lines = createInterface({ input: process.stdin });
@@ -23,8 +24,9 @@ lines.on("line", async (line) => {
   if (sleep) {
     await new Promise((resolve) => setTimeout(resolve, Number(sleep[1]) * 1000));
   }
-  if (text.startsWith("py:")) {
-    return reply(frame.id, { text: "", toolCalls: [{ id: "cell-1", name: "python_repl", arguments: { code: text.slice(3) } }] });
+  const py = /(?:^|\n)py:([\s\S]*)$/.exec(text);
+  if (py) {
+    return reply(frame.id, { text: "", toolCalls: [{ id: "cell-1", name: "python_repl", arguments: { code: py[1] } }] });
   }
   reply(frame.id, { text: "echo " + text, toolCalls: [] });
 });

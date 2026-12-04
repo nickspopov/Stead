@@ -98,16 +98,16 @@ func TestJSONEventsCarryTypeTimeAndCursor(t *testing.T) {
 func TestChildrenPrintActiveAtStartThenChanges(t *testing.T) {
 	var out bytes.Buffer
 	f := &follower{view: newView(&out, "coder", false, false)}
-	agents := []localapi.WorkAgent{{ID: "a", Name: "old", Status: "completed"}, {ID: "b", Name: "worker", Status: "running"}}
+	agents := []localapi.WorkAgent{{ID: "a", Name: "old", Status: "completed"}, {ID: "b", Name: "worker", Status: "running"}, {ID: "c", Name: "builder", Status: "waiting"}}
 	f.diffChildren(agents)
 	agents[1].Status = "failed"
 	agents[1].Error = &localapi.BoundedText{Text: "provider down\nmore"}
 	f.diffChildren(agents)
 	agents[1].Status, agents[1].Error = "running", nil
 	f.diffChildren(agents)
-	agents[1].Status = "completed"
+	agents[1].Status, agents[2].Status = "completed", "completed"
 	f.diffChildren(agents)
-	want := "child worker started\nchild worker failed: provider down …\nchild worker started\nchild worker done\n"
+	want := "child worker started\nchild builder waiting\nchild worker failed: provider down …\nchild worker started\nchild worker done\nchild builder done\n"
 	if got := untimed(out.String()); got != want {
 		t.Fatalf("lines %q", got)
 	}

@@ -384,7 +384,7 @@ func (e *Engine) reconcileReflection(ctx context.Context) error {
 			child = &children[i]
 		}
 	}
-	if child != nil && (child.Status == "pending" || child.Status == "running") {
+	if child != nil && (child.Status == "pending" || child.Status == "running" || child.Status == "waiting") {
 		return nil
 	}
 	status, outcome := "missing", ""

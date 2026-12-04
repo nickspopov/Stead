@@ -39,7 +39,7 @@ export function buildNow(conversations: Conversation[], trees: WorkTree[], shell
   const finishedAgents: FinishedAgent[] = [];
   for (const tree of trees) {
     for (const a of tree.agents) {
-      if (a.status === "running") {
+      if (a.status === "running" || a.status === "waiting") {
         runningAgents.set(tree.root_id, [...(runningAgents.get(tree.root_id) ?? []), a]);
       } else {
         finishedAgents.push({ agent: a, rootId: tree.root_id });

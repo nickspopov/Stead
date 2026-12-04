@@ -4,14 +4,31 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // CancelConversation fences work already admitted to this conversation. It does
 // not change future schedules or prohibit a later explicit user turn. Engine
 // cancellation calls this method, so it deliberately never calls Engine.Cancel.
 func (s *Service) CancelConversation(ctx context.Context, conversation string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='conversation stopped' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, conversation)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='conversation stopped' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, conversation); err != nil {
+		return err
+	}
+	// A stopped waiting child reports to its parent once: an interrupted
+	// notice of its own, never a rewrite of a turn that may have notified.
+	now := time.Now().UnixNano()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,prompt,status,result,error,scheduled_ns,created_ns,finished_ns,notify_parent) SELECT ?,id,'','interrupted',result,'stopped by owner',?,?,?,2 FROM agents WHERE id=? AND deferred_work<>''`, id(), now, now, now, conversation); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='interrupted',error='stopped by owner',deferred_work='' WHERE id=? AND deferred_work<>''`, conversation); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	s.cancelActive(conversation)

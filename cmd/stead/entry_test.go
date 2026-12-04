@@ -7,11 +7,20 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nickspopov/stead/internal/processes"
 )
 
 // TestMain points the default home at a missing temp path: a command run
-// without --home must never reach the owner's live home.
+// without --home must never reach the owner's live home. The test binary is
+// also the shell monitor of daemon tests.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "process-monitor" {
+		if err := processes.RunMonitor(context.Background(), os.Args[2], os.Args[3]); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	dir, err := os.MkdirTemp("", "stead-cmd-test-")
 	if err != nil {
 		panic(err)

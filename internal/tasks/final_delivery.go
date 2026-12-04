@@ -16,7 +16,8 @@ type FinalDelivery struct {
 	Owner       bool
 	Destination string
 	// Parent: a child's final text reaches its parent as a notice;
-	// ParentEvenEmpty: also when it is empty (the brief or a parent's message).
+	// ParentEvenEmpty: also when it is empty (the brief, a parent's message,
+	// or any turn of a waiting child).
 	Parent, ParentEvenEmpty bool
 }
 
@@ -27,9 +28,10 @@ func ownerInput(sender, jobID, key string) bool {
 }
 
 // noticeIsUpdate: a child's notice for work its parent did not assign is an
-// update, and an empty completed update wakes nobody.
+// update, and an empty completed update wakes nobody. notifyParent 3 is a
+// waiting child's answer to its parent: an update, as its completion waits.
 func noticeIsUpdate(sender, parent string, notifyParent int) bool {
-	return sender != parent && notifyParent != 2
+	return notifyParent == 3 || (sender != parent && notifyParent != 2)
 }
 
 func finalDelivery(ctx context.Context, q interface {
@@ -38,7 +40,8 @@ func finalDelivery(ctx context.Context, q interface {
 	var d FinalDelivery
 	var sender, jobID, key, parent string
 	var notify int
-	err := q.QueryRowContext(ctx, `SELECT w.destination,w.sender_id,w.job_id,COALESCE(w.dedup_key,''),w.notify_parent,COALESCE(a.parent_id,'') FROM work w LEFT JOIN agents a ON a.id=w.conversation_id WHERE w.id=?`, workID).Scan(&d.Destination, &sender, &jobID, &key, &notify, &parent)
+	var waiting bool
+	err := q.QueryRowContext(ctx, `SELECT w.destination,w.sender_id,w.job_id,COALESCE(w.dedup_key,''),w.notify_parent,COALESCE(a.parent_id,''),COALESCE(a.deferred_work,'')<>'' FROM work w LEFT JOIN agents a ON a.id=w.conversation_id WHERE w.id=?`, workID).Scan(&d.Destination, &sender, &jobID, &key, &notify, &parent, &waiting)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FinalDelivery{}, false, nil
 	}
@@ -46,8 +49,8 @@ func finalDelivery(ctx context.Context, q interface {
 		return FinalDelivery{}, false, err
 	}
 	d.Owner = ownerInput(sender, jobID, key)
-	d.Parent = notify != 0
-	d.ParentEvenEmpty = d.Parent && !noticeIsUpdate(sender, parent, notify)
+	d.Parent = notify != 0 || waiting
+	d.ParentEvenEmpty = waiting || (d.Parent && !noticeIsUpdate(sender, parent, notify))
 	return d, true, nil
 }
 

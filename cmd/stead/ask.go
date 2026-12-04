@@ -526,7 +526,7 @@ func (f *follower) complete(ctx context.Context, row *localapi.Row) error {
 
 // diffChildren prints "child NAME started", "child NAME done" or "child NAME
 // <status>: error" when a subagent changes phase; at the first call only
-// subagents still working.
+// subagents still working (started or waiting).
 func (f *follower) diffChildren(agents []localapi.WorkAgent) {
 	first := f.children == nil
 	if first {
@@ -542,7 +542,7 @@ func (f *follower) diffChildren(agents []localapi.WorkAgent) {
 		}
 		previous, seen := f.children[agent.ID]
 		f.children[agent.ID] = phase
-		if (seen && previous == phase) || (first && phase != "started") {
+		if (seen && previous == phase) || (first && phase != "started" && phase != "waiting") {
 			continue
 		}
 		detail := ""

@@ -54,6 +54,9 @@ func (s *Service) scheduler(ctx context.Context) {
 		if err := s.notifyParents(ctx); err != nil {
 			s.report(fmt.Errorf("tasks parent notification: %w", err))
 		}
+		if err := s.wakeWaiting(ctx); err != nil {
+			s.report(fmt.Errorf("tasks waiting children: %w", err))
+		}
 		if err := s.admitDue(ctx, time.Now()); err != nil {
 			s.report(fmt.Errorf("tasks schedule: %w", err))
 		}
@@ -176,9 +179,9 @@ func (s *Service) occurred(ctx context.Context, occurrenceID string) {
 // [bash-done] (not a new session's first prompt), or work for a conversation
 // waiting on active children. A reserved lane claims only this work, so long
 // child turns holding every general worker cannot starve it.
-const coordinationWork = ` AND (p.dedup_key LIKE 'completion:%' OR (p.sender_id='' AND p.job_id='' AND p.kind='engine' AND p.dedup_key NOT LIKE 'session-create:%') OR EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND c.status IN ('pending','running')))`
+const coordinationWork = ` AND (p.dedup_key LIKE 'completion:%' OR (p.sender_id='' AND p.job_id='' AND p.kind='engine' AND p.dedup_key NOT LIKE 'session-create:%') OR EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')))`
 
-const coordinationPriority = `CASE WHEN p.dedup_key LIKE 'completion:%' THEN 0 WHEN EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND c.status IN ('pending','running')) THEN 1 ELSE 2 END,`
+const coordinationPriority = `CASE WHEN p.dedup_key LIKE 'completion:%' THEN 0 WHEN EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')) THEN 1 ELSE 2 END,`
 
 func (s *Service) claim(ctx context.Context) (work, error) { return s.claimLane(ctx, false) }
 
@@ -342,6 +345,16 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 			return err
 		}
 	}
+	commands := false
+	if engine, ok := s.cfg.Engine.(CommandEngine); ok && runErr == nil && w.kind != "watch" {
+		_, child, err := s.Parent(ctx, w.conv)
+		if err == nil && child {
+			commands, err = engine.CommandsUnsettled(ctx, w.conv)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -419,8 +432,12 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 	if deliver {
 		deliveryStatus = "pending"
 	}
+	notify, deferred, err := s.deferCompletion(ctx, tx, w, current, sender, status, commands)
+	if err != nil {
+		return err
+	}
 	// A steered input's answer belongs to the run that absorbed it; never notify twice.
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=CASE WHEN status='awaiting_response' THEN 0 ELSE notify_parent END,status=?,result=?,error=?,delivery_status=?,delivery_text=?,finished_ns=? WHERE id=? AND status IN ('running','interrupted','receipt_unknown','awaiting_response')`, status, result, errText, deliveryStatus, deliveryText, time.Now().UnixNano(), w.id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=CASE WHEN status='awaiting_response' THEN 0 WHEN ?>=0 THEN ? ELSE notify_parent END,notified=CASE WHEN ? THEN 1 ELSE notified END,status=?,result=?,error=?,delivery_status=?,delivery_text=?,finished_ns=? WHERE id=? AND status IN ('running','interrupted','receipt_unknown','awaiting_response')`, notify, notify, deferred, status, result, errText, deliveryStatus, deliveryText, time.Now().UnixNano(), w.id); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status=CASE WHEN EXISTS(SELECT 1 FROM work WHERE conversation_id=? AND status='pending') THEN 'pending' ELSE ? END,result=?,error=? WHERE id=? AND status<>'cancelled'`, w.conv, status, result, errText, w.conv); err != nil {
@@ -428,6 +445,60 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 	}
 	return tx.Commit()
 }
+
+// queuedResults: a command exit or a descendant's notice is already admitted to
+// the child's queue, other than the finishing work; the turn that handles the
+// last of them reports the completion.
+const queuedResults = `SELECT EXISTS (SELECT 1 FROM work WHERE conversation_id=? AND id<>? AND status='pending' AND (dedup_key LIKE 'completion:%' OR CASE WHEN source='' THEN 0 ELSE json_extract(source,'$.event')='bash-done' END))`
+
+// deferCompletion decides a child turn's parent notice. A turn whose notice
+// would be a completion, or any turn of a waiting child, that ends while the
+// child's commands or children still run, or their results wait in its queue,
+// sends nothing and leaves the child
+// waiting (deferred=true). A waiting child's turn that ends with nothing
+// running notifies its parent as a completion, even when empty (notify=2).
+// A turn that answers the parent's message reaches it as an update (notify=3)
+// while the child keeps waiting. notify=-1 keeps the work's own notice.
+func (s *Service) deferCompletion(ctx context.Context, tx *sql.Tx, w work, current, sender, status string, commands bool) (notify int, deferred bool, err error) {
+	var parent, waiting string
+	var assigned int
+	err = tx.QueryRowContext(ctx, `SELECT a.parent_id,a.deferred_work,w.notify_parent FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.id=? AND a.status<>'cancelled'`, w.id).Scan(&parent, &waiting, &assigned)
+	if errors.Is(err, sql.ErrNoRows) || current == "awaiting_response" || w.kind == "watch" {
+		return -1, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	completion := assigned != 0 && !noticeIsUpdate(sender, parent, assigned)
+	if status == "completed" && (completion || waiting != "") {
+		busy := commands
+		if !busy {
+			if err = tx.QueryRowContext(ctx, unsettledChildren, w.conv).Scan(&busy); err != nil {
+				return 0, false, err
+			}
+		}
+		if !busy {
+			if err = tx.QueryRowContext(ctx, queuedResults, w.conv, w.id).Scan(&busy); err != nil {
+				return 0, false, err
+			}
+		}
+		if busy {
+			_, err = tx.ExecContext(ctx, `UPDATE agents SET deferred_work=? WHERE id=?`, w.id, w.conv)
+			// An answer to the parent's message (also one steered into this run)
+			// is not deferred, only the completion.
+			if assigned == 2 || (w.kind == "a2a" && sender == parent) {
+				return 3, false, err
+			}
+			return -1, true, err
+		}
+	}
+	if waiting == "" {
+		return -1, false, nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE agents SET deferred_work='' WHERE id=?`, w.conv)
+	return 2, false, err
+}
+
 func (s *Service) deliveries(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
@@ -560,6 +631,77 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+// WaitEnded opens the host event that wakes a waiting child whose commands and
+// children all ended, some without a completion event of their own.
+const WaitEnded = "[host wait-ended]\n\nNothing you were waiting on is running any more, but some of it ended without a completion event (a command killed, stopped or lost in a host restart, or a child cancelled). Check what happened and finish the task."
+
+// ownActiveWork: the agent's own admitted work has not finished.
+const ownActiveWork = `EXISTS (SELECT 1 FROM work w WHERE w.conversation_id=a.id AND w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response'))`
+
+// wakeWaiting wakes each idle waiting child that nothing will wake any more:
+// none of its commands or children runs or has a completion event pending.
+// The child's turn then ends with nothing running and notifies its parent.
+func (s *Service) wakeWaiting(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.deferred_work FROM agents a WHERE a.deferred_work<>'' AND a.status NOT IN ('cancelled','deleted') AND NOT `+ownActiveWork)
+	if err != nil {
+		return err
+	}
+	type waiter struct{ id, work string }
+	var waiters []waiter
+	for rows.Next() {
+		var w waiter
+		if err = rows.Scan(&w.id, &w.work); err != nil {
+			rows.Close()
+			return err
+		}
+		waiters = append(waiters, w)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	engine, _ := s.cfg.Engine.(CommandEngine)
+	for _, w := range waiters {
+		busy, err := s.HasUnsettledChildren(ctx, w.id)
+		if err == nil && !busy && engine != nil {
+			busy, err = engine.CommandsUnsettled(ctx, w.id)
+		}
+		if err != nil {
+			return err
+		}
+		if busy {
+			continue
+		}
+		if err = s.wake(ctx, w.id, w.work); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) wake(ctx context.Context, agent, deferred string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixNano()
+	// A turn that ran meanwhile changed deferred_work or still owns work; the
+	// guard keeps at most one live wake, so the key need not.
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,notify_parent,source) SELECT ?,a.id,?,?,'pending',?,?,1,? FROM agents a WHERE a.id=? AND a.deferred_work=? AND a.status NOT IN ('cancelled','deleted') AND NOT `+ownActiveWork, id(), "wait-ended:"+id(), WaitEnded, now, now, encodeSource(store.Source{Kind: "host", Event: "wait-ended"}), agent, deferred)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, agent); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

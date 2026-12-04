@@ -7,13 +7,17 @@ import (
 	"fmt"
 )
 
-// HasUnsettledChildren reports whether any descendant agent of conversation has
-// active work, or finished work whose parent notice is not yet admitted. Such
+// unsettledChildren: any descendant agent of conversation has active work,
+// finished work whose parent notice is not yet admitted, or is waiting. Such
 // work will wake the conversation later through the parent-notification path.
+const unsettledChildren = `WITH RECURSIVE descendants(id) AS (SELECT id FROM agents WHERE parent_id=? AND status NOT IN ('cancelled','deleted') UNION ALL SELECT a.id FROM agents a JOIN descendants d ON a.parent_id=d.id WHERE a.status NOT IN ('cancelled','deleted'))
+ SELECT EXISTS (SELECT 1 FROM work w JOIN descendants d ON w.conversation_id=d.id WHERE w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted')))
+ OR EXISTS (SELECT 1 FROM agents a JOIN descendants d ON a.id=d.id WHERE a.deferred_work<>'')`
+
+// HasUnsettledChildren reports unsettledChildren of conversation.
 func (s *Service) HasUnsettledChildren(ctx context.Context, conversation string) (bool, error) {
 	var unsettled bool
-	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE descendants(id) AS (SELECT id FROM agents WHERE parent_id=? AND status NOT IN ('cancelled','deleted') UNION ALL SELECT a.id FROM agents a JOIN descendants d ON a.parent_id=d.id WHERE a.status NOT IN ('cancelled','deleted'))
- SELECT EXISTS (SELECT 1 FROM work w JOIN descendants d ON w.conversation_id=d.id WHERE w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted')))`, conversation).Scan(&unsettled)
+	err := s.db.QueryRowContext(ctx, unsettledChildren, conversation).Scan(&unsettled)
 	return unsettled, err
 }
 
@@ -43,14 +47,16 @@ func (s *Service) Subtree(ctx context.Context, conversation string) ([]string, e
 }
 
 // SubtreeUnsettled reports admitted work of conversation or of any descendant
-// that has not finished (pending, claimed, steered or cancelling), or finished
-// descendant work whose parent notice is not admitted yet. One query, so the
-// work rows and the notice outbox are read consistently.
+// that has not finished (pending, claimed, steered or cancelling), finished
+// descendant work whose parent notice is not admitted yet, or a waiting agent
+// in the subtree. One query, so the work rows and the notice outbox are read
+// consistently.
 func (s *Service) SubtreeUnsettled(ctx context.Context, conversation string) (bool, error) {
 	var unsettled bool
 	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_id=t.id)
  SELECT EXISTS (SELECT 1 FROM work w JOIN tree t ON w.conversation_id=t.id WHERE w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response'))
- OR EXISTS (SELECT 1 FROM work w JOIN agents a ON a.id=w.conversation_id JOIN tree t ON t.id=a.id WHERE a.status<>'cancelled' AND w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted'))`, conversation).Scan(&unsettled)
+ OR EXISTS (SELECT 1 FROM work w JOIN agents a ON a.id=w.conversation_id JOIN tree t ON t.id=a.id WHERE a.status<>'cancelled' AND w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted'))
+ OR EXISTS (SELECT 1 FROM agents a JOIN tree t ON t.id=a.id WHERE a.deferred_work<>'')`, conversation).Scan(&unsettled)
 	return unsettled, err
 }
 
@@ -93,7 +99,7 @@ func (s *Service) StopSubtree(ctx context.Context, conversation string) (members
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE tree(id) AS (SELECT id FROM agents WHERE parent_id=? UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_id=t.id)
- SELECT a.id, a.status IN ('pending','running') OR EXISTS (SELECT 1 FROM work w WHERE w.conversation_id=a.id AND w.status IN ('pending','running','receipt_unknown','awaiting_response'))
+ SELECT a.id, a.status IN ('pending','running') OR a.deferred_work<>'' OR EXISTS (SELECT 1 FROM work w WHERE w.conversation_id=a.id AND w.status IN ('pending','running','receipt_unknown','awaiting_response'))
  FROM agents a JOIN tree t ON a.id=t.id`, conversation)
 	if err != nil {
 		return nil, nil, err
@@ -116,7 +122,7 @@ func (s *Service) StopSubtree(ctx context.Context, conversation string) (members
 		return nil, nil, err
 	}
 	for _, id := range cancelled {
-		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='stopped by owner' WHERE id=? AND status<>'deleted'`, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='stopped by owner',deferred_work='' WHERE id=? AND status<>'deleted'`, id); err != nil {
 			return nil, nil, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='stopped by owner' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, id); err != nil {

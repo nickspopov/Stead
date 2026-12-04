@@ -328,7 +328,7 @@ func TestCompletionProvenanceAndNestedRootDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both initial kickoffs finish and each admits exactly one parent continuation.
+	// Both initial kickoffs finish; grand's admits its parent continuation, the child waits for grand.
 	for i := 0; i < 2; i++ {
 		w, e := s.claim(ctx)
 		if e != nil {
@@ -356,9 +356,9 @@ func TestCompletionProvenanceAndNestedRootDestination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Kickoff notice, one update for the child's continuation, one done for the A2A answer.
+	// The child's kickoff waited for grand: one done for the child's continuation, one done for the A2A answer.
 	var count int
-	if err = s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE conversation_id='root-route'`).Scan(&count); err != nil || count != 3 {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE conversation_id='root-route'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("auto-reply loop: %d %v", count, err)
 	}
 	if err = s.db.QueryRow(`SELECT destination FROM work WHERE id=?`, follow.ID).Scan(&dest); err != nil || dest != "" {

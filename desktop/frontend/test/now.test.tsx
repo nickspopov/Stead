@@ -155,6 +155,11 @@ test("model: groups, counts, the lede and schedules", () => {
   // A root whose run ended but whose subagent still runs stays in Running.
   const idleRoot = conversations().map((c) => (c.id === ui ? { ...c, active: false } : c));
   expect(buildNow(idleRoot, trees, [], [], now).running.map((r) => r.conversation.id)).toEqual([ui, core]);
+  // A waiting subagent (its commands still run) stays in Running, not Finished.
+  const waitingTrees = trees.map((t) => ({ ...t, agents: t.agents.map((a) => (a.name === "summarizer" ? { ...a, status: "waiting" } : a)) }));
+  const waiting = buildNow(conversations(), waitingTrees, [], [], now);
+  expect(waiting.running.flatMap((r) => r.agents.map((a) => a.name))).toContain("summarizer");
+  expect(waiting.finishedAgents.map((f) => f.agent.name)).toEqual(["fetcher"]);
   // A shell that finished yesterday is not in Finished today.
   expect(buildNow([], [], [{ ...shells()[0], finished_at: new Date(now - 86_400_000 * 2).toISOString() }], [], now).finishedShells).toEqual([]);
 
