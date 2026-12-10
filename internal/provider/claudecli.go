@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,14 +21,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 const (
 	// ClaudeCLIProvider routes requests to the owner's official, logged-in claude CLI.
 	ClaudeCLIProvider = "claude-cli"
 	// ClaudeCLITestedVersion is the CLI version whose stream-json history replay
-	// (shouldQuery:false frames, assistant frames, SDK MCP, can_use_tool) was
-	// verified. That replay path is not a documented CLI interface.
+	// (shouldQuery:false frames, assistant frames, SDK MCP, can_use_tool) and
+	// native session resume were verified. That replay path is not a documented
+	// CLI interface.
 	ClaudeCLITestedVersion = "2.1.332"
 	claudeToolName         = "mcp__stead__python_repl"
 	claudeAPI              = "claude-cli-stream-json"
@@ -65,18 +70,27 @@ var claudeTool = map[string]any{
 // that calls tools ends with the CLI's tool permission unanswered; for a
 // request with a Conversation the process stays parked, and the next step
 // allows the call and serves Stead's recorded result, so the CLI's incremental
-// prompt cache survives. Without a Conversation, or when the history diverges,
-// a fresh process replays the full history.
+// prompt cache survives. With Sessions, each conversation also keeps a native
+// CLI session in its own directory under Home, which a new process resumes
+// after the parked one is gone. Without a Conversation, or when the history
+// diverges from what the session has seen, a new session replays the history.
 type ClaudeCLI struct {
 	Command string
 	Env     []string
 	// MaxParked bounds parked processes (default 4); IdleTimeout reaps them (default 10 minutes).
 	MaxParked   int
 	IdleTimeout time.Duration
+	// Home holds one working directory per conversation; Sessions records
+	// their native sessions and the context windows the CLI reported.
+	Home     string
+	Sessions *store.Store
 
-	mu     sync.Mutex
-	parked map[string]*claudeProc
-	closed bool
+	conversations cliConversations
+
+	mu      sync.Mutex
+	parked  map[string]*claudeProc
+	closed  bool
+	windows map[string]int
 }
 
 // ClaudeCLIEnvironment selects the variables the CLI needs to find its own
@@ -147,7 +161,45 @@ func (c *ClaudeCLI) Status(ctx context.Context) (ClaudeCLIStatus, error) {
 	return status, nil
 }
 
-func (c *ClaudeCLI) Models() []Model { return slices.Clone(claudeCLIModels) }
+const claudeWindowsKey = "provider/claude-cli/context-windows"
+
+// Models lists the aliases with the context window the CLI last reported for
+// each, and 200000 until it has reported one.
+func (c *ClaudeCLI) Models() []Model {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.windows == nil {
+		c.windows = map[string]int{}
+		if c.Sessions != nil {
+			if raw, err := c.Sessions.GetState(context.Background(), claudeWindowsKey); err == nil && raw != nil {
+				_ = json.Unmarshal(raw, &c.windows)
+			}
+		}
+	}
+	models := slices.Clone(claudeCLIModels)
+	for i := range models {
+		if w := c.windows[models[i].ID]; w > 0 {
+			models[i].ContextWindow = w
+		}
+	}
+	return models
+}
+
+// learnWindow keeps the window the CLI reported for model. It is a cache: a
+// failed write leaves 200000 after a restart until the CLI reports again.
+func (c *ClaudeCLI) learnWindow(ctx context.Context, model string, window int) {
+	c.Models()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if window == 0 || c.windows[model] == window {
+		return
+	}
+	c.windows[model] = window
+	if c.Sessions != nil {
+		data, _ := json.Marshal(c.windows)
+		_ = c.Sessions.PutState(ctx, claudeWindowsKey, data)
+	}
+}
 
 func (c *ClaudeCLI) ValidateModel(_ context.Context, provider, model, thinking string) error {
 	if provider != ClaudeCLIProvider || !slices.ContainsFunc(claudeCLIModels, func(m Model) bool { return m.ID == model }) {
@@ -388,8 +440,11 @@ type claudeEvent struct {
 	Error     string          `json:"error"`
 	Version   string          `json:"claude_code_version"`
 	// result fields
-	IsError   bool `json:"is_error"`
-	NumTurns  int  `json:"num_turns"`
+	IsError    bool `json:"is_error"`
+	NumTurns   int  `json:"num_turns"`
+	ModelUsage map[string]struct {
+		ContextWindow int `json:"contextWindow"`
+	} `json:"modelUsage"`
 	RateLimit *struct {
 		Status        string `json:"status"`
 		RateLimitType string `json:"rateLimitType"`
@@ -418,6 +473,7 @@ type claudeSession struct {
 	usage         *claudeUsage
 	failure       error
 	rateLimit     string
+	window        int
 }
 
 func (s *claudeSession) send(v any) error {
@@ -725,6 +781,7 @@ func (s *claudeSession) finish(model string) (Result, error) {
 	} else if final.Type != "result" || final.Subtype != "success" || final.IsError {
 		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", final.Subtype)
 	}
+	s.window = final.ModelUsage[s.nativeModel].ContextWindow
 	var text strings.Builder
 	for _, raw := range s.blocks {
 		var block struct {
@@ -772,19 +829,26 @@ func claudeConfigOf(req Request) claudeConfig {
 // claudeProc is one running claude process. Parked between steps, it is only
 // a prompt cache: Go history stays authoritative and the divergence guard
 // discards the process whenever history no longer extends what it has seen.
+// session is its native session id, or empty for a process that persists no
+// session; resumed says it continues a session an earlier process wrote.
 type claudeProc struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	lines   chan []byte
-	done    chan struct{}
-	exited  chan struct{}
-	dir     string
-	stop    func()
-	reap    func()
-	config  claudeConfig
-	version string
-	started time.Time
-	used    time.Time
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	lines    chan []byte
+	done     chan struct{}
+	exited   chan struct{}
+	dir      string
+	stop     func()
+	reap     func()
+	config   claudeConfig
+	version  string
+	window   int
+	session  string
+	resumed  bool
+	diverged bool
+	readErr  error
+	started  time.Time
+	used     time.Time
 	// seen holds the encoded messages in the process context, as they were
 	// sent. pending lists the tool_use ids of its last response; held
 	// their unanswered permissions.
@@ -793,20 +857,43 @@ type claudeProc struct {
 	held    map[string]claudeHeld
 }
 
-func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
-	dir, err := os.MkdirTemp("", "stead-claude-")
+// start runs claude in a throw-away directory without a native session when
+// dir is empty. Otherwise dir is the conversation's working directory and the
+// process starts session, or resumes it. The system prompt is read on every
+// request, so a resumed session follows the current one.
+func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*claudeProc, error) {
+	temp := dir == ""
+	var err error
+	if temp {
+		dir, err = os.MkdirTemp("", "stead-claude-")
+	} else {
+		err = conversationDir(dir)
+	}
 	if err != nil {
 		return nil, err
 	}
+	removeAll := func() {
+		if temp {
+			os.RemoveAll(dir)
+		}
+	}
 	systemFile := filepath.Join(dir, "system.md")
 	if err = os.WriteFile(systemFile, []byte(cfg.system), 0600); err != nil {
-		os.RemoveAll(dir)
+		removeAll()
 		return nil, err
 	}
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-		"--model", cfg.model, "--system-prompt-file", systemFile, "--tools", "", "--safe-mode",
-		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+		"--model", cfg.model, "--system-prompt-file", systemFile, "--system-prompt-snapshot", "off", "--tools", "", "--safe-mode",
+		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
 		"--permission-prompt-tool", "stdio", "--mcp-config", `{"mcpServers":{"stead":{"type":"sdk","name":"stead"}}}`}
+	switch {
+	case temp:
+		args = append(args, "--no-session-persistence")
+	case resume:
+		args = append(args, "--resume", session)
+	default:
+		args = append(args, "--session-id", session)
+	}
 	if cfg.thinking != "" {
 		args = append(args, "--effort", cfg.thinking)
 	}
@@ -823,17 +910,17 @@ func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		os.RemoveAll(dir)
+		removeAll()
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		os.RemoveAll(dir)
+		removeAll()
 		return nil, err
 	}
 	// Stderr nil goes to /dev/null without a copy goroutine that Wait would join.
 	if err = cmd.Start(); err != nil {
-		os.RemoveAll(dir)
+		removeAll()
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("provider failed (claude_cli_missing): claude CLI is not installed or not on PATH")
 		}
@@ -841,7 +928,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
 	}
 	now := time.Now()
 	p := &claudeProc{cmd: cmd, stdin: stdin, lines: make(chan []byte, 64), done: make(chan struct{}), exited: make(chan struct{}),
-		dir: dir, config: cfg, started: now, used: now, held: map[string]claudeHeld{}}
+		dir: dir, config: cfg, session: session, resumed: resume, started: now, used: now, held: map[string]claudeHeld{}}
 	group := -cmd.Process.Pid
 	var stopOnce, reapOnce sync.Once
 	var deadline time.Time
@@ -878,7 +965,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
 			}
 			// The group id may be reused once the group is gone.
 			killTimer.Stop()
-			os.RemoveAll(dir)
+			removeAll()
 		})
 	}
 
@@ -891,58 +978,87 @@ func (c *ClaudeCLI) start(cfg claudeConfig) (*claudeProc, error) {
 			select {
 			case p.lines <- slices.Clone(scanner.Bytes()):
 			case <-p.done:
+				p.readErr = errors.New("output discarded")
 				return
 			}
 		}
+		p.readErr = scanner.Err()
 	}()
 	init := map[string]any{"type": "control_request", "request_id": "stead-init", "request": map[string]string{"subtype": "initialize"}}
 	data, _ := json.Marshal(init)
-	if _, err = stdin.Write(append(data, '\n')); err != nil {
-		p.reap()
-		return nil, fmt.Errorf("write claude CLI input: %w", err)
-	}
+	// A CLI that already exited (one that cannot resume its session) fails the step instead.
+	_, _ = stdin.Write(append(data, '\n'))
 	return p, nil
 }
 
 // drain reads what the parked process wrote between steps. Only rate-limit and
 // system notices and the permission requests of pending calls are expected;
-// anything else, or an exited process, means it diverged from Stead's history.
+// anything else, or an exited process, means it diverged from Stead's history,
+// and so did its native session.
 func (p *claudeProc) drain() bool {
-	for {
+	for !p.diverged {
 		select {
 		case line, ok := <-p.lines:
-			if !ok {
-				return false
-			}
-			var ev claudeEvent
-			if json.Unmarshal(line, &ev) != nil {
-				return false
-			}
-			switch ev.Type {
-			case "rate_limit_event", "system":
-			case "control_request":
-				var req struct {
-					Subtype   string          `json:"subtype"`
-					ToolName  string          `json:"tool_name"`
-					ToolUseID string          `json:"tool_use_id"`
-					Input     json.RawMessage `json:"input"`
-				}
-				if json.Unmarshal(ev.Request, &req) != nil || req.Subtype != "can_use_tool" || req.ToolName != claudeToolName || !slices.Contains(p.pending, req.ToolUseID) {
-					return false
-				}
-				p.held[req.ToolUseID] = claudeHeld{RequestID: ev.RequestID, Input: req.Input}
-			default:
-				return false
-			}
+			p.diverged = !ok || !p.expected(line)
 		default:
 			return true
 		}
 	}
+	return false
+}
+
+// settle reads the output of the stopped process through the end of the
+// stream. It is true when the stream ended within the kill deadline, was read
+// whole, and held only expected events.
+func (p *claudeProc) settle() bool {
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case line, ok := <-p.lines:
+			if !ok {
+				return p.readErr == nil && !p.diverged
+			}
+			if !p.expected(line) {
+				p.diverged = true
+			}
+		case <-timeout:
+			return false
+		}
+	}
+}
+
+func (p *claudeProc) expected(line []byte) bool {
+	var ev claudeEvent
+	if json.Unmarshal(line, &ev) != nil {
+		return false
+	}
+	switch ev.Type {
+	case "rate_limit_event", "system":
+		return true
+	case "control_request":
+		var req struct {
+			Subtype   string          `json:"subtype"`
+			ToolName  string          `json:"tool_name"`
+			ToolUseID string          `json:"tool_use_id"`
+			Input     json.RawMessage `json:"input"`
+		}
+		if json.Unmarshal(ev.Request, &req) != nil || req.Subtype != "can_use_tool" || req.ToolName != claudeToolName || !slices.Contains(p.pending, req.ToolUseID) {
+			return false
+		}
+		p.held[req.ToolUseID] = claudeHeld{RequestID: ev.RequestID, Input: req.Input}
+		return true
+	}
+	return false
 }
 
 // resume returns the new tail if history is exactly what the process has seen
 // plus results for its pending calls, or plus one user message after a turn.
 func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMessage, bool) {
+	// The CLI turn of pending calls keeps its system prompt; a change (a memory
+	// write by the call, say) applies from the next turn on.
+	if len(p.pending) > 0 {
+		cfg.system = p.config.system
+	}
 	if !p.drain() || cfg != p.config || len(history) != len(p.seen)+1 {
 		return claudeMessage{}, false
 	}
@@ -999,10 +1115,11 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 	if !stopped() && err == nil {
 		err = ctx.Err()
 	}
+	p.version = s.version
 	if err != nil {
 		return Result{}, err
 	}
-	p.version, p.held, p.pending = s.version, s.held, nil
+	p.window, p.held, p.pending = s.window, s.held, nil
 	for _, call := range s.calls {
 		p.pending = append(p.pending, call.ID)
 	}
@@ -1027,13 +1144,20 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	var p *claudeProc
 	var tail *claudeMessage
 	if req.Conversation != "" {
+		unlock, err := c.conversations.lock(ctx, req.Conversation)
+		if err != nil {
+			return Result{}, err
+		}
+		defer unlock()
 		if p = c.take(req.Conversation); p != nil {
 			if t, ok := p.resume(history, cfg); ok {
 				tail = &t
 			} else {
-				p.reap()
+				c.retire(req.Conversation, p)
 				p = nil
 			}
+		} else if err = c.conversations.evicted(ctx, req.Conversation); err != nil {
+			return Result{}, err
 		}
 	}
 	if err = ctx.Err(); err != nil {
@@ -1042,12 +1166,64 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		}
 		return Result{}, err
 	}
+	dir, canonical := "", ""
+	var record store.CLISession
+	if req.Conversation != "" && c.Sessions != nil {
+		dir = filepath.Join(c.Home, req.Conversation)
+		if err = conversationDir(dir); err == nil {
+			canonical, err = c.canonical(req.Conversation)
+		}
+		if err == nil {
+			record, _, err = c.Sessions.CLISession(ctx, req.Conversation, ClaudeCLIProvider)
+		}
+		if err != nil {
+			if p != nil {
+				p.reap()
+			}
+			return Result{}, err
+		}
+		if record.Dir != canonical {
+			// A record copied from another Stead home names that home's
+			// session: it is neither resumed nor deleted here.
+			record = store.CLISession{}
+		}
+	}
 	if p == nil {
-		if p, err = c.start(cfg); err != nil {
+		if t, ok := c.resumable(record, history); ok {
+			tail = &t
+			p, err = c.start(cfg, dir, record.SessionID, true)
+		} else if err = c.removeSession(record.SessionID); err == nil {
+			// The new session replaces the conversation's earlier one.
+			p, err = c.start(cfg, dir, newSessionID(), false)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if dir != "" {
+		// A step that fails or is interrupted leaves the session unknown: until
+		// it succeeds, the record names the session but cannot resume it.
+		if err = c.own(ctx, req.Conversation, canonical, p.session); err != nil {
+			p.reap()
 			return Result{}, err
 		}
 	}
 	result, err := p.step(ctx, req, history, tail)
+	if err != nil && p.resumed && p.version == "" && ctx.Err() == nil {
+		// The CLI could not resume its session (an update, a transcript
+		// cleanup): it exits before it initializes. A new session replays.
+		p.reap()
+		if err = c.removeSession(p.session); err == nil {
+			p, err = c.start(cfg, dir, newSessionID(), false)
+		}
+		if err == nil {
+			err = c.own(ctx, req.Conversation, canonical, p.session)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		result, err = p.step(ctx, req, history, nil)
+	}
 	if err != nil || req.Conversation == "" {
 		p.reap()
 		return result, err
@@ -1068,8 +1244,48 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	encoded, _ := json.Marshal(claudeMessage{Role: "assistant", Content: blocks})
 	p.seen = append(p.seen, encoded)
 	p.used = time.Now()
+	c.learnWindow(ctx, req.Model, p.window)
+	if dir != "" {
+		// A cache: a failed write costs a replay. The fingerprint follows when
+		// the process has ended (retire).
+		_ = c.Sessions.PutCLISession(ctx, store.CLISession{Conversation: req.Conversation, Provider: ClaudeCLIProvider, SessionID: p.session, Dir: canonical,
+			SeenCount: len(p.seen), SeenHash: seenHash(p.seen...)})
+	}
 	c.park(req.Conversation, p)
 	return result, nil
+}
+
+// resumable returns the new user message when history is what the recorded
+// session has seen plus that message, and the session's transcript is still
+// the file its last process left: not a copy, not a restored backup's older
+// state, not written since. A tool result is not resumed: the call it answers
+// was lost with its process.
+func (c *ClaudeCLI) resumable(record store.CLISession, history []claudeMessage) (claudeMessage, bool) {
+	n := record.SeenCount
+	if path, err := c.transcript(record.SessionID); err != nil || record.Fingerprint == "" || fileFingerprint(path) != record.Fingerprint || len(history) != n+1 {
+		return claudeMessage{}, false
+	}
+	seen := make([][]byte, n)
+	for i, m := range history[:n] {
+		seen[i], _ = json.Marshal(m)
+	}
+	tail := history[n]
+	if seenHash(seen...) != record.SeenHash || slices.ContainsFunc(tail.Content, func(block any) bool {
+		b, ok := block.(map[string]any)
+		return ok && b["type"] == "tool_result"
+	}) {
+		return claudeMessage{}, false
+	}
+	return tail, true
+}
+
+// newSessionID returns a random UUID; the CLI refuses to reuse one.
+func newSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	h := hex.EncodeToString(b[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 func (c *ClaudeCLI) take(conversation string) *claudeProc {
@@ -1087,16 +1303,13 @@ func (c *ClaudeCLI) park(conversation string, p *claudeProc) {
 	if limit == 0 {
 		limit = 4
 	}
-	var evicted []*claudeProc
+	var evicted []func()
 	c.mu.Lock()
 	if c.closed {
-		evicted = append(evicted, p)
+		evicted = append(evicted, p.reap)
 	} else {
 		if c.parked == nil {
 			c.parked = map[string]*claudeProc{}
-		}
-		if old := c.parked[conversation]; old != nil {
-			evicted = append(evicted, old)
 		}
 		c.parked[conversation] = p
 		for len(c.parked) > limit {
@@ -1106,19 +1319,148 @@ func (c *ClaudeCLI) park(conversation string, p *claudeProc) {
 					oldest = key
 				}
 			}
-			evicted = append(evicted, c.parked[oldest])
-			delete(c.parked, oldest)
+			evicted = append(evicted, c.evictLocked(oldest))
 		}
 	}
 	c.mu.Unlock()
 	reapAll(evicted)
 }
 
-func reapAll(procs []*claudeProc) {
+// evictLocked removes the conversation's parked process and returns its
+// retirement, which ends the conversation's exiting mark; c.mu is held.
+func (c *ClaudeCLI) evictLocked(conversation string) func() {
+	p := c.parked[conversation]
+	delete(c.parked, conversation)
+	done := c.conversations.evicting(conversation)
+	return func() { c.retire(conversation, p); done() }
+}
+
+// retire ends a parked process of the conversation. After the stop it reads
+// the process's output through the end of the stream: when the stream ended
+// in time and held only expected events, the fingerprint of the session's
+// transcript completes the record, so a later process may resume the session.
+// Anything else leaves the record unresumable, and a replay follows.
+func (c *ClaudeCLI) retire(conversation string, p *claudeProc) {
+	clean := p.drain()
+	p.stop()
+	clean = p.settle() && clean
+	p.reap()
+	if !clean || c.Sessions == nil || p.session == "" {
+		return
+	}
+	ctx := context.Background()
+	record, found, err := c.Sessions.CLISession(ctx, conversation, ClaudeCLIProvider)
+	if err != nil || !found || record.SessionID != p.session || record.SeenHash == "" {
+		return
+	}
+	if path, err := c.transcript(p.session); err == nil {
+		record.Fingerprint = fileFingerprint(path)
+		_ = c.Sessions.PutCLISession(ctx, record)
+	}
+}
+
+// own records session as the conversation's in the canonical dir, not
+// resumable until a step of it succeeds.
+func (c *ClaudeCLI) own(ctx context.Context, conversation, canonical, session string) error {
+	return c.Sessions.PutCLISession(ctx, store.CLISession{Conversation: conversation, Provider: ClaudeCLIProvider, SessionID: session, Dir: canonical})
+}
+
+// canonical is the conversation's dir under the resolved Home.
+func (c *ClaudeCLI) canonical(conversation string) (string, error) {
+	home, err := filepath.EvalSymlinks(c.Home)
+	return filepath.Join(home, conversation), err
+}
+
+func (c *ClaudeCLI) parkedFor(conversation string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.parked[conversation] != nil
+}
+
+// RemoveDeleted deletes the sessions and working directories of deleted
+// conversations, unless a process of the conversation still runs.
+func (c *ClaudeCLI) RemoveDeleted(ctx context.Context) error {
+	if c.Sessions == nil {
+		return nil
+	}
+	return c.conversations.removeDeleted(ctx, c.Sessions, ClaudeCLIProvider, c.Home, c.parkedFor, func(record store.CLISession) error {
+		canonical, err := c.canonical(record.Conversation)
+		if err != nil || record.Dir != canonical {
+			// Another home's session is not this one's to delete.
+			return err
+		}
+		return c.removeSession(record.SessionID)
+	})
+}
+
+// transcript finds a session's transcript by its id, a UUID unique to the
+// session, in any of the CLI's project dirs. It is empty when no project dir
+// has it; an unreadable dir, a non-regular file or more than one match is an
+// error, so nothing acts on an uncertain lookup.
+func (c *ClaudeCLI) transcript(session string) (string, error) {
+	config := ""
+	for _, v := range c.Env {
+		if key, value, _ := strings.Cut(v, "="); key == "CLAUDE_CONFIG_DIR" {
+			config = value
+		} else if key == "HOME" && config == "" {
+			config = filepath.Join(value, ".claude")
+		}
+	}
+	if session == "" {
+		return "", nil
+	}
+	if config == "" {
+		return "", errors.New("claude config dir is unknown")
+	}
+	projects := filepath.Join(config, "projects")
+	entries, err := os.ReadDir(projects)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	found := ""
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(projects, entry.Name(), session+".jsonl")
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err == nil && (!info.Mode().IsRegular() || found != "") {
+			err = fmt.Errorf("claude transcript of session %s is ambiguous", session)
+		}
+		if err != nil {
+			return "", err
+		}
+		found = path
+	}
+	return found, nil
+}
+
+// removeSession deletes the files the CLI keeps for a session Stead created:
+// its transcript and the dir of the same name beside it. Nothing else in the
+// project dir is touched, and nothing is deleted when the transcript is not
+// found by its id.
+func (c *ClaudeCLI) removeSession(session string) error {
+	path, err := c.transcript(session)
+	if path == "" || err != nil {
+		return err
+	}
+	if err := removeRealDir(filepath.Join(filepath.Dir(path), session)); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+func reapAll(reaps []func()) {
 	var wg sync.WaitGroup
-	for _, p := range procs {
+	for _, reap := range reaps {
 		wg.Add(1)
-		go func() { defer wg.Done(); p.reap() }()
+		go func() { defer wg.Done(); reap() }()
 	}
 	wg.Wait()
 }
@@ -1129,12 +1471,11 @@ func (c *ClaudeCLI) EvictIdle() {
 	if timeout == 0 {
 		timeout = 10 * time.Minute
 	}
-	var evicted []*claudeProc
+	var evicted []func()
 	c.mu.Lock()
 	for key, p := range c.parked {
 		if time.Since(p.used) >= timeout {
-			evicted = append(evicted, p)
-			delete(c.parked, key)
+			evicted = append(evicted, c.evictLocked(key))
 		}
 	}
 	c.mu.Unlock()
@@ -1146,13 +1487,12 @@ func (c *ClaudeCLI) EvictIdle() {
 func (c *ClaudeCLI) Close() {
 	c.mu.Lock()
 	c.closed = true
-	var procs []*claudeProc
-	for _, p := range c.parked {
-		procs = append(procs, p)
+	var evicted []func()
+	for key := range c.parked {
+		evicted = append(evicted, c.evictLocked(key))
 	}
-	c.parked = nil
 	c.mu.Unlock()
-	reapAll(procs)
+	reapAll(evicted)
 }
 
 // ClaudeCLIParked describes one parked process for status output.

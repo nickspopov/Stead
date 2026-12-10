@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -239,6 +240,8 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	bridge.Bridge.DumpDir = requestDumps
+	claude.Home, claude.Sessions = filepath.Join(home, "cli", provider.ClaudeCLIProvider), db
+	bridge.Agy.Home, bridge.Agy.Sessions = filepath.Join(home, "cli", provider.AgyProvider), db
 	d.claude = claude
 	d.defer_("Claude CLI provider", claude.Close)
 	d.agy = bridge.Agy
@@ -269,8 +272,10 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("model catalog: %w", err)
 	}
-	runtime.Models = catalog
-	runtime.LoadedModels, runtime.PrepareModel = bridge.Agy.Models, bridge.PrepareModel
+	// claude-cli windows change once the CLI reports them, so they are read live.
+	runtime.Models = slices.DeleteFunc(catalog, func(m provider.Model) bool { return m.Provider == provider.ClaudeCLIProvider })
+	runtime.LoadedModels = func() []provider.Model { return append(claude.Models(), bridge.Agy.Models()...) }
+	runtime.PrepareModel = bridge.PrepareModel
 	bridge.Agy.SweepStale()
 	if err = runtime.ConfigureSessions(); err != nil {
 		return err
@@ -431,6 +436,11 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 		}
 		d.claude.EvictIdle()
 		d.agy.EvictIdle()
+		for _, removeDeleted := range []func(context.Context) error{d.claude.RemoveDeleted, d.agy.RemoveDeleted} {
+			if err := removeDeleted(tickCtx); err != nil {
+				fmt.Fprintln(os.Stderr, "CLI session cleanup failed:", err)
+			}
+		}
 	})
 	return nil
 }

@@ -69,7 +69,8 @@ type Service struct {
 	channelNames   map[string]string
 	userNames      map[string]string
 	userDirectory  directory // users.list cache for slack.users and slack.members
-	// botUser and botID identify this app's own messages (auth.test); set once before Run starts workers.
+	identityMu     sync.Mutex
+	// botUser and botID identify this app's own messages; see identity.
 	botUser, botID string
 	connected      bool
 	active         string
@@ -152,7 +153,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.reconcile(ctx); err != nil {
 		return err
 	}
-	s.identify(ctx)
+	s.identity(ctx)
 	errorsCh := make(chan error, 4)
 	var wg sync.WaitGroup
 	for _, fn := range []func(context.Context) error{s.foreground, s.controls, s.deliver, s.socketLoop} {
@@ -265,7 +266,8 @@ func (s *Service) resolve(ctx context.Context, e inbound) (route, error) {
 // BindPostedRoute binds the thread of a message posted by conversation (slack.post) as a
 // route of that conversation, unless the thread already has an alias, so owner replies there
 // wake it. The binding is reply-only: it does not change the conversation's origin or its
-// canonical delivery route. seen_ts starts at ts for a newly bound thread. thread is the thread the message was posted into, or "" for a top-level post.
+// canonical delivery route. seen_ts starts at ts for a newly bound thread. ts is recorded as
+// posted by conversation, so other conversations see it in thread history. thread is the thread the message was posted into, or "" for a top-level post.
 func (s *Service) BindPostedRoute(ctx context.Context, conversation, channel, thread, ts string) error {
 	if thread == "" {
 		thread = ts
@@ -273,6 +275,9 @@ func (s *Service) BindPostedRoute(ctx context.Context, conversation, channel, th
 	key := s.cfg.WorkspaceID + "/" + channel + "/" + thread
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
+	if _, err := s.ledger.db.ExecContext(ctx, `INSERT OR IGNORE INTO posts(channel,ts,conversation) VALUES(?,?,?)`, channel, ts, conversation); err != nil {
+		return err
+	}
 	_, err := s.ledger.byAlias(ctx, key)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -353,7 +358,7 @@ func (s *Service) foreground(ctx context.Context) error {
 		s.mu.Unlock()
 		s.setStatus(ctx, q.Event, StatusProcessing, q.Seq)
 		turnCtx = input.WithAttachmentUpdate(input.WithPeer(turnCtx, s.peer(q.Event)), q.Event.Kind == "attachment_update")
-		input := s.inputContext(turnCtx, q.Event) + q.Event.Text
+		input := s.inputContext(turnCtx, q.Event, r.Conversation) + q.Event.Text
 		attachments := s.attachments(turnCtx, q.Event.Files)
 		var text string
 		var respondErr error

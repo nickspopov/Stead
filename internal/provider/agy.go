@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 const (
@@ -47,7 +49,9 @@ func AgyEnvironment(environ []string) []string {
 // Agy runs one `agy acp` process and session per Stead conversation, parked
 // between steps like ClaudeCLI. A model tool call reaches Stead as an MCP
 // tools/call through MCPCommand (a relay to a per-process unix socket); the
-// call stays open until the next step brings Stead's result.
+// call stays open until the next step brings Stead's result. With Sessions,
+// agy keeps each conversation's session in a data dir under Home, and a new
+// process resumes it after the parked one is gone.
 type Agy struct {
 	Command string
 	Env     []string
@@ -56,6 +60,11 @@ type Agy struct {
 	// MaxParked bounds parked processes (default 4); IdleTimeout reaps them (default 10 minutes).
 	MaxParked   int
 	IdleTimeout time.Duration
+	// Home holds one agy data dir per conversation; Sessions records their sessions.
+	Home     string
+	Sessions *store.Store
+
+	conversations cliConversations
 
 	mu      sync.Mutex
 	parked  map[string]*agyProc
@@ -111,7 +120,7 @@ func agyCatalog(available []agyModelEntry) []Model {
 func (a *Agy) Status(ctx context.Context) ([]Model, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	p, err := a.start(ctx, agyConfig{toolsDisabled: true})
+	p, err := a.start(ctx, agyConfig{toolsDisabled: true}, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +256,7 @@ type agyProc struct {
 	reap     func()
 	config   agyConfig
 	session  string
+	resumed  bool
 	models   json.RawMessage
 	nextID   int
 	promptID int
@@ -269,38 +279,57 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// agyAgent is the custom agent: Stead's system prompt replaces agy's, built-in
-// tools and the owner's customizations are excluded, and the only MCP server
-// is the private data dir's "stead".
+// agyAgent is the custom agent: it replaces agy's system prompt, excludes
+// built-in tools and the owner's customizations, and its only MCP server is
+// the data dir's "stead". agy fixes the agent when it creates a session, so
+// Stead's system prompt is not part of it: it is appended to every session/new
+// and session/resume, where the latest append replaces the earlier one.
 func agyAgent(cfg agyConfig) string {
 	inherit := "false"
 	if !cfg.toolsDisabled {
 		inherit = "true"
 	}
 	return "---\nname: stead\ndescription: Stead conversation agent\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ninheritCustomizations: false\ninheritMcp: " +
-		inherit + "\ntools: []\n---\n# Stead\n\n" + cfg.system + "\n"
+		inherit + "\ntools: []\n---\n# Stead\n"
 }
 
-func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
-	dir, err := os.MkdirTemp("", "stead-agy-")
+// start runs agy on the data dir under dir, or in a throw-away one when dir is
+// empty, and opens a session: it resumes session resume when agy still has it,
+// else it starts a new one. The MCP socket lives in a short per-process temp
+// dir (unix socket paths are limited to 104 bytes on macOS), so mcp_config.json
+// is rewritten at every start.
+func (a *Agy) start(ctx context.Context, cfg agyConfig, dir, resume string) (*agyProc, error) {
+	temp, err := os.MkdirTemp("", "stead-agy-")
 	if err != nil {
 		return nil, err
 	}
+	if dir == "" {
+		dir = temp
+	} else {
+		err = conversationDir(dir)
+	}
 	work, gemini := filepath.Join(dir, "work"), filepath.Join(dir, "gemini")
 	agents := filepath.Join(work, ".agents", "agents")
-	if err = os.MkdirAll(agents, 0o700); err == nil {
+	if err == nil && resume == "" {
+		// A new session replaces the conversation's earlier ones.
+		err = os.RemoveAll(gemini)
+	}
+	if err == nil {
+		err = os.MkdirAll(agents, 0o700)
+	}
+	if err == nil {
 		err = os.MkdirAll(filepath.Join(gemini, "config"), 0o700)
 	}
 	if err == nil {
 		err = os.WriteFile(filepath.Join(agents, "stead.md"), []byte(agyAgent(cfg)), 0o600)
 	}
 	if err == nil {
-		err = os.WriteFile(filepath.Join(dir, agyOwnerFile), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		err = os.WriteFile(filepath.Join(temp, agyOwnerFile), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	}
 	var listener net.Listener
 	p := &agyProc{lines: make(chan []byte, 64), calls: make(chan agyCall), ready: make(chan struct{}), halt: make(chan struct{}), done: make(chan struct{}), exited: make(chan struct{}), config: cfg}
 	if err == nil && !cfg.toolsDisabled {
-		socket := filepath.Join(dir, "mcp.sock")
+		socket := filepath.Join(temp, "mcp.sock")
 		server := map[string]any{"command": a.MCPCommand[0], "args": append(slices.Clone(a.MCPCommand[1:]), "--socket", socket)}
 		data, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"stead": server}})
 		if err = os.WriteFile(filepath.Join(gemini, "config", "mcp_config.json"), data, 0o600); err == nil {
@@ -308,11 +337,12 @@ func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
 		}
 	}
 	if err != nil {
-		os.RemoveAll(dir)
+		os.RemoveAll(temp)
 		return nil, err
 	}
 	cmd := exec.Command(a.Command, "acp", "--gemini-dir", gemini, "--disable-telemetry", "--include-default-customizations=false", "--agent", "stead")
-	cmd.Dir, cmd.Env = work, a.Env
+	// Conversations keep their sessions for hours: agy must not update itself under them.
+	cmd.Dir, cmd.Env = work, append(slices.Clone(a.Env), "AGY_CLI_DISABLE_AUTO_UPDATE=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	var stdout io.ReadCloser
@@ -326,7 +356,7 @@ func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
 		if listener != nil {
 			listener.Close()
 		}
-		os.RemoveAll(dir)
+		os.RemoveAll(temp)
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("provider failed (agy_missing): agy is not installed or not on PATH")
 		}
@@ -348,8 +378,8 @@ func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
 		})
 	}
 	groupAlive := func() bool { return syscall.Kill(group, 0) == nil }
-	// reap returns when the process group is gone; removing the dir deletes
-	// agy's conversation files with it.
+	// reap returns when the process group is gone. A conversation's data dir,
+	// with agy's session, stays for the next process.
 	p.reap = func() {
 		reapOnce.Do(func() {
 			p.stop()
@@ -369,7 +399,7 @@ func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
 				}
 			}
 			killTimer.Stop()
-			os.RemoveAll(dir)
+			os.RemoveAll(temp)
 		})
 	}
 	go func() {
@@ -392,7 +422,7 @@ func (a *Agy) start(ctx context.Context, cfg agyConfig) (*agyProc, error) {
 	hctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	stopped := context.AfterFunc(hctx, p.stop)
-	err = p.handshake(hctx)
+	err = p.handshake(hctx, resume)
 	if !stopped() && err == nil {
 		err = hctx.Err()
 	}
@@ -532,6 +562,8 @@ func acpFailure(method string, e *struct {
 	return fmt.Errorf("provider failed (agy_error): agy %s failed with JSON-RPC error %d", method, e.Code)
 }
 
+var errAgyResume = errors.New("provider failed (agy_resume): agy could not resume the session")
+
 // agyStops maps ACP stop reasons other than end_turn to failure codes.
 var agyStops = map[string]string{"max_tokens": "agy_max_tokens", "max_turn_requests": "agy_max_turn_requests", "refusal": "agy_refusal", "cancelled": "agy_cancelled"}
 
@@ -563,27 +595,58 @@ func (p *agyProc) call(ctx context.Context, method string, params any) (json.Raw
 	}
 }
 
-func (p *agyProc) handshake(ctx context.Context) error {
-	if _, err := p.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false}}); err != nil {
-		return err
-	}
-	raw, err := p.call(ctx, "session/new", map[string]any{"cwd": p.cmd.Dir, "mcpServers": []any{}})
+func (p *agyProc) handshake(ctx context.Context, resume string) error {
+	raw, err := p.call(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false}})
 	if err != nil {
 		return err
 	}
-	var session struct {
-		SessionID string `json:"sessionId"`
-		Models    struct {
-			Available json.RawMessage `json:"availableModels"`
-		} `json:"models"`
+	// Stead's system prompt reaches agy only as this append.
+	var agent struct {
+		Capabilities struct {
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
 	}
-	if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
-		return errors.New("provider failed (agy_protocol): agy returned no session")
+	if json.Unmarshal(raw, &agent) != nil || !agent.Capabilities.Meta.Antigravity.SystemPrompt.Append {
+		return errors.New("provider failed (agy_protocol): agy does not offer a system prompt append")
 	}
-	p.session, p.models = session.SessionID, session.Models.Available
+	params := map[string]any{"cwd": p.cmd.Dir, "mcpServers": []any{}}
+	if p.config.system != "" {
+		params["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]string{"append": p.config.system}}}
+	}
+	if resume != "" {
+		params["sessionId"] = resume
+		if _, err = p.call(ctx, "session/resume", params); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			return errAgyResume
+		}
+		p.session, p.resumed = resume, true
+	} else {
+		if raw, err = p.call(ctx, "session/new", params); err != nil {
+			return err
+		}
+		var session struct {
+			SessionID string `json:"sessionId"`
+			Models    struct {
+				Available json.RawMessage `json:"availableModels"`
+			} `json:"models"`
+		}
+		if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
+			return errors.New("provider failed (agy_protocol): agy returned no session")
+		}
+		p.session, p.models = session.SessionID, session.Models.Available
+	}
 	if p.config.model == "" {
 		return nil
 	}
+	// A resumed session does not keep its model and thinking level reliably.
 	options := [][2]string{{"model", p.config.model}}
 	if p.config.thinking != "" {
 		options = append(options, [2]string{"thought_level", p.config.thinking})
@@ -779,12 +842,13 @@ func agyRow(row Message) string {
 }
 
 const (
-	agyTranscriptHead = "[Stead transcript: the earlier part of this conversation, replayed as plain text because this session cannot load it natively. Tool calls in it already ran; do not repeat them.]\n"
+	agyTranscriptHead = "[Stead transcript: the earlier part of this conversation, replayed as plain text because this session has not seen it. Tool calls in it already ran; do not repeat them.]\n"
 	agyTranscriptTail = "\n[End of transcript.]\n"
 )
 
 // agyTranscript renders history agy has not seen as labeled plain text (agy
-// cannot load native history) in at most limit bytes where possible. The first
+// cannot import Stead's rows into a session; it gets them only when no agy
+// session of the conversation can be resumed) in at most limit bytes where possible. The first
 // user row and the newest row, with the tool calls its results answer, always
 // stay; the oldest other rows are replaced by a note, and a cut never leaves a
 // tool result without its call.
@@ -866,6 +930,11 @@ func encodeRows(rows []Message) [][]byte {
 // result, or new user rows after a finished turn. It returns the result row or
 // the user rows. A request without the step's rows discarded it.
 func (p *agyProc) resume(rows []Message, cfg agyConfig) (*Message, []Message, bool) {
+	// agy's open turn keeps its system prompt; a change (a memory write by the
+	// call, say) applies from the next turn on.
+	if p.pending != nil {
+		cfg.system = p.config.system
+	}
 	if cfg != p.config || p.pending != nil && time.Since(p.pending.since) > agyToolDeadline || len(rows) <= len(p.seen)+1 {
 		return nil, nil, false
 	}
@@ -916,12 +985,19 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 	var toolResult *Message
 	var input []Message
 	if req.Conversation != "" {
+		unlock, err := a.conversations.lock(ctx, req.Conversation)
+		if err != nil {
+			return Result{}, err
+		}
+		defer unlock()
 		if p = a.take(req.Conversation); p != nil {
 			var ok bool
 			if toolResult, input, ok = p.resume(req.Messages, cfg); !ok {
 				p.reap()
 				p = nil
 			}
+		} else if err = a.conversations.evicted(ctx, req.Conversation); err != nil {
+			return Result{}, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -931,6 +1007,22 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	var err error
+	dir := ""
+	var record store.CLISession
+	if req.Conversation != "" && a.Sessions != nil {
+		dir = filepath.Join(a.Home, req.Conversation)
+		var found bool
+		if record, found, err = a.Sessions.CLISession(ctx, req.Conversation, AgyProvider); err == nil && found {
+			// A step that fails or is interrupted leaves the session unknown.
+			err = a.Sessions.DeleteCLISession(ctx, req.Conversation, AgyProvider)
+		}
+		if err != nil {
+			if p != nil {
+				p.reap()
+			}
+			return Result{}, err
+		}
+	}
 	delivered := false
 	if p != nil && toolResult != nil {
 		content := []any{map[string]string{"type": "text", "text": toolResult.Text}}
@@ -961,9 +1053,20 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 	}
 	fresh := p == nil
 	if fresh {
-		if p, err = a.start(ctx, cfg); err != nil {
+		resume := ""
+		if rest, ok := agyResumable(record, req.Messages, cfg); ok {
+			resume, input = record.SessionID, rest
+		}
+		p, err = a.start(ctx, cfg, dir, resume)
+		if errors.Is(err, errAgyResume) {
+			// Whatever failed (an unknown session, an agy update that cannot
+			// read it, an exit), a new process starts a new session that replays.
+			p, err = a.start(ctx, cfg, dir, "")
+		}
+		if err != nil {
 			return Result{}, err
 		}
+		fresh = !p.resumed
 	}
 	if !a.enter(p) {
 		p.reap()
@@ -991,8 +1094,35 @@ func (a *Agy) Complete(ctx context.Context, req Request) (Result, error) {
 	}
 	p.seen, p.last = encodeRows(req.Messages), result
 	p.used = time.Now()
+	if dir != "" {
+		// The record is a cache: a failed write costs a replay. agy's session
+		// lives in the Stead home, so a backup restores it with the record.
+		_ = a.Sessions.PutCLISession(ctx, store.CLISession{Conversation: req.Conversation, Provider: AgyProvider, SessionID: p.session,
+			SeenCount: len(p.seen), SeenHash: agySeenHash(cfg, p.seen, result.Text)})
+	}
 	a.park(ctx, req.Conversation, p)
 	return result, nil
+}
+
+// agySeenHash covers the rows a session has seen, the text of its last answer
+// and the agent file, which agy fixed when it created the session.
+func agySeenHash(cfg agyConfig, seen [][]byte, answer string) string {
+	return seenHash(append(append([][]byte{[]byte(agyAgent(cfg))}, seen...), []byte(answer))...)
+}
+
+// agyResumable returns the new user rows when rows are what the recorded
+// session has seen, its answer, and then only user rows. A tool result is not
+// resumed: the call it answers was lost with its process.
+func agyResumable(record store.CLISession, rows []Message, cfg agyConfig) ([]Message, bool) {
+	n := record.SeenCount
+	if record.SessionID == "" || n+1 >= len(rows) || rows[n].Role != "assistant" || rows[n].ToolCallID != "" {
+		return nil, false
+	}
+	rest := rows[n+1:]
+	if agySeenHash(cfg, encodeRows(rows[:n]), rows[n].Text) != record.SeenHash || slices.ContainsFunc(rest, func(m Message) bool { return m.Role != "user" }) {
+		return nil, false
+	}
+	return rest, true
 }
 
 // enter registers an in-flight process so Close can stop it.
@@ -1037,16 +1167,25 @@ func (a *Agy) unparkLocked(conversation string) {
 	}
 }
 
+// evictLocked unparks the conversation's process and returns its reap, which
+// ends the conversation's exiting mark; a.mu is held.
+func (a *Agy) evictLocked(conversation string) func() {
+	p := a.parked[conversation]
+	a.unparkLocked(conversation)
+	done := a.conversations.evicting(conversation)
+	return func() { p.reap(); done() }
+}
+
 // retire reaps p if it is still parked under token for the conversation.
 func (a *Agy) retire(conversation string, p *agyProc, token uint64) {
 	a.mu.Lock()
-	parked := a.parked[conversation] == p && p.parking == token
-	if parked {
-		a.unparkLocked(conversation)
+	var reap func()
+	if a.parked[conversation] == p && p.parking == token {
+		reap = a.evictLocked(conversation)
 	}
 	a.mu.Unlock()
-	if parked {
-		p.reap()
+	if reap != nil {
+		reap()
 	}
 }
 
@@ -1061,17 +1200,13 @@ func (a *Agy) park(ctx context.Context, conversation string, p *agyProc) {
 	if limit == 0 {
 		limit = 4
 	}
-	var evicted []*agyProc
+	var evicted []func()
 	a.mu.Lock()
 	if a.closed {
-		evicted = append(evicted, p)
+		evicted = append(evicted, p.reap)
 	} else {
 		if a.parked == nil {
 			a.parked = map[string]*agyProc{}
-		}
-		if a.parked[conversation] != nil {
-			evicted = append(evicted, a.parked[conversation])
-			a.unparkLocked(conversation)
 		}
 		a.parkSeq++
 		token := a.parkSeq
@@ -1089,21 +1224,11 @@ func (a *Agy) park(ctx context.Context, conversation string, p *agyProc) {
 					oldest = key
 				}
 			}
-			evicted = append(evicted, a.parked[oldest])
-			a.unparkLocked(oldest)
+			evicted = append(evicted, a.evictLocked(oldest))
 		}
 	}
 	a.mu.Unlock()
-	reapAgy(evicted)
-}
-
-func reapAgy(procs []*agyProc) {
-	var wg sync.WaitGroup
-	for _, p := range procs {
-		wg.Add(1)
-		go func() { defer wg.Done(); p.reap() }()
-	}
-	wg.Wait()
+	reapAll(evicted)
 }
 
 // EvictIdle reaps parked processes unused for IdleTimeout (default 10 minutes).
@@ -1112,16 +1237,15 @@ func (a *Agy) EvictIdle() {
 	if timeout == 0 {
 		timeout = 10 * time.Minute
 	}
-	var evicted []*agyProc
+	var evicted []func()
 	a.mu.Lock()
 	for key, p := range a.parked {
 		if time.Since(p.used) >= timeout {
-			evicted = append(evicted, p)
-			a.unparkLocked(key)
+			evicted = append(evicted, a.evictLocked(key))
 		}
 	}
 	a.mu.Unlock()
-	reapAgy(evicted)
+	reapAll(evicted)
 }
 
 // Close reaps every parked process, stops in-flight ones (their steps fail
@@ -1129,16 +1253,29 @@ func (a *Agy) EvictIdle() {
 func (a *Agy) Close() {
 	a.mu.Lock()
 	a.closed = true
-	var procs []*agyProc
-	for key, p := range a.parked {
-		procs = append(procs, p)
-		a.unparkLocked(key)
+	var evicted []func()
+	for key := range a.parked {
+		evicted = append(evicted, a.evictLocked(key))
 	}
 	for p := range a.active {
 		p.stop()
 	}
 	a.mu.Unlock()
-	reapAgy(procs)
+	reapAll(evicted)
+}
+
+// RemoveDeleted deletes the data dir of every conversation that no longer
+// exists, unless a process of it still runs.
+func (a *Agy) RemoveDeleted(ctx context.Context) error {
+	if a.Sessions == nil {
+		return nil
+	}
+	parked := func(conversation string) bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.parked[conversation] != nil
+	}
+	return a.conversations.removeDeleted(ctx, a.Sessions, AgyProvider, a.Home, parked, nil)
 }
 
 const agyOwnerFile = "owner.pid"

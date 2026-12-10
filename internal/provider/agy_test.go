@@ -164,8 +164,21 @@ func TestAgyToolStepParksAndResumes(t *testing.T) {
 	}
 	var agent string
 	_ = json.Unmarshal(logged(rows, "agent")[1], &agent)
-	if !strings.Contains(agent, "excludeDefaultComponents: true") || !strings.Contains(agent, "inheritMcp: true") || !strings.HasSuffix(agent, "# Stead\n\nYou are Stead.\n") {
+	if !strings.Contains(agent, "excludeDefaultComponents: true") || !strings.Contains(agent, "inheritMcp: true") || !strings.HasSuffix(agent, "# Stead\n") {
 		t.Fatalf("agent = %q", agent)
+	}
+	var session struct {
+		Meta struct {
+			Antigravity struct {
+				SystemPrompt struct {
+					Append string `json:"append"`
+				} `json:"systemPrompt"`
+			} `json:"antigravity"`
+		} `json:"_meta"`
+	}
+	_ = json.Unmarshal(logged(rows, "new")[1], &session)
+	if session.Meta.Antigravity.SystemPrompt.Append != "You are Stead." {
+		t.Fatalf("session/new = %s", logged(rows, "new")[1])
 	}
 	var env []string
 	_ = json.Unmarshal(logged(rows, "env")[0], &env)

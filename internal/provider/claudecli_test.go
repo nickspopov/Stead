@@ -13,10 +13,12 @@ import (
 	"time"
 )
 
-// fakeClaude replays recorded stream-json. {"_await": id} waits for the host's
+// fakeClaude replays recorded stream-json. Its native sessions are empty
+// transcript files where the CLI keeps them. FAKE_CLAUDE_EXTRA adds an
+// assistant event Stead did not ask for after the fixture. {"_await": id} waits for the host's
 // control_response; {"_await_user": true} waits for the next user turn;
 // {"_sleep": s} stalls; {"_exit": n} exits as a crash.
-const fakeClaude = `import json, os, signal, sys, time
+const fakeClaude = `import json, os, re, signal, sys, time
 log = open(os.environ["FAKE_CLAUDE_LOG"], "a")
 def record(kind, value):
     log.write(json.dumps({"kind": kind, "value": value}) + "\n"); log.flush()
@@ -30,6 +32,29 @@ record("argv", args)
 record("pid", os.getpid())
 record("env", sorted(k for k in os.environ if k not in ("FAKE_CLAUDE_LOG", "FAKE_CLAUDE_FIXTURE", "__CF_USER_TEXT_ENCODING")))
 record("system", open(args[args.index("--system-prompt-file") + 1]).read())
+name = re.sub("[^A-Za-z0-9]", "-", os.path.realpath(os.getcwd()))
+if len(name) > 200:
+    import hashlib
+    name = name[:200] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
+project = os.path.join(os.environ["HOME"], ".claude", "projects", name)
+transcript = None
+if "--resume" in args:
+    transcript = os.path.join(project, args[args.index("--resume") + 1] + ".jsonl")
+    if os.environ.get("FAKE_CLAUDE_RESUME_FAIL") or not os.path.exists(transcript):
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 0})); sys.exit(1)
+if "--session-id" in args:
+    transcript = os.path.join(project, args[args.index("--session-id") + 1] + ".jsonl")
+    if os.path.exists(transcript):
+        sys.exit(1)
+    os.makedirs(project, exist_ok=True); open(transcript, "w").close()
+unrecorded = {"type": "assistant", "message": {"id": "msg_unrecorded", "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "An answer Stead never asked for."}]}}
+def flush(*_):
+    # FAKE_CLAUDE_TERM_FLUSH: a last model record written while shutting down.
+    open(transcript, "a").write(json.dumps(unrecorded) + "\n")
+    sys.stdout.write(json.dumps(unrecorded) + "\n"); sys.stdout.flush()
+    os._exit(0)
+if os.environ.get("FAKE_CLAUDE_TERM_FLUSH"):
+    signal.signal(signal.SIGTERM, flush)
 if os.environ.get("FAKE_CLAUDE_GRANDCHILD"):
     import subprocess
     child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -68,8 +93,12 @@ for line in open(os.environ["FAKE_CLAUDE_FIXTURE"]):
         sys.exit(event["_exit"])
     else:
         emit(event)
+if os.environ.get("FAKE_CLAUDE_EXTRA"):
+    emit(unrecorded)
 for _ in stdin:
     pass
+if os.environ.get("FAKE_CLAUDE_TERM_FLUSH"):
+    flush()
 `
 
 type fakeLog struct {

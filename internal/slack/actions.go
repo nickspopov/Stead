@@ -198,7 +198,7 @@ func (s *Service) whereami(ctx context.Context, conversation string, args json.R
 	if err := decodeArgs(args, &struct{}{}); err != nil {
 		return nil, err
 	}
-	rows, err := s.ledger.db.QueryContext(ctx, `SELECT channel,thread FROM routes WHERE conversation=? ORDER BY rowid`, conversation)
+	rows, err := s.ledger.db.QueryContext(ctx, `SELECT channel,thread,reply_only FROM routes WHERE conversation=? ORDER BY rowid`, conversation)
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +206,17 @@ func (s *Service) whereami(ctx context.Context, conversation string, args json.R
 		Channel     string `json:"channel"`
 		ChannelName string `json:"channel_name,omitempty"`
 		Thread      string `json:"thread,omitempty"`
+		ReplyOnly   bool   `json:"reply_only,omitempty"`
 	}
 	var places []place
 	for rows.Next() {
 		var p place
-		if err := rows.Scan(&p.Channel, &p.Thread); err != nil {
+		if err := rows.Scan(&p.Channel, &p.Thread, &p.ReplyOnly); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if strings.HasPrefix(p.Channel, "D") {
+			p.Thread = ""
 		}
 		places = append(places, p)
 	}

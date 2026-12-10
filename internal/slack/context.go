@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,21 +18,29 @@ const (
 	historyTimeout      = 10 * time.Second
 )
 
-// identify learns the bot's own user and bot IDs so thread history can exclude its messages.
-func (s *Service) identify(ctx context.Context) {
-	out, err := s.api(ctx, "auth.test", s.cfg.BotToken, map[string]any{})
-	if err != nil {
-		s.warning("Slack auth.test failed; own messages may appear in thread history: " + safeAPIError(err))
-		return
+// identity returns the bot's own user and bot IDs so thread history can exclude its messages.
+// Until auth.test succeeds, every call retries it.
+func (s *Service) identity(ctx context.Context) (user, bot string) {
+	s.identityMu.Lock()
+	defer s.identityMu.Unlock()
+	if s.botUser == "" && s.botID == "" {
+		out, err := s.api(ctx, "auth.test", s.cfg.BotToken, map[string]any{})
+		if err != nil {
+			msg := "Slack auth.test failed; own messages may appear in thread history: " + safeAPIError(err)
+			s.warning(msg)
+			fmt.Fprintln(os.Stderr, msg)
+			return "", ""
+		}
+		json.Unmarshal(out["user_id"], &s.botUser)
+		json.Unmarshal(out["bot_id"], &s.botID)
 	}
-	json.Unmarshal(out["user_id"], &s.botUser)
-	json.Unmarshal(out["bot_id"], &s.botID)
+	return s.botUser, s.botID
 }
 
-// inputContext returns the text placed before an inbound message: thread history for a
-// channel thread (D6) and a one-line location header (D5). It also advances the thread's
-// seen_ts. It runs in foreground after claim, never on the acknowledgement path.
-func (s *Service) inputContext(ctx context.Context, e inbound) string {
+// inputContext returns the text placed before an inbound message for conversation: thread
+// history for a channel thread (D6) and a one-line location header (D5). It runs in
+// foreground after claim, never on the acknowledgement path.
+func (s *Service) inputContext(ctx context.Context, e inbound, conversation string) string {
 	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
 	if e.Direct {
@@ -42,12 +51,8 @@ func (s *Service) inputContext(ctx context.Context, e inbound) string {
 		thread = e.TS
 	}
 	var out string
-	key := s.cfg.WorkspaceID + "/" + e.Channel + "/" + thread
 	if e.Thread != "" && e.SourceSeq == 0 {
-		out = s.threadHistory(ctx, e, key)
-	}
-	if err := s.ledger.markSeen(ctx, key, e.TS); err != nil {
-		s.warning("Slack seen_ts update failed")
+		out = s.threadHistory(ctx, e, conversation)
 	}
 	channel := e.Channel
 	if name := s.channelName(ctx, e.Channel); name != "" {
@@ -71,11 +76,21 @@ type historyMessage struct {
 	} `json:"files"`
 }
 
-func (s *Service) threadHistory(ctx context.Context, e inbound, key string) string {
-	seen, err := s.ledger.seen(ctx, key)
+// threadHistory lists the thread's messages after the later of its seen_ts and the newest
+// input the agent already has, minus the messages conversation itself posted.
+func (s *Service) threadHistory(ctx context.Context, e inbound, conversation string) string {
+	seen, err := s.ledger.seen(ctx, threadKey(e))
 	if err != nil {
 		return "(thread history unavailable: ledger_error)\n"
 	}
+	given, err := s.ledger.given(ctx, e)
+	if err != nil {
+		return "(thread history unavailable: ledger_error)\n"
+	}
+	if tsAfter(given, seen) {
+		seen = given
+	}
+	botUser, botID := s.identity(ctx)
 	var messages []historyMessage
 	cursor, omitted := "", 0
 	for {
@@ -97,11 +112,20 @@ func (s *Service) threadHistory(ctx context.Context, e inbound, key string) stri
 		json.Unmarshal(out["messages"], &page)
 		json.Unmarshal(out["response_metadata"], &meta)
 		for _, m := range page {
-			// Only messages strictly between what Stead has seen and the trigger, minus its own.
-			own := (s.botUser != "" && m.User == s.botUser) || (s.botID != "" && m.BotID == s.botID)
-			if tsAfter(m.TS, seen) && tsAfter(e.TS, m.TS) && !own {
-				messages = append(messages, m)
+			if !tsAfter(m.TS, seen) || !tsAfter(e.TS, m.TS) {
+				continue
 			}
+			// This app's messages are the conversation's own unless another conversation posted them.
+			if (botUser != "" && m.User == botUser) || (botID != "" && m.BotID == botID) {
+				by, err := s.ledger.postedBy(ctx, e.Channel, m.TS)
+				if err != nil {
+					return "(thread history unavailable: ledger_error)\n"
+				}
+				if by == "" || by == conversation {
+					continue
+				}
+			}
+			messages = append(messages, m)
 		}
 		if len(messages) > historyMessages {
 			omitted += len(messages) - historyMessages

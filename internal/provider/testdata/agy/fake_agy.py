@@ -150,13 +150,28 @@ while True:
     m = next_msg()
     method, rid = m.get("method"), m.get("id")
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "0"}}})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.5.21"},
+              "agentCapabilities": {"_meta": {"antigravity": {"systemPrompt": {"append": scenario != "noappend"}}}}}})
+    elif method == "session/resume":
+        record("resume", m["params"])
+        path = os.path.join(gemini, "sessions", m["params"]["sessionId"])
+        if os.path.exists(path) and open(path).read() == "exit":
+            sys.exit(1)
+        if not os.path.exists(path):
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "Failed to read session"}})
+            continue
+        session = m["params"]["sessionId"]
+        start_mcp()
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
     elif method == "session/new":
         if scenario == "slowstart" and os.path.exists(os.environ["FAKE_AGY_LOG"] + ".slow"):
             continue
         if scenario == "loggedout":
             send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
             continue
+        record("new", m["params"])
+        os.makedirs(os.path.join(gemini, "sessions"), exist_ok=True)
+        open(os.path.join(gemini, "sessions", session), "w").close()
         start_mcp()
         send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": session, "models": {"availableModels": [
             {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}, {"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},

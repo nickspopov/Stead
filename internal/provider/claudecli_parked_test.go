@@ -156,7 +156,6 @@ func TestClaudeCLIParkedDivergenceStartsFresh(t *testing.T) {
 			req.Messages = append([]Message{{Role: "user", Text: "Summary: the user asked for 6*7."}}, m[1:]...)
 		},
 		"thinking change": func(m []Message, req *Request) { req.Thinking = "high" },
-		"system change":   func(m []Message, req *Request) { req.System += " Memory revision 2." },
 		"rewritten row": func(m []Message, req *Request) {
 			req.Messages = slices.Clone(m)
 			req.Messages[0].Text = "Use python_repl"

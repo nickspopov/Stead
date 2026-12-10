@@ -291,8 +291,20 @@ func TestSlackPostBindsRouteToCallingConversation(t *testing.T) {
 		t.Fatalf("thread post %v result %v", last, result)
 	}
 	where := call(t, s, "slack.whereami", false, `{}`)
-	if jsonOf(where["routes"]) != `[{"channel":"C1","thread":"900.1"}]` {
+	if jsonOf(where["routes"]) != `[{"channel":"C1","reply_only":true,"thread":"900.1"}]` {
 		t.Fatalf("whereami %v", where)
+	}
+}
+
+func TestWhereamiReportsDMRouteTopLevel(t *testing.T) {
+	_, s := postFake(t, 0)
+	r, err := s.resolve(context.Background(), event("Ev1", "100.1", "", "hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.Call(context.Background(), r.Conversation, "slack.whereami", json.RawMessage(`{}`), false)
+	if err != nil || string(out) != `{"routes":[{"channel":"D123"}],"truncated":false}` {
+		t.Fatalf("whereami %s %v", out, err)
 	}
 }
 

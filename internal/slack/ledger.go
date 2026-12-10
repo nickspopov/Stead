@@ -110,6 +110,7 @@ func openLedger(path string) (*ledger, error) {
  CREATE TABLE IF NOT EXISTS inbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, physical TEXT UNIQUE NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', route_id TEXT NOT NULL DEFAULT '', source_seq INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, conversation TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL, reply_only INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS aliases (key TEXT PRIMARY KEY, route_id TEXT NOT NULL REFERENCES routes(id), seen_ts TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS posts (channel TEXT NOT NULL, ts TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY(channel,ts));
  CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, inbox_seq INTEGER, part INTEGER, channel TEXT NOT NULL, thread TEXT NOT NULL, text TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL DEFAULT 'post', stream_ts TEXT NOT NULL DEFAULT '', new_conversation TEXT NOT NULL DEFAULT '', new_route_id TEXT NOT NULL DEFAULT '', new_alias TEXT NOT NULL DEFAULT '', dedup_key TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'pending', message_ts TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', next_try INTEGER NOT NULL DEFAULT 0, markdown INTEGER NOT NULL DEFAULT 1, UNIQUE(inbox_seq,part));
  CREATE INDEX IF NOT EXISTS inbox_dispatch ON inbox(state,seq);
  CREATE INDEX IF NOT EXISTS outbox_dispatch ON outbox(state,next_try);
@@ -242,6 +243,14 @@ func (l *ledger) close() error {
 	return e
 }
 func aliasKey(e inbound) string { return e.Workspace + "/" + e.Channel + "/" + e.Thread }
+
+// threadKey is the alias key of the thread e belongs to; a top-level message starts its own thread.
+func threadKey(e inbound) string {
+	if e.Thread == "" {
+		e.Thread = e.TS
+	}
+	return aliasKey(e)
+}
 func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -520,6 +529,11 @@ func (l *ledger) delivered(ctx context.Context, id, state, ts, why string, after
 	if err != nil {
 		return err
 	}
+	if state == "accepted" {
+		if err = markAnswered(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	if err = enqueueStreamAborts(ctx, tx); err != nil {
 		return err
 	}
@@ -543,6 +557,57 @@ func (l *ledger) counts(ctx context.Context) (string, error) {
 	return strings.Join(parts, ", "), rows.Err()
 }
 
+// inputsOf decodes the inbox bodies a query selects.
+func inputsOf(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]inbound, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var inputs []inbound
+	for rows.Next() {
+		var body string
+		var e inbound
+		if err = rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(body), &e); err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, e)
+	}
+	return inputs, rows.Err()
+}
+
+// given returns the newest ts before e in e's thread of an input the agent already has: its run
+// is running, or done with its answer not yet delivered.
+func (l *ledger) given(ctx context.Context, e inbound) (string, error) {
+	inputs, err := inputsOf(ctx, l.db, `SELECT i.body FROM inbox i WHERE i.channel=? AND i.kind IN ('message','mention')
+ AND (i.state='running' OR (i.state='done' AND EXISTS (SELECT 1 FROM outbox o WHERE o.inbox_seq=i.steer_root AND o.operation='post' AND o.state IN ('pending','claimed','sending'))))`, e.Channel)
+	if err != nil {
+		return "", err
+	}
+	var newest string
+	for _, in := range inputs {
+		if threadKey(in) == threadKey(e) && tsAfter(e.TS, in.TS) && tsAfter(in.TS, newest) {
+			newest = in.TS
+		}
+	}
+	return newest, nil
+}
+
+// postedBy returns the conversation that posted ts in channel through slack.post, or "".
+func (l *ledger) postedBy(ctx context.Context, channel, ts string) (string, error) {
+	var conversation string
+	err := l.db.QueryRowContext(ctx, `SELECT conversation FROM posts WHERE channel=? AND ts=?`, channel, ts).Scan(&conversation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return conversation, err
+}
+
 // seen returns the newest Slack ts Stead has seen in the thread bound to key.
 func (l *ledger) seen(ctx context.Context, key string) (string, error) {
 	var ts string
@@ -553,10 +618,29 @@ func (l *ledger) seen(ctx context.Context, key string) (string, error) {
 	return ts, err
 }
 
-// markSeen advances seen_ts of an existing alias; it never moves backwards.
+// markSeenSQL advances seen_ts of an existing alias; it never moves backwards.
+const markSeenSQL = `UPDATE aliases SET seen_ts=?1 WHERE key=?2 AND (length(?1)>length(seen_ts) OR (length(?1)=length(seen_ts) AND ?1>seen_ts))`
+
 func (l *ledger) markSeen(ctx context.Context, key, ts string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, err := l.db.ExecContext(ctx, `UPDATE aliases SET seen_ts=?1 WHERE key=?2 AND (length(?1)>length(seen_ts) OR (length(?1)=length(seen_ts) AND ?1>seen_ts))`, ts, key)
+	_, err := l.db.ExecContext(ctx, markSeenSQL, ts, key)
 	return err
+}
+
+// markAnswered marks the inputs of a successful run as seen in their threads once every part
+// of its answer, which includes the accepted outbox row id, is accepted. Failed and cancelled
+// runs and deliveries without an input leave the marks unchanged.
+func markAnswered(ctx context.Context, tx *sql.Tx, id string) error {
+	inputs, err := inputsOf(ctx, tx, `SELECT i.body FROM outbox o JOIN inbox i ON i.steer_root=o.inbox_seq WHERE o.id=? AND i.state='done'
+ AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.inbox_seq=o.inbox_seq AND p.operation='post' AND p.state!='accepted')`, id)
+	if err != nil {
+		return err
+	}
+	for _, e := range inputs {
+		if _, err = tx.ExecContext(ctx, markSeenSQL, e.TS, threadKey(e)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

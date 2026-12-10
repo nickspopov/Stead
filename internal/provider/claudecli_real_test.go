@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -102,5 +103,53 @@ func TestClaudeCLIRealParked(t *testing.T) {
 		if u.CacheRead == 0 {
 			t.Fatalf("step %d read no cache: %+v", i+2, u)
 		}
+	}
+}
+
+// Opt-in: a conversation's native session survives the provider: a new
+// instance resumes it after a replayed start, keeps the replayed history and
+// follows a changed system prompt. Its transcript dir is removed afterwards.
+func TestClaudeCLIRealResume(t *testing.T) {
+	if os.Getenv("STEAD_TEST_CLAUDE_CLI") != "1" {
+		t.Skip("set STEAD_TEST_CLAUDE_CLI=1 to call the real claude CLI")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	db, conversation := sessionStore(t)
+	home := t.TempDir()
+	first := &ClaudeCLI{Command: "claude", Env: ClaudeCLIEnvironment(os.Environ()), Home: home, Sessions: db}
+	req := Request{Provider: ClaudeCLIProvider, Model: "haiku", Thinking: "low", Conversation: conversation, System: "You are Stead. Answer briefly.",
+		Messages: []Message{{Role: "user", Text: "Remember the codeword PLUM-42."}, {Role: "assistant", Text: "Noted."}, {Role: "user", Text: "Reply with just OK."}}}
+	result, err := first.Complete(ctx, req)
+	first.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+	transcript := transcriptOf(t, first, record.SessionID)
+	// The project dir is this test's own (its cwd is a temp dir); Stead leaves it empty.
+	t.Cleanup(func() { os.RemoveAll(filepath.Dir(transcript)) })
+	req.Messages = append(req.Messages, Message{Role: "assistant", Text: result.Text, ProviderData: result.ProviderData},
+		Message{Role: "user", Text: "Which codeword did I give you?"})
+	req.System += " End every reply with the word KIWI."
+	second := &ClaudeCLI{Command: "claude", Env: first.Env, Home: home, Sessions: db}
+	defer second.Close()
+	if result, err = second.Complete(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	after, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+	t.Logf("resumed answer %q, session %s -> %s, transcript %s, fingerprint %q", result.Text, record.SessionID, after.SessionID, transcript, record.Fingerprint)
+	if record.SessionID == "" || record.Fingerprint == "" || transcript == "" || after.SessionID != record.SessionID || !strings.Contains(result.Text, "PLUM-42") || !strings.Contains(result.Text, "KIWI") {
+		t.Fatalf("answer %q, session %q -> %q", result.Text, record.SessionID, after.SessionID)
+	}
+	second.Close()
+	if err = db.PurgeConversation(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("transcript survived: %v", err)
 	}
 }

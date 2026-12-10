@@ -1,0 +1,609 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nickspopov/stead/internal/store"
+)
+
+func sessionStore(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	conversation, err := db.CreateConversation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db, conversation
+}
+
+// perProcess splits the fake CLI log at each process start.
+func perProcess(rows []fakeLog) [][]fakeLog {
+	var out [][]fakeLog
+	for _, row := range rows {
+		if row.Kind == "argv" {
+			out = append(out, nil)
+		}
+		if len(out) > 0 {
+			out[len(out)-1] = append(out[len(out)-1], row)
+		}
+	}
+	return out
+}
+
+func argvOf(rows []fakeLog) []string {
+	var argv []string
+	_ = json.Unmarshal(logged(rows, "argv")[0], &argv)
+	return argv
+}
+
+func flag(argv []string, name string) string {
+	if i := slices.Index(argv, name); i >= 0 && i+1 < len(argv) {
+		return argv[i+1]
+	}
+	return ""
+}
+
+// userFrames returns the user frames a process got and how many of them were
+// replayed without a model turn.
+func userFrames(rows []fakeLog) (frames, replayed int) {
+	for _, raw := range logged(rows, "frame") {
+		var f struct {
+			Type        string `json:"type"`
+			ShouldQuery *bool  `json:"shouldQuery"`
+		}
+		_ = json.Unmarshal(raw, &f)
+		if f.Type == "user" {
+			frames++
+			if f.ShouldQuery != nil {
+				replayed++
+			}
+		}
+	}
+	return frames, replayed
+}
+
+func transcriptOf(t *testing.T, cli *ClaudeCLI, session string) string {
+	t.Helper()
+	path, err := cli.transcript(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClaudeCLINativeSession(t *testing.T) {
+	resumes := []string{"restart", "system change", "long home"}
+	for _, name := range append(resumes, "resume failure", "divergence", "unexpected output", "output at shutdown", "crash", "copied transcript", "transcript written since") {
+		t.Run(name, func(t *testing.T) {
+			var env []string
+			switch name {
+			case "unexpected output":
+				env = []string{"FAKE_CLAUDE_EXTRA=1"}
+			case "output at shutdown":
+				env = []string{"FAKE_CLAUDE_TERM_FLUSH=1"}
+			}
+			cli, logs := fakeClaudeCLI(t, "text", env...)
+			db, conversation := sessionStore(t)
+			cli.Home, cli.Sessions = t.TempDir(), db
+			if name == "long home" {
+				// The CLI shortens long project names with a hash; Stead finds sessions by id.
+				cli.Home = filepath.Join(cli.Home, strings.Repeat("h", 160))
+			}
+			ctx := context.Background()
+			req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+			req.Conversation = conversation
+			first, err := cli.Complete(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, found, err := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+			argv := argvOf(logs())
+			transcript := transcriptOf(t, cli, record.SessionID)
+			if err != nil || !found || record.SeenCount != 2 || record.Fingerprint != "" || transcript == "" ||
+				flag(argv, "--session-id") != record.SessionID || flag(argv, "--system-prompt-snapshot") != "off" || slices.Contains(argv, "--no-session-persistence") {
+				t.Fatalf("record = %+v %v %v, transcript %q, argv = %q", record, found, err, transcript, argv)
+			}
+			req.Messages = append(recordStep(req.Messages, first, nil), Message{Role: "user", Text: "And plus one?"})
+			restarted := func(env ...string) *ClaudeCLI {
+				cli.Close()
+				next := &ClaudeCLI{Command: cli.Command, Env: append(slices.Clone(cli.Env), env...), Home: cli.Home, Sessions: db}
+				t.Cleanup(next.Close)
+				return next
+			}
+			next := cli
+			switch name {
+			case "restart", "long home", "output at shutdown":
+				next = restarted()
+			case "system change":
+				req.System += " Memory revision 2."
+			case "resume failure":
+				next = restarted("FAKE_CLAUDE_RESUME_FAIL=1")
+			case "divergence":
+				req.Messages[0].Text = "Compute 6*7, edited."
+			case "unexpected output":
+				// Let the reader queue the event the fake writes after its result.
+				time.Sleep(300 * time.Millisecond)
+			case "crash":
+				// The first process is still parked: no clean end was recorded.
+				next = &ClaudeCLI{Command: cli.Command, Env: cli.Env, Home: cli.Home, Sessions: db}
+				t.Cleanup(next.Close)
+			case "copied transcript", "transcript written since":
+				next = restarted()
+				data, err := os.ReadFile(transcript)
+				if err == nil && name == "copied transcript" {
+					err = os.Remove(transcript)
+				} else if err == nil {
+					data = append(data, "{}\n"...)
+				}
+				if err == nil {
+					err = os.WriteFile(transcript, data, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = next.Complete(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			processes := perProcess(logs())
+			last := processes[len(processes)-1]
+			frames, replayed := userFrames(last)
+			after, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+			if slices.Contains(resumes, name) {
+				if len(processes) != 2 || flag(argvOf(last), "--resume") != record.SessionID || frames != 1 || replayed != 0 || after.SessionID != record.SessionID || after.SeenCount != 4 {
+					t.Fatalf("processes = %d, argv = %q, frames = %d/%d, record = %+v", len(processes), argvOf(last), frames, replayed, after)
+				}
+				return
+			}
+			want := 2
+			if name == "resume failure" {
+				want = 3
+				if flag(argvOf(processes[1]), "--resume") != record.SessionID {
+					t.Fatalf("no resume attempt: %q", argvOf(processes[1]))
+				}
+			}
+			if len(processes) != want || flag(argvOf(last), "--session-id") == "" || flag(argvOf(last), "--session-id") == record.SessionID ||
+				frames != 2 || replayed != 1 || after.SessionID != flag(argvOf(last), "--session-id") {
+				t.Fatalf("processes = %d, argv = %q, frames = %d/%d, record = %+v", len(processes), argvOf(last), frames, replayed, after)
+			}
+			// The new session replaced the earlier one.
+			if _, err = os.Stat(transcript); !os.IsNotExist(err) {
+				t.Fatalf("earlier transcript kept: %v", err)
+			}
+		})
+	}
+}
+
+// A copy of a Stead home holds the original home's records. The copy neither
+// resumes nor deletes the sessions they name.
+func TestClaudeCLIRecordOfAnotherHome(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "text")
+	db, resumed := sessionStore(t)
+	deleted, err := db.CreateConversation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Home, cli.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	requests := map[string]Request{}
+	for _, id := range []string{resumed, deleted} {
+		req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+		req.Conversation = id
+		first, err := cli.Complete(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Messages = append(recordStep(req.Messages, first, nil), Message{Role: "user", Text: "And plus one?"})
+		requests[id] = req
+	}
+	cli.Close()
+	original := map[string]string{}
+	for _, id := range []string{resumed, deleted} {
+		record, _, _ := db.CLISession(ctx, id, ClaudeCLIProvider)
+		original[id] = transcriptOf(t, cli, record.SessionID)
+	}
+	copied := &ClaudeCLI{Command: cli.Command, Env: cli.Env, Home: t.TempDir(), Sessions: db}
+	t.Cleanup(copied.Close)
+	if _, err = copied.Complete(ctx, requests[resumed]); err != nil {
+		t.Fatal(err)
+	}
+	processes := perProcess(logs())
+	last := processes[len(processes)-1]
+	record, _, _ := db.CLISession(ctx, resumed, ClaudeCLIProvider)
+	canonical, _ := copied.canonical(resumed)
+	if frames, replayed := userFrames(last); flag(argvOf(last), "--session-id") == "" || frames != 2 || replayed != 1 || record.Dir != canonical {
+		t.Fatalf("argv = %q, frames = %d/%d, record = %+v", argvOf(last), frames, replayed, record)
+	}
+	if err = db.PurgeConversation(ctx, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if err = copied.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := db.CLISession(ctx, deleted, ClaudeCLIProvider); found {
+		t.Fatal("foreign record kept")
+	}
+	for _, path := range original {
+		if _, err = os.Stat(path); err != nil {
+			t.Fatalf("original home's transcript deleted: %v", err)
+		}
+	}
+}
+
+// A conversation dir that became a symlink is refused before the session it
+// would replace is deleted.
+func TestClaudeCLIRotationRefusesLinkedConversationDir(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "text")
+	db, conversation := sessionStore(t)
+	cli.Home, cli.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+	req.Conversation = conversation
+	first, err := cli.Complete(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+	record, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+	transcript := transcriptOf(t, cli, record.SessionID)
+	dir, moved := filepath.Join(cli.Home, conversation), filepath.Join(t.TempDir(), "moved")
+	if err = os.Rename(dir, moved); err == nil {
+		err = os.Symlink(moved, dir)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An edited first row needs a new session, which would replace the old one.
+	req.Messages = append(recordStep(req.Messages, first, nil), Message{Role: "user", Text: "And plus one?"})
+	req.Messages[0].Text = "Compute 6*7, edited."
+	next := &ClaudeCLI{Command: cli.Command, Env: cli.Env, Home: cli.Home, Sessions: db}
+	t.Cleanup(next.Close)
+	if _, err = next.Complete(ctx, req); err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err = os.Stat(transcript); err != nil {
+		t.Fatalf("old transcript deleted before the refusal: %v", err)
+	}
+}
+
+// A symlinked conversation dir is refused before anything runs in or below it.
+func TestCLIProvidersRefuseLinkedConversationDir(t *testing.T) {
+	db, conversation := sessionStore(t)
+	cli, _ := fakeClaudeCLI(t, "text")
+	agy, _ := fakeAgy(t, "pong")
+	ctx := context.Background()
+	for _, provider := range []string{ClaudeCLIProvider, AgyProvider} {
+		home, target := t.TempDir(), t.TempDir()
+		kept := filepath.Join(target, "gemini", "kept")
+		if err := os.MkdirAll(kept, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(home, conversation)); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if provider == ClaudeCLIProvider {
+			cli.Home, cli.Sessions = home, db
+			req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+			req.Conversation = conversation
+			_, err = cli.Complete(ctx, req)
+		} else {
+			agy.Home, agy.Sessions = home, db
+			req := agyRequest(Message{Role: "user", Text: "ping"})
+			req.Conversation = conversation
+			_, err = agy.Complete(ctx, req)
+		}
+		if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+			t.Fatalf("%s: err = %v", provider, err)
+		}
+		if _, err = os.Stat(kept); err != nil {
+			t.Fatalf("%s touched the link target: %v", provider, err)
+		}
+	}
+}
+
+// A memory write during a call changes the system prompt of the next step;
+// the CLI turn keeps its process and the change applies from the next turn.
+func TestClaudeCLISystemChangeDuringCallKeepsProcess(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, "parked")
+	ctx := context.Background()
+	messages := []Message{{Role: "user", Text: "Use python_repl to print 6*7, then add 1."}}
+	first, err := cli.Complete(ctx, conversationRequest(messages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := conversationRequest(recordStep(messages, first, kernelOutput))
+	req.System += " Memory revision 2."
+	if _, err = cli.Complete(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(logged(logs(), "argv")); n != 1 {
+		t.Fatalf("processes = %d, want the parked one", n)
+	}
+}
+
+func TestClaudeCLILearnsContextWindow(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "text")
+	db, conversation := sessionStore(t)
+	cli.Home, cli.Sessions = t.TempDir(), db
+	req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+	req.Conversation = conversation
+	if _, err := cli.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &ClaudeCLI{Sessions: db}
+	for _, models := range [][]Model{cli.Models(), restarted.Models()} {
+		if i := slices.IndexFunc(models, func(m Model) bool { return m.ID == "haiku" }); models[i].ContextWindow != 1000000 || models[0].ContextWindow != 200000 {
+			t.Fatalf("models = %+v", models)
+		}
+	}
+}
+
+func TestClaudeCLIRemovesDeletedConversations(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "text")
+	db, conversation := sessionStore(t)
+	kept, err := db.CreateConversation(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Home, cli.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	for _, id := range []string{conversation, kept} {
+		req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+		req.Conversation = id
+		if _, err = cli.Complete(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(cli.Home, conversation)
+	record, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+	keptRecord, _, _ := db.CLISession(ctx, kept, ClaudeCLIProvider)
+	transcript, keptTranscript := transcriptOf(t, cli, record.SessionID), transcriptOf(t, cli, keptRecord.SessionID)
+	project := filepath.Dir(transcript)
+	// Stead owns only the sessions it recorded: another session's transcript in
+	// the same project dir, a symlink to another dir and a stray file stay.
+	other := filepath.Join(project, "00000000-0000-4000-8000-000000000000.jsonl")
+	outside := t.TempDir()
+	if err = os.WriteFile(other, nil, 0o600); err == nil {
+		err = os.Symlink(outside, filepath.Join(cli.Home, "0123456789abcdef0123456789abcdef"))
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(cli.Home, "stray"), nil, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.PurgeConversation(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	// A parked process keeps its files.
+	if err = cli.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(transcript); err != nil {
+		t.Fatalf("removed while parked: %v", err)
+	}
+	cli.Close()
+	// A transcript that cannot be looked up or removed is reported and keeps
+	// the record and the working dir, so the next call retries.
+	for _, locked := range []struct {
+		dir  string
+		mode os.FileMode
+	}{{filepath.Dir(project), 0o000}, {project, 0o500}} {
+		if err = os.Chmod(locked.dir, locked.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err = cli.RemoveDeleted(ctx); err == nil {
+			t.Fatalf("cleanup reported success with %s mode %o", locked.dir, locked.mode)
+		}
+		if _, found, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider); !found {
+			t.Fatal("record lost before its transcript")
+		}
+		if err = os.Chmod(locked.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = cli.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{dir, transcript} {
+		if _, err = os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("%s survived: %v", gone, err)
+		}
+	}
+	if _, found, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider); found {
+		t.Fatal("record survived its cleanup")
+	}
+	for _, stays := range []string{keptTranscript, other, outside, filepath.Join(cli.Home, "stray")} {
+		if _, err = os.Stat(stays); err != nil {
+			t.Fatalf("%s removed: %v", stays, err)
+		}
+	}
+}
+
+func TestCLIConversationsOneAtATime(t *testing.T) {
+	var c cliConversations
+	ctx := context.Background()
+	unlock, err := c.lock(ctx, "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.tryLock("c1"); ok {
+		t.Fatal("second holder")
+	}
+	if other, ok := c.tryLock("c2"); !ok {
+		t.Fatal("other conversation blocked")
+	} else {
+		other()
+	}
+	got := make(chan struct{})
+	go func() {
+		next, err := c.lock(ctx, "c1")
+		if err == nil {
+			next()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("lock did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	<-got
+	// An exiting process holds the conversation until it is gone.
+	done := c.evicting("c1")
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err = c.lock(short, "c1"); err == nil {
+		t.Fatal("lock during eviction")
+	}
+	if err = c.evicted(short, "c1"); err == nil {
+		t.Fatal("evicted returned before the process was gone")
+	}
+	done()
+	if err = c.evicted(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, err = c.lock(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
+
+type agyMeta struct {
+	SessionID string `json:"sessionId"`
+	Meta      struct {
+		Antigravity struct {
+			SystemPrompt struct {
+				Append string `json:"append"`
+			} `json:"systemPrompt"`
+		} `json:"antigravity"`
+	} `json:"_meta"`
+}
+
+func TestAgyNativeSession(t *testing.T) {
+	for _, name := range []string{"restart", "system change", "resume failure", "resume exits", "divergence"} {
+		t.Run(name, func(t *testing.T) {
+			agy, logs := fakeAgy(t, "pong")
+			db, conversation := sessionStore(t)
+			agy.Home, agy.Sessions = t.TempDir(), db
+			ctx := context.Background()
+			req := agyRequest(Message{Role: "user", Text: "ping"})
+			req.Conversation = conversation
+			first, err := agy.Complete(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, found, err := db.CLISession(ctx, conversation, AgyProvider)
+			if err != nil || !found || record.SeenCount != 1 || !strings.HasPrefix(record.SessionID, "sess-") {
+				t.Fatalf("record = %+v %v %v", record, found, err)
+			}
+			session := filepath.Join(agy.Home, conversation, "gemini", "sessions", record.SessionID)
+			before := len(perProcess(logs()))
+			req.Messages = append(req.Messages, Message{Role: "assistant", Text: first.Text}, Message{Role: "user", Text: "again"})
+			next := agy
+			switch name {
+			case "restart", "resume failure", "resume exits":
+				agy.Close()
+				next = &Agy{Command: agy.Command, Env: agy.Env, MCPCommand: agy.MCPCommand, Home: agy.Home, Sessions: db}
+				t.Cleanup(next.Close)
+				if name == "resume failure" {
+					err = os.Remove(session)
+				} else if name == "resume exits" {
+					err = os.WriteFile(session, []byte("exit"), 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "system change":
+				req.System = "You are Stead, revised."
+			case "divergence":
+				req.Messages[0].Text = "ping, edited"
+			}
+			if _, err = next.Complete(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			processes := perProcess(logs())
+			last := processes[len(processes)-1]
+			got := prompts(t, last)
+			after, _, _ := db.CLISession(ctx, conversation, AgyProvider)
+			var resumed []agyMeta
+			for _, process := range processes[before:] {
+				for _, raw := range logged(process, "resume") {
+					var m agyMeta
+					_ = json.Unmarshal(raw, &m)
+					resumed = append(resumed, m)
+				}
+			}
+			switch name {
+			case "restart", "system change":
+				if len(resumed) != 1 || resumed[0].SessionID != record.SessionID || resumed[0].Meta.Antigravity.SystemPrompt.Append != req.System ||
+					!slices.Equal(got, []string{"again"}) || len(logged(last, "config")) != 2 || after.SessionID != record.SessionID || after.SeenCount != 3 {
+					t.Fatalf("resume = %+v, prompts = %q, config = %d, record = %+v", resumed, got, len(logged(last, "config")), after)
+				}
+			default:
+				// A failed resume is retried once in a new process, which replays.
+				if len(resumed) != map[string]int{"resume failure": 1, "resume exits": 1, "divergence": 0}[name] || len(got) != 1 || !strings.Contains(got[0], "[Stead transcript") ||
+					after.SessionID == record.SessionID || after.SessionID == "" {
+					t.Fatalf("resume = %+v, prompts = %q, record = %+v", resumed, got, after)
+				}
+				if _, err = os.Stat(session); !os.IsNotExist(err) {
+					t.Fatalf("earlier session kept: %v", err)
+				}
+			}
+			var env []string
+			_ = json.Unmarshal(logged(last, "env")[0], &env)
+			if !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE") {
+				t.Fatalf("env = %q", env)
+			}
+		})
+	}
+}
+
+func TestAgyRequiresSystemPromptAppend(t *testing.T) {
+	agy, _ := fakeAgy(t, "noappend")
+	if _, err := agy.Status(context.Background()); err == nil || !strings.Contains(err.Error(), "agy_protocol") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAgyRemovesDeletedConversations(t *testing.T) {
+	agy, _ := fakeAgy(t, "pong")
+	db, conversation := sessionStore(t)
+	agy.Home, agy.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	req := agyRequest(Message{Role: "user", Text: "ping"})
+	req.Conversation = conversation
+	if _, err := agy.Complete(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(agy.Home, conversation)
+	if err := db.PurgeConversation(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	if err := agy.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("removed while parked: %v", err)
+	}
+	agy.Close()
+	if err := agy.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("data dir survived: %v", err)
+	}
+}
