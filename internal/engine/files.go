@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"sync"
 
@@ -67,13 +69,12 @@ func captureEncodedImages(ctx context.Context, images []map[string]string) error
 		if err != nil || len(raw) == 0 || len(raw) > hostfiles.MaxImageBytes || base64.StdEncoding.EncodeToString(raw) != data {
 			return errors.New("image data must be canonical base64 within the 5 MiB limit")
 		}
-		validatedImage, err := hostfiles.ValidateImage(raw, item["mimeType"])
+		fitted, mime, err := hostfiles.FitImage(raw, item["mimeType"])
 		if err != nil {
 			return err
 		}
-		mime := validatedImage.MIME
-		total += len(raw)
-		validated = append(validated, map[string]string{"mimeType": mime, "data": data})
+		total += len(fitted)
+		validated = append(validated, map[string]string{"mimeType": mime, "data": base64.StdEncoding.EncodeToString(fitted)})
 	}
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
@@ -95,6 +96,49 @@ func captureEncodedImages(ctx context.Context, images []map[string]string) error
 	capture.images = append(capture.images, validated...)
 	capture.bytes += total
 	return nil
+}
+
+// fitHistoryImages fits the images of a history row to hostfiles.MaxImageSide
+// when a request is built. Images are fitted on entry; this heals rows stored
+// before that, which a provider may reject. An image that cannot be fitted
+// without growing is left out and named in the text.
+func fitHistoryImages(text string, raw json.RawMessage) (string, json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return text, raw, nil
+	}
+	var images []map[string]string
+	if err := json.Unmarshal(raw, &images); err != nil {
+		return "", nil, fmt.Errorf("history images: %w", err)
+	}
+	changed := false
+	kept := images[:0:0]
+	for _, item := range images {
+		data, err := base64.StdEncoding.DecodeString(item["data"])
+		if err == nil {
+			// Rows were validated on entry; only an image over the side is decoded again.
+			if cfg, _, configErr := image.DecodeConfig(bytes.NewReader(data)); configErr == nil && max(cfg.Width, cfg.Height) <= hostfiles.MaxImageSide {
+				kept = append(kept, item)
+				continue
+			}
+			// A fitted image larger than the stored one could push a history
+			// that fits the request byte limit over it.
+			if fitted, mime, fitErr := hostfiles.FitImage(data, ""); fitErr == nil && len(fitted) <= len(data) {
+				kept = append(kept, map[string]string{"mimeType": mime, "data": base64.StdEncoding.EncodeToString(fitted)})
+				changed = true
+				continue
+			}
+		}
+		text += "\n[An image was left out: it could not be resized for the model.]"
+		changed = true
+	}
+	if !changed {
+		return text, raw, nil
+	}
+	if len(kept) == 0 {
+		return text, nil, nil
+	}
+	encoded, err := json.Marshal(kept)
+	return text, encoded, err
 }
 
 func (e *Engine) newCellImages(config Config) *cellImages {

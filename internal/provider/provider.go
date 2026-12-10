@@ -155,8 +155,9 @@ func (b *Bridge) request(ctx context.Context, method string, req *Request) (json
 			OK     bool            `json:"ok"`
 			Result json.RawMessage `json:"result"`
 			Error  struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code     string `json:"code"`
+				Message  string `json:"message"`
+				Upstream string `json:"upstream"`
 			} `json:"error"`
 		}
 		if err = json.Unmarshal(scanner.Bytes(), &response); err != nil {
@@ -166,7 +167,7 @@ func (b *Bridge) request(ctx context.Context, method string, req *Request) (json
 			return nil, errors.New("provider response correlation mismatch")
 		}
 		if !response.OK {
-			return nil, &bridgeFailure{response.Error.Code, response.Error.Message}
+			return nil, &bridgeFailure{response.Error.Code, response.Error.Message, response.Error.Upstream}
 		}
 		return response.Result, nil
 	}
@@ -252,9 +253,15 @@ func resolveModel(models []Model, selector string) (string, string, error) {
 	return match.Provider, match.ID, nil
 }
 
-type bridgeFailure struct{ code, message string }
+// bridgeFailure is the bridge's sanitized error. upstream is set only for a
+// rejected request (HTTP 400 invalid_request_error): the provider's bounded
+// reason, kept out of message so classification never reads upstream text.
+type bridgeFailure struct{ code, message, upstream string }
 
 func (f *bridgeFailure) Error() string {
+	if f.upstream != "" {
+		return fmt.Sprintf("provider failed (%s): %s: %s", f.code, f.message, f.upstream)
+	}
 	return fmt.Sprintf("provider failed (%s): %s", f.code, f.message)
 }
 
@@ -293,6 +300,10 @@ func FailureClass(err error) string {
 
 // ContextOverflow reports a provider rejecting a request as longer than the model's window.
 func ContextOverflow(err error) bool {
+	var failure *bridgeFailure
+	if errors.As(err, &failure) {
+		return strings.Contains(failure.message, "context_overflow")
+	}
 	return err != nil && strings.Contains(err.Error(), "context_overflow")
 }
 

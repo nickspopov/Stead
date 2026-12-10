@@ -9,7 +9,7 @@ export const MAX_ROW_IMAGES = { user: 10, tool: 2 };
 export const PROVIDERS = new Set(["openai-codex", "kimi-coding", "anthropic"]);
 const THINKING_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 export class BridgeError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, upstream) { super(message); this.code = code; if (upstream) this.upstream = upstream; }
 }
 const invalid = () => { throw new BridgeError("invalid_request", "Invalid completion request or history"); };
 const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -247,7 +247,8 @@ export async function complete(request, adapter) {
     ...(typeof served === "string" && served !== model.id ? { servedModel: served } : {}),
     providerData: { version: 1, provider: model.provider, model: model.id, message: terminal } };
 }
-// Upstream error text may echo credentials, so only a status code and known class names leave the bridge.
+// Upstream error text may echo credentials, so only a status code and known class names leave the
+// bridge, apart from the reason of a rejected request (rejectionReason).
 const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|usage_limit_reached|usage limit|Connection error|Request timed out|timed out|fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|terminated)\b/;
 // Requests over the model's context window, named so the host can compact and retry.
 const CONTEXT_OVERFLOW = /prompt is too long|context_length_exceeded|maximum context length|request_too_large|input is too long/i;
@@ -257,9 +258,24 @@ export function providerFailure(event) {
   const status = (raw.match(/^\s*([1-5]\d\d)\b/) ?? raw.match(/^[^:]*\(([1-5]\d\d)\):/))?.[1];
   const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1],
     CONTEXT_OVERFLOW.test(raw) ? "context_overflow" : ""].filter(Boolean).join(", ");
-  return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""));
+  return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""),
+    status === "400" ? rejectionReason(raw) : "");
+}
+// A rejected request names what to fix in it (an oversized image, a malformed block), so the message
+// of a structured invalid_request_error envelope is the one upstream text that leaves the bridge,
+// on one line and bounded.
+const MAX_UPSTREAM_CHARS = 300;
+function rejectionReason(raw) {
+  try {
+    // Only the SDK's status prefix ("400 " or "Label (400): ") precedes the body.
+    const { error } = JSON.parse(raw.replace(/^\s*400\s+|^[^:{]*\(400\):\s*/, ""));
+    if (error?.type === "invalid_request_error" && typeof error.message === "string") {
+      return error.message.replace(/\s+/g, " ").trim().slice(0, MAX_UPSTREAM_CHARS);
+    }
+  } catch {}
+  return "";
 }
 export function publicError(error) {
-  if (error instanceof BridgeError) return { code: error.code, message: error.message };
+  if (error instanceof BridgeError) return { code: error.code, message: error.message, ...(error.upstream ? { upstream: error.upstream } : {}) };
   return { code: "provider_failed", message: "Provider request failed; check authentication, model and network" };
 }

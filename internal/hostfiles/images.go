@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -16,6 +17,10 @@ const (
 	MaxImagesBytes = 10 << 20
 	MaxImagePixels = 25_000_000
 	MaxImages      = 10
+	// MaxImageSide is the long side, in pixels, of an image a model receives.
+	// Anthropic rejects images over 2000 px once a request holds more than 20
+	// images and itself scales anything over 1568 px down.
+	MaxImageSide = 1568
 )
 
 // Image carries actual validated encoded image bytes, not a text/base64
@@ -64,12 +69,17 @@ func AttachImages(paths ...string) ([]Image, error) {
 // the aggregate attachment budget; callers own their complete batch/cell budget.
 // Returned Data aliases data, which callers must not mutate after validation.
 func ValidateImage(data []byte, claimedMIME string) (Image, error) {
+	validated, _, err := decodeImage(data, claimedMIME)
+	return validated, err
+}
+
+func decodeImage(data []byte, claimedMIME string) (Image, image.Image, error) {
 	if len(data) > MaxImageBytes {
-		return Image{}, fmt.Errorf("image exceeds %d-byte limit", MaxImageBytes)
+		return Image{}, nil, fmt.Errorf("image exceeds %d-byte limit", MaxImageBytes)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return Image{}, fmt.Errorf("invalid or unsupported image: %w", err)
+		return Image{}, nil, fmt.Errorf("invalid or unsupported image: %w", err)
 	}
 	mime := ""
 	switch format {
@@ -82,21 +92,64 @@ func ValidateImage(data []byte, claimedMIME string) (Image, error) {
 	case "webp":
 		mime = "image/webp"
 	default:
-		return Image{}, fmt.Errorf("unsupported image format %q", format)
+		return Image{}, nil, fmt.Errorf("unsupported image format %q", format)
 	}
 	if claimedMIME != "" && claimedMIME != mime {
-		return Image{}, fmt.Errorf("claimed MIME does not match decoded image format")
+		return Image{}, nil, fmt.Errorf("claimed MIME does not match decoded image format")
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxImagePixels {
-		return Image{}, fmt.Errorf("image dimensions exceed %d-pixel limit", MaxImagePixels)
+		return Image{}, nil, fmt.Errorf("image dimensions exceed %d-pixel limit", MaxImagePixels)
 	}
 	decoded, decodedFormat, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return Image{}, fmt.Errorf("corrupt image: %w", err)
+		return Image{}, nil, fmt.Errorf("corrupt image: %w", err)
 	}
 	bounds := decoded.Bounds()
 	if decodedFormat != format || bounds.Dx() > cfg.Width || bounds.Dy() > cfg.Height || (format != "gif" && (bounds.Dx() != cfg.Width || bounds.Dy() != cfg.Height)) {
-		return Image{}, fmt.Errorf("inconsistent decoded image dimensions or format")
+		return Image{}, nil, fmt.Errorf("inconsistent decoded image dimensions or format")
 	}
-	return Image{MIME: mime, Data: data, Width: cfg.Width, Height: cfg.Height}, nil
+	return Image{MIME: mime, Data: data, Width: cfg.Width, Height: cfg.Height}, decoded, nil
+}
+
+// FitImage validates data as ValidateImage does and returns it with its MIME
+// unchanged when the image's long side is at most MaxImageSide; otherwise it scales the image down to that side, keeping
+// aspect ratio and format. WebP has no encoder here and becomes PNG; a GIF keeps
+// its first frame, which must cover the canvas.
+func FitImage(data []byte, claimedMIME string) ([]byte, string, error) {
+	validated, source, err := decodeImage(data, claimedMIME)
+	if err != nil {
+		return nil, "", err
+	}
+	width, height := validated.Width, validated.Height
+	if max(width, height) <= MaxImageSide {
+		return data, validated.MIME, nil
+	}
+	if source.Bounds() != image.Rect(0, 0, width, height) {
+		return nil, "", fmt.Errorf("cannot scale a GIF whose first frame does not cover its canvas")
+	}
+	if width >= height {
+		width, height = MaxImageSide, max(1, (height*MaxImageSide+width/2)/width)
+	} else {
+		width, height = max(1, (width*MaxImageSide+height/2)/height), MaxImageSide
+	}
+	scaled := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.CatmullRom.Scale(scaled, scaled.Bounds(), source, source.Bounds(), draw.Src, nil)
+	var out bytes.Buffer
+	mime := validated.MIME
+	switch mime {
+	case "image/jpeg":
+		err = jpeg.Encode(&out, scaled, &jpeg.Options{Quality: 85})
+	case "image/gif":
+		err = gif.Encode(&out, scaled, nil)
+	default:
+		mime = "image/png"
+		err = png.Encode(&out, scaled)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("encode scaled image: %w", err)
+	}
+	if out.Len() > MaxImageBytes {
+		return nil, "", fmt.Errorf("scaled image exceeds %d-byte limit", MaxImageBytes)
+	}
+	return out.Bytes(), mime, nil
 }

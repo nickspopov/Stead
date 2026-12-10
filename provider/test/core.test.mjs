@@ -60,6 +60,25 @@ test("provider failures name status and class but never echo upstream text", () 
   assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}' } }).message,
     "Provider request failed or was cancelled (HTTP 400, invalid_request_error, context_overflow)");
 });
+test("only a rejected request passes its bounded upstream reason", () => {
+  const reason = "messages.40.content.1.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels";
+  const rejected = providerFailure({ type: "error", reason: "error",
+    error: { errorMessage: `400 {"type":"error","error":{"type":"invalid_request_error","message":"${reason}"},"request_id":"req_1"}` } });
+  assert.equal(rejected.message, "Provider request failed or was cancelled (HTTP 400, invalid_request_error)");
+  assert.deepEqual(publicError(rejected), { code: "provider_failed", message: rejected.message, upstream: reason });
+  const long = providerFailure({ type: "error", reason: "error",
+    error: { errorMessage: `OpenAI API error (400): ${JSON.stringify({ error: { type: "invalid_request_error", message: "x\n".repeat(400) } })}` } });
+  assert.equal(long.upstream.length, 300);
+  assert.ok(!/\n/.test(long.upstream));
+  for (const errorMessage of ['401 {"type":"error","error":{"type":"authentication_error","message":"secret sk-ant-123"}}',
+    '400 {"type":"error","error":{"type":"billing_error","message":"secret"}}',
+    '400 {"type":"error","error":{"type":"unsupported_value","message":"value invalid_request_error: secret"}}',
+    '400 {"type":"error","error":{"type":"invalid_request_error"},"secret":"sk-ant-123"}',
+    '400 refused input, received: {"error":{"type":"invalid_request_error","message":"secret"}}',
+    "400 invalid_request_error: secret", "secret"]) {
+    assert.deepEqual(Object.keys(publicError(providerFailure({ type: "error", reason: "error", error: { errorMessage } }))), ["code", "message"]);
+  }
+});
 test("malformed or unsupported tool calls never execute", async () => {
   for (const broken of [{ ...call("a", "1"), name: "shell" },
     { ...call("a", "1"), argumentsError: "bad json" },

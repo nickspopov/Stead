@@ -99,8 +99,8 @@ func (e *Engine) inputAttachments(ctx context.Context, conversation, inputKey, t
 
 // prepareAttachments neutralises attachment lines already in text, appends one
 // path line per attachment and returns the files in input order for the owner
-// row, and where the appended lines begin (zero when none). Valid PNG, JPEG, GIF and WebP images up to 5 MiB each (10 MiB together)
-// are also inline images; any other file, including a larger or undecodable
+// row, and where the appended lines begin (zero when none). Valid PNG, JPEG, GIF and WebP files up to 5 MiB each are also
+// inline images, fitted to hostfiles.MaxImageSide and 10 MiB together; any other file, including a larger or undecodable
 // image, reaches the model only by its path, whatever its size.
 func prepareAttachments(text string, attachments []input.Attachment) (string, json.RawMessage, json.RawMessage, int, error) {
 	var images []map[string]string
@@ -127,15 +127,15 @@ func prepareAttachments(text string, attachments []input.Attachment) (string, js
 				return "", nil, nil, 0, err
 			}
 			// An image that is too large or not decodable is still a file by its path.
-			if image, validateErr := hostfiles.ValidateImage(data, file.MIME); validateErr == nil {
+			if fitted, mime, fitErr := hostfiles.FitImage(data, file.MIME); fitErr == nil {
 				if len(images) >= MaxInputImages {
 					return "", nil, nil, 0, fmt.Errorf("at most %d images may be attached per input", MaxInputImages)
 				}
-				imageBytes += len(data)
+				imageBytes += len(fitted)
 				if imageBytes > hostfiles.MaxImagesBytes {
 					return "", nil, nil, 0, fmt.Errorf("input images exceed 10 MiB")
 				}
-				images = append(images, map[string]string{"mimeType": image.MIME, "data": base64.StdEncoding.EncodeToString(data)})
+				images = append(images, map[string]string{"mimeType": mime, "data": base64.StdEncoding.EncodeToString(fitted)})
 				file.Inline = true
 			}
 		}

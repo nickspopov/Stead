@@ -336,7 +336,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if projectionErr != nil {
 				return "", started, projectionErr
 			}
-			messages[i] = provider.Message{Role: m.Role, Text: m.Text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: m.Images}
+			text, images, fitErr := fitHistoryImages(m.Text, m.Images)
+			if fitErr != nil {
+				return "", started, fitErr
+			}
+			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images}
 		}
 		goal, goalErr := e.GoalPrompt(ctx, id)
 		if goalErr != nil {
