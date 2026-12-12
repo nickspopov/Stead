@@ -193,3 +193,55 @@ func TestRuntimeSteeringSkipsMissingReceiptAndSettlesLaterWork(t *testing.T) {
 		t.Fatal("steered work replayed")
 	}
 }
+
+type failureNoteEngine struct {
+	*steeringReceiptEngine
+	notes map[string]string
+}
+
+func (e *failureNoteEngine) FailureNote(_ context.Context, key string) (string, error) {
+	return e.notes[key], nil
+}
+
+func TestFailedSteeredInputNamesFailureStage(t *testing.T) {
+	ctx := context.Background()
+	engine := &failureNoteEngine{steeringReceiptEngine: &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}, notes: map[string]string{}}
+	s := openTest(t, engine.fakeEngine, func(config *Config) { config.Engine = engine })
+	jobs := []Job{}
+	for _, name := range []string{"noted", "plain", "hostile"} {
+		job, err := s.Schedule(ctx, JobSpec{Name: name, Prompt: name, Kind: "heartbeat", ConversationID: "root", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.admitDue(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, job)
+	}
+	if _, err := s.Steer(WithRunDestination(ctx, "root", ""), "root", func(key, text string, _ store.Source) error { engine.receipts[key] = "failed"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	occurrence := func(jobID string) Occurrence {
+		occurrences, err := s.Occurrences(ctx, jobID)
+		if err != nil || len(occurrences) != 1 {
+			t.Fatalf("occurrences %+v %v", occurrences, err)
+		}
+		return occurrences[0]
+	}
+	engine.notes["task:"+occurrence(jobs[0].ID).ID] = store.FailureCheckpointSave
+	engine.notes["task:"+occurrence(jobs[2].ID).ID] = "tool/execute UPSTREAM-SECRET-7f3a"
+	if err := s.reconcileSteering(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := occurrence(jobs[0].ID); got.Status != "failed" || got.Error != "steered input run failed (tool/checkpoint-save); effects may have occurred" {
+		t.Fatalf("noted failure %+v", got)
+	}
+	for _, job := range jobs[1:] {
+		if got := occurrence(job.ID); got.Status != "failed" || got.Error != "steered input run failed; effects may have occurred" {
+			t.Fatalf("%s failure %+v", job.Name, got)
+		}
+	}
+	if engine.count() != 0 {
+		t.Fatal("failed steered work replayed")
+	}
+}

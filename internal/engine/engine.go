@@ -237,13 +237,22 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	e.observeMessages(id, run, []store.Message{{ID: inputID, Role: "user"}})
 	e.observeRun(ctx, EventRunStarted, id, run, "running")
 	finished := false
+	// failure is the store Failure label of the phase whose error ends the run.
+	failure := ""
 	defer func() {
 		if !finished {
 			status := "failed"
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				status = "cancelled"
 			}
-			finishErr := e.Store.FinishRun(context.WithoutCancel(ctx), run, status, nil)
+			var finishErr error
+			if status == "failed" {
+				f := newRunFailure(ctx, failure, err)
+				err = f
+				finishErr = e.Store.FailRun(context.WithoutCancel(ctx), run, f.label)
+			} else {
+				finishErr = e.Store.FinishRun(context.WithoutCancel(ctx), run, status, nil)
+			}
 			if finishErr != nil {
 				err = errors.Join(err, finishErr)
 			} else {
@@ -304,6 +313,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		compactStarted := time.Now()
 		compactNotice, compactErr := e.applyPendingCompaction(ctx, id, system)
 		if compactErr != nil {
+			failure = contextFailure(compactErr, store.FailureContextCompaction)
 			return "", started, compactErr
 		}
 		e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
@@ -316,6 +326,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			assembly, buildErr := e.Context.Build(ctx, id, system)
 			e.recordRunEvent(ctx, run, id, "host", "context-build", buildStarted, runEventStatus(buildErr))
 			if buildErr != nil {
+				failure = contextFailure(buildErr, store.FailureHostInternal)
 				return "", started, buildErr
 			}
 			history = assembly.History
@@ -386,6 +397,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			_, compactErr := e.Context.CompactOverflow(ctx, id, baseSystem)
 			e.recordRunEvent(ctx, run, id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
 			if compactErr != nil {
+				failure = contextFailure(compactErr, store.FailureContextCompaction)
 				return "", started, errors.Join(callErr, compactErr)
 			}
 			step--
@@ -395,6 +407,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if overflowErr != nil {
 				callErr = errors.Join(overflowErr, callErr)
 			}
+			failure = store.FailureModelProvider
 			return "", started, callErr
 		}
 		overflowErr = nil
@@ -538,6 +551,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				toolDetail += " kernel-start"
 			}
 			if err = e.ensureKernel(ctx, id, s, config); err != nil {
+				failure = store.FailureKernelStart
 				return "", started, err
 			}
 
@@ -545,6 +559,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if e.Skills != nil {
 				report, refreshErr := s.kernel.RefreshSkills(ctx, skillSnapshot.PythonModules())
 				if refreshErr != nil {
+					failure = store.FailureExecute
 					return "", started, refreshErr
 				}
 				skillReport = &report
@@ -567,14 +582,14 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				callCtx = carryProjectInstructions(callCtx, ctx)
 				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
 				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
-				switch method {
-				case "memory.read", "memory.list", "memory.search", "recall.search":
+				if slices.Contains(reflectionSignalMethods, method) {
 					e.recordMemorySignal(callCtx, run, id, cellStarted, method, result, err)
 				}
 				return result, err
 			})
 			output, executeErr := s.kernel.Execute(ctx, *args.Code)
 			if executeErr != nil {
+				failure = store.FailureExecute
 				_ = e.closeKernel(s)
 				return "", started, fmt.Errorf("Python execution interrupted; effects may have occurred: %w", executeErr)
 			}
@@ -605,15 +620,18 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			checkpoint, saveErr := s.kernel.Save(ctx)
 			if saveErr != nil {
 				toolDetail += " checkpoint-save"
+				failure = store.FailureCheckpointSave
 				return "", started, saveErr
 			}
 			checkpointData, saveErr := kernel.EncodeCheckpoint(checkpoint)
 			if saveErr != nil {
 				toolDetail += " checkpoint-encode"
+				failure = store.FailureCheckpointEncode
 				return "", started, saveErr
 			}
 			if saveErr = e.Store.PutState(ctx, "kernel/"+id, checkpointData); saveErr != nil {
 				toolDetail += " checkpoint-store"
+				failure = store.FailureCheckpointStore
 				return "", started, saveErr
 			}
 			toolStatus := "ok"

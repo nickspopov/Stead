@@ -23,6 +23,11 @@ type HostStopEngine interface {
 	HostStopNote(ctx context.Context, inputKey string) (string, error)
 }
 
+// FailureNoteEngine reports the store Failure label of a failed run, or "".
+type FailureNoteEngine interface {
+	FailureNote(ctx context.Context, inputKey string) (string, error)
+}
+
 type work struct{ id, conv, prompt, jobID, kind, watchSpec string }
 
 // LastError reports the latest background persistence/delivery failure, also

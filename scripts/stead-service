@@ -19,6 +19,7 @@ import tempfile
 import time
 import traceback
 import http.client
+from xml.parsers.expat import ExpatError
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -630,6 +631,154 @@ class Switch:
         self.log("receipt", self.receipt_path, self.receipt["result"])
 
 
+BYTES = "apparent size: sum of st_size of regular files; symlinks are neither followed nor counted; a hard link counts once per path; not disk usage"
+NOT_COVERED = [
+    "launcher contents: a --binary launcher may name other releases",
+    "running processes: shell monitors, kernels and relays may still use any release",
+    "other roots and homes, and their service jobs",
+    "release receipts",
+    "Claude CLI transcripts outside the home (CLAUDE_CONFIG_DIR or ~/.claude)",
+    "temporary directories",
+]
+
+
+def tree(path):
+    """Apparent bytes under path without following symlinks, and the number of entries that could not be read."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0, 1
+    if not stat.S_ISDIR(info.st_mode):
+        return (info.st_size if stat.S_ISREG(info.st_mode) else 0), 0
+    total = unreadable = 0
+
+    def failed(error):
+        nonlocal unreadable
+        unreadable += 1
+
+    for directory, _, files in os.walk(path, onerror=failed):
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except OSError:
+                unreadable += 1
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total, unreadable
+
+
+def children(directory, dirs_only=False):
+    """Sorted names, None if absent, or 'unreadable' for inaccessible or linked directories."""
+    try:
+        if directory.is_symlink():
+            return "unreadable"
+        with os.scandir(directory) as entries:
+            return sorted(e.name for e in entries if not dirs_only or e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+
+
+def linked_inventory_path(path):
+    """Check implicit locations from the user home down, before listing or opening them."""
+    current = Path.home()
+    for component in path.relative_to(current).parts:
+        current /= component
+        if current.is_symlink():
+            return True
+    return False
+
+
+def sized(directory):
+    names = "unreadable" if linked_inventory_path(directory) else children(directory)
+    if not isinstance(names, list):
+        return {"present": names is not None, "unreadable": names is not None}
+    entries = []
+    for name in names:
+        size, unreadable = tree(directory / name)
+        entries.append({"name": name, "bytes": size, "unreadable": unreadable})
+    return {"present": True, "count": len(entries), "bytes": sum(e["bytes"] for e in entries), "entries": entries}
+
+
+def footprint(home, root, service_path):
+    """Read-only inventory of releases, backups and CLI session dirs; prints names, sizes and reference tags, never contents."""
+    if not home.is_dir():
+        raise RuntimeError("target is not a directory")
+    share = Path.home() / ".local/share/stead"
+    releases = share / "releases"
+
+    def release(path):
+        try:
+            return Path(path).resolve().relative_to(releases.resolve()).parts[0]
+        except (ValueError, IndexError, OSError):
+            return None
+
+    references = []
+    config = "host.json" if root else "config.json"
+    configs = [(config, home / config)]
+    homes, cli = [(".", home)], []
+    if root:
+        homes = []
+        for group in ("agents", "archive"):
+            names = children(home / group, dirs_only=True)
+            if names == "unreadable":
+                cli.append({"home": group, "unreadable": True})
+            elif names:
+                homes += [(f"{group}/{name}", home / group / name) for name in names]
+        configs += [(f"{label}/config.json", path / "config.json") for label, path in homes]
+    for source, path in configs:
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                references.append({"source": source, "unreadable": True})
+                continue
+            references.append({"source": source, "release": release(json.loads(path.read_text())["repository"])})
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            references.append({"source": source, "unreadable": True})
+    if linked_inventory_path(service_path):
+        service = {"installed": None, "unreadable": True}
+    else:
+        service = {"installed": service_path.is_file()}
+    if service["installed"]:
+        try:
+            if service_path.suffix == ".plist":
+                arguments = plistlib.loads(service_path.read_bytes())["ProgramArguments"]
+            else:
+                command = next(line for line in service_path.read_text().splitlines() if line.startswith("ExecStart="))
+                arguments = [a.replace("%%", "%") for a in re.findall(r'"([^"]*)"', command)]
+            references.append({"source": "service-wrapper", "release": release(arguments[1])})
+            references.append({"source": "service-binary", "release": release(arguments[arguments.index("--binary") + 1])})
+        except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration, plistlib.InvalidFileException, ExpatError):
+            service["unreadable"] = True
+    current = share / "current"
+    references.append({"source": "current", "release": release(current) if not linked_inventory_path(share) and current.is_symlink() else None})
+    bundles = sized(releases)
+    for entry in bundles.get("entries", []):
+        entry["referenced_by"] = [r["source"] for r in references if r.get("release") == entry["name"]]
+    for label, path in homes:
+        providers = children(path / "cli", dirs_only=True)
+        if providers == "unreadable":
+            cli.append({"home": label, "unreadable": True})
+        for provider in providers if isinstance(providers, list) else []:
+            dirs = children(path / "cli" / provider, dirs_only=True)
+            size, unreadable = tree(path / "cli" / provider)
+            cli.append({"home": label, "provider": provider, "dirs": len(dirs) if isinstance(dirs, list) else 0, "bytes": size, "unreadable": unreadable})
+    return {
+        "target": "root" if root else "home",
+        "bytes_meaning": BYTES,
+        "note": "Read-only inventory. No entry is known to be safe to delete; an unreferenced release may still be in use by what is not covered.",
+        "not_covered": NOT_COVERED,
+        "releases": bundles,
+        "references": references,
+        "service": service,
+        "backups": sized(Path.home() / ".stead/backups"),
+        "cli": {"dirs": sum(c.get("dirs", 0) for c in cli), "bytes": sum(c.get("bytes", 0) for c in cli), "entries": cli},
+    }
+
+
 def switch_command(args):
     """Validate, then detach so the cutover survives the service that launched it."""
     home = (args.root or args.home).expanduser().resolve()
@@ -659,7 +808,7 @@ def switch_command(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch"])
+    parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch", "footprint"])
     target_group = parser.add_mutually_exclusive_group(required=True)
     target_group.add_argument("--home", type=Path, help="agent home served by stead slack")
     target_group.add_argument("--root", type=Path, help="host root (host.json) served by stead host")
@@ -682,6 +831,9 @@ def main():
     home = (args.root or args.home).expanduser().resolve()
     label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
     manager = (Launchd if sys.platform == "darwin" else Systemd)(label)
+    if args.command == "footprint":
+        print(json.dumps(footprint(home, args.root is not None, manager.path), indent=2))
+        return
     if args.command == "run":
         if args.binary is None:
             parser.error("run requires --binary")

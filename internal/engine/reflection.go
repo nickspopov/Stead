@@ -311,6 +311,13 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 		run.SkippedTo = skipped[len(skipped)-1].Through
 		header = append(header, fmt.Sprintf("Skipped: messages %d..%d exceeded the backlog cap and were not reflected; recall.read still returns them. Name this range in your report.", skipped[0].First, run.SkippedTo))
 	}
+	signals, err := e.reflectionSignals(ctx, id, slices[0].First, run.ThroughID)
+	if err != nil {
+		return reflectionRun{}, err
+	}
+	if signals != "" {
+		header = append(header, signals, "Use these counts to check the transcript for repeated lookup problems. An empty result alone does not establish a memory gap.")
+	}
 	brief := fmt.Sprintf(reflectionBrief, id, shortID(id))
 	brief += "\n\n" + strings.Join(header, "\n") + "\n\nTranscript (JSON lines {id, role, text}):\n" + strings.Join(slices[0].Lines, "\n")
 	child, err := e.Tasks.SpawnWithOptions(ctx, id, "reflection-"+run.ID[:8], labelled(taskFromParentLabel, brief), tasks.AgentOptions{Model: settings.Model, Thinking: settings.Thinking, Memory: "full"})
@@ -322,6 +329,48 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 		return reflectionRun{}, err
 	}
 	return run, e.writeContinual(ctx, reflectionRunKey, run)
+}
+
+// reflectionSignalMethods are the calls recordMemorySignal stores as host events.
+var reflectionSignalMethods = []string{"memory.read", "memory.list", "memory.search", "recall.search"}
+
+// reflectionSignals summarizes the memory and recall calls of the finished
+// runs wholly inside first..through as counts only, or "" when there are none.
+func (e *Engine) reflectionSignals(ctx context.Context, id string, first, through int64) (string, error) {
+	details, err := e.Store.ReflectionHostDetails(ctx, id, first, through, reflectionSignalMethods)
+	if err != nil || len(details) == 0 {
+		return "", err
+	}
+	type count struct{ calls, empty, errors int }
+	counts := map[string]*count{}
+	for _, detail := range details {
+		method := detail[:strings.IndexByte(detail, ' ')]
+		c := counts[method]
+		if c == nil {
+			c = &count{}
+			counts[method] = c
+		}
+		c.calls++
+		switch {
+		case strings.HasSuffix(detail, " error"):
+			c.errors++
+		case strings.HasSuffix(detail, " empty"):
+			c.empty++
+		}
+	}
+	var parts []string
+	for _, method := range reflectionSignalMethods {
+		c := counts[method]
+		if c == nil {
+			continue
+		}
+		part := fmt.Sprintf("%s calls=%d", method, c.calls)
+		if strings.HasSuffix(method, ".search") {
+			part += fmt.Sprintf(" empty=%d", c.empty)
+		}
+		parts = append(parts, part+fmt.Sprintf(" errors=%d", c.errors))
+	}
+	return "Memory lookups in the finished runs wholly inside this slice (host counts, not linked to messages): " + strings.Join(parts, "; "), nil
 }
 
 func shortID(id string) string {

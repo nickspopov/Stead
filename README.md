@@ -202,6 +202,8 @@ Each agent lives in `~/.stead/agents/<id>/`. `stead agent switch ID` changes whi
 
 **Skills and MCP.** Put skill folders in the home's `skills/` (or list more directories in `skillPaths`). Configure MCP servers in `mcp.json`; `stead mcp validate` checks it and `stead mcp login --server ID` handles OAuth.
 
+**Storage.** `python3 scripts/stead-service footprint --root ~/.stead` prints a read-only JSON inventory. Use `--home PATH` for a single agent. CLI session directories are scoped to the target, but release bundles and backups are counted in the current user's standard locations. Sizes are logical file bytes, not recoverable space. The report checks configuration and service references, not private launcher contents or running processes. An empty `referenced_by` does not mean a bundle can be deleted.
+
 ## Slack
 
 Stead connects to Slack in Socket Mode, one Slack app per agent. Under a host root:

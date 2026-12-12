@@ -557,6 +557,20 @@ func (s *Store) FinishRun(ctx context.Context, runID, status string, final *Mess
 // FinishRunMessage is FinishRun that returns the committed row ID of the final
 // message (0 without one). The final message is stored with the run ID.
 func (s *Store) FinishRunMessage(ctx context.Context, runID, status string, final *Message) (int64, error) {
+	return s.finishRun(ctx, runID, status, final, "")
+}
+
+// FailRun marks a running run failed and, in the same transaction, records
+// failure, one of the Failure labels, as a host run event.
+func (s *Store) FailRun(ctx context.Context, runID, failure string) error {
+	if !KnownFailure(failure) {
+		return fmt.Errorf("fail run: unknown failure label: %w", ErrInvalidState)
+	}
+	_, err := s.finishRun(ctx, runID, "failed", nil, failure)
+	return err
+}
+
+func (s *Store) finishRun(ctx context.Context, runID, status string, final *Message, failure string) (int64, error) {
 	switch status {
 	case "completed", "failed", "cancelled", "interrupted":
 	default:
@@ -594,8 +608,12 @@ func (s *Store) FinishRunMessage(ctx context.Context, runID, status string, fina
 		message.RunID = runID
 		finalID, err = insertMessage(ctx, tx, conversationID, message)
 	}
+	now := time.Now().UnixNano()
+	if err == nil && failure != "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO run_events(run_id,conversation_id,kind,status,started_ns,finished_ns,detail) VALUES (?,?,'host','ok',?,?,?)`, runID, conversationID, now, now, FailurePrefix+failure)
+	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, time.Now().UnixNano(), runID)
+		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, now, runID)
 	}
 	if err == nil {
 		err = tx.Commit()

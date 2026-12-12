@@ -598,5 +598,127 @@ class SwitchTest(unittest.TestCase):
             self.job().check()
 
 
+class FootprintTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="stead-footprint-", dir="/tmp")
+        self.addCleanup(self.directory.cleanup)
+        self.fake_home = Path(self.directory.name).resolve()
+        self.releases = self.fake_home / ".local/share/stead/releases"
+        for name in ("aaa", "bbb", "ccc", "ddd", "eee"):
+            (self.releases / name / "scripts").mkdir(parents=True)
+            (self.releases / name / "scripts/stead-service").write_text("x" * 10)
+        (self.releases.parent / "current").symlink_to(self.releases / "bbb")
+        self.root = self.fake_home / ".stead"
+        self.root.mkdir()
+        patcher = mock.patch.object(service.Path, "home", return_value=self.fake_home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def config(self, path, release):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / ("host.json" if path == self.root else "config.json")).write_text(json.dumps({"repository": str(self.releases / release), "token": "config-secret"}))
+
+    def run_footprint(self, flag, target, platform):
+        output = io.StringIO()
+        with mock.patch.object(service.sys, "argv", ["stead-service", "footprint", flag, str(target)]), mock.patch.object(service.sys, "platform", platform), \
+                mock.patch.object(service, "launchctl") as launchctl, mock.patch.object(service, "systemctl") as systemctl, contextlib.redirect_stdout(output):
+            service.main()
+        launchctl.assert_not_called()
+        systemctl.assert_not_called()
+        return output.getvalue()
+
+    def snapshot(self):
+        return sorted((str(p), p.lstat().st_size, p.lstat().st_mtime_ns) for p in self.fake_home.rglob("*"))
+
+    def test_root_footprint_reports_references_and_sizes_read_only(self):
+        self.config(self.root, "bbb")
+        self.config(self.root / "agents/default", "aaa")
+        self.config(self.root / "archive/old-1", "ccc")
+        (self.root / "agents/broken").mkdir()
+        (self.root / "agents/broken/config.json").write_text("{not json")
+        (self.root / "agents/default/cli/claude-cli/c1").mkdir(parents=True)
+        (self.root / "agents/default/cli/claude-cli/c1/system.md").write_text("y" * 7)
+        (self.root / "agents/default/cli/agy/c2/work").mkdir(parents=True)
+        (self.root / "archive/old-1/cli/agy/c3").mkdir(parents=True)
+        (self.root / "archive/old-1/cli/agy/c3/f").write_text("z" * 5)
+        big = self.fake_home / "outside"
+        big.write_text("o" * 1000)
+        backup = self.root / "backups/pre-v0.0.1-20260101-000000/home"
+        backup.mkdir(parents=True)
+        (backup / "state.sqlite").write_text("s" * 100)
+        (backup / "link").symlink_to(big)
+        (backup / "dir-link").symlink_to(self.fake_home)
+        (self.root / "agents/default/cli/agy/c2/escape").symlink_to(self.fake_home)
+        launcher = self.fake_home / "run-host.zsh"
+        launcher.write_text(f"export TOKEN=launcher-secret\nexec {self.releases}/eee/bin/stead host\n")
+        label = "dev.stead." + service.hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
+        service.Launchd(label).write([service.sys.executable, str(self.releases / "ddd/scripts/stead-service"), "run", "--root", str(self.root), "--binary", str(launcher)], self.root)
+        before = self.snapshot()
+        text = self.run_footprint("--root", self.root, "darwin")
+        self.assertEqual(before, self.snapshot())
+        for leak in ("secret", self.directory.name, str(self.fake_home)):
+            self.assertNotIn(leak, text)
+        report = json.loads(text)
+        self.assertEqual({e["name"]: e["referenced_by"] for e in report["releases"]["entries"]},
+                         {"aaa": ["agents/default/config.json"], "bbb": ["host.json", "current"], "ccc": ["archive/old-1/config.json"], "ddd": ["service-wrapper"], "eee": []})
+        self.assertEqual(report["releases"]["bytes"], 50)
+        self.assertIn({"source": "agents/broken/config.json", "unreadable": True}, report["references"])
+        self.assertIn({"source": "service-binary", "release": None}, report["references"])
+        self.assertEqual(report["service"], {"installed": True})
+        self.assertEqual((report["backups"]["count"], report["backups"]["bytes"]), (1, 100))
+        self.assertEqual(report["cli"]["entries"], [
+            {"home": "agents/default", "provider": "agy", "dirs": 1, "bytes": 0, "unreadable": 0},
+            {"home": "agents/default", "provider": "claude-cli", "dirs": 1, "bytes": 7, "unreadable": 0},
+            {"home": "archive/old-1", "provider": "agy", "dirs": 1, "bytes": 5, "unreadable": 0}])
+        self.assertEqual((report["cli"]["dirs"], report["cli"]["bytes"]), (3, 12))
+        self.assertIn("launcher contents: a --binary launcher may name other releases", report["not_covered"])
+
+    def test_footprint_skips_linked_inventory_directories(self):
+        (self.root / "agents").symlink_to(self.releases)
+        (self.root / "backups").symlink_to(self.releases)
+        report = json.loads(self.run_footprint("--root", self.root, "darwin"))
+        self.assertTrue(report["backups"]["unreadable"])
+        self.assertEqual(report["cli"]["entries"], [{"home": "agents", "unreadable": True}])
+
+    def test_footprint_skips_linked_parents_and_service_file(self):
+        target = self.fake_home / "target"
+        target.mkdir()
+        for path in (self.root, self.releases.parent):
+            moved = path.with_suffix(".outside")
+            path.rename(moved)
+            path.symlink_to(moved)
+        (self.root / "backups").mkdir()
+        label = "dev.stead." + service.hashlib.sha256(str(target).encode()).hexdigest()[:16]
+        unit = service.Systemd(label).path
+        unit.parent.mkdir(parents=True)
+        launcher = self.fake_home / "launcher"
+        launcher.write_text(f'ExecStart="python" "{self.releases}/aaa/scripts/stead-service" "--binary" "launcher"')
+        unit.symlink_to(launcher)
+        report = json.loads(self.run_footprint("--root", target, "linux"))
+        for group in ("backups", "releases", "service"):
+            self.assertTrue(report[group]["unreadable"])
+        self.assertFalse(any(r["source"].startswith("service-") for r in report["references"]))
+
+    def test_home_footprint_reads_the_systemd_unit_and_reports_missing_and_unreadable_parts(self):
+        home = self.fake_home / "home 100%"
+        self.config(home, "aaa")
+        (home / "cli/agy/c1").mkdir(parents=True)
+        (home / "cli/agy/c1/locked").mkdir()
+        (home / "cli/agy/c1/locked").chmod(0)
+        self.addCleanup((home / "cli/agy/c1/locked").chmod, 0o700)
+        label = "dev.stead." + service.hashlib.sha256(str(home).encode()).hexdigest()[:16]
+        with mock.patch.object(service, "systemctl"):
+            service.Systemd(label).write([service.sys.executable, str(self.releases / "ccc/scripts/stead-service"), "run", "--home", str(home), "--binary", str(self.releases / "ccc/bin/stead")], home)
+        report = json.loads(self.run_footprint("--home", home, "linux"))
+        self.assertEqual(report["target"], "home")
+        self.assertEqual([r for r in report["references"] if r["source"] != "current"],
+                         [{"source": "config.json", "release": "aaa"}, {"source": "service-wrapper", "release": "ccc"}, {"source": "service-binary", "release": "ccc"}])
+        self.assertEqual(report["backups"], {"present": False, "unreadable": False})
+        self.assertEqual(report["cli"]["entries"], [{"home": ".", "provider": "agy", "dirs": 1, "bytes": 0, "unreadable": 1}])
+        with mock.patch.object(service.sys, "argv", ["stead-service", "footprint", "--home", str(home / "missing")]), mock.patch.object(service.sys, "platform", "darwin"), \
+                self.assertRaisesRegex(RuntimeError, "not a directory"):
+            service.main()
+
+
 if __name__ == "__main__":
     unittest.main()

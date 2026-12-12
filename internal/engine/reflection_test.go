@@ -560,3 +560,39 @@ func TestReflectionRetainedChildCannotMutate(t *testing.T) {
 		t.Fatal("failed reflector changed MAIN")
 	}
 }
+
+func TestReflectionBriefCarriesMemorySignalsOnlyWhenPresent(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	f.turn("first")
+	f.turn("where is the tea note")
+	run, _, err := f.e.Store.LatestRun(ctx, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, detail := range []string{"memory.search ok empty", "memory.search ok matches=2", "memory.read error", "recall.search ok empty", "memory.write ok"} {
+		if err = f.e.Store.RecordRunEvent(ctx, store.RunEvent{RunID: run, ConversationID: f.root, Kind: "host", Status: "ok", Detail: detail}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.compacted()
+	f.turn("third")
+	f.settled("no-op")
+	f.compacted()
+	f.turn("fourth")
+	reviewWait(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.briefs) == 2
+	})
+	f.mu.Lock()
+	first, second := f.briefs[0], f.briefs[1]
+	f.mu.Unlock()
+	want := "Memory lookups in the finished runs wholly inside this slice (host counts, not linked to messages): memory.read calls=1 errors=1; memory.search calls=2 empty=1 errors=0; recall.search calls=1 empty=1 errors=0\n"
+	if !strings.Contains(first, want) {
+		t.Fatalf("signals missing from brief %q", first)
+	}
+	if strings.Contains(second, "Memory lookups") {
+		t.Fatalf("signals without lookups %q", second)
+	}
+}

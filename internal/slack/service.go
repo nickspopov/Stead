@@ -15,6 +15,7 @@ import (
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/input"
+	"github.com/nickspopov/stead/internal/store"
 )
 
 type Handler interface {
@@ -402,11 +403,21 @@ func (s *Service) foreground(ctx context.Context) error {
 	}
 }
 
-// executionFailure exposes only known compaction reasons and numeric measurements.
-// Provider errors may contain credentials or source content, so never render them.
+// executionFailure exposes only known compaction reasons, numeric measurements
+// and a known store Failure label. Provider errors may contain credentials or
+// source content, so never render them.
 func executionFailure(err error) string {
 	var compactErr *contextmanager.CompactionError
 	if !errors.As(err, &compactErr) {
+		var failure interface {
+			error
+			RunFailure() string
+		}
+		if errors.As(err, &failure) {
+			if label := failure.RunFailure(); store.KnownFailure(label) {
+				return fmt.Sprintf("Execution failed (%s). Check local diagnostics; no automatic replay was attempted.", label)
+			}
+		}
 		return "Execution failed. Check local diagnostics; no automatic replay was attempted."
 	}
 	reason := "context compaction could not complete"

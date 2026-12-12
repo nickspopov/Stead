@@ -168,6 +168,15 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 		if status != "completed" {
 			cause = fmt.Errorf("steered input run %s; effects may have occurred", status)
 		}
+		if engine, ok := s.cfg.Engine.(FailureNoteEngine); ok && status == "failed" {
+			note, err := engine.FailureNote(ctx, "task:"+c.w.id)
+			if err != nil {
+				return err
+			}
+			if store.KnownFailure(note) {
+				cause = fmt.Errorf("steered input run failed (%s); effects may have occurred", note)
+			}
+		}
 		if err = s.finishState(ctx, c.w, result, cause, status == "interrupted", true); err != nil {
 			return err
 		}

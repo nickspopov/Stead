@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -143,5 +144,96 @@ func TestPurgeRunEventsWithoutCascade(t *testing.T) {
 	}
 	if events, err := s.RunEvents(ctx, run); err != nil || len(events) != 0 {
 		t.Fatalf("events remain: %+v %v", events, err)
+	}
+}
+
+func TestFailureNoteFollowsSteeredInputToItsRun(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	conversation, err := s.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.StartRunWithInput(ctx, conversation, "primary", nil, "task:primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AppendRunInput(ctx, run, "task:steered", "steered", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []RunEvent{{Kind: "model", Status: "error", Detail: "provider failed: UPSTREAM-SECRET-7f3a"}, {Kind: "host", Status: "ok", Detail: HostStopPrefix + "paused"}} {
+		event.RunID, event.ConversationID = run, conversation
+		if err = s.RecordRunEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.FailRun(ctx, run, FailureExecute); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"task:primary", "task:steered"} {
+		if note, err := s.FailureNote(ctx, key); err != nil || note != FailureExecute {
+			t.Fatalf("%s: failure note %q %v", key, note, err)
+		}
+		if note, err := s.HostStopNote(ctx, key); err != nil || note != "paused" {
+			t.Fatalf("%s: host stop note %q %v", key, note, err)
+		}
+	}
+	if note, err := s.FailureNote(ctx, "task:unknown"); err != nil || note != "" {
+		t.Fatalf("unknown key note %q %v", note, err)
+	}
+	runs, err := s.RecentRuns(ctx, conversation, 1)
+	if err != nil || runs[0].Status != "failed" || runs[0].ModelCalls != 1 || runs[0].Failed != 1 {
+		t.Fatalf("failed run %+v %v", runs, err)
+	}
+}
+
+func TestFailRunRollsBackWithItsStatus(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := s.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := s.StartRunWithInput(ctx, conversation, "primary", nil, "task:primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.FailRun(ctx, run, "model/provider UPSTREAM-SECRET-7f3a"); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("unknown label accepted: %v", err)
+	}
+	if _, err = s.db.ExecContext(ctx, `CREATE TRIGGER block_finish BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.FailRun(ctx, run, FailureModelProvider); err == nil {
+		t.Fatal("blocked finish committed")
+	}
+	if _, err = s.db.ExecContext(ctx, `DROP TRIGGER block_finish`); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := s.RunEvents(ctx, run); err != nil || len(events) != 0 {
+		t.Fatalf("events after rollback %+v %v", events, err)
+	}
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if count, err := s.RecoverInterrupted(ctx); err != nil || count != 1 {
+		t.Fatalf("recovered %d %v", count, err)
+	}
+	runs, err := s.RecentRuns(ctx, conversation, 1)
+	if err != nil || runs[0].Status != "interrupted" {
+		t.Fatalf("recovered run %+v %v", runs, err)
+	}
+	if note, err := s.FailureNote(ctx, "task:primary"); err != nil || note != "" {
+		t.Fatalf("interrupted run failure note %q %v", note, err)
 	}
 }

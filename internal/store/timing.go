@@ -141,10 +141,48 @@ const HostStopPrefix = "host-stop: "
 
 // HostStopNote returns the host stop note of the run behind inputKey, or "".
 func (s *Store) HostStopNote(ctx context.Context, inputKey string) (string, error) {
+	return s.hostNote(ctx, inputKey, HostStopPrefix)
+}
+
+// FailurePrefix starts the detail of the host run event FailRun records; the
+// rest is one of the Failure labels.
+const FailurePrefix = "failure: "
+
+// Failure labels name, as "<stage>/<class>", where a failed run stopped. The
+// set is closed: FailRun records only these and consumers render nothing else.
+const (
+	FailureModelProvider     = "model/provider"
+	FailureContextCompaction = "context/compaction"
+	FailureContextSummary    = "context/summary"
+	FailureKernelStart       = "tool/kernel-start"
+	FailureExecute           = "tool/execute"
+	FailureCheckpointSave    = "tool/checkpoint-save"
+	FailureCheckpointEncode  = "tool/checkpoint-encode"
+	FailureCheckpointStore   = "tool/checkpoint-store"
+	FailureHostTimeout       = "host/timeout"
+	FailureHostInternal      = "host/internal"
+)
+
+// KnownFailure reports whether label is one of the Failure labels.
+func KnownFailure(label string) bool {
+	switch label {
+	case FailureModelProvider, FailureContextCompaction, FailureContextSummary, FailureKernelStart, FailureExecute,
+		FailureCheckpointSave, FailureCheckpointEncode, FailureCheckpointStore, FailureHostTimeout, FailureHostInternal:
+		return true
+	}
+	return false
+}
+
+// FailureNote returns the failure label of the failed run behind inputKey, or "".
+func (s *Store) FailureNote(ctx context.Context, inputKey string) (string, error) {
+	return s.hostNote(ctx, inputKey, FailurePrefix)
+}
+
+func (s *Store) hostNote(ctx context.Context, inputKey, prefix string) (string, error) {
 	var detail string
-	err := s.db.QueryRowContext(ctx, `SELECT e.detail FROM run_inputs i JOIN run_events e ON e.run_id=i.run_id WHERE i.input_key=? AND e.kind='host' AND substr(e.detail,1,?)=? ORDER BY e.id DESC LIMIT 1`, inputKey, len(HostStopPrefix), HostStopPrefix).Scan(&detail)
+	err := s.db.QueryRowContext(ctx, `SELECT e.detail FROM run_inputs i JOIN run_events e ON e.run_id=i.run_id WHERE i.input_key=? AND e.kind='host' AND substr(e.detail,1,?)=? ORDER BY e.id DESC LIMIT 1`, inputKey, len(prefix), prefix).Scan(&detail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return strings.TrimPrefix(detail, HostStopPrefix), err
+	return strings.TrimPrefix(detail, prefix), err
 }
