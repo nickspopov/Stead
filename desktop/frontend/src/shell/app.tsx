@@ -16,9 +16,10 @@ import { installKeys } from "./keys";
 import { installPhoneHistory } from "./phone";
 import { Resizer } from "./resizer";
 import { AgentSheet, CreateSheet, SettingsSheet } from "./sheets";
+import { RenameSheet } from "./rename";
 import { Sidebar } from "./sidebar";
 import { slots } from "./slots";
-import { agentOpen, announcement, createOpen, panelMode, phone, section, settingsOpen, sidebarWidth, windowWidth } from "./state";
+import { agentOpen, announcement, createOpen, panelMode, phone, renameTarget, section, settingsOpen, sidebarWidth, windowWidth } from "./state";
 
 export function App() {
   const onPhone = phone.value;
@@ -59,6 +60,7 @@ export function App() {
       {settingsOpen.value && <SettingsSheet />}
       {agentOpen.value && <AgentSheet />}
       {createOpen.value && <CreateSheet />}
+      {renameTarget.value && <RenameSheet key={renameTarget.value.conversationId} />}
       {slots.overlays.map((Overlay, i) => (
         <Overlay key={i} />
       ))}

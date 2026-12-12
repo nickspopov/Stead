@@ -17,6 +17,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
 import { conversationTitle, listKey, listsLoaded, runningTitles, selectConversation, switchProfile } from "./data";
+import { renameItems } from "./rename";
 import { slots } from "./slots";
 import { agentOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
 import { stateSentence } from "./tile";
@@ -153,6 +154,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
         openPanel({ kind: "details", conversationId: conversation.id });
       },
     },
+    ...renameItems(store, conversation),
     ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
     { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
   ];

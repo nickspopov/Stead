@@ -48,6 +48,11 @@ func fakeDaemon(t *testing.T) string {
 	mux.HandleFunc("GET /v1/profiles/default/conversations", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(localapi.ConversationList{Conversations: []localapi.Conversation{{ID: "c1", Title: "first"}}})
 	})
+	mux.HandleFunc("POST /v1/profiles/default/commands", func(w http.ResponseWriter, r *http.Request) {
+		var command localapi.Command
+		json.NewDecoder(r.Body).Decode(&command)
+		json.NewEncoder(w).Encode(localapi.Receipt{RequestID: command.RequestID, Type: command.Type, ConversationID: command.ConversationID, Status: "settled", Detail: string(command.Payload)})
+	})
 	server := &http.Server{Handler: mux}
 	go server.Serve(listener)
 	t.Cleanup(func() {
@@ -156,5 +161,17 @@ func TestBindingsForwardTheProfile(t *testing.T) {
 	profiles, err := app.Profiles()
 	if err != nil || profiles.ProfileID != "" || len(profiles.Data.Profiles) != 1 || profiles.Data.Profiles[0].ID != "default" {
 		t.Fatalf("Profiles = %+v, %v", profiles, err)
+	}
+}
+
+func TestRenameConversationSendsTheRenameCommand(t *testing.T) {
+	app, _, _ := attachedApp(t)
+	reply, err := app.RenameConversation(localapi.DefaultProfile, "r1", "c1", "Release notes")
+	if err != nil || reply.ProfileID != localapi.DefaultProfile {
+		t.Fatalf("RenameConversation = %+v, %v", reply, err)
+	}
+	r := reply.Data
+	if r.RequestID != "r1" || r.Type != localapi.CommandConversationRename || r.ConversationID != "c1" || r.Detail != `{"name":"Release notes"}` {
+		t.Fatalf("command = %+v", r)
 	}
 }

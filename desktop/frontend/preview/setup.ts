@@ -205,5 +205,6 @@ install(daemon, {
     daemon.append(target, { t: "owner", text: `[board action: ${label}] (${b?.scope} board ${JSON.stringify(b?.title)}, revision ${b?.revision})\n${JSON.stringify(payload)}` });
     return receipt(requestID, target, "input.submit");
   },
+  RenameConversation: (_p, requestID: string, id: string, name: string) => (Object.assign(conv(id).meta, { name, title: name }), { ...receipt(requestID, id, "conversation.rename"), status: "settled" }),
   CreateConversation: (_p, requestID: string) => ({ ...receipt(requestID, "", "conversation.create"), status: "settled" }),
 });

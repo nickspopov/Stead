@@ -122,6 +122,8 @@ export const Model = (p: string, conversationID: string) => scoped<api.ModelStat
 
 export const CreateConversation = (p: string, requestID: string, conversation: api.CreateConversationPayload) =>
   scoped<api.Receipt>("CreateConversation", p, requestID, conversation);
+export const RenameConversation = (p: string, requestID: string, conversationID: string, name: string) =>
+  scoped<api.Receipt>("RenameConversation", p, requestID, conversationID, name);
 export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = []) =>
   scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs);
 export const Stop = (p: string, requestID: string, conversationID: string, expectedRunID: string) =>

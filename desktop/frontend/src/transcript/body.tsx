@@ -18,8 +18,8 @@ export interface RowContext {
 }
 
 /** Markdown is the single innerHTML sink of a message. Links open only through OpenURL. */
-export function Markdown({ text }: { text: string }) {
-  const rendered = useMemo(() => renderMarkdown(text), [text]);
+export function Markdown({ text, breaks = false }: { text: string; breaks?: boolean }) {
+  const rendered = useMemo(() => renderMarkdown(text, breaks), [text, breaks]);
   const onClick = (e: MouseEvent) => {
     const target = e.target as Element;
     const anchor = target.closest("a");
@@ -51,7 +51,7 @@ export function Body({ row, ctx, markdown, notice = false }: { row: Row; ctx: Ro
   const shown = notice ? noticeText(f.shown) : f.shown;
   return (
     <>
-      {shown && (markdown ? <Markdown text={shown} /> : <div class="plain">{shown}</div>)}
+      {shown && (markdown ? <Markdown text={shown} breaks={row.source?.kind === "owner"} /> : <div class="plain">{shown}</div>)}
       {f.truncated && <PreviewNotice text={text} onLoad={() => void f.load()} busy={f.busy} error={f.error} />}
       <Attachments items={row.attachments} profileId={ctx.profileId} conversationId={ctx.conversationId} messageId={row.id} />
     </>

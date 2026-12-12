@@ -56,10 +56,17 @@ export function periodShortcut(value: string, start: number, end: number, sinceS
   return /[\p{L}\p{N}]/u.test(value[start - 2]) ? start : null;
 }
 
-/** The textarea attributes that switch off text rewriting (spec §3.2). */
-export const textAttributes: Readonly<Record<string, string>> = {
-  autocorrect: "off",
-  autocapitalize: "off",
-  spellcheck: "false",
-  autocomplete: "off",
-};
+/**
+ * textAttributes are the composer's text attributes (spec §3.2): a soft keyboard keeps its suggestions,
+ * autocorrection, sentence capitalisation, spell check and double-space period; with a hardware keyboard
+ * text rewriting, inline predictions included, stays off.
+ */
+export function textAttributes(soft: boolean): Record<string, string> {
+  return {
+    autocorrect: soft ? "on" : "off",
+    autocapitalize: soft ? "sentences" : "off",
+    spellcheck: String(soft),
+    autocomplete: soft ? "on" : "off",
+    writingsuggestions: String(soft),
+  };
+}

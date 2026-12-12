@@ -68,7 +68,9 @@ describe("web host requests", () => {
     await App.Submit("default", "r1", "c1", "hi", "follow_up", ["a1"]);
     await App.JobControl("default", "r2", "job-1", "pause");
     await App.Stop("default", "r3", "c1", "run-9");
+    await App.RenameConversation("default", "r4", "c1", "Release notes");
     expect(calls.map((c) => [c.method, c.url, c.headers["Content-Type"]])).toEqual([
+      ["POST", "/v1/profiles/default/commands", "application/json"],
       ["POST", "/v1/profiles/default/commands", "application/json"],
       ["POST", "/v1/profiles/default/commands", "application/json"],
       ["POST", "/v1/profiles/default/commands", "application/json"],
@@ -77,6 +79,7 @@ describe("web host requests", () => {
       { request_id: "r1", type: "input.submit", conversation_id: "c1", payload: { text: "hi", mode: "follow_up", attachment_ids: ["a1"] } },
       { request_id: "r2", type: "job.pause", payload: { job_id: "job-1" } },
       { request_id: "r3", type: "conversation.stop", conversation_id: "c1", payload: { expected_run_id: "run-9", scope: "conversation" } },
+      { request_id: "r4", type: "conversation.rename", conversation_id: "c1", payload: { name: "Release notes" } },
     ]);
   });
 

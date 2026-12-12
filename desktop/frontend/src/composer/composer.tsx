@@ -122,7 +122,7 @@ export function Composer(props: ComposerProps) {
 
   useLayoutEffect(() => {
     const el = area.current!;
-    for (const [name, value] of Object.entries(textAttributes)) {
+    for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
       el.setAttribute(name, value);
     }
     el.value = receipts.draft(c, id);
@@ -302,16 +302,20 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const lastSpace = useRef(0);
+  const lastSpace = useRef<{ time: number; caret: number } | null>(null);
   // The macOS double-space period, kept by hand because autocorrect="off" also switches it off in WebKit.
+  // A soft keyboard has its own.
   const onBeforeInput = (e: InputEvent) => {
-    if (e.inputType !== "insertText" || e.data !== " " || e.isComposing) {
+    const previous = lastSpace.current;
+    lastSpace.current = null;
+    if (softKeys.value || e.inputType !== "insertText" || e.data !== " " || e.isComposing || !e.cancelable) {
       return;
     }
     const el = area.current!;
-    const at = periodShortcut(el.value, el.selectionStart, el.selectionEnd, performance.now() - lastSpace.current);
-    lastSpace.current = at === null ? performance.now() : 0;
+    const now = performance.now();
+    const at = previous?.caret === el.selectionStart ? periodShortcut(el.value, el.selectionStart, el.selectionEnd, now - previous.time) : null;
     if (at === null) {
+      lastSpace.current = { time: now, caret: el.selectionStart + 1 };
       return;
     }
     e.preventDefault();

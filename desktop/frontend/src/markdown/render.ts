@@ -146,9 +146,11 @@ const purify = {
 };
 
 /** renderMarkdown turns message text into sanitized HTML plus the sources of its code blocks. */
-export function renderMarkdown(text: string): Rendered {
+export function renderMarkdown(text: string, breaks = false): Rendered {
   codes = [];
-  const html = DOMPurify.sanitize(md.render(text), purify) as string;
+  const env = {};
+  const rendered = md.renderer.render(md.parse(text, env), { ...md.options, breaks }, env);
+  const html = DOMPurify.sanitize(rendered, purify) as string;
   return { html, codes };
 }
 

@@ -125,6 +125,15 @@ export function AgentSheet() {
 /** The name the next New conversation sheet starts with (`/new [name]`); taken once. */
 export const createName = signal("");
 
+const adjectives = ["amber", "bold", "brisk", "calm", "clever", "eager", "gentle", "golden", "lucky", "quiet", "rapid", "silver", "steady", "sunny", "swift", "witty"];
+const animals = ["badger", "beaver", "falcon", "fox", "heron", "koala", "lynx", "marten", "otter", "owl", "panda", "puffin", "raven", "seal", "tiger", "wren"];
+
+/** defaultName derives the name of an unnamed conversation from its hex request id, so a retry keeps it. */
+export function defaultName(requestID: string): string {
+  const hex = requestID.slice(-8);
+  return `${adjectives[parseInt(hex[0], 16)]}-${animals[parseInt(hex[1], 16)]}-${hex.slice(2)}`;
+}
+
 export function CreateSheet() {
   const store = activeStore.value;
   const current = store.conversations.value.find((c) => c.id === store.selected.value);
@@ -136,6 +145,7 @@ export function CreateSheet() {
   const [cwd, setCwd] = useState(current?.cwd ?? "");
   // One request id per sheet: a retry after an unknown outcome cannot create twice.
   const [requestID] = useState(bridge.requestID);
+  const fallback = defaultName(requestID);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const block = mutationBlock.value;
@@ -152,18 +162,19 @@ export function CreateSheet() {
   };
   const submit = async (e: Event) => {
     e.preventDefault();
-    if (!name.trim() || busy || block) {
+    if (busy || block) {
       return;
     }
+    const chosen = name.trim() || fallback;
     setBusy(true);
     try {
-      const receipt = await bridge.CreateConversation(store.profileId, requestID, { name: name.trim(), cwd: cwd.trim() || undefined });
+      const receipt = await bridge.CreateConversation(store.profileId, requestID, { name: chosen, cwd: cwd.trim() || undefined });
       if (receipt.status === "rejected") {
         setError(receipt.detail || "The daemon rejected the conversation.");
         return;
       }
       close();
-      announce(`Created ${name.trim()}`);
+      announce(`Created ${chosen}`);
       await refreshList(store);
       if (receipt.conversation_id) {
         selectConversation(receipt.conversation_id);
@@ -178,8 +189,8 @@ export function CreateSheet() {
     <Sheet title="New conversation" onClose={close} class="create">
       <form onSubmit={submit}>
         <label class="field">
-          <span class="form-label">Name</span>
-          <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
+          <span class="form-label">Name (optional)</span>
+          <input value={name} placeholder={fallback} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
         </label>
         <div class="field">
           <label class="form-label" for="create-cwd">
@@ -198,7 +209,7 @@ export function CreateSheet() {
         {(error || block) && <p class="error">{error || block}</p>}
         <div class="sheet-actions">
           <Button onClick={close}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!name.trim() || busy || !!block}>
+          <Button variant="primary" type="submit" disabled={busy || !!block}>
             Create
           </Button>
         </div>

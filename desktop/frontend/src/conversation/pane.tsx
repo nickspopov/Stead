@@ -21,6 +21,7 @@ import { closePanel, panelStack, openPanel } from "../panel/state";
 import { conversationTitle, info } from "../shell/data";
 import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../shell/keys";
 import { PhoneBack } from "../shell/phone";
+import { renameItems, RenameTitle } from "../shell/rename";
 import { slots } from "../shell/slots";
 import { announce, phone } from "../shell/state";
 import { prefs } from "../state/prefs";
@@ -83,7 +84,9 @@ function PageHeader({ store, conversation, titleRef }: { store: ProfileStore; co
         <span class="sep">·</span>
         <Origin store={store} conversation={conversation} />
       </div>
-      <h1 ref={titleRef}>{conversationTitle(conversation)}</h1>
+      <h1 ref={titleRef}>
+        <RenameTitle store={store} conversation={conversation} />
+      </h1>
       <div class="subt">
         {conversation.cwd && (
           <span class="subt-path">
@@ -126,10 +129,11 @@ function ReadOnly({ store }: { store: ProfileStore }) {
   );
 }
 
-function ConversationMenu({ conversation, onClose, anchor }: { conversation: Conversation; onClose: () => void; anchor: HTMLElement | null }) {
+function ConversationMenu({ store, conversation, onClose, anchor }: { store: ProfileStore; conversation: Conversation; onClose: () => void; anchor: HTMLElement | null }) {
   const caps = info.value?.capabilities ?? [];
   const items: MenuItem[] = [
     { id: "details", label: "Conversation details", hint: phone.value ? undefined : "⌘I", onSelect: () => openPanel({ kind: "details", conversationId: conversation.id }) },
+    ...renameItems(store, conversation),
     { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
     { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },
     ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
@@ -193,14 +197,14 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
       <header class="bar main-bar">
         <PhoneBack />
         {prefs.value.sidebarCollapsed && <IconButton icon="panelLeft" label="Show sidebar" shortcut="⌘⌥S" class="sb-show" onClick={toggleSidebar} />}
-        {compact && <span class="ctitle t1">{name}</span>}
+        {compact && <span class="ctitle t1"><RenameTitle store={store} conversation={conversation} /></span>}
         <span class="spacer" />
         <span ref={more}>
           <IconButton icon="more" label="Conversation" on={menu} onClick={() => setMenu(!menu)} />
         </span>
         <BoardButton store={store} conversation={conversation} />
         <IconButton icon="panelRight" label="Side panel" shortcut="⌘I" on={panelOpen} onClick={togglePanel} />
-        {menu && <ConversationMenu conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
+        {menu && <ConversationMenu store={store} conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
       </header>
       <div ref={scroller} class="scroll transcript-scroll" data-scroll="transcript">
         <div class="measure">

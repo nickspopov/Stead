@@ -172,6 +172,7 @@ export function createWebHost(deps: WebDeps) {
     ProfileShells: (p) => get(`${P(p)}/shells`),
     Receipt: (p, rid: string) => get(`${P(p)}/commands/${enc(rid)}`),
     CreateConversation: (p, rid: string, conversation: unknown) => command(p, rid, "conversation.create", "", conversation),
+    RenameConversation: (p, rid: string, c: string, name: string) => command(p, rid, "conversation.rename", c, { name }),
     Submit: (p, rid: string, c: string, text: string, mode: string, ids: string[] = []) =>
       command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}) }),
     Stop: (p, rid: string, c: string, run: string) => command(p, rid, "conversation.stop", c, { expected_run_id: run, scope: "conversation" }),

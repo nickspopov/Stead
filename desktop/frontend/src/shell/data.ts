@@ -8,7 +8,7 @@ import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Prof
 import { observe, seen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, foreground, handleEnvelope, running, seedRunning, section } from "./state";
+import { announce, foreground, handleEnvelope, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -241,6 +241,7 @@ export function switchProfile(id: string): void {
     return;
   }
   activeProfileId.value = id;
+  renameTarget.value = null;
   rememberProfile(id);
   void refreshList(activeStore.value);
 }

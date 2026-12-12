@@ -219,6 +219,13 @@ func (a *App) JobControl(profile, requestID, jobID, action string) (Reply[locala
 	})
 }
 
+// RenameConversation renames a local root; the daemon refuses children, Slack and legacy roots.
+func (a *App) RenameConversation(profile, requestID, conversationID, name string) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.Rename(ctx, requestID, conversationID, name)
+	})
+}
+
 // Background work (API-8): profile-wide trees and shells, stop one subagent,
 // cancel listed queued inputs.
 

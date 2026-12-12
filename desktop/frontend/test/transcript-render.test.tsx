@@ -228,6 +228,19 @@ const rowsOf = (...names: string[]) => names.flatMap((n) => (fixture(n) as { row
 const runsOf = (...names: string[]) => names.flatMap((n) => (fixture(n) as { runs: RunState[] }).runs);
 const items = (rows: TranscriptRow[]): Item[] => rows.map((row) => ({ kind: "row", key: row.step ? "s:" + row.step.call_id : "m:" + row.id, order: row.id, row }));
 
+test("single newlines in owner messages stay visible without changing assistant Markdown", async () => {
+  const body = "first\n**second**";
+  const text = { text: body, bytes: body.length };
+  const rows: TranscriptRow[] = [
+    { id: 1, kind: "user", source: { kind: "owner" }, text },
+    { id: 2, kind: "assistant", text },
+  ];
+  await mount(<TranscriptView store={fakeStore(items(rows))} agentName="Stead" summaryThrough={0} />);
+  expect(item(1).querySelector(".bubble p > br + strong")?.textContent).toBe("second");
+  expect(item(2).querySelector(".agent-msg p > br")).toBeNull();
+  expect(item(2).querySelector(".agent-msg strong")?.textContent).toBe("second");
+});
+
 test("the compaction marker sits at summary_through", async () => {
   const all = items(rowsOf("history", "snapshot"));
   await mount(<TranscriptView store={fakeStore(all, runsOf("history", "snapshot"))} agentName="Stead" summaryThrough={96} />);

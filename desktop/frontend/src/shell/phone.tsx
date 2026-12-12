@@ -12,7 +12,7 @@ import { activeStore } from "../state/profile";
 import { IconButton } from "../ui/Button";
 import { newAgentOpen } from "./agents";
 import { shownConversation } from "./data";
-import { agentOpen, createOpen, phone, section, settingsOpen } from "./state";
+import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen } from "./state";
 
 /** Overlays over any screen, topmost first: Back dismisses the first one open. */
 const overlays: { open: () => boolean; close: () => void }[] = [
@@ -23,6 +23,7 @@ const overlays: { open: () => boolean; close: () => void }[] = [
   { open: () => settingsOpen.value, close: () => (settingsOpen.value = false) },
   { open: () => agentOpen.value, close: () => (agentOpen.value = false) },
   { open: () => createOpen.value, close: () => (createOpen.value = false) },
+  { open: () => !!renameTarget.value, close: () => (renameTarget.value = null) },
 ];
 
 const memoryFileVisible = computed(() => {

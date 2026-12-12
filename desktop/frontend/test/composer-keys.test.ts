@@ -170,10 +170,51 @@ test("paste never sends", async () => {
   expect(m.area.value).toBe("line one\nline two\n");
 });
 
-test("the textarea carries the four text attributes", async () => {
+const textAttrs = (area: HTMLTextAreaElement) =>
+  Object.fromEntries(["autocorrect", "autocapitalize", "spellcheck", "autocomplete", "writingsuggestions"].map((a) => [a, area.getAttribute(a)]));
+
+/** space dispatches a typed space's beforeinput and, unless a handler took it, inserts the space as the browser would. */
+async function space(area: HTMLTextAreaElement) {
+  const e = new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: " " });
+  await act(() => {
+    if (area.dispatchEvent(e)) {
+      area.setRangeText(" ", area.selectionStart, area.selectionEnd, "end");
+      area.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: " " }));
+    }
+  });
+  return e;
+}
+
+test("with a hardware keyboard text rewriting is off and a quick double space types a period", async () => {
   const m = await setup();
-  const attrs = ["autocorrect", "autocapitalize", "spellcheck", "autocomplete"].map((a) => [a, m.area.getAttribute(a)]);
-  expect(Object.fromEntries(attrs)).toEqual({ autocorrect: "off", autocapitalize: "off", spellcheck: "false", autocomplete: "off" });
+  expect(textAttrs(m.area)).toEqual({ autocorrect: "off", autocapitalize: "off", spellcheck: "false", autocomplete: "off", writingsuggestions: "false" });
+  await m.type("hello");
+  await space(m.area);
+  const second = await space(m.area);
+  expect([second.defaultPrevented, m.area.value, receipts.draft(m.composer, "c1")]).toEqual([true, "hello. ", "hello. "]);
+});
+
+test("a space after moving the caret is not a double space", async () => {
+  const m = await setup();
+  await m.type("one two");
+  await space(m.area);
+  m.area.setSelectionRange(4, 4);
+  expect((await space(m.area)).defaultPrevented).toBe(false);
+  expect(m.area.value).toBe("one  two ");
+});
+
+test("a soft keyboard keeps its own suggestions, corrections and double-space period", async () => {
+  softKeys.value = true;
+  try {
+    const m = await setup();
+    expect(textAttrs(m.area)).toEqual({ autocorrect: "on", autocapitalize: "sentences", spellcheck: "true", autocomplete: "on", writingsuggestions: "true" });
+    await m.type("hello");
+    await space(m.area);
+    const second = await space(m.area);
+    expect([second.defaultPrevented, m.area.value]).toEqual([false, "hello  "]);
+  } finally {
+    softKeys.value = false;
+  }
 });
 
 // Growth up to min(40 % of the window, 12 lines) is CSS (field-sizing, ui/composer.css); the composer-type probe measures it.

@@ -43,7 +43,9 @@ const model = { provider: "anthropic", model: "claude-opus-5-5", thinking: "high
 const minutes = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 
 function conversation(id: string, title: string, over: Partial<Conversation> = {}): Conversation {
-  return { id, title, origin: "local", writable: true, model, active: false, last_activity_at: minutes(30), ...over };
+  const c: Conversation = { id, title, origin: "local", writable: true, model, active: false, last_activity_at: minutes(30), ...over };
+  // A local root lives in the session catalog, whose name is its title.
+  return c.origin === "local" ? { name: title, ...c } : c;
 }
 
 /** sidebar is the everyday list around the conversation on screen. */
