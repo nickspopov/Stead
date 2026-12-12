@@ -237,9 +237,9 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 	if err != nil {
 		return Listing{}, err
 	}
-	oids := map[string]string{}
+	files := make(map[string]entry, len(entries))
 	for _, e := range entries {
-		oids[e.path] = e.oid
+		files[e.path] = e
 	}
 	prefix := ""
 	if dir != "" {
@@ -247,7 +247,7 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 	}
 	type child struct {
 		directory bool
-		oid       string // set for file children
+		file      entry // set for file children
 	}
 	children := map[string]child{}
 	for _, e := range entries {
@@ -265,10 +265,10 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 			}
 			continue
 		}
-		children[name] = child{oid: e.oid}
+		children[name] = child{file: e}
 	}
 	if dir != "" && len(children) == 0 {
-		if _, ok := oids[dir+"/MEMORY.md"]; !ok {
+		if _, ok := files[dir+"/MEMORY.md"]; !ok {
 			return Listing{}, fmt.Errorf("%w: %s", os.ErrNotExist, dir)
 		}
 	}
@@ -287,40 +287,50 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 		return names[i] < names[j]
 	})
 	listing := Listing{Revision: revision, Dir: dir, Total: len(names)}
-	if indexOID, ok := oids[prefix+"MEMORY.md"]; ok {
-		content, err := m.blob(ctx, indexOID)
-		if err != nil {
-			return Listing{}, err
-		}
-		if err = validContent(prefix+"MEMORY.md", content); err != nil {
-			return Listing{}, err
-		}
-		listing.Index = content
-	}
 	shown := names
 	if len(shown) > MaxListEntries {
 		shown = shown[:MaxListEntries]
 	}
+	// The index and shown files must read; a directory hint is best effort.
+	var required, hints []entry
+	if index, ok := files[prefix+"MEMORY.md"]; ok {
+		required = append(required, index)
+	}
+	for _, name := range shown {
+		if c := children[name]; !c.directory {
+			required = append(required, c.file)
+		} else if index, ok := files[prefix+name+"/MEMORY.md"]; ok && index.size <= MaxBlobBytes {
+			hints = append(hints, index)
+		}
+	}
+	descriptions := map[string]string{}
+	err = m.readBlobs(ctx, required, func(e entry, content string) error {
+		if err := validContent(e.path, content); err != nil {
+			return err
+		}
+		if e.path == prefix+"MEMORY.md" {
+			listing.Index = strings.Clone(content)
+		} else {
+			descriptions[e.path] = strings.Clone(describeContent(content))
+		}
+		return nil
+	})
+	if err != nil {
+		return Listing{}, err
+	}
+	_ = m.readBlobs(ctx, hints, func(e entry, content string) error {
+		if validContent(e.path, content) == nil {
+			descriptions[strings.TrimSuffix(e.path, "MEMORY.md")] = strings.Clone(describeContent(content))
+		}
+		return nil
+	})
 	for _, name := range shown {
 		c := children[name]
 		entry := ListEntry{Path: prefix + name, Directory: c.directory, LastEdited: edited[name]}
 		if c.directory {
 			entry.Path += "/"
-			if indexOID, ok := oids[entry.Path+"MEMORY.md"]; ok {
-				if content, blobErr := m.blob(ctx, indexOID); blobErr == nil && validContent(entry.Path+"MEMORY.md", content) == nil {
-					entry.Description = describeContent(content)
-				}
-			}
-		} else {
-			content, blobErr := m.blob(ctx, c.oid)
-			if blobErr != nil {
-				return Listing{}, blobErr
-			}
-			if err = validContent(entry.Path, content); err != nil {
-				return Listing{}, err
-			}
-			entry.Description = describeContent(content)
 		}
+		entry.Description = descriptions[entry.Path]
 		listing.Entries = append(listing.Entries, entry)
 	}
 	return listing, nil

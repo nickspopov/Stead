@@ -5,8 +5,36 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"time"
 )
+
+var buildVersion, buildRevision = buildIdentity(debug.ReadBuildInfo())
+
+// buildIdentity returns the main module version and VCS revision of the
+// running executable; unknown values are empty and a modified tree marks the
+// revision "+dirty".
+func buildIdentity(info *debug.BuildInfo, ok bool) (version, revision string) {
+	if !ok {
+		return "", ""
+	}
+	if info.Main.Version != "(devel)" {
+		version = info.Main.Version
+	}
+	dirty := false
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			dirty = setting.Value == "true"
+		}
+	}
+	if dirty && revision != "" {
+		revision += "+dirty"
+	}
+	return version, revision
+}
 
 type RuntimeInfo struct {
 	ArtifactDirectory string `json:"artifactDirectory,omitempty"`
@@ -20,6 +48,8 @@ type RuntimeInfo struct {
 	WorkingDirectory  string `json:"workingDirectory"`
 	Python            string `json:"python"`
 	Execution         string `json:"execution"`
+	BuildVersion      string `json:"buildVersion,omitempty"`
+	BuildRevision     string `json:"buildRevision,omitempty"`
 	// Conversation is the conversation that asked; set by runtime.info only.
 	Conversation string `json:"conversation,omitempty"`
 	// ProjectInstructions lists the files projected into the prompt; empty without a conversation cwd.
@@ -31,7 +61,7 @@ func runtimeInfo(config Config) RuntimeInfo {
 	if config.WorkingDirectory != "" {
 		directory = config.WorkingDirectory
 	}
-	return RuntimeInfo{ArtifactDirectory: config.ArtifactDirectory, Product: "Stead", Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, OS: runtime.GOOS, Architecture: runtime.GOARCH, WorkingDirectory: directory, Python: config.Python, Execution: "local host process with owner permissions; not a sandbox"}
+	return RuntimeInfo{ArtifactDirectory: config.ArtifactDirectory, Product: "Stead", Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, OS: runtime.GOOS, Architecture: runtime.GOARCH, WorkingDirectory: directory, Python: config.Python, Execution: "local host process with owner permissions; not a sandbox", BuildVersion: buildVersion, BuildRevision: buildRevision}
 }
 
 // runtimeReport lists the instruction files pinned for the current run.

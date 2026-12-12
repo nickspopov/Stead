@@ -156,3 +156,20 @@ func TestRuntimeInfoRejectsUnknownArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCapabilitySearchWords(t *testing.T) {
+	for query, want := range map[string][]string{
+		"  JOBS  cancel delete schedule ": {"jobs.cancel", "jobs.cancel_occurrence", "jobs.schedule"},
+		"heartbeat durable":               {"jobs.schedule"},
+		"JOBS.CANCEL":                     {"jobs.cancel", "jobs.cancel_occurrence"},
+		"jobs nonesuch":                   {},
+	} {
+		got := []string{}
+		for _, item := range capabilitiesMatching(query) {
+			got = append(got, item.Name)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: got %v, want %v", query, got, want)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,10 +21,17 @@ func registerCapabilities(items ...Capability) {
 	}
 }
 func capabilitiesMatching(query string) []Capability {
-	query = strings.ToLower(query)
+	words := strings.Fields(strings.ToLower(query))
 	items := []Capability{}
 	for _, item := range capabilityCatalog {
-		if query == "" || strings.Contains(strings.ToLower(item.Name+" "+item.Description), query) {
+		text := strings.ToLower(item.Name + " " + item.Description)
+		missing := slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(text, word) })
+		// With a namespace first, also allow a list of alternative actions.
+		ns, action, _ := strings.Cut(item.Name, ".")
+		alternative := len(words) > 2 && words[0] == ns && slices.ContainsFunc(words[1:], func(word string) bool {
+			return strings.Contains(action, word)
+		})
+		if !missing || alternative {
 			items = append(items, item)
 		}
 	}

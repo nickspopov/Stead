@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/nickspopov/stead/internal/provider"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -30,5 +31,23 @@ func TestRuntimeFactsIdentifyActiveModelAndHost(t *testing.T) {
 	}
 	if info.Provider != "openai-codex" || info.Model != "gpt-6-astra" || info.WorkingDirectory == "" || info.OS == "" || info.Conversation != id {
 		t.Fatalf("incomplete info: %+v", info)
+	}
+}
+
+func TestBuildIdentityMarksDirtyAndOmitsUnknown(t *testing.T) {
+	settings := []debug.BuildSetting{{Key: "vcs.revision", Value: "780b30c"}, {Key: "vcs.modified", Value: "true"}}
+	for _, c := range []struct {
+		info              *debug.BuildInfo
+		ok                bool
+		version, revision string
+	}{
+		{&debug.BuildInfo{Main: debug.Module{Version: "v0.22.0+dirty"}, Settings: settings}, true, "v0.22.0+dirty", "780b30c+dirty"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "v0.22.0"}, Settings: settings[:1]}, true, "v0.22.0", "780b30c"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, true, "", ""},
+		{nil, false, "", ""},
+	} {
+		if version, revision := buildIdentity(c.info, c.ok); version != c.version || revision != c.revision {
+			t.Fatalf("buildIdentity(%+v) = %q, %q; want %q, %q", c.info, version, revision, c.version, c.revision)
+		}
 	}
 }

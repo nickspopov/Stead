@@ -24,10 +24,10 @@ const (
 	MaxCoreChars     = 64_000
 	MaxBlobBytes     = 1 << 20
 	MaxSearchMatches = 50
-	// searchBatchBytes bounds the blob bytes one search buffers from cat-file --batch.
-	searchBatchBytes = 4 * MaxBlobBytes
-	searchBatchFiles = 1024 // Bound headers and input even for empty blobs.
-	branch           = "refs/heads/main"
+	// blobBatchBytes bounds the blob bytes one batch buffers from cat-file --batch.
+	blobBatchBytes = 4 * MaxBlobBytes
+	blobBatchFiles = 1024 // Bound headers and input even for empty blobs.
+	branch         = "refs/heads/main"
 )
 
 var ErrConflict = errors.New("memory revision changed")
@@ -397,6 +397,32 @@ func (m *Memory) blobs(ctx context.Context, want []entry) (map[string]string, er
 		return nil, errors.New("unexpected memory blob batch output")
 	}
 	return contents, nil
+}
+
+// readBlobs visits files in order in size-bounded batches. A blob over the safety cap fails when its turn comes. use must
+// clone what it keeps, or the whole batch output stays alive.
+func (m *Memory) readBlobs(ctx context.Context, want []entry, use func(entry, string) error) error {
+	for len(want) > 0 {
+		n, size := 0, int64(0)
+		for n < min(len(want), blobBatchFiles) && want[n].size <= MaxBlobBytes && size+want[n].size <= blobBatchBytes {
+			size += want[n].size
+			n++
+		}
+		if n == 0 {
+			return fmt.Errorf("memory blob exceeds %d byte safety cap", MaxBlobBytes)
+		}
+		contents, err := m.blobs(ctx, want[:n])
+		if err != nil {
+			return err
+		}
+		for _, e := range want[:n] {
+			if err = use(e, contents[e.oid]); err != nil {
+				return err
+			}
+		}
+		want = want[n:]
+	}
+	return nil
 }
 
 // snapshotAt reads root blobs and, in the same batch, the individually listed
@@ -883,36 +909,21 @@ func (m *Memory) SearchAt(ctx context.Context, revision, query string) ([]Match,
 	}
 	var matches []Match
 	chars := 0
-	for len(entries) > 0 {
-		// Entries are handled in path order, so a blob over the cap fails only
-		// after the batch before it has been searched.
-		n, size := 0, int64(0)
-		for n < min(len(entries), searchBatchFiles) && entries[n].size <= MaxBlobBytes && size+entries[n].size <= searchBatchBytes {
-			size += entries[n].size
-			n++
+	err = m.readBlobs(ctx, entries, func(e entry, content string) error {
+		if err := validContent(e.path, content); err != nil {
+			return err
 		}
-		if n == 0 {
-			return nil, fmt.Errorf("memory blob exceeds %d byte safety cap", MaxBlobBytes)
-		}
-		batch := entries[:n]
-		entries = entries[n:]
-		contents, err := m.blobs(ctx, batch)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range batch {
-			content := contents[entry.oid]
-			if err = validContent(entry.path, content); err != nil {
-				return nil, err
+		if strings.Contains(strings.ToLower(e.path), query) || strings.Contains(strings.ToLower(content), query) {
+			chars += utf8.RuneCountInString(content)
+			if len(matches) >= MaxSearchMatches || chars > MaxCoreChars {
+				return errors.New("memory search result exceeds limit; narrow the query")
 			}
-			if strings.Contains(strings.ToLower(entry.path), query) || strings.Contains(strings.ToLower(content), query) {
-				chars += utf8.RuneCountInString(content)
-				if len(matches) >= MaxSearchMatches || chars > MaxCoreChars {
-					return nil, errors.New("memory search result exceeds limit; narrow the query")
-				}
-				matches = append(matches, Match{Path: entry.path, Text: strings.Clone(content)})
-			}
+			matches = append(matches, Match{Path: e.path, Text: strings.Clone(content)})
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return matches, nil
 }

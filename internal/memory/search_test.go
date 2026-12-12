@@ -12,7 +12,7 @@ import (
 func TestSearchReadsBlobsInBoundedBatches(t *testing.T) {
 	ctx := context.Background()
 	m := fresh(t)
-	// 60 files of 80 000 bytes exceed one batch of searchBatchBytes.
+	// 60 files of 80 000 bytes exceed one batch of blobBatchBytes.
 	big := strings.Repeat("𝄞", MaxFileChars)
 	for i := 0; i < 60; i++ {
 		target := filepath.Join(m.root, "notes", fmt.Sprintf("big-%02d.md", i))

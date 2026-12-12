@@ -3,7 +3,9 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -171,5 +173,97 @@ func TestListAtPinnedDescriptions(t *testing.T) {
 	if listing.Total != 1 || len(listing.Entries) != 1 || listing.Entries[0].Path != path ||
 		listing.Entries[0].Description != "Offline testing environment" {
 		t.Fatalf("pinned listing: %+v", listing)
+	}
+}
+
+func TestListAtRequiresShownFilesButNotDirectoryHints(t *testing.T) {
+	m := fresh(t)
+	ctx := context.Background()
+	commitRaw(t, m, map[string]string{
+		"nul/MEMORY.md":  "# Broken\x00\n",
+		"nul/a.md":       "# A\n",
+		"huge/MEMORY.md": strings.Repeat("x", MaxBlobBytes+1),
+		"huge/a.md":      "# A\n",
+		"good/MEMORY.md": "# Good\n",
+		"bad/a.md":       "# Bad\x00\n",
+		"big/a.md":       strings.Repeat("x", MaxBlobBytes+1),
+	})
+	revision, err := m.revision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := m.ListAt(ctx, revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, e := range root.Entries {
+		got[e.Path] = e.Description
+	}
+	want := map[string]string{"nul/": "", "huge/": "", "good/": "Good", "bad/": "", "big/": ""}
+	for path, description := range want {
+		if d, ok := got[path]; !ok || d != description {
+			t.Errorf("%s: description %q (listed %v), want %q", path, d, ok, description)
+		}
+	}
+	if _, err = m.ListAt(ctx, revision, "nul"); err == nil {
+		t.Error("listed a directory with an invalid index")
+	}
+	if _, err = m.ListAt(ctx, revision, "bad"); err == nil || !strings.Contains(err.Error(), "bad/a.md") {
+		t.Errorf("invalid shown file: %v", err)
+	}
+	if _, err = m.ListAt(ctx, revision, "big"); err == nil || !strings.Contains(err.Error(), "safety cap") {
+		t.Errorf("oversized shown file: %v", err)
+	}
+}
+
+// commitRaw commits files as given, bypassing Write validation.
+func commitRaw(tb testing.TB, m *Memory, files map[string]string) {
+	tb.Helper()
+	for path, content := range files {
+		target := filepath.Join(m.root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			tb.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0600); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if _, err := m.command(ctx, nil, nil, "add", "-A"); err != nil {
+		tb.Fatal(err)
+	}
+	if _, err := m.command(ctx, nil, nil, "commit", "-m", "raw fixture"); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func BenchmarkListAt50Files(b *testing.B) {
+	ctx := context.Background()
+	dir, err := filepath.EvalSymlinks(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	m, err := Open(filepath.Join(dir, "memory"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err = m.Init(ctx); err != nil {
+		b.Fatal(err)
+	}
+	files := map[string]string{"notes/MEMORY.md": "# Notes\n"}
+	for i := 0; i < MaxListEntries; i++ {
+		files[fmt.Sprintf("notes/file-%d.md", i)] = fmt.Sprintf("# File %d\n\n%s", i, strings.Repeat("line\n", 40))
+	}
+	commitRaw(b, m, files)
+	revision, err := m.revision(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if listing, err := m.ListAt(ctx, revision, "notes"); err != nil || len(listing.Entries) != MaxListEntries {
+			b.Fatalf("listing: %d entries, %v", len(listing.Entries), err)
+		}
 	}
 }

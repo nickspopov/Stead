@@ -68,7 +68,7 @@ def install(module):
         """Return one capability's description and exact argument names."""
         return module.call("capabilities.describe", method=method)
     def discover(query=""):
-        """Search capabilities by name or description; an empty query lists all."""
+        """Match all words in names and descriptions, or a namespace plus alternative actions. Empty lists all."""
         return module.call("capabilities.search", query=query)
     module.describe, module.discover = describe, discover
     for prefix, methods in {
