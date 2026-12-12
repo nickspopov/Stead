@@ -561,11 +561,17 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				}
 			}
 			capturedImages := e.newCellImages(config)
+			cellStarted := toolStarted
 			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
 				callCtx = context.WithValue(callCtx, memoryRevisionKey{}, memoryRevision)
 				callCtx = carryProjectInstructions(callCtx, ctx)
 				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
-				return e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
+				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
+				switch method {
+				case "memory.read", "memory.list", "memory.search", "recall.search":
+					e.recordMemorySignal(callCtx, run, id, cellStarted, method, result, err)
+				}
+				return result, err
 			})
 			output, executeErr := s.kernel.Execute(ctx, *args.Code)
 			if executeErr != nil {
@@ -598,13 +604,16 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			checkpoint, saveErr := s.kernel.Save(ctx)
 			if saveErr != nil {
+				toolDetail += " checkpoint-save"
 				return "", started, saveErr
 			}
 			checkpointData, saveErr := kernel.EncodeCheckpoint(checkpoint)
 			if saveErr != nil {
+				toolDetail += " checkpoint-encode"
 				return "", started, saveErr
 			}
 			if saveErr = e.Store.PutState(ctx, "kernel/"+id, checkpointData); saveErr != nil {
+				toolDetail += " checkpoint-store"
 				return "", started, saveErr
 			}
 			toolStatus := "ok"
@@ -973,6 +982,33 @@ type memoryRevisionKey struct{}
 // cell raised a Python exception or was not executed has status "error".
 func (e *Engine) recordRunEvent(ctx context.Context, run, id, kind, detail string, started time.Time, status string) {
 	_ = e.Store.RecordRunEvent(context.WithoutCancel(ctx), store.RunEvent{RunID: run, ConversationID: id, Kind: kind, Status: status, StartedNS: started.UnixNano(), FinishedNS: started.UnixNano() + int64(time.Since(started)), Detail: detail})
+}
+
+// recordMemorySignal stores a usage signal for a memory or recall call made
+// by a run's cell: operation, outcome and, for a successful search, the match
+// count; never the query, path, content or error text. The event is stamped
+// with zero duration at the cell's start, so it adds nothing to measured time,
+// and its status stays "ok" so a failed call is not counted again beside the
+// cell's own tool event.
+func (e *Engine) recordMemorySignal(ctx context.Context, run, id string, cellStarted time.Time, method string, result json.RawMessage, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	detail := method + " ok"
+	if err != nil || len(result) > kernel.MaxHostBytes {
+		detail = method + " error"
+	} else if strings.HasSuffix(method, ".search") {
+		var matches []json.RawMessage
+		if json.Unmarshal(result, &matches) == nil {
+			if len(matches) == 0 {
+				detail += " empty"
+			} else {
+				detail += fmt.Sprintf(" matches=%d", len(matches))
+			}
+		}
+	}
+	at := cellStarted.UnixNano()
+	_ = e.Store.RecordRunEvent(ctx, store.RunEvent{RunID: run, ConversationID: id, Kind: "host", Status: "ok", StartedNS: at, FinishedNS: at, Detail: detail})
 }
 
 func runEventStatus(err error) string {

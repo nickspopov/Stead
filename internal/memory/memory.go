@@ -24,6 +24,9 @@ const (
 	MaxCoreChars     = 64_000
 	MaxBlobBytes     = 1 << 20
 	MaxSearchMatches = 50
+	// searchBatchBytes bounds the blob bytes one search buffers from cat-file --batch.
+	searchBatchBytes = 4 * MaxBlobBytes
+	searchBatchFiles = 1024 // Bound headers and input even for empty blobs.
 	branch           = "refs/heads/main"
 )
 
@@ -880,20 +883,35 @@ func (m *Memory) SearchAt(ctx context.Context, revision, query string) ([]Match,
 	}
 	var matches []Match
 	chars := 0
-	for _, entry := range entries {
-		content, err := m.blob(ctx, entry.oid)
+	for len(entries) > 0 {
+		// Entries are handled in path order, so a blob over the cap fails only
+		// after the batch before it has been searched.
+		n, size := 0, int64(0)
+		for n < min(len(entries), searchBatchFiles) && entries[n].size <= MaxBlobBytes && size+entries[n].size <= searchBatchBytes {
+			size += entries[n].size
+			n++
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("memory blob exceeds %d byte safety cap", MaxBlobBytes)
+		}
+		batch := entries[:n]
+		entries = entries[n:]
+		contents, err := m.blobs(ctx, batch)
 		if err != nil {
 			return nil, err
 		}
-		if err = validContent(entry.path, content); err != nil {
-			return nil, err
-		}
-		if strings.Contains(strings.ToLower(entry.path), query) || strings.Contains(strings.ToLower(content), query) {
-			chars += utf8.RuneCountInString(content)
-			if len(matches) >= MaxSearchMatches || chars > MaxCoreChars {
-				return nil, errors.New("memory search result exceeds limit; narrow the query")
+		for _, entry := range batch {
+			content := contents[entry.oid]
+			if err = validContent(entry.path, content); err != nil {
+				return nil, err
 			}
-			matches = append(matches, Match{Path: entry.path, Text: content})
+			if strings.Contains(strings.ToLower(entry.path), query) || strings.Contains(strings.ToLower(content), query) {
+				chars += utf8.RuneCountInString(content)
+				if len(matches) >= MaxSearchMatches || chars > MaxCoreChars {
+					return nil, errors.New("memory search result exceeds limit; narrow the query")
+				}
+				matches = append(matches, Match{Path: entry.path, Text: strings.Clone(content)})
+			}
 		}
 	}
 	return matches, nil

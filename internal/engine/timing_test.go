@@ -111,3 +111,34 @@ func TestRunRecordsModelAndToolTimings(t *testing.T) {
 		t.Fatalf("failed call not recorded: %+v", all)
 	}
 }
+
+func TestCheckpointFailureNamesStage(t *testing.T) {
+	e, ctx := lifecycleEngine(t)
+	e.Provider = &lifecycleProvider{codes: map[string]string{
+		"flood": "globals()['x' * (5 << 20)] = None",
+	}}
+	id, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Respond(ctx, id, "flood"); err == nil {
+		t.Fatal("checkpoint failure ignored")
+	}
+	runs, err := e.Store.RecentRuns(ctx, id, 1)
+	if err != nil || len(runs) != 1 || runs[0].Status != "failed" || runs[0].ToolCalls != 1 || runs[0].Failed != 1 {
+		t.Fatalf("runs %+v %v", runs, err)
+	}
+	events, err := e.Store.RunEvents(ctx, runs[0].RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tools []string
+	for _, event := range events {
+		if event.Kind == "tool" {
+			tools = append(tools, event.Status+" "+event.Detail)
+		}
+	}
+	if len(tools) != 1 || tools[0] != "error python_repl kernel-start checkpoint-save" {
+		t.Fatalf("tool events %q", tools)
+	}
+}

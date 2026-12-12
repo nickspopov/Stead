@@ -338,9 +338,8 @@ class Session:
         return ""
 
     def checkpoint(self):
-        if any(type(name) is not str for name in self.namespace):
-            raise ValueError("cannot checkpoint non-string namespace names")
-        names = [name for name in sorted(self.namespace) if name not in ("__name__", "__builtins__")]
+        names = sorted(name for name in self.namespace
+                       if type(name) is str and name not in ("__name__", "__builtins__"))
         # Reserve room to name every variable first, so data never crowds out the omitted list.
         size = len(json_bytes({"version": 1, "variables": {}, "omitted": names}))
         if size > MAX_CHECKPOINT_BYTES:

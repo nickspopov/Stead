@@ -108,6 +108,19 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 			t.Fatalf("z199 not omitted: %v", checkpoint.Omitted)
 		}
 	})
+	t.Run("non-string namespace keys are skipped", func(t *testing.T) {
+		k := startKernel(t)
+		if result := run(t, k, "globals()[1] = 2\nkept = 3"); result.Error != "" {
+			t.Fatal(result.Error)
+		}
+		checkpoint, err := k.Save(context.Background())
+		if err != nil || string(checkpoint.Variables["kept"]) != "3" {
+			t.Fatalf("%+v %v", checkpoint, err)
+		}
+		if result := run(t, k, "globals()[1]"); result.Value != "2" {
+			t.Fatalf("live key lost: %+v", result)
+		}
+	})
 	t.Run("invalid restore is atomic", func(t *testing.T) {
 		k := startKernel(t)
 		checkpoint := Checkpoint{Version: 1, Variables: map[string]json.RawMessage{
