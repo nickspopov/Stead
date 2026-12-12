@@ -202,6 +202,8 @@ Each agent lives in `~/.stead/agents/<id>/`. `stead agent switch ID` changes whi
 
 **Skills and MCP.** Put skill folders in the home's `skills/` (or list more directories in `skillPaths`). Configure MCP servers in `mcp.json`; `stead mcp validate` checks it and `stead mcp login --server ID` handles OAuth.
 
+**Memory Insights.** Desktop and web show explicit agent reads in Memory → Insights. The agent can use `stead.memory.stats(offset=0, limit=100)` to page through the same file statistics. Successful `memory.read` calls (including subagents) count; searches, listings, human browsing and automatic prompt loading do not. Local SQLite stores daily counts and last-read times by profile and exact path, starting with the first launch that tracks reads. No earlier counts are inferred. The 7- and 30-day windows include today in UTC. The file list follows the selected Git revision; counts are live. Editing or recreating a path keeps its counts. A rename starts a new path. The activity chart includes reads of files that have since been removed.
+
 **Storage.** `python3 scripts/stead-service footprint --root ~/.stead` prints a read-only JSON inventory. Use `--home PATH` for a single agent. CLI session directories are scoped to the target, but release bundles and backups are counted in the current user's standard locations. Sizes are logical file bytes, not recoverable space. The report checks configuration and service references, not private launcher contents or running processes. An empty `referenced_by` does not mean a bundle can be deleted.
 
 ## Slack

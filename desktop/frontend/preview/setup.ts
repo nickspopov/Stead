@@ -138,6 +138,21 @@ install(daemon, {
   Jobs: () => ({ jobs: scenario.jobs ?? jobs }),
   Occurrences: (_p, jobID: string) => ({ job_id: jobID, occurrences: [] }),
   Search: (_p, query: string, limit: number) => ({ query, hits: search(query).slice(0, limit) }),
+  MemoryStats: (_p, revision: string) => {
+    const today = Math.floor(Date.now() / 1000);
+    const days = Array.from({ length: 30 }, (_, i) => ({
+      date: new Date((today - (29 - i) * 86400) * 1000).toISOString().slice(0, 10),
+      reads: (i * 3) % 7,
+    }));
+    const total = (n: number) => days.slice(-n).reduce((sum, d) => sum + d.reads, 0);
+    const entries = Object.keys(memory.files).map((path) => {
+      const active = path === "deferred/search.md" || path === "projects/shop.md";
+      return { path, always_loaded: !path.includes("/"), reads: active ? total(30) + 10 : 0,
+        reads_7d: active ? total(7) : 0, reads_30d: active ? total(30) : 0,
+        last_read: active ? today : undefined, last_edited: today - 86400 };
+    });
+    return { revision: revision || "d9c60b2", tracking_since: today - 50 * 86400, entries, total: entries.length, days };
+  },
   MemoryTree: (_p, _revision: string, dir: string) => {
     const entries = memory.entries.filter((e) => e.path.split("/").slice(0, -1).join("/") === dir);
     return { revision: "d9c60b2", dir, entries, total: entries.length };

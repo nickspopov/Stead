@@ -73,7 +73,7 @@ def install(module):
     module.describe, module.discover = describe, discover
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
-        "memory": ("read", "write", "search", "delete", "log", "list"),
+        "memory": ("read", "write", "search", "delete", "log", "list", "stats"),
         "recall": ("search", "read", "summaries"),
         "reflection": ("settings", "run"),
         "runtime": ("info",),

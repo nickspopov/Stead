@@ -1,0 +1,1 @@
+import"./purify.es-CUU92urD.js";import{t as e}from"./main-gq0-E9LH.js";e(document.getElementById(`app`));

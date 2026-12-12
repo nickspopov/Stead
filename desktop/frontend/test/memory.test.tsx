@@ -11,7 +11,7 @@ import type { Envelope, Info } from "../src/bridge/types";
 import { dispatch } from "../src/commands/dispatcher";
 import { installMemory } from "../src/memory/index";
 import { MemorySection } from "../src/memory/memory";
-import { seenKey } from "../src/memory/state";
+import { memoryState, openMemoryFile, seenKey } from "../src/memory/state";
 import { info } from "../src/shell/data";
 import { section } from "../src/shell/state";
 import { connection, home, profileStore } from "../src/state/profile";
@@ -47,6 +47,20 @@ function tree(revision: string, dir: string) {
 
 let head = rev1;
 
+const day0 = Date.UTC(2026, 10, 13) / 1000; // Nov 13, 2026
+const days = Array.from({ length: 30 }, (_, i) => ({ date: new Date((day0 + i * 86400) * 1000).toISOString().slice(0, 10), reads: i === 29 ? 1200 : i % 2 }));
+const now = Math.floor(Date.now() / 1000);
+
+// Read statistics per revision: deep/n60.md stands for a file past the 50 a listing shows.
+function stats(revision: string) {
+  const stat = (path: string, reads: number, last_read?: number, always_loaded = false) => ({ path, reads, reads_7d: Math.min(reads, 3), reads_30d: Math.min(reads, 8), last_read, last_edited: 1795600000, always_loaded });
+  const entries =
+    revision === rev1
+      ? [stat("MEMORY.md", 0, undefined, true), stat("deep/n60.md", 40, now - 7200), stat("people/sam.md", 2, now - 60), stat("preferences.md", 0)]
+      : [stat("MEMORY.md", 0, undefined, true), stat("preferences.md", 5, now - 30)];
+  return { revision, tracking_since: day0, days, entries, total: entries.length };
+}
+
 beforeEach(() => {
   generationNo += 1; // a fresh generation gives every test fresh profile stores
   handlers.length = 0;
@@ -55,6 +69,7 @@ beforeEach(() => {
   app = {
     MemoryTree: vi.fn<Handler>((_p, revision, dir) => reply(tree((revision as string) || head, dir as string))),
     MemoryFile: vi.fn<Handler>((_p, revision, path) => reply({ ...fixture("memory_file"), revision: revision || head, path })),
+    MemoryStats: vi.fn<Handler>((_p, revision) => reply(stats((revision as string) || head))),
     OpenURL: vi.fn<Handler>(() => Promise.resolve(true)),
   };
   window.runtime = {
@@ -169,7 +184,7 @@ test("memory: Source view, path filter, empty tree and /memory", async () => {
   const uninstall = installMemory();
   await mount(<MemorySection store={store()} />);
   await click(path("preferences.md"));
-  await click(root.querySelector('[role="radio"]:not([aria-checked="true"])'));
+  await click(root.querySelector('.mem-head [role="radio"]:not([aria-checked="true"])'));
   expect(root.querySelector(".memory-source")!.textContent).toContain("<script>alert(1)</script>");
 
   const filter = root.querySelector<HTMLInputElement>(".mem-filter")!;
@@ -194,4 +209,126 @@ test("memory: Source view, path filter, empty tree and /memory", async () => {
   render(null, root);
   await mount(<MemorySection store={store()} />);
   expect(text()).toContain("No committed memory");
+});
+
+const rows = () => Array.from(root.querySelectorAll(".mem-table tbody .mem-open")).map((b) => b.getAttribute("data-path"));
+const tab = (label: string) => click(Array.from(root.querySelectorAll('.mem-bar [role="radio"]')).find((b) => b.textContent === label));
+
+test("insights: chart, counters, sort, unread filter and opening a file beyond the listing", async () => {
+  await mount(<MemorySection store={store()} />);
+  expect(app.MemoryStats).toHaveBeenCalledTimes(1); // page entry
+  expect(app.MemoryStats).toHaveBeenLastCalledWith("default", rev1);
+  await tab("Insights");
+  expect(app.MemoryStats).toHaveBeenCalledTimes(2); // tab entry
+
+  const bars = root.querySelectorAll(".mem-bars > li");
+  expect(bars.length).toBe(30);
+  expect(bars[0].querySelector(".sr-only")!.textContent).toBe("Nov 13: 0 reads");
+  expect(bars[29].querySelector(".sr-only")!.textContent).toBe("Dec 12: 1200 reads");
+  expect(root.querySelector(".mem-counters")!.textContent).toContain("1.2K");
+  expect(text()).toContain("Tracking since Nov 13, 2026");
+
+  expect(rows()).toEqual(["deep/n60.md", "people/sam.md", "MEMORY.md", "preferences.md"]);
+  const memoryRow = root.querySelector('.mem-open[data-path="MEMORY.md"]')!.closest("tr")!;
+  expect(memoryRow.textContent).toContain("Always loaded");
+  expect(memoryRow.querySelector(".mem-col-last")!.textContent).toBe("—");
+  await click(Array.from(root.querySelectorAll('.mem-ins-tools [role="radio"]')).find((b) => b.textContent === "Recent"));
+  expect(rows()).toEqual(["people/sam.md", "deep/n60.md", "MEMORY.md", "preferences.md"]);
+  await click(root.querySelector(".mem-check input"));
+  expect(rows()).toEqual(["preferences.md"]); // the always-loaded root is never unread
+
+  await click(button("Refresh reads"));
+  expect(app.MemoryStats).toHaveBeenCalledTimes(3);
+
+  await click(root.querySelector(".mem-check input"));
+  await click(root.querySelector('.mem-open[data-path="deep/n60.md"]'));
+  expect(app.MemoryFile).toHaveBeenLastCalledWith("default", rev1, "deep/n60.md");
+  expect(root.querySelector(".mem-tree")).toBeTruthy();
+  const facts = root.querySelector(".mem-facts")!.textContent!;
+  expect(facts).toContain("Total40");
+  expect(facts).toContain("7 days3");
+  expect(facts).toContain("30 days8");
+  expect(facts).toContain("Last read");
+  expect(root.querySelector(".mem-meta")!.textContent).toContain("changed"); // last edited from stats: not in a listing
+});
+
+test("reader: loading, unavailable, unknown, no reads since tracking started and always loaded", async () => {
+  const uninstall = installMemory();
+  let answer: (v: unknown) => void = () => {};
+  app.MemoryStats.mockImplementation(() => new Promise((ok) => (answer = ok)));
+  await mount(<MemorySection store={store()} />);
+  await click(path("preferences.md"));
+  expect(root.querySelector(".mem-reads-note")!.textContent).toBe("Loading reads…");
+  await act(async () => answer(await reply(stats(rev1))));
+  await flush();
+  expect(root.querySelector(".mem-reads-note")!.textContent).toBe("No reads since tracking started Nov 13, 2026.");
+  await click(path("MEMORY.md"));
+  expect(root.querySelector(".mem-reads")!.textContent).toContain("Always loaded");
+  await click(path("people/"));
+  await click(path("people/sam.md"));
+  expect(root.querySelector(".mem-facts")).toBeTruthy();
+
+  app.MemoryStats.mockImplementation(() => Promise.reject(JSON.stringify({ code: "internal", message: "stats failed", retryable: false })));
+  await commit(rev2);
+  expect(root.querySelector(".mem-reads-note")!.textContent).toBe("Reads unavailable."); // rev1 stats were dropped with the revision
+  await tab("Insights");
+  expect(root.querySelector(".mem-error")!.textContent).toBe("Could not load insights: stats failed");
+  expect(root.querySelector(".mem-table")).toBeNull();
+
+  app.MemoryStats.mockImplementation((_p, revision) => reply(stats(revision as string)));
+  await click(button("Refresh reads"));
+  await click(root.querySelector('.mem-open[data-path="MEMORY.md"]'));
+  await click(path("people/sam.md")); // in the rev2 tree, absent from its statistics
+  expect(root.querySelector(".mem-reads-note")!.textContent).toBe("Reads unknown for this file.");
+  uninstall();
+});
+
+test("insights: an answer for a superseded revision never lands", async () => {
+  const uninstall = installMemory();
+  const pending: Record<string, (v: unknown) => void> = {};
+  app.MemoryStats.mockImplementation((_p, revision) => new Promise((ok) => (pending[revision as string] = ok)));
+  await mount(<MemorySection store={store()} />);
+  await tab("Insights");
+  await commit(rev2);
+  expect(app.MemoryStats).toHaveBeenLastCalledWith("default", rev2);
+  await act(async () => pending[rev2](await reply(stats(rev2))));
+  await act(async () => pending[rev1](await reply(stats(rev1))));
+  await flush();
+  expect(rows()).toEqual(["preferences.md", "MEMORY.md"]);
+  uninstall();
+});
+
+test("a commit supersedes an in-flight initial tree and stale replies cannot reset Insights", async () => {
+  const uninstall = installMemory();
+  const pending: ((v: unknown) => void)[] = [];
+  app.MemoryTree.mockImplementation(() => new Promise((ok) => pending.push(ok)));
+  await mount(<MemorySection store={store()} />);
+  await commit(rev2);
+  expect(pending).toHaveLength(2);
+  await act(async () => pending[1](await reply(tree(rev2, ""))));
+  await flush();
+  await act(async () => pending[0](await reply(tree(rev1, ""))));
+  await flush();
+  expect(memoryState(store()).revision.value).toBe(rev2);
+  expect(memoryState(store()).stats.value?.revision).toBe(rev2);
+  expect(app.MemoryStats).toHaveBeenCalledTimes(1);
+  uninstall();
+});
+
+test("cold /memory and mount share the first load and wait for a superseding commit", async () => {
+  const uninstall = installMemory();
+  const pending: ((v: unknown) => void)[] = [];
+  app.MemoryTree.mockImplementation(() => new Promise((ok) => pending.push(ok)));
+  const command = openMemoryFile(store(), "preferences.md");
+  await mount(<MemorySection store={store()} />);
+  expect(pending).toHaveLength(1);
+  await commit(rev2);
+  await act(async () => pending[0](await reply(tree(rev1, ""))));
+  await flush();
+  expect(app.MemoryFile).not.toHaveBeenCalled();
+  await act(async () => pending[1](await reply(tree(rev2, ""))));
+  await command;
+  expect(app.MemoryFile).toHaveBeenCalledWith("default", rev2, "preferences.md");
+  expect(memoryState(store()).file.value?.revision).toBe(rev2);
+  uninstall();
 });

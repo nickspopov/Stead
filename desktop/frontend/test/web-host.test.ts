@@ -57,6 +57,10 @@ describe("web host requests", () => {
     expect(calls[2].url).toBe("/v1/profiles/default/conversations/c1/history?after=12&limit=30");
     expect(await App.Info()).toMatchObject({ generation: webGeneration, profile_id: "" });
     expect(calls[3].url).toBe("/v1/info");
+    await App.MemoryStats("default", "");
+    expect(calls[4].url).toBe("/v1/profiles/default/memory/stats");
+    await App.MemoryStats("default", "abc");
+    expect(calls[5].url).toBe("/v1/profiles/default/memory/stats?revision=abc");
   });
 
   test("commands post one JSON Command with the request id", async () => {

@@ -1,6 +1,11 @@
-/* Memory page (spec §3.4): tree 260 + reader at the reading measure.
+/* Memory page (spec §3.4): a bar with Files | Insights; Files is tree 260 + reader
+   at the reading measure, Insights one column at the measure.
    Imported by src/memory/index.ts (W9). Values from the §4.1 tokens. */
-.mem{display:grid;grid-template-columns:var(--mem-tree-w) minmax(0,1fr);flex:1 1 auto;min-height:0;height:100%}
+.mem{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%}
+.mem-bar{flex:none;display:flex;align-items:center;gap:var(--s2);height:var(--row-lg);padding:0 var(--s2);border-bottom:1px solid var(--line)}
+.mem-bar>.seg{flex:none;width:var(--mem-seg-w)}
+.mem-bar-status{flex:1 1 0;min-width:0;text-align:right;font:var(--t-caption);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-files{display:grid;grid-template-columns:var(--mem-tree-w) minmax(0,1fr);flex:1 1 auto;min-height:0}
 .mem-tree{display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--line)}
 .mem-tree-head{flex:none;padding:var(--s2)}
 .mem-search{display:flex;align-items:center;gap:var(--s2);height:var(--ctl-lg);padding:0 var(--s2);border-radius:var(--r-sm);background:var(--fill-hover);color:var(--text-3)}
@@ -27,9 +32,64 @@
 .mem-meta{margin:var(--s1) 0 var(--s4);font:var(--t-small);color:var(--text-3)}
 .mem-newer{display:flex;align-items:center;gap:var(--s2);margin:0 0 var(--s3);padding:0 var(--s1) 0 var(--s3);height:var(--ctl-lg);border-radius:var(--r-sm);background:var(--fill-accent);color:var(--accent);font:var(--t-small);white-space:nowrap}
 .mem-newer>span{flex:1 1 0}
+.mem-reads{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s4);margin:calc(-1 * var(--s2)) 0 var(--s4)}
+.mem-reads-note{margin:0;font:var(--t-small);color:var(--text-3)}
+p.mem-reads-note{margin:calc(-1 * var(--s2)) 0 var(--s4)}
+.mem-reads p.mem-reads-note{margin:0}
+.mem-facts{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s4);margin:0}
+.mem-facts>div{display:flex;align-items:baseline;gap:var(--s1)}
+.mem-facts dt{font:var(--t-small);color:var(--text-3)}
+.mem-facts dd{margin:0;font:var(--t-small);color:var(--text-2)}
 .memory-source{margin:0;padding:var(--s3);border-radius:var(--r-md);background:var(--bg-sunken);font:var(--t-code);white-space:pre-wrap;overflow-wrap:break-word;color:var(--text)}
+/* Insights */
+.mem-insights{flex:1 1 auto;min-height:0;overflow:auto;padding:var(--s5)}
+.mem-ins{container-type:inline-size;max-width:var(--measure);margin:0 auto;min-width:0}
+.mem-counters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s2);margin:0 0 var(--s4)}
+.mem-counter{min-width:0;padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line)}
+.mem-counter dt{font:var(--t-caption);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-counter dd{margin:var(--s0) 0 0;font:var(--t-title);color:var(--text)}
+.mem-chart{margin:0 0 var(--s4);padding:var(--s3);border-radius:var(--r-md);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line)}
+.mem-chart-cap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s2);margin-bottom:var(--s2);font:var(--t-head);color:var(--text)}
+.mem-chart-cap .num{font:var(--t-small);color:var(--text-3)}
+.mem-chart-plot{position:relative;height:calc(3 * var(--s7))}
+.mem-chart-max{position:absolute;top:0;left:0;font:var(--t-caption);color:var(--text-3);line-height:1}
+.mem-bars{display:flex;align-items:stretch;gap:var(--s0);height:100%;margin:0;padding:0 0 0 var(--s5);list-style:none;border-bottom:1px solid var(--line)}
+.mem-day{flex:1 1 0;min-width:0;display:flex}
+.mem-day>.tip-host{display:flex;flex:1 1 0;min-width:0}
+.mem-stem{display:flex;align-items:flex-end;flex:1 1 0;min-width:0;border-radius:var(--r-xs) var(--r-xs) 0 0}
+.mem-stem:hover{background:var(--fill-hover)}
+.mem-stem>i{display:block;width:100%;min-height:var(--s0);border-radius:var(--r-xs) var(--r-xs) 0 0;background:var(--accent)}
+.mem-stem>i.zero{background:var(--line-strong)}
+.mem-chart-axis{display:flex;justify-content:space-between;padding:var(--s1) 0 0 var(--s5);font:var(--t-caption);color:var(--text-3)}
+.mem-ins-tools{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:0 0 var(--s2)}
+.mem-ins-tools>.seg{flex:none;width:var(--mem-seg-w)}
+.mem-check{display:inline-flex;align-items:center;gap:var(--s1-5);font:var(--t-ui);color:var(--text-2);cursor:pointer}
+.mem-check input{margin:0;accent-color:var(--accent-solid)}
+.mem-since{font:var(--t-small);color:var(--text-3)}
+.mem-table{width:100%;border-collapse:collapse;table-layout:fixed;font:var(--t-ui)}
+.mem-table th,.mem-table td{height:var(--row);padding:0 var(--s2);border-bottom:1px solid var(--line);text-align:left;font-weight:400;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-table thead th{font:var(--t-caption);color:var(--text-3)}
+.mem-table .num{width:calc(2 * var(--s7));text-align:right;font-variant-numeric:tabular-nums}
+.mem-table .mem-col-last{width:calc(2 * var(--s7));text-align:right}
+.mem-table tbody tr:hover{background:var(--fill-hover)}
+.mem-table tbody th{padding:0}
+.mem-open{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s0) var(--s2);width:100%;min-height:var(--row);padding:var(--s1) var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text);font:var(--t-ui);text-align:left;cursor:pointer;min-width:0}
+.mem-open:focus-visible{outline:0;box-shadow:var(--focus-inset)}
+.mem-open-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mem-open-dir{color:var(--text-3)}
+.mem-foot{margin:var(--s4) 0 0;font:var(--t-small);color:var(--text-3)}
+@container (max-width:520px){
+  .mem-counters{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mem-table .mem-col-total{display:none}
+}
 /* phone: the file list, then the open file full-screen (shell/phone.tsx Back closes it) */
-.shell[data-phone] .mem{grid-template-columns:minmax(0,1fr)}
+.shell[data-phone] .mem-files{grid-template-columns:minmax(0,1fr)}
+.shell[data-phone] .mem[data-tab=files][data-open=file] .mem-bar{display:none}
+.shell[data-phone] .mem-bar{height:auto;padding:var(--s1) var(--s3)}
+.shell[data-phone] .mem-bar>.seg{width:auto;flex:1 1 0}
+.shell[data-phone] .mem-insights{padding:var(--s4) var(--s3)}
+.shell[data-phone] .mem-open{min-height:var(--touch)}
+.shell[data-phone] .mem-open-name{white-space:normal;overflow-wrap:anywhere}
 .shell[data-phone] .mem[data-open=file] .mem-tree,.shell[data-phone] .mem[data-open=list] .mem-reader:not(:has(.mem-error)){display:none}
 .shell[data-phone] .mem-tree{border-right:0}
 .shell[data-phone] .mem-search{height:var(--touch)}

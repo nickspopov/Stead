@@ -155,6 +155,7 @@ export function createWebHost(deps: WebDeps) {
     Timings: (p, c: string, last: number) => get(`${C(p, c)}/timings`, { last: opt(last) }),
     RunEvents: (p, c: string, run: string) => get(`${C(p, c)}/timings/${enc(run)}/events`),
     MemoryTree: (p, revision: string, dir: string) => get(`${P(p)}/memory/tree`, { revision, dir }),
+    MemoryStats: (p, revision: string) => get(`${P(p)}/memory/stats`, { revision }),
     MemoryFile: (p, revision: string, path: string) => get(`${P(p)}/memory/file`, { revision, path }),
     MemorySearch: (p, q: string, revision: string) => get(`${P(p)}/memory/search`, { q, revision }),
     Search: (p, q: string, limit: number) => get(`${P(p)}/search`, { q, limit: opt(limit) }),

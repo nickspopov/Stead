@@ -157,6 +157,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			_, err = tx.Exec(cliSessionsSchema)
 		}
 		if err == nil {
+			err = ensureMemoryReads(tx, time.Now())
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			_ = tx.Rollback()

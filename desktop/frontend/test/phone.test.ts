@@ -98,6 +98,20 @@ test("Memory on a phone: the file is a screen over the list", async () => {
   expect(section.value).toBe("memory");
 });
 
+test("Back from Insights ignores the selection in Files", async () => {
+  const s = memoryState(activeStore.value);
+  s.tab.value = "insights";
+  s.selected.value = "notes.md";
+  section.value = "memory";
+  expect(phoneDepth.value).toBe(2);
+  const back = popped();
+  history.back();
+  await back;
+  expect(section.value).toBe("conversations");
+  s.selected.value = null;
+  s.tab.value = "files";
+});
+
 test("Back dismisses the top overlay first: lightbox over a conversation, New agent over the list", async () => {
   const store = activeStore.value;
   store.selected.value = "c1";

@@ -121,6 +121,12 @@ func (a *App) MemoryTree(profile, revision, dir string) (Reply[localapi.MemoryLi
 	})
 }
 
+func (a *App) MemoryStats(profile, revision string) (Reply[localapi.MemoryStats], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MemoryStats, error) {
+		return c.MemoryStats(ctx, revision)
+	})
+}
+
 func (a *App) MemoryFile(profile, revision, path string) (Reply[localapi.MemoryFile], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MemoryFile, error) {
 		return c.MemoryFile(ctx, revision, path)

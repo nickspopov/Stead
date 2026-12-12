@@ -918,6 +918,31 @@ func (s *server) memoryTree(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, out)
 }
 
+func (s *server) memoryStats(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	revision := r.URL.Query().Get("revision")
+	if !validRevision(revision) {
+		return invalid("revision must be a full commit id")
+	}
+	revision, err := s.memoryRevision(ctx, revision)
+	if err != nil {
+		return err
+	}
+	stats, err := s.Engine.MemoryStats(ctx, revision)
+	if err != nil {
+		return err
+	}
+	out := localapi.MemoryStats{Revision: stats.Revision, TrackingSince: stats.TrackingSince, Days: []localapi.MemoryDay{}, Entries: []localapi.MemoryStat{}, Total: stats.Total}
+	for _, d := range stats.Days {
+		out.Days = append(out.Days, localapi.MemoryDay{Date: d.Date, Reads: d.Reads})
+	}
+	for _, e := range stats.Entries {
+		out.Entries = append(out.Entries, localapi.MemoryStat{Path: e.Path, Reads: e.Reads, Reads7d: e.Reads7d, Reads30d: e.Reads30d,
+			LastRead: e.LastRead, LastEdited: e.LastEdited, AlwaysLoaded: e.AlwaysLoaded})
+	}
+	return writeJSON(w, http.StatusOK, out)
+}
+
 func (s *server) memoryFile(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	revision, path := r.URL.Query().Get("revision"), r.URL.Query().Get("path")

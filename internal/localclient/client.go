@@ -244,6 +244,11 @@ func (c *Client) MemoryTree(ctx context.Context, revision, dir string) (localapi
 	return get[localapi.MemoryListing](c, ctx, c.scoped("/memory/tree"), values("revision", revision, "dir", dir))
 }
 
+// MemoryStats reads memory read counts for revision; "" resolves HEAD.
+func (c *Client) MemoryStats(ctx context.Context, revision string) (localapi.MemoryStats, error) {
+	return get[localapi.MemoryStats](c, ctx, c.scoped("/memory/stats"), values("revision", revision))
+}
+
 func (c *Client) MemoryFile(ctx context.Context, revision, path string) (localapi.MemoryFile, error) {
 	return get[localapi.MemoryFile](c, ctx, c.scoped("/memory/file"), values("revision", revision, "path", path))
 }

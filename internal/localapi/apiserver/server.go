@@ -120,6 +120,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /jobs":                                    s.jobs,
 		"GET /memory/tree":                             s.memoryTree,
 		"GET /memory/file":                             s.memoryFile,
+		"GET /memory/stats":                            s.memoryStats,
 		"POST /commands":                               s.command,
 		"GET /commands/{request}":                      s.receipt,
 

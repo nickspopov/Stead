@@ -4,7 +4,7 @@
 // the reader offers "Newer revision · View" instead of replacing it.
 
 import { signal, type Signal } from "@preact/signals";
-import type { ApiError, Envelope, MemoryEntry, MemoryFile, MemoryListing } from "../bridge/types";
+import type { ApiError, Envelope, MemoryEntry, MemoryFile, MemoryListing, MemoryStat, MemoryStats } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { home, isCurrent, profileStore, type ProfileStore } from "../state/profile";
 
@@ -19,6 +19,17 @@ export interface MemoryState {
   error: Signal<string>;
   filter: Signal<string>;
   view: Signal<"rendered" | "source">;
+  tab: Signal<"files" | "insights">;
+  /** Read statistics at the tree's revision; null until the first answer. */
+  stats: Signal<MemoryStats | null>;
+  statsLoading: Signal<boolean>;
+  statsError: Signal<string>;
+  sort: Signal<"popular" | "recent">;
+  unread: Signal<boolean>;
+  /** Only the newest request of each kind may land. */
+  treeSeq: number;
+  pendingTree?: Promise<void>;
+  statsSeq: number;
 }
 
 const states = new WeakMap<ProfileStore, MemoryState>();
@@ -35,6 +46,14 @@ export function memoryState(store: ProfileStore): MemoryState {
       error: signal(""),
       filter: signal(""),
       view: signal("rendered"),
+      tab: signal("files"),
+      stats: signal(null),
+      statsLoading: signal(false),
+      statsError: signal(""),
+      sort: signal("popular"),
+      unread: signal(false),
+      treeSeq: 0,
+      statsSeq: 0,
     };
     states.set(store, s);
   }
@@ -74,7 +93,7 @@ export function changed(store: ProfileStore, entry: MemoryEntry): boolean {
   return !!s && !entry.directory && (entry.last_edited ?? 0) > (s.files[entry.path] ?? s.since);
 }
 
-/** entryOf finds a file's entry in the loaded listings. */
+/** entryOf also covers files opened from Insights beyond the directory listing limit. */
 export function entryOf(store: ProfileStore, path: string): MemoryEntry | undefined {
   for (const listing of Object.values(memoryState(store).listings.value)) {
     const e = listing.entries.find((x) => x.path === path);
@@ -82,7 +101,8 @@ export function entryOf(store: ProfileStore, path: string): MemoryEntry | undefi
       return e;
     }
   }
-  return undefined;
+  const stat = statOf(store, path);
+  return stat && { path, directory: false, last_edited: stat.last_edited };
 }
 
 function markOpened(store: ProfileStore, path: string): void {
@@ -109,8 +129,13 @@ function current(store: ProfileStore, revision: string): boolean {
 
 /** loadMemory reads the tree at the newest revision once; later commits reread it themselves. */
 export async function loadMemory(store: ProfileStore): Promise<void> {
-  if (!memoryState(store).revision.value) {
-    await refreshTree(store);
+  const s = memoryState(store);
+  if (!s.revision.value) {
+    await (s.pendingTree ?? refreshTree(store));
+    // A commit can supersede the shared initial request while it is in flight.
+    while (!s.revision.value && s.pendingTree) {
+      await s.pendingTree;
+    }
   }
 }
 
@@ -129,22 +154,37 @@ async function readDir(store: ProfileStore, revision: string, dir: string): Prom
 }
 
 /** refreshTree reads the root at the newest revision and rereads the open directories; the open file stays. */
-export async function refreshTree(store: ProfileStore): Promise<void> {
+export function refreshTree(store: ProfileStore): Promise<void> {
+  const s = memoryState(store);
+  const seq = ++s.treeSeq;
+  s.pendingTree = readTree(store, seq).finally(() => {
+    if (seq === s.treeSeq) s.pendingTree = undefined;
+  });
+  return s.pendingTree;
+}
+
+async function readTree(store: ProfileStore, seq: number): Promise<void> {
   const s = memoryState(store);
   try {
     const root = await bridge.MemoryTree(store.profileId, "", "");
-    if (!isCurrent(store)) {
+    if (!isCurrent(store) || seq !== s.treeSeq) {
       return;
     }
     if (!seen.value[seenID(store)]) {
       writeSeen(store, { since: Math.floor(Date.now() / 1000), files: {} });
     }
+    if (root.revision !== s.revision.value) {
+      // Statistics of another revision could open paths the new tree lacks.
+      s.stats.value = null;
+      s.statsError.value = "";
+    }
     s.revision.value = root.revision;
     s.listings.value = { "": root };
     s.error.value = "";
+    void refreshStats(store);
     await Promise.all(s.expanded.value.map((dir) => readDir(store, root.revision, dir)));
   } catch (err) {
-    if (isCurrent(store) && !bridge.isStale(err)) {
+    if (seq === s.treeSeq && isCurrent(store) && !bridge.isStale(err)) {
       s.error.value = message(err);
     }
   }
@@ -166,6 +206,7 @@ export async function toggleDir(store: ProfileStore, dir: string): Promise<void>
 export async function selectFile(store: ProfileStore, path: string): Promise<void> {
   const s = memoryState(store);
   const revision = s.revision.value;
+  s.tab.value = "files";
   s.selected.value = path;
   s.file.value = null;
   s.error.value = "";
@@ -185,7 +226,7 @@ export async function selectFile(store: ProfileStore, path: string): Promise<voi
 /** openMemoryFile loads the tree if needed and opens path (the /memory command, previews). */
 export async function openMemoryFile(store: ProfileStore, path: string): Promise<void> {
   await loadMemory(store);
-  await selectFile(store, path);
+  if (isCurrent(store) && memoryState(store).revision.value) await selectFile(store, path);
 }
 
 /** newerFile: the open file was read at an older revision and has changed since. */
@@ -194,6 +235,43 @@ export function newerFile(store: ProfileStore): boolean {
   const file = s.file.value;
   const entry = file && entryOf(store, file.path);
   return !!file && !!entry && file.revision !== s.revision.value && changed(store, entry);
+}
+
+/** refreshStats reads the statistics at the tree's revision; the shown ones stay until the answer lands. */
+export async function refreshStats(store: ProfileStore): Promise<void> {
+  const s = memoryState(store);
+  const revision = s.revision.value;
+  if (!revision) {
+    return;
+  }
+  const seq = ++s.statsSeq;
+  s.statsLoading.value = true;
+  try {
+    const stats = await bridge.MemoryStats(store.profileId, revision);
+    if (current(store, revision) && seq === s.statsSeq) {
+      s.stats.value = stats;
+      s.statsError.value = "";
+    }
+  } catch (err) {
+    if (current(store, revision) && seq === s.statsSeq && !bridge.isStale(err)) {
+      s.statsError.value = message(err);
+    }
+  } finally {
+    if (seq === s.statsSeq) {
+      s.statsLoading.value = false;
+    }
+  }
+}
+
+/** statOf finds a file's read statistics in the loaded stats. */
+export function statOf(store: ProfileStore, path: string): MemoryStat | undefined {
+  return memoryState(store).stats.value?.entries.find((e) => e.path === path);
+}
+
+/** showTab switches between Files and Insights and rereads the statistics. */
+export function showTab(store: ProfileStore, tab: "files" | "insights"): void {
+  memoryState(store).tab.value = tab;
+  void refreshStats(store);
 }
 
 /** memoryEnvelope rereads the tree of a loaded store when memory.committed names another revision. */
@@ -208,7 +286,7 @@ export function memoryEnvelope(envelope: Envelope): void {
   }
   const s = memoryState(store);
   const revision = (event.payload as { revision?: string } | undefined)?.revision ?? "";
-  if (s.revision.value && revision !== s.revision.value) {
+  if (s.treeSeq && (!revision || revision !== s.revision.value)) {
     void refreshTree(store);
   }
 }

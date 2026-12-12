@@ -25,12 +25,17 @@ const overlays: { open: () => boolean; close: () => void }[] = [
   { open: () => createOpen.value, close: () => (createOpen.value = false) },
 ];
 
+const memoryFileVisible = computed(() => {
+  const s = memoryState(activeStore.value);
+  return s.tab.value === "files" && !!s.selected.value;
+});
+
 /** phoneDepth counts the screens on the stack: 1 is the list. */
 export const phoneDepth = computed(() => {
   const store = activeStore.value;
   let depth = 1 + overlays.filter((o) => o.open()).length;
   if (section.value === "memory") {
-    depth += memoryState(store).selected.value ? 2 : 1;
+    depth += memoryFileVisible.value ? 2 : 1;
   } else if (section.value !== "conversations") {
     depth += 1;
   } else if (shownConversation(store)) {
@@ -53,7 +58,7 @@ export function phoneBack(): void {
     }
   } else if (section.value === "conversations" && store.childPath.value.length) {
     store.childPath.value = store.childPath.value.slice(0, -1);
-  } else if (section.value === "memory" && memoryState(store).selected.value) {
+  } else if (section.value === "memory" && memoryFileVisible.value) {
     memoryState(store).selected.value = null;
   } else {
     section.value = "conversations";

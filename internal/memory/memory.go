@@ -947,6 +947,47 @@ func (m *Memory) PathsAt(ctx context.Context, revision string) ([]string, error)
 	return paths, nil
 }
 
+// FileEditsAt maps every note at revision to the Unix time of the newest
+// commit reachable from revision that changed it; zero when none did.
+// It runs a fixed number of Git processes and reads no file contents.
+func (m *Memory) FileEditsAt(ctx context.Context, revision string) (map[string]int64, error) {
+	if err := m.validateRepository(); err != nil {
+		return nil, err
+	}
+	if err := m.validateRevision(ctx, revision); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("memory revision: %w", os.ErrNotExist)
+	}
+	entries, err := m.entries(ctx, revision)
+	if err != nil {
+		return nil, err
+	}
+	edits := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		edits[entry.path] = 0
+	}
+	out, err := m.command(ctx, nil, nil, "log", "-z", "--name-only", "--no-renames", "--format=%x01%ct", revision, "--")
+	if err != nil {
+		return nil, err
+	}
+	var at int64
+	for _, field := range strings.Split(out, "\x00") {
+		field = strings.TrimPrefix(field, "\n")
+		if commit, ok := strings.CutPrefix(field, "\x01"); ok {
+			if at, err = strconv.ParseInt(commit, 10, 64); err != nil {
+				return nil, errors.New("invalid memory commit time")
+			}
+			continue
+		}
+		if last, ok := edits[field]; ok && last == 0 {
+			edits[field] = at
+		}
+	}
+	return edits, nil
+}
+
 func (m *Memory) Delete(ctx context.Context, path, message string) error {
 	_, err := m.DeleteAt(ctx, "", path, message)
 	return err

@@ -116,6 +116,7 @@ export const ShellTail = (p: string, conversationID: string, shellID: string, li
 export const Kernel = (p: string, conversationID: string) => scoped<api.KernelSummary>("Kernel", p, conversationID);
 export const Timings = (p: string, conversationID: string, last: number) => scoped<api.Timings>("Timings", p, conversationID, last);
 export const MemoryTree = (p: string, revision: string, dir: string) => scoped<api.MemoryListing>("MemoryTree", p, revision, dir);
+export const MemoryStats = (p: string, revision: string) => scoped<api.MemoryStats>("MemoryStats", p, revision);
 export const MemoryFile = (p: string, revision: string, path: string) => scoped<api.MemoryFile>("MemoryFile", p, revision, path);
 export const Model = (p: string, conversationID: string) => scoped<api.ModelState>("Model", p, conversationID);
 

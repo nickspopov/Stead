@@ -37,6 +37,7 @@ const routes: [string, string, Args][] = [
   ["GET /jobs/:j/occurrences", "Occurrences", ([p, j]) => [p, j]],
   ["GET /work", "ProfileWork", ([p]) => [p]],
   ["GET /shells", "ProfileShells", ([p]) => [p]],
+  ["GET /memory/stats", "MemoryStats", ([p], q) => [p, s(q.get("revision"))]],
   ["GET /memory/tree", "MemoryTree", ([p], q) => [p, s(q.get("revision")), s(q.get("dir"))]],
   ["GET /memory/file", "MemoryFile", ([p], q) => [p, s(q.get("revision")), s(q.get("path"))]],
   ["GET /memory/search", "MemorySearch", ([p], q) => [p, s(q.get("q")), s(q.get("revision"))]],

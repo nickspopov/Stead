@@ -792,6 +792,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	if method == "memory.list" {
 		return e.memoryListCapability(ctx, args)
 	}
+	if method == "memory.stats" {
+		return e.memoryStatsCapability(ctx, args)
+	}
 	var a struct {
 		Path         string `json:"path"`
 		Content      string `json:"content"`
@@ -833,6 +836,10 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			value, err = e.Memory.ReadAt(ctx, revision, a.Path)
 		} else {
 			value, err = e.Memory.Read(ctx, a.Path)
+		}
+		// Usage is best effort. A metrics failure must not block a committed read.
+		if err == nil && e.Store != nil && ctx.Err() == nil {
+			_ = e.Store.RecordMemoryRead(ctx, a.Path, time.Now())
 		}
 	case "memory.write":
 		if e.Memory == nil {

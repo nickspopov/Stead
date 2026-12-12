@@ -104,6 +104,7 @@ func TestSpawnMemoryNoneHidesMemoryFromPromptAndCapabilities(t *testing.T) {
 	calls := map[string]string{
 		"memory.read":   `{"path":"facts.md"}`,
 		"memory.list":   `{}`,
+		"memory.stats":  `{}`,
 		"memory.search": `{"query":"ROOT"}`,
 		"memory.write":  `{"path":"x.md","content":"# X\n"}`,
 		"memory.delete": `{"path":"facts.md"}`,
@@ -139,13 +140,25 @@ func TestSpawnMemoryNoneHidesMemoryFromPromptAndCapabilities(t *testing.T) {
 			t.Errorf("%s of its own conversation from none child: %v", method, err)
 		}
 	}
-	for _, method := range []string{"memory.read", "memory.search", "recall.search", "recall.read", "recall.summaries", "memory.log"} {
+	for _, method := range []string{"memory.read", "memory.stats", "memory.search", "recall.search", "recall.read", "recall.summaries", "memory.log"} {
 		if _, err = e.capability(ctx, full.ID, method, json.RawMessage(calls[method])); err != nil {
 			t.Errorf("%s from full child: %v", method, err)
 		}
 	}
 	if _, err = e.capability(ctx, parent, "memory.read", json.RawMessage(calls["memory.read"])); err != nil {
 		t.Errorf("root memory.read: %v", err)
+	}
+
+	stats, err := e.MemoryStats(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads int64
+	for _, note := range stats.Entries {
+		reads += note.Reads
+	}
+	if reads != 2 {
+		t.Fatalf("want one full child and one parent read, got %d", reads)
 	}
 
 	if err = e.SetConversationModel(ctx, none.ID, "", "other/model", ""); err != nil {

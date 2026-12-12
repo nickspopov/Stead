@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +182,46 @@ func TestMemorySearch(t *testing.T) {
 	}
 	if status, _ := raw(t, d, http.MethodGet, "/v1/profiles/default/memory/search?q=x&revision="+strings.Repeat("0", 40), ""); status != http.StatusNotFound {
 		t.Fatalf("unknown revision status %d", status)
+	}
+}
+
+func TestMemoryStats(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	if err := d.host.Memory.Write(ctx, "notes/deploy.md", "# Deploy\n", "Add deploy note"); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := d.client.MemoryStats(ctx, "")
+	if err != nil || stats.Revision == "" || len(stats.Days) != 30 || stats.Total != len(stats.Entries) {
+		t.Fatalf("memory stats %+v err=%v", stats, err)
+	}
+	i := slices.IndexFunc(stats.Entries, func(e localapi.MemoryStat) bool { return e.Path == "notes/deploy.md" })
+	if i < 0 || stats.Entries[i].Reads != 0 || stats.Entries[i].LastEdited == 0 || stats.Entries[i].AlwaysLoaded {
+		t.Fatalf("entries %+v", stats.Entries)
+	}
+	status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/memory/stats?revision="+stats.Revision, "")
+	if status != http.StatusOK || strings.Contains(string(body), "last_read") {
+		t.Fatalf("pinned status %d body %s", status, body)
+	}
+	for path, want := range map[string]int{
+		"/v1/profiles/default/memory/stats?revision=HEAD":                       http.StatusBadRequest,
+		"/v1/profiles/default/memory/stats?revision=" + strings.Repeat("0", 40): http.StatusNotFound,
+		"/v1/profiles/other/memory/stats":                                       http.StatusNotFound,
+	} {
+		if status, _ := raw(t, d, http.MethodGet, path, ""); status != want {
+			t.Errorf("%s status %d, want %d", path, status, want)
+		}
+	}
+	db, err := sql.Open("sqlite", filepath.Join(d.home, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`DROP TABLE memory_reads`); err != nil {
+		t.Fatal(err)
+	}
+	status, body = raw(t, d, http.MethodGet, "/v1/profiles/default/memory/stats?revision="+stats.Revision, "")
+	if status != http.StatusInternalServerError || strings.Contains(string(body), "memory_reads") {
+		t.Fatalf("database failure: %d %s", status, body)
 	}
 }

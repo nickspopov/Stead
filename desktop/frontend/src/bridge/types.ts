@@ -376,6 +376,29 @@ export interface MemoryListing {
   total: number;
 }
 
+export interface MemoryDay {
+  date: string; // YYYY-MM-DD, UTC
+  reads: number;
+}
+
+export interface MemoryStat {
+  path: string;
+  reads: number;
+  reads_7d: number;
+  reads_30d: number;
+  last_read?: number;
+  last_edited?: number;
+  always_loaded: boolean;
+}
+
+export interface MemoryStats {
+  revision: string;
+  tracking_since: number;
+  days: MemoryDay[];
+  entries: MemoryStat[];
+  total: number;
+}
+
 export interface MemoryFile {
   revision: string;
   path: string;

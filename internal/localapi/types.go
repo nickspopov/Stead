@@ -651,6 +651,32 @@ type MemoryListing struct {
 	Total    int           `json:"total"`
 }
 
+// MemoryStats is GET /v1/memory/stats?revision= (engine.MemoryStats): read
+// counts by note path for every current file of Revision, in path order.
+// Days are the last 30 UTC calendar days, oldest first, zero filled.
+type MemoryStats struct {
+	Revision      string       `json:"revision"`
+	TrackingSince int64        `json:"tracking_since"` // unix seconds
+	Days          []MemoryDay  `json:"days"`
+	Entries       []MemoryStat `json:"entries"`
+	Total         int          `json:"total"`
+}
+
+type MemoryDay struct {
+	Date  string `json:"date"` // YYYY-MM-DD, UTC
+	Reads int64  `json:"reads"`
+}
+
+type MemoryStat struct {
+	Path         string `json:"path"`
+	Reads        int64  `json:"reads"`
+	Reads7d      int64  `json:"reads_7d"`
+	Reads30d     int64  `json:"reads_30d"`
+	LastRead     int64  `json:"last_read,omitempty"`   // unix seconds
+	LastEdited   int64  `json:"last_edited,omitempty"` // unix seconds
+	AlwaysLoaded bool   `json:"always_loaded"`
+}
+
 // MemoryFile is GET /v1/memory/file?revision=&path= (memory.ReadAt).
 // Content is untrusted Markdown; clients escape it.
 type MemoryFile struct {
