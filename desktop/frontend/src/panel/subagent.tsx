@@ -2,7 +2,7 @@
 // a read-only preview of the child transcript, Open conversation and Stop.
 import { useEffect, useState } from "preact/hooks";
 import { useRefreshOn, useResource } from "../agent/resource";
-import type { ApiError, WorkAgent, WorkTree } from "../bridge/types";
+import { unsettled, type ApiError, type WorkAgent, type WorkTree } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { keepRequestID, settle } from "../composer/receipts";
 import { conversationTitle, openChild } from "../shell/data";
@@ -195,7 +195,7 @@ export function SubagentView({ conversationId, childId }: { conversationId: stri
     { key: "Steps", value: <span class="num">{agent.tool_count}</span> },
     ...(doing ? [{ key: running ? "Doing" : "Last", value: <span class="t1 mono">{doing}</span> }] : []),
   ];
-  const canStop = running && capabilities().includes("agent.cancel");
+  const canStop = unsettled(agent) && capabilities().includes("agent.cancel");
   return (
     <Frame
       lead={<Avatar name={agent.name} size={20} />}
@@ -243,7 +243,7 @@ export function SubagentView({ conversationId, childId }: { conversationId: stri
       {agent.result && (
         <section class="sec">
           <div class="sec-h">
-            <b>Report</b>
+            <b>{unsettled(agent) ? "Latest turn" : "Report"}</b>
           </div>
           <div class="task">{agent.result.text}</div>
         </section>

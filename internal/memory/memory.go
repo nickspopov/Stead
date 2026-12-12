@@ -39,13 +39,15 @@ type Memory struct {
 	cache snapshotCache
 }
 
-// snapshotCache holds one immutable revision's tree and the root blobs read
-// from it. It stores raw data, not rendered text: filters apply at render time.
+// snapshotCache holds one immutable revision's tree, the root blobs read
+// from it and the frontmatter descriptions of individually listed deferred
+// files. It stores raw data, not rendered text: filters apply at render time.
 type snapshotCache struct {
 	sync.Mutex
-	revision string
-	entries  []entry
-	blobs    map[string]string // oid -> validated root content
+	revision     string
+	entries      []entry
+	blobs        map[string]string // oid -> validated root content
+	descriptions map[string]string // oid -> deferred description, "" when none
 }
 
 // Open creates the directory if needed, but does not initialize or activate memory.
@@ -394,7 +396,8 @@ func (m *Memory) blobs(ctx context.Context, want []entry) (map[string]string, er
 	return contents, nil
 }
 
-// snapshotAt reads only root blobs; deferred paths come from the tree listing alone.
+// snapshotAt reads root blobs and, in the same batch, the individually listed
+// deferred files that fit the listing budget, keeping only their descriptions.
 func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, error) {
 	m.cache.Lock()
 	defer m.cache.Unlock()
@@ -404,19 +407,21 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 			return Snapshot{}, err
 		}
 		// Blobs are content-addressed: keep those still present in the new tree.
-		blobs := map[string]string{}
+		blobs, descriptions := map[string]string{}, map[string]string{}
 		for _, e := range entries {
 			if content, ok := m.cache.blobs[e.oid]; ok {
 				blobs[e.oid] = content
 			}
+			if description, ok := m.cache.descriptions[e.oid]; ok {
+				descriptions[e.oid] = description
+			}
 		}
-		m.cache.revision, m.cache.entries, m.cache.blobs = revision, entries, blobs
+		m.cache.revision, m.cache.entries, m.cache.blobs, m.cache.descriptions = revision, entries, blobs, descriptions
 	}
-	var roots, missing []entry
-	var nested []string
+	var roots, nested, missing []entry
 	for _, entry := range m.cache.entries {
 		if strings.Contains(entry.path, "/") {
-			nested = append(nested, entry.path)
+			nested = append(nested, entry)
 			continue
 		}
 		roots = append(roots, entry)
@@ -427,16 +432,45 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 			missing = append(missing, entry)
 		}
 	}
+	lines := deferredLines(nested)
+	rootsMissing := len(missing)
+	// Clone cached strings below so a single hint cannot retain the whole batch.
+	// Descriptions only shorten what fits, so the bare listing bounds the reads.
+	budget := maxDeferredChars
+	for _, line := range lines {
+		if budget -= utf8.RuneCountInString(line.text); budget < 0 {
+			break
+		}
+		if line.file == nil {
+			continue
+		}
+		if _, ok := m.cache.descriptions[line.file.oid]; ok {
+			continue
+		}
+		if line.file.size > utf8.UTFMax*MaxFileChars {
+			m.cache.descriptions[line.file.oid] = ""
+			continue
+		}
+		missing = append(missing, *line.file)
+	}
 	if len(missing) > 0 {
 		read, err := m.blobs(ctx, missing)
 		if err != nil {
 			return Snapshot{}, err
 		}
-		for _, entry := range missing {
+		for _, entry := range missing[:rootsMissing] {
 			if err = validContent(entry.path, read[entry.oid]); err != nil {
 				return Snapshot{}, err
 			}
-			m.cache.blobs[entry.oid] = read[entry.oid]
+			m.cache.blobs[entry.oid] = strings.Clone(read[entry.oid])
+		}
+		// A deferred file never fails the snapshot; an invalid one has no description.
+		for _, entry := range missing[rootsMissing:] {
+			description := ""
+			if validContent(entry.path, read[entry.oid]) == nil {
+				description, _ = frontmatterDescription(read[entry.oid])
+			}
+			m.cache.descriptions[entry.oid] = strings.Clone(clipRunes(description, maxDeferredDescriptionChars))
 		}
 	}
 	var text strings.Builder
@@ -452,14 +486,17 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 	}
 	if len(nested) > 0 {
 		text.WriteString("\n## Deferred memory (open directories with memory.list, files with memory.read)\n")
-		lines := deferredLines(nested)
 		budget := min(maxDeferredChars, MaxCoreChars-utf8.RuneCountInString(text.String())-100)
 		for i, line := range lines {
-			if budget -= utf8.RuneCountInString(line); budget < 0 {
+			rendered := line.text
+			if line.file != nil && m.cache.descriptions[line.file.oid] != "" {
+				rendered = "- " + line.file.path + " — " + m.cache.descriptions[line.file.oid] + "\n"
+			}
+			if budget -= utf8.RuneCountInString(rendered); budget < 0 {
 				fmt.Fprintf(&text, "- … %d more entries; open their directories with memory.list\n", len(lines)-i)
 				break
 			}
-			text.WriteString(line)
+			text.WriteString(rendered)
 		}
 	}
 	if utf8.RuneCountInString(text.String()) > MaxCoreChars {
@@ -471,18 +508,26 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 // Deferred memory is listed by directory so the snapshot does not grow with
 // file count. Paths group under their directory cut to two levels (for example
 // notes/2026/). A group of at most deferredFilesListed files lists each
-// path; a larger group is one line with its file count and the range of
-// YYYY-MM-DD path segments, and memory.list opens it.
+// path, followed by its frontmatter description if it has one; a larger group
+// is one line with its file count and the range of YYYY-MM-DD path segments,
+// and memory.list opens it.
 const (
-	deferredFilesListed = 10
-	maxDeferredChars    = 8_000
+	deferredFilesListed         = 10
+	maxDeferredChars            = 8_000
+	maxDeferredDescriptionChars = 120
 )
 
-func deferredLines(nested []string) []string {
-	groups := map[string][]string{}
+// deferredLine is one bare listing line; file is set for an individually listed file.
+type deferredLine struct {
+	text string
+	file *entry
+}
+
+func deferredLines(nested []entry) []deferredLine {
+	groups := map[string][]*entry{}
 	var keys []string
-	for _, path := range nested {
-		parts := strings.Split(path, "/")
+	for i := range nested {
+		parts := strings.Split(nested[i].path, "/")
 		dir := parts[:len(parts)-1]
 		if len(dir) > 2 {
 			dir = dir[:2]
@@ -491,21 +536,21 @@ func deferredLines(nested []string) []string {
 		if groups[key] == nil {
 			keys = append(keys, key)
 		}
-		groups[key] = append(groups[key], path)
+		groups[key] = append(groups[key], &nested[i])
 	}
 	sort.Strings(keys)
-	var lines []string
+	var lines []deferredLine
 	for _, key := range keys {
-		paths := groups[key]
-		if len(paths) <= deferredFilesListed {
-			for _, path := range paths {
-				lines = append(lines, "- "+path+"\n")
+		files := groups[key]
+		if len(files) <= deferredFilesListed {
+			for _, file := range files {
+				lines = append(lines, deferredLine{"- " + file.path + "\n", file})
 			}
 			continue
 		}
 		first, last := "", ""
-		for _, path := range paths {
-			for _, part := range strings.Split(strings.TrimSuffix(path, ".md"), "/") {
+		for _, file := range files {
+			for _, part := range strings.Split(strings.TrimSuffix(file.path, ".md"), "/") {
 				if _, err := time.Parse(time.DateOnly, part); err != nil {
 					continue
 				}
@@ -517,11 +562,11 @@ func deferredLines(nested []string) []string {
 				}
 			}
 		}
-		line := fmt.Sprintf("- %s — %d files", key, len(paths))
+		line := fmt.Sprintf("- %s — %d files", key, len(files))
 		if first != "" {
 			line += ", " + first + " … " + last
 		}
-		lines = append(lines, line+"\n")
+		lines = append(lines, deferredLine{line + "\n", nil})
 	}
 	return lines
 }

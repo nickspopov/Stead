@@ -262,6 +262,9 @@ export interface WorkAgent {
   error?: BoundedText;
 }
 
+/** unsettled reports a child whose work is not over: pending, running, or waiting (its last turn ended while its commands or children run). */
+export const unsettled = (a: WorkAgent) => a.status === "pending" || a.status === "running" || a.status === "waiting";
+
 export interface WorkTree {
   root_id: string;
   agents: WorkAgent[];

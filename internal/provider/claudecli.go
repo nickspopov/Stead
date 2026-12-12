@@ -1216,10 +1216,11 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		if err = c.removeSession(p.session); err == nil {
 			p, err = c.start(cfg, dir, newSessionID(), false)
 		}
-		if err == nil {
-			err = c.own(ctx, req.Conversation, canonical, p.session)
-		}
 		if err != nil {
+			return Result{}, err
+		}
+		if err = c.own(ctx, req.Conversation, canonical, p.session); err != nil {
+			p.reap()
 			return Result{}, err
 		}
 		result, err = p.step(ctx, req, history, nil)

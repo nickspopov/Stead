@@ -109,6 +109,17 @@ test("running subagents and shells show as avatars (max 3, then +N) that open th
   expect(panelStack.value).toEqual([{ kind: "subagent", conversationId: "c1", childId: "a1" }]);
 });
 
+test("a waiting or pending subagent keeps the line up after the run", async () => {
+  const agent = (id: string, status: string) => ({ id, parent_id: "c1", depth: 1, name: id, status, model: "m", tool_count: 1, elapsed_seconds: 5 });
+  workData(profileStore("default")).value = {
+    ...workData(profileStore("default")).value,
+    trees: [{ root_id: "c1", agents: [agent("a1", "waiting"), agent("a2", "pending"), agent("a3", "completed"), agent("a4", "deleted")] }],
+  };
+  await mount({ ...conv, active: false, last_run: undefined });
+  expect(live()!.textContent).toContain("Waiting2 subagents");
+  expect(live()!.querySelectorAll(".live-kid").length).toBe(2);
+});
+
 test("Stop lives in the line and opens the scoped stop sheet frozen to the run", async () => {
   cleanups.push(register({ id: "stop", title: "Stop", capability: "conversation.stop", run: () => {} }));
   info.value = { capabilities: ["conversation.stop"] } as unknown as Info;

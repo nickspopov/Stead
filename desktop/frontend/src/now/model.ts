@@ -1,7 +1,7 @@
 // Now page model (spec §3.3): pure functions from conversations, work, shells
 // and jobs to the four groups and the lede sentence.
 
-import type { Conversation, Job, Shell, WorkAgent, WorkTree } from "../bridge/types";
+import { unsettled, type Conversation, type Job, type Shell, type WorkAgent, type WorkTree } from "../bridge/types";
 import { formatDuration } from "../ui/format";
 
 export interface RootRow {
@@ -10,7 +10,7 @@ export interface RootRow {
   shells: Shell[];
 }
 
-/** A non-running subagent of the bounded work tree; the work API gives it no finish time. */
+/** A settled, not deleted subagent of the bounded work tree; the work API gives it no finish time. */
 export interface FinishedAgent {
   agent: WorkAgent;
   rootId: string;
@@ -39,9 +39,9 @@ export function buildNow(conversations: Conversation[], trees: WorkTree[], shell
   const finishedAgents: FinishedAgent[] = [];
   for (const tree of trees) {
     for (const a of tree.agents) {
-      if (a.status === "running" || a.status === "waiting") {
+      if (unsettled(a)) {
         runningAgents.set(tree.root_id, [...(runningAgents.get(tree.root_id) ?? []), a]);
-      } else {
+      } else if (a.status !== "deleted") {
         finishedAgents.push({ agent: a, rootId: tree.root_id });
       }
     }
@@ -120,7 +120,8 @@ export function jobLine(job: Job, now = Date.now()): string {
 export const shortModel = (model: string) => model.slice(model.lastIndexOf("/") + 1);
 
 export function agentLine(a: WorkAgent, extraMs = 0): string {
-  const parts = [a.status === "running" ? "running" : a.status, shortModel(a.model), formatDuration((a.elapsed_seconds * 1000) + extraMs)];
+  // Only a running child's elapsed time grows; otherwise it is the range of its last finished turn.
+  const parts = [a.status, shortModel(a.model), formatDuration(a.elapsed_seconds * 1000 + (a.status === "running" ? extraMs : 0))];
   if (a.tool_count) parts.push(plural(a.tool_count, "step"));
   return parts.filter(Boolean).join(" · ");
 }

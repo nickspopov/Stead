@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// benchMemory builds a 150-file repository: 10 root files and 140 deferred files.
-func benchMemory(b *testing.B) *Memory {
+// benchMemory builds a 150-file repository: 10 root files and 140 deferred
+// files spread over topics directories, each opening with header.
+func benchMemory(b *testing.B, topics int, header string) *Memory {
 	b.Helper()
 	ctx := context.Background()
 	dir, err := filepath.EvalSymlinks(b.TempDir())
@@ -25,7 +26,7 @@ func benchMemory(b *testing.B) *Memory {
 		b.Fatal(err)
 	}
 	for i := 0; i < 150-3; i++ {
-		path := fmt.Sprintf("notes/topic-%d/file-%d.md", i%12, i)
+		path := fmt.Sprintf("notes/topic-%d/file-%d.md", i%topics, i)
 		if i < 7 {
 			path = fmt.Sprintf("root-%d.md", i)
 		}
@@ -33,7 +34,7 @@ func benchMemory(b *testing.B) *Memory {
 		if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			b.Fatal(err)
 		}
-		if err = os.WriteFile(target, []byte(strings.Repeat(fmt.Sprintf("line %d\n", i), 40)), 0600); err != nil {
+		if err = os.WriteFile(target, []byte(header+strings.Repeat(fmt.Sprintf("line %d\n", i), 40)), 0600); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -47,7 +48,15 @@ func benchMemory(b *testing.B) *Memory {
 }
 
 func BenchmarkSnapshot150Cold(b *testing.B) {
-	m := benchMemory(b)
+	benchCold(b, benchMemory(b, 12, ""))
+}
+
+// Groups of seven files are listed individually, so every deferred file is read for its description.
+func BenchmarkSnapshot150DescribedCold(b *testing.B) {
+	benchCold(b, benchMemory(b, 20, "---\ndescription: Open when benchmarking\n---\n"))
+}
+
+func benchCold(b *testing.B, m *Memory) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		cold, err := Open(m.root)
@@ -61,7 +70,7 @@ func BenchmarkSnapshot150Cold(b *testing.B) {
 }
 
 func BenchmarkSnapshot150Warm(b *testing.B) {
-	m := benchMemory(b)
+	m := benchMemory(b, 12, "")
 	if _, err := m.Snapshot(context.Background()); err != nil {
 		b.Fatal(err)
 	}

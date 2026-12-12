@@ -803,3 +803,22 @@ func TestPanicInCommandRestoresTerminal(t *testing.T) {
 		t.Fatalf("terminal not restored: %q", s)
 	}
 }
+
+func TestHomeNowListsUnsettledSubagents(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.work = []localapi.WorkTree{{RootID: localID, Agents: []localapi.WorkAgent{
+		{Name: "queued", Status: "pending", Progress: "not started"},
+		{Name: "blocked", Status: "waiting", Progress: "needs input"},
+		{Name: "busy", Status: "running", ElapsedSeconds: 90, Progress: "reading"},
+		{Name: "done", Status: "completed"},
+	}}}
+	home := strings.Join(m.homeLines(), "\n")
+	for _, want := range []string{"○ subagent queued · pending · not started", "○ subagent blocked · waiting · needs input", "● subagent busy · 1m 30s · reading"} {
+		if !strings.Contains(home, want) {
+			t.Errorf("home lacks %q:\n%s", want, home)
+		}
+	}
+	if strings.Contains(home, "subagent done") {
+		t.Errorf("home lists a completed subagent:\n%s", home)
+	}
+}

@@ -10,7 +10,7 @@ import { adopt } from "../src/bridge/events";
 import type { Conversation, Envelope, Info, Job, Shell, WorkTree } from "../src/bridge/types";
 import { installJobs } from "../src/jobs/index";
 import { NowPage } from "../src/now/index";
-import { buildNow, jobLine, nowSentence, schedule } from "../src/now/model";
+import { agentLine, buildNow, jobLine, nowSentence, schedule } from "../src/now/model";
 import { panelStack } from "../src/panel/state";
 import { info } from "../src/shell/data";
 import { section } from "../src/shell/state";
@@ -160,6 +160,14 @@ test("model: groups, counts, the lede and schedules", () => {
   const waiting = buildNow(conversations(), waitingTrees, [], [], now);
   expect(waiting.running.flatMap((r) => r.agents.map((a) => a.name))).toContain("summarizer");
   expect(waiting.finishedAgents.map((f) => f.agent.name)).toEqual(["fetcher"]);
+  // A pending subagent is unsettled too; a deleted one is not finished work.
+  const pendingTrees = trees.map((t) => ({ ...t, agents: t.agents.map((a) => (a.name === "summarizer" ? { ...a, status: "pending" } : a.name === "fetcher" ? { ...a, status: "deleted" } : a)) }));
+  const pending = buildNow(conversations(), pendingTrees, [], [], now);
+  expect(pending.running.flatMap((r) => r.agents.map((a) => a.name))).toEqual(["researcher", "summarizer"]);
+  expect(pending.finishedAgents).toEqual([]);
+  // Only a running child's elapsed time grows with the time since the fetch.
+  const summary = waitingTrees[0].agents.find((a) => a.name === "summarizer")!;
+  expect(agentLine(summary, 60_000)).toBe("waiting · kimi-k2 · 12.0 s · 2 steps");
   // A shell that finished yesterday is not in Finished today.
   expect(buildNow([], [], [{ ...shells()[0], finished_at: new Date(now - 86_400_000 * 2).toISOString() }], [], now).finishedShells).toEqual([]);
 

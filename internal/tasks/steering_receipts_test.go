@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +136,60 @@ func TestSafePointSteersClaimedBusyWorkButExcludesOwnPrimary(t *testing.T) {
 	s.execute(ctx, claimed)
 	if engine.count() != 0 {
 		t.Fatal("claimed steered work dispatched again")
+	}
+}
+
+func TestRuntimeSteeringSkipsMissingReceiptAndSettlesLaterWork(t *testing.T) {
+	ctx := context.Background()
+	engine := &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}
+	s := openTest(t, engine.fakeEngine, func(config *Config) { config.Engine = engine })
+	jobs := []Job{}
+	for _, name := range []string{"anomalous", "healthy"} {
+		job, err := s.Schedule(ctx, JobSpec{Name: name, Prompt: name, Kind: "heartbeat", ConversationID: "root", Interval: time.Hour, At: time.Now(), Timezone: "UTC"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.admitDue(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, job)
+	}
+	appended, err := s.Steer(WithRunDestination(ctx, "root", ""), "root", func(key, text string, _ store.Source) error { engine.receipts[key] = "running"; return nil })
+	if err != nil || !appended {
+		t.Fatalf("append %v %v", appended, err)
+	}
+	occurrence := func(jobID string) Occurrence {
+		occurrences, err := s.Occurrences(ctx, jobID)
+		if err != nil || len(occurrences) != 1 {
+			t.Fatalf("occurrences %+v %v", occurrences, err)
+		}
+		return occurrences[0]
+	}
+	anomalous, healthy := occurrence(jobs[0].ID), occurrence(jobs[1].ID)
+	delete(engine.receipts, "task:"+anomalous.ID)
+	engine.receipts["task:"+healthy.ID] = "completed"
+	err = s.reconcileSteering(ctx, false)
+	if err == nil || !strings.Contains(err.Error(), anomalous.ID) {
+		t.Fatalf("missing receipt not reported with work ID: %v", err)
+	}
+	if got := occurrence(jobs[1].ID); got.Status != "completed" || got.Result != "authoritative final" {
+		t.Fatalf("healthy work blocked %+v", got)
+	}
+	if got := occurrence(jobs[0].ID); got.Status != "awaiting_response" {
+		t.Fatalf("anomalous work touched %+v", got)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := Open(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	if err = recovered.Start(ctx); err == nil || !strings.Contains(err.Error(), anomalous.ID) {
+		t.Fatalf("startup did not fail closed: %v", err)
+	}
+	if engine.count() != 0 {
+		t.Fatal("steered work replayed")
 	}
 }

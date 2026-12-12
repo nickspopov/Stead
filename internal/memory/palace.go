@@ -61,27 +61,40 @@ func validDir(dir string) error {
 	return nil
 }
 
+// frontmatterDescription returns the single-line "description:" scalar of a
+// leading frontmatter block and the lines after that block.
+func frontmatterDescription(content string) (string, []string) {
+	lines := strings.Split(content, "\n")
+	if len(lines) > 0 && lines[0] == "---" {
+		var description string
+		for i := 1; i < len(lines) && i < 64; i++ {
+			line := lines[i]
+			if line == "---" {
+				return description, lines[i+1:]
+			}
+			if strings.HasPrefix(line, "description:") {
+				value := strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+				if !strings.HasPrefix(value, ">") && !strings.HasPrefix(value, "|") {
+					description = strings.Trim(value, `"'`)
+				}
+			}
+		}
+	}
+	return "", lines
+}
+
+func clipRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return string([]rune(s)[:limit-3]) + "..."
+}
+
 // describeContent derives a bounded one-line summary: frontmatter
 // "description:" scalar first, then the first
 // Markdown heading or prose line. It is a navigation hint only, not verified memory.
 func describeContent(content string) string {
-	description := ""
-	lines := strings.Split(content, "\n")
-	body := lines
-	if len(lines) > 0 && lines[0] == "---" {
-		for i := 1; i < len(lines) && i < 64; i++ {
-			line := lines[i]
-			if line == "---" {
-				body = lines[i+1:]
-				break
-			}
-			if strings.HasPrefix(line, "description:") {
-				description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
-				description = strings.Trim(description, `"'`)
-				break
-			}
-		}
-	}
+	description, body := frontmatterDescription(content)
 	if description == "" {
 		for _, line := range body {
 			trimmed := strings.TrimSpace(line)
@@ -104,11 +117,7 @@ func describeContent(content string) string {
 			break
 		}
 	}
-	if utf8.RuneCountInString(description) > maxDescriptionChars {
-		runes := []rune(description)
-		description = string(runes[:maxDescriptionChars-3]) + "..."
-	}
-	return description
+	return clipRunes(description, maxDescriptionChars)
 }
 
 // lastEdited maps each direct child of dir to its newest commit time (seconds).

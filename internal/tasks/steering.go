@@ -132,6 +132,9 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 	if err != nil {
 		return err
 	}
+	// A row without its receipt is reported and left untouched; it must not
+	// block settling the rows behind it. Startup still fails closed on it.
+	var missing error
 	for _, c := range items {
 		status, result, err := reader.InputReceipt(ctx, "task:"+c.w.id)
 		if err != nil {
@@ -140,7 +143,11 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 		switch status {
 		case "unknown":
 			if c.status == "awaiting_response" {
-				return errors.New("tasks: steered work missing durable engine receipt")
+				err = fmt.Errorf("tasks: steered work %s missing durable engine receipt", c.w.id)
+				if startup {
+					return err
+				}
+				missing = errors.Join(missing, err)
 			}
 			continue
 		case "running":
@@ -165,5 +172,5 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 			return err
 		}
 	}
-	return nil
+	return missing
 }

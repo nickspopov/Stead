@@ -56,7 +56,7 @@ func TestSnapshotTruncatesManySmallDirectories(t *testing.T) {
 	// Long names exceed the listing budget with few files; commits cost two
 	// Git processes per file.
 	for i := range 100 {
-		files[fmt.Sprintf("people/p%03d/%s.md", i, strings.Repeat("n", 100))] = "fact\n"
+		files[fmt.Sprintf("people/p%03d/%s.md", i, strings.Repeat("n", 100))] = "---\ndescription: " + strings.Repeat("d", 200) + "\n---\nfact\n"
 	}
 	base := mustSnapshot(t, m)
 	if _, err := m.CommitAt(ctx, base.Revision, files, nil, "many directories"); err != nil {
@@ -64,7 +64,8 @@ func TestSnapshotTruncatesManySmallDirectories(t *testing.T) {
 	}
 	s := mustSnapshot(t, m)
 	_, deferred, _ := strings.Cut(s.Text, "## Deferred memory")
-	if !strings.Contains(deferred, "more entries; open their directories with memory.list") || utf8.RuneCountInString(deferred) > maxDeferredChars+200 {
+	if !strings.Contains(deferred, "more entries; open their directories with memory.list") || utf8.RuneCountInString(deferred) > maxDeferredChars+200 ||
+		!strings.Contains(deferred, ".md — "+strings.Repeat("d", maxDeferredDescriptionChars-3)+"...\n") {
 		t.Fatalf("listing not bounded: %d chars", utf8.RuneCountInString(deferred))
 	}
 }

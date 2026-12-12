@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { available } from "../commands/dispatcher";
-import type { Conversation } from "../bridge/types";
+import { unsettled, type Conversation } from "../bridge/types";
 import { openPanel } from "../panel/state";
 import { mutationBlock, running } from "../shell/state";
 import { transcript } from "../state/transcript";
@@ -81,7 +81,7 @@ function Doing({ profileId, conversationId }: { profileId: string; conversationI
 export function LiveLine({ profileId, conversation }: { profileId: string; conversation: Conversation }) {
   const id = conversation.id;
   const work = workData(profileStore(profileId)).value;
-  const kids = work.trees.find((t) => t.root_id === id)?.agents.filter((a) => a.status === "running") ?? [];
+  const kids = work.trees.find((t) => t.root_id === id)?.agents.filter(unsettled) ?? [];
   const shells = work.shells.filter((s) => s.running && s.conversation_id === id);
   // run.started/run.finished update `running` at once; the list catches up later.
   const active = (running.value[profileId] ?? []).includes(id);
@@ -103,10 +103,11 @@ export function LiveLine({ profileId, conversation }: { profileId: string; conve
   const block = mutationBlock.value;
   const shown = [...kids.map((a) => ({ kind: "agent" as const, a })), ...shells.map((s) => ({ kind: "shell" as const, s }))];
   const more = shown.length - maxKids;
+  const backgroundRunning = shells.length > 0 || kids.some((a) => a.status === "running");
   return (
     <div class="live" data-probe="live-line" role="status">
       <Dot tone="run" />
-      <b class="live-state">{active ? "Working" : "Running"}</b>
+      <b class="live-state">{active ? "Working" : backgroundRunning ? "Running" : "Waiting"}</b>
       <span class="live-act">
         {active ? <Clock key={since} since={since} label="" /> : <span class="t1">{background(kids.length, shells.length)}</span>}
         {active && <span class="live-sep">·</span>}
@@ -115,7 +116,7 @@ export function LiveLine({ profileId, conversation }: { profileId: string; conve
       <span class="live-kids">
         {shown.slice(0, maxKids).map((k) =>
           k.kind === "agent" ? (
-            <Tooltip key={`a-${k.a.id}`} text={`${k.a.name} · ${k.a.activity || k.a.status}`}>
+            <Tooltip key={`a-${k.a.id}`} text={`${k.a.name} · ${(k.a.status === "running" && k.a.activity) || k.a.status}`}>
               <button type="button" class="live-kid" aria-label={`Subagent ${k.a.name}`} onClick={() => openPanel({ kind: "subagent", conversationId: id, childId: k.a.id })}>
                 <Avatar name={k.a.name} />
               </button>

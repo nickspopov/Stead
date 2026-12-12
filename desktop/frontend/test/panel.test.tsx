@@ -113,6 +113,19 @@ test("subagent: a finished child has no Stop", async () => {
   expect(button("Stop subagent")).toBeUndefined();
 });
 
+test("subagent: a waiting child has Stop and its last turn is not shown as the Report", async () => {
+  const work = fixture("work");
+  work.agents[1].status = "waiting";
+  app.Work.mockImplementation(() => reply(work));
+  await show({ kind: "subagent", conversationId: id, childId: "c4110000000000000000000000000004" });
+  expect(root.querySelector(".pill.warn")?.textContent).toMatch(/^Waiting · 12\.0 s$/);
+  expect(text()).toContain("Latest turn");
+  expect(text()).not.toContain("Report");
+  button("Stop subagent").click();
+  await flush();
+  expect(app.CancelAgent.mock.calls[0].slice(2)).toEqual([id, "c4110000000000000000000000000004"]);
+});
+
 test("subagent: a folded step group in the child transcript expands and collapses by click and by keyboard", async () => {
   const child = "c4110000000000000000000000000004";
   const t = transcript("default", child);

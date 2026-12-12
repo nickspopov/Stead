@@ -636,38 +636,12 @@ func (s *server) work(w http.ResponseWriter, r *http.Request) error {
 	if _, err := s.conversationView(ctx, root); err != nil {
 		return err
 	}
-	tree := localapi.WorkTree{RootID: root, Agents: []localapi.WorkAgent{}}
 	if s.Engine.Tasks == nil {
-		return writeJSON(w, http.StatusOK, tree)
+		return writeJSON(w, http.StatusOK, localapi.WorkTree{RootID: root, Agents: []localapi.WorkAgent{}})
 	}
-	type level struct {
-		id    string
-		depth int
-	}
-	queue := []level{{root, 0}}
-	for len(queue) > 0 && !tree.Truncated {
-		parent := queue[0]
-		queue = queue[1:]
-		agents, err := s.Engine.Tasks.Collect(ctx, parent.id)
-		if err != nil {
-			return err
-		}
-		for _, agent := range agents {
-			if len(tree.Agents) == limits.MaxWorkAgents {
-				tree.Truncated = true
-				break
-			}
-			node := localapi.WorkAgent{ID: agent.ID, ParentID: agent.ParentID, Depth: parent.depth + 1, Name: agent.Name, Status: agent.Status, Model: agent.Model, Thinking: agent.Thinking,
-				Progress: agent.Progress, Result: boundedPtr(agent.Result, limits.MaxTextBytes), Error: boundedPtr(agent.Error, limits.MaxTextBytes)}
-			if activity, elapsed, err := s.Engine.Tasks.Activity(ctx, agent.ID); err == nil {
-				node.Activity, node.ElapsedSeconds = activity, elapsed
-			}
-			if count, last, err := s.Engine.Store.ToolActivity(ctx, agent.ID); err == nil {
-				node.ToolCount, node.LastTool = count, last
-			}
-			tree.Agents = append(tree.Agents, node)
-			queue = append(queue, level{agent.ID, parent.depth + 1})
-		}
+	tree, err := s.workTree(ctx, root, limits.MaxWorkAgents)
+	if err != nil {
+		return err
 	}
 	return writeJSON(w, http.StatusOK, tree)
 }

@@ -2,11 +2,14 @@ package provider
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -182,6 +185,51 @@ func TestClaudeCLINativeSession(t *testing.T) {
 				t.Fatalf("earlier transcript kept: %v", err)
 			}
 		})
+	}
+}
+
+// A failed resume falls back to a new session; when that session cannot be
+// recorded, its process is reaped with the error.
+func TestClaudeCLIResumeFallbackOwnFailureReaps(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, "text")
+	path := filepath.Join(t.TempDir(), "stead.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := context.Background()
+	conversation, err := db.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Home, cli.Sessions = t.TempDir(), db
+	req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+	req.Conversation = conversation
+	first, err := cli.Complete(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+	// Recording the resumed session succeeds; recording a new one fails.
+	raw, err := sql.Open("sqlite", path)
+	if err == nil {
+		_, err = raw.Exec(`CREATE TRIGGER new_session BEFORE INSERT ON cli_sessions WHEN NEW.session_id NOT IN (SELECT session_id FROM cli_sessions) BEGIN SELECT RAISE(ABORT, 'new session refused'); END`)
+		raw.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &ClaudeCLI{Command: cli.Command, Env: append(slices.Clone(cli.Env), "FAKE_CLAUDE_RESUME_FAIL=1"), Home: cli.Home, Sessions: db}
+	t.Cleanup(next.Close)
+	req.Messages = append(recordStep(req.Messages, first, nil), Message{Role: "user", Text: "And plus one?"})
+	if _, err = next.Complete(ctx, req); err == nil || !strings.Contains(err.Error(), "new session refused") {
+		t.Fatalf("err = %v", err)
+	}
+	// A reaped process may die before it logs its pid, so the test checks its
+	// own children: one still running is the leak.
+	if pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); !errors.Is(err, syscall.ECHILD) {
+		t.Fatalf("a CLI process remains: pid %d, %v", pid, err)
 	}
 }
 

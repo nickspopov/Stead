@@ -561,8 +561,13 @@ func (m *Model) homeLines() []string {
 	}
 	for _, tree := range m.work {
 		for _, a := range tree.Agents {
-			if a.Status == "running" {
-				out = append(out, "  "+agentGlyph(a.Status)+" subagent "+line(a.Name, 30)+" · "+fmtDur(m.agentElapsed(a))+" · "+line(a.Progress, 40))
+			switch a.Status {
+			case "pending", "running", "waiting":
+				state := a.Status
+				if state == "running" {
+					state = fmtDur(m.agentElapsed(a))
+				}
+				out = append(out, "  "+agentGlyph(a.Status)+" subagent "+line(a.Name, 30)+" · "+state+" · "+line(a.Progress, 40))
 			}
 		}
 	}

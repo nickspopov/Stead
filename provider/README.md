@@ -13,7 +13,7 @@ npm run check
 npm test
 ```
 
-`@earendil-works/pi-ai` is pinned to **1.6.1**. The committed npm lockfile fixes transitive package resolutions and integrity hashes. `.npmrc` disables lifecycle scripts; retain the explicit `--ignore-scripts` flag when installing. Do not run Pi's bundled CLI.
+`package.json` pins the exact version of `@earendil-works/pi-ai`. The committed npm lockfile fixes transitive package resolutions and integrity hashes. `.npmrc` disables lifecycle scripts; retain the explicit `--ignore-scripts` flag when installing. Do not run Pi's bundled CLI.
 
 ## Bridge command
 
@@ -61,7 +61,7 @@ Standard input/output carries one JSON frame per newline. Standard output contai
 
 A completion request has `method: "complete"`, `provider`, `model`, `system`, and `messages`. Optional `toolsDisabled: true` removes the tool declaration and rejects returned calls. Optional `thinking` maps to Pi `streamSimple`'s `options.reasoning`. Omit it to retain provider defaults. Explicit values must be one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max` **and** pass Pi's `getSupportedThinkingLevels(model)`; unsupported values fail with `unsupported_thinking` before credentials or provider streaming. `off`, empty strings, null and nonstrings are rejected; `off` is not part of the pinned `SimpleStreamOptions.reasoning` contract. No unsupported level is silently clamped.
 
-In Pi 1.6.1, Codex accepts all six explicit levels, with `minimal` mapped to provider effort `low`. Kimi `k3`, `k3-256k` and `kimi-for-coding` accept `low`, `high`, `max`. `kimi-for-coding-highspeed` accepts `minimal`, `low`, `medium`, `high`, but Pi only enables thinking for these values; it does not send distinct effort levels for that model. These are SDK mappings, not a claim of six distinct provider behaviors.
+Supported levels depend on the catalog model and SDK version. Distinct accepted levels need not produce distinct provider behavior; for example, Codex maps `minimal` to `low` in the adapter tests.
 
 User and tool-result messages can include `images: [{mimeType,data}]` with base64 bytes, never URLs. JPEG/PNG/GIF/WebP only; at most ten images per user row and two per tool row, 5 MiB decoded per image and **one shared 10 MiB decoded budget across all user and tool images in the entire request, including history**. Assistant images are rejected. The selected catalog model must accept images. Image bytes become Pi image content blocks (including `toolResult.content`), not base64 text. The Go host stores tool images outside the 2 MiB kernel RPC envelope and attaches stored `Message.Images` to provider history.
 
@@ -98,4 +98,4 @@ The bridge is not a sandbox. The Go host must minimize its environment. Credenti
 
 Pi AI still brings broad provider SDK dependencies despite narrow imports. Pinning, lockfile integrity and disabled install scripts reduce supply-chain risk but do not eliminate malicious runtime dependencies. Upgrades must be deliberate and rerun the protocol/auth fixtures. npm audit returning no advisories is not a security guarantee.
 
-Source reference: https://github.com/earendil-works/pi/tree/8ffea8a1bfdc32523ab056549b26141018c1e700/packages/ai, inspected 2026-10-31. Installed npm artifact: https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.6.1 (bumped from 1.4.0 on 2026-11-27). Tests cover deterministic adapters, credential-free catalog discovery, unsupported thinking rejection, shared image budgets, and actual Pi Codex/Kimi adapters through fake HTTP. Tool-result image serialization and reasoning mappings are checked on both providers (including Codex zstd request bodies). No live credentials or provider calls are used. Real account entitlement, login interaction, visual understanding and service reliability remain live acceptance gates.
+Source reference: https://github.com/earendil-works/pi/tree/8ffea8a1bfdc32523ab056549b26141018c1e700/packages/ai, inspected 2026-10-31. Package: https://www.npmjs.com/package/@earendil-works/pi-ai. Tests cover deterministic adapters, credential-free catalog discovery, unsupported thinking rejection, shared image budgets, and actual Pi Codex/Kimi adapters through fake HTTP. Tool-result image serialization and reasoning mappings are checked on both providers (including Codex zstd request bodies). No live credentials or provider calls are used. Real account entitlement, login interaction, visual understanding and service reliability remain live acceptance gates.

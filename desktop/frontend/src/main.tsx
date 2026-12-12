@@ -4,6 +4,7 @@
 import { installAgent } from "./agent";
 import { installBoard } from "./board";
 import { onUpdate } from "./bridge/events";
+import { unsettled } from "./bridge/types";
 import * as bridge from "./bridge/wails";
 import { registerCommands } from "./commands/registry";
 import { installJobs } from "./jobs";
@@ -82,7 +83,7 @@ export function boot(root: HTMLElement): () => void {
   slots.sections.now = () => <NowPage />;
   slots.overlays = [WorkSheets];
   slots.counts = {
-    subagents: () => workData(activeStore.value).value.trees.reduce((n, t) => n + t.agents.filter((a) => a.status === "running").length, 0),
+    subagents: () => workData(activeStore.value).value.trees.reduce((n, t) => n + t.agents.filter(unsettled).length, 0),
     // Conversations that are running or have queued input (spec §3.3 Running + Waiting).
     now: () => {
       const store = activeStore.value;
