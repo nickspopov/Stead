@@ -50,6 +50,8 @@ Model:
 
 Auth:
   auth login|status  provider OAuth login for this home
+  voice set-key|remove-key|status
+                     OpenAI API key for voice, shared by a host root's agents (read from stdin)
 
 Memory & admin:
   memory, palace, goals, skills, mcp, context, timing

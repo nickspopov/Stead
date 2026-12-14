@@ -146,6 +146,8 @@ func run() error {
 		return helpOK(desktopCommand(args))
 	case "tui":
 		return tuiCommand(args)
+	case "voice":
+		return helpOK(voiceCommand(args, os.Stdout))
 	case "web":
 		return webCommand(args)
 	case "auth":
