@@ -94,11 +94,13 @@ func TestChildEventsRouteToParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assignment, err := e.Tasks.SendWithMode(ctx, parent, child.ID, "more", "[agent-message from parent:main]\n\nmore work", "follow_up")
+	// runInput bypasses scheduler settlement. Use a separate recipient so
+	// later runs cannot absorb the still-pending assignment.
+	assignment, err := e.Tasks.Send(ctx, parent, sibling.ID, "more", "[agent-message from parent:main]\n\nmore work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runInput(t, e, child.ID, assignment, "[agent-message from parent:main]\n\nmore work"); got != "[agent-message from parent:main]\n"+routeParent+"\n\nmore work" {
+	if got := runInput(t, e, sibling.ID, assignment, "[agent-message from parent:main]\n\nmore work"); got != "[agent-message from parent:main]\n"+routeParent+"\n\nmore work" {
 		t.Errorf("parent message: %q", got)
 	}
 	done, err := e.Tasks.Enqueue(ctx, child.ID, "proc-1", "[bash-done]\n{}", store.Source{Kind: "host", Event: "bash-done", ID: "h2"})
@@ -108,7 +110,7 @@ func TestChildEventsRouteToParent(t *testing.T) {
 	if got := runInput(t, e, child.ID, done, "[bash-done]\n{}"); got != "[bash-done]\n"+routeParentEvent+"\nnote: output is not included; read it with the handle or stead.call(\"shell.output\", id=\"h2\")\n{}" {
 		t.Errorf("child bash-done: %q", got)
 	}
-	message, err := e.Tasks.SendWithMode(ctx, sibling.ID, child.ID, "hi", "[agent-message from sibling:helper]\n\nhi", "follow_up")
+	message, err := e.Tasks.Send(ctx, sibling.ID, child.ID, "hi", "[agent-message from sibling:helper]\n\nhi")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,7 @@ func TestSteeredParentMessageCarriesUpgradedRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	primaryText := "[agent-message from sibling:helper]\n\nhi"
-	primary, err := e.Tasks.SendWithMode(ctx, sibling.ID, child.ID, "hi", primaryText, "follow_up")
+	primary, err := e.Tasks.Send(ctx, sibling.ID, child.ID, "hi", primaryText)
 	if err != nil {
 		t.Fatal(err)
 	}

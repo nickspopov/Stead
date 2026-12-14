@@ -636,7 +636,7 @@ func (s *Service) notifyParents(ctx context.Context) error {
 			if nested != 0 {
 				destination = ""
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,source) VALUES(?,?,?,?,?,'pending',?,?,?,?,?)`, id(), n.child, n.parent, "completion:"+n.id, prompt, time.Now().UnixNano(), time.Now().UnixNano(), destination, nested != 0, encodeSource(source)); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,source,delivery_mode) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,'steer')`, id(), n.child, n.parent, "completion:"+n.id, prompt, time.Now().UnixNano(), time.Now().UnixNano(), destination, nested != 0, encodeSource(source)); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, n.parent); err != nil {

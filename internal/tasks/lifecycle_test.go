@@ -142,7 +142,7 @@ func TestBroadcastPartialReceiptsLimitsAndCollectTargets(t *testing.T) {
 	if err = s.Cancel(ctx, "root", second.ID); err != nil {
 		t.Fatal(err)
 	}
-	receipts, err := s.Broadcast(ctx, "root", "broadcast", "hello", "", func(recipient Agent) string { return "to " + recipient.Name + ": hello" })
+	receipts, err := s.Broadcast(ctx, "root", "broadcast", "hello", func(recipient Agent) string { return "to " + recipient.Name + ": hello" })
 	if err != nil || len(receipts) != 2 {
 		t.Fatalf("broadcast %+v %v", receipts, err)
 	}

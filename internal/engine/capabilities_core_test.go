@@ -103,8 +103,8 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 		"jobs.cancel_occurrence": {"occurrence_id"},
 		"agents.collect":         {"targets", "timeout_ms"},
 		"agents.rename":          {"name", "child_id"}, "agents.delete": {"child_id"},
-		"agents.broadcast": {"text", "dedup_key", "delivery_mode"},
-		"agents.send":      {"recipient_id", "dedup_key", "text", "delivery_mode"},
+		"agents.broadcast": {"text", "dedup_key"},
+		"agents.send":      {"recipient_id", "dedup_key", "text"},
 	}
 	for method, keys := range cases {
 		t.Run(method, func(t *testing.T) {

@@ -18,14 +18,15 @@ here.
   `Cancel(ctx, parentID, childID)` cancels the direct child's entire descendant
   tree, its pending/active work, and schedules targeting those descendants.
 - The initial child kickoff creates one transactional, deduplicated completion
-  notification when completed, failed or interrupted. The parent executes one
-  normal continuation with the result/error and can deliver proactively. A
+  notification when completed, failed or interrupted. Agent messages and notices
+  join the recipient's active run at a tool-safe boundary if the reply destination
+  matches. Otherwise they start a separate turn. A
   child's later host-event work (for example `[bash-done]`) notifies the parent once as
   `Subagent "NAME" (id) update: ...`. A child's own jobs, heartbeats and watches never
   wake the parent; their results stay in the child conversation and occurrences.
   A failed notice adds `This child's provider failures in a row: N.` (failed engine/A2A
   runs with a `provider ...` error since the child's last completed run, within the last
-  15 minutes). At N>=2, `SendWithMode` to that child is rejected until a run completes or
+  15 minutes). At N>=2, `Send` to that child is rejected until a run completes or
   the failures age out; a child sending upward gets a neutral "wait or ask the owner" error.
   A subagent's continuation of its own child's notice also reports upward once, so
   nested results reach the root; only the root conversation answers the transport.

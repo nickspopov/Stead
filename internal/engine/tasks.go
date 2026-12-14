@@ -50,6 +50,10 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		return nil, err
 	}
 	switch method {
+	case "agents.send", "agents.broadcast":
+		if a.DeliveryMode != "" {
+			return nil, errors.New(method + ": delivery_mode is not supported")
+		}
 	case "jobs.update", "jobs.pause", "jobs.resume", "jobs.cancel", "jobs.occurrences":
 		if err := e.Tasks.AuthorizeJob(ctx, conversation, a.JobID); err != nil {
 			return nil, err
@@ -86,7 +90,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		err = e.Tasks.Delete(ctx, conversation, a.ChildID)
 		value = "deleted"
 	case "agents.broadcast":
-		value, err = e.broadcast(ctx, conversation, a.DedupKey, a.Text, a.DeliveryMode)
+		value, err = e.broadcast(ctx, conversation, a.DedupKey, a.Text)
 	case "agents.family":
 		value, err = e.Tasks.Family(ctx, conversation)
 	case "agents.observe":
@@ -102,7 +106,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 			text, err = e.agentMessage(ctx, conversation, a.RecipientID, text)
 		}
 		if err == nil {
-			value, err = e.Tasks.SendWithMode(ctx, conversation, a.RecipientID, a.DedupKey, text, a.DeliveryMode)
+			value, err = e.Tasks.Send(ctx, conversation, a.RecipientID, a.DedupKey, text)
 		}
 	case "agents.cancel":
 		err = e.Tasks.Cancel(ctx, conversation, a.ChildID)

@@ -21,7 +21,7 @@ func (e *originEngine) Respond(ctx context.Context, conv, text string) (string, 
 		if err != nil {
 			return "", err
 		}
-		if _, err = e.s.SendWithMode(ctx, conv, parent, "up:"+conv, "hello parent", "follow_up"); err != nil {
+		if _, err = e.s.Send(ctx, conv, parent, "up:"+conv, "hello parent"); err != nil {
 			return "", err
 		}
 	}
@@ -148,10 +148,10 @@ func TestChildSendFromAnotherDestinationWaitsForUnfinishedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SendWithMode(slack, "root", child.ID, "public", "public B", "follow_up"); err == nil || !strings.Contains(err.Error(), "spawn another child") {
+	if _, err = s.Send(slack, "root", child.ID, "public", "public B"); err == nil || !strings.Contains(err.Error(), "spawn another child") {
 		t.Fatalf("cross-destination send with queued work: %v", err)
 	}
-	if _, err = s.SendWithMode(local, "root", child.ID, "private", "private C", "follow_up"); err != nil {
+	if _, err = s.Send(local, "root", child.ID, "private", "private C"); err != nil {
 		t.Fatalf("same-destination send: %v", err)
 	}
 	start(t, s)
@@ -173,7 +173,7 @@ func TestChildSendFromAnotherDestinationWaitsForUnfinishedWork(t *testing.T) {
 		}
 	}
 	// Once everything is reported, the child may be reused from Slack.
-	if _, err = s.SendWithMode(slack, "root", child.ID, "public-later", "public B", "follow_up"); err != nil {
+	if _, err = s.Send(slack, "root", child.ID, "public-later", "public B"); err != nil {
 		t.Fatalf("send after the child settled: %v", err)
 	}
 }

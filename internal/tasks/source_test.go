@@ -41,7 +41,7 @@ func TestAgentAdmissionsRecordSenderSource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = s.Broadcast(ctx, builder.ID, "all", "to family", "steer", func(Agent) string { return "to family" }); err != nil {
+	if _, err = s.Broadcast(ctx, builder.ID, "all", "to family", func(Agent) string { return "to family" }); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -108,7 +108,7 @@ func TestChildNoticesAreLabelledWithSubagentSource(t *testing.T) {
 	if err = s.notifyParents(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.db.Query(`SELECT id FROM work WHERE conversation_id='root' AND dedup_key LIKE 'completion:%' ORDER BY created_ns`)
+	rows, err := s.db.Query(`SELECT id FROM work WHERE conversation_id='root' AND delivery_mode='steer' AND dedup_key LIKE 'completion:%' ORDER BY created_ns`)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,7 @@ func TestRenderedRouteMatchesDelivery(t *testing.T) {
 			if sibling, err = f.h.Tasks.Spawn(ctx, parent, "helper", "[task from parent]\n\nbrief"); err != nil {
 				t.Fatal(err)
 			}
-			return admitted(f.h.Tasks.SendWithMode(ctx, sibling.ID, child.ID, "hi", "[agent-message from sibling:helper]\n\nhi", "follow_up"))
+			return admitted(f.h.Tasks.Send(ctx, sibling.ID, child.ID, "hi", "[agent-message from sibling:helper]\n\nhi"))
 		}},
 	}
 	routeOf := func(conv, id string) string {

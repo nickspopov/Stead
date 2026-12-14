@@ -90,7 +90,7 @@ func (e *Engine) agentMessage(ctx context.Context, senderID, recipientID, text s
 }
 
 // broadcast labels each copy with the sender's relation to that recipient.
-func (e *Engine) broadcast(ctx context.Context, senderID, key, text, mode string) ([]tasks.BroadcastReceipt, error) {
+func (e *Engine) broadcast(ctx context.Context, senderID, key, text string) ([]tasks.BroadcastReceipt, error) {
 	sender, err := e.Tasks.Observe(ctx, senderID, senderID)
 	if err != nil {
 		return nil, err
@@ -99,7 +99,7 @@ func (e *Engine) broadcast(ctx context.Context, senderID, key, text, mode string
 	if err != nil {
 		return nil, err
 	}
-	return e.Tasks.Broadcast(ctx, senderID, key, text, mode, func(recipient tasks.Agent) string {
+	return e.Tasks.Broadcast(ctx, senderID, key, text, func(recipient tasks.Agent) string {
 		return labelled("[broadcast from "+tasks.Relationship(sender, recipient)+":"+name+"]", text)
 	})
 }

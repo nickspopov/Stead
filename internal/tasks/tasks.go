@@ -517,18 +517,8 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 }
 
 func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, text string) (Admission, error) {
-	return s.SendWithMode(ctx, senderID, recipientID, dedupKey, text, "steer")
-}
-
-func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedupKey, text, mode string) (Admission, error) {
 	if len(text) > 16*1024 {
 		return Admission{}, errors.New("tasks: message exceeds 16KiB")
-	}
-	if mode == "" {
-		mode = "steer"
-	}
-	if mode != "steer" && mode != "follow_up" {
-		return Admission{}, errors.New("tasks: message delivery mode must be steer or follow_up")
 	}
 	if senderID == "" || recipientID == "" || dedupKey == "" || text == "" {
 		return Admission{}, errors.New("tasks: sender, recipient, dedup key and text required")
@@ -578,11 +568,11 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	a := Admission{SenderID: senderID, RecipientID: recipientID}
 	err = tx.QueryRowContext(ctx, `SELECT id,status,result,error FROM work WHERE sender_id=? AND conversation_id=? AND dedup_key=?`, senderID, recipientID, dedupKey).Scan(&a.ID, &a.Status, &a.Result, &a.Error)
 	if err == nil {
-		var prior, priorMode string
-		if err = tx.QueryRowContext(ctx, `SELECT prompt,delivery_mode FROM work WHERE id=?`, a.ID).Scan(&prior, &priorMode); err != nil {
+		var prior string
+		if err = tx.QueryRowContext(ctx, `SELECT prompt FROM work WHERE id=?`, a.ID).Scan(&prior); err != nil {
 			return Admission{}, err
 		}
-		if prior != text || priorMode != mode {
+		if prior != text {
 			return Admission{}, errors.New("tasks: dedup key reused with different text")
 		}
 		return a, nil
@@ -657,7 +647,7 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	// A parent's message continues its child: the child's final answer returns to
 	// the parent as a completion notice. Upward and sibling messages do not echo.
 	notifyParent := recipient.ParentID == senderID
-	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,kind,notify_parent,source) VALUES(?,?,?,?,?,'pending',?,?,?,?,'a2a',?,?)`, a.ID, senderID, recipientID, dedupKey, text, time.Now().UnixNano(), time.Now().UnixNano(), destination, mode, notifyParent, encodeSource(source)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,kind,notify_parent,source) VALUES(?,?,?,?,?,'pending',?,?,?,'steer','a2a',?,?)`, a.ID, senderID, recipientID, dedupKey, text, time.Now().UnixNano(), time.Now().UnixNano(), destination, notifyParent, encodeSource(source)); err != nil {
 		return Admission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, recipientID); err != nil {
