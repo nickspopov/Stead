@@ -1,10 +1,12 @@
 import { effect, signal } from "@preact/signals";
 import { generation, onUpdate } from "../bridge/events";
-import { HistoryAfter, Receipt, requestID, scoped, Snapshot, Submit } from "../bridge/wails";
+import { HistoryAfter, Receipt, requestID, scoped, Snapshot } from "../bridge/wails";
 import { activeProfileId } from "../state/profile";
 import { pageRows, type TranscriptPage } from "../transcript/completeness";
 import { collect, Speech } from "./delegation";
-import { archiveRevision } from "./history";
+import { savedFrames } from "./history";
+import type { Receipt as Admission } from "../bridge/types";
+import { stopPreview } from "./preview";
 import { LiveMedia } from "./media";
 
 export interface VoiceState {
@@ -22,7 +24,8 @@ export const voice = signal<VoiceState | null>(null);
 let current: Call | undefined;
 
 export function startVoice(profile: string, conversationID: string, title: string) {
-  if (current || profile !== "default" || activeProfileId.peek() !== profile) return;
+  if (current || activeProfileId.peek() !== profile) return;
+  stopPreview();
   voice.value = { title, conversationID, started: Date.now(), phase: "connecting", error: "", muted: false, level: 0, tasks: [] };
   current = new Call(profile, conversationID);
   void current.start();
@@ -38,6 +41,11 @@ export function toggleMute() {
   current?.mute();
 }
 
+type Frame = { start_ms: number; end_ms: number } & (
+  | { speaker: "owner" | "assistant"; text: string }
+  | { speaker: "delegation"; request_id: string }
+);
+
 class Call {
   private readonly generation = generation.peek();
   private readonly id = requestID();
@@ -51,8 +59,11 @@ class Call {
   private dirty = false;
   private readonly handoffs = new Set<ReturnType<typeof setTimeout>>();
   private lastOutput = 0;
-  private buffer = "";
+  private buffer: Frame[] = [];
+  private submitting = Promise.resolve();
   private seq = 0;
+  private savedCount = 0;
+  private started = Date.now();
   private saving = Promise.resolve();
   private flushTimer?: ReturnType<typeof setTimeout>;
 
@@ -85,7 +96,8 @@ class Call {
     this.dispose = () => { off(); stop(); window.removeEventListener("pagehide", endVoice); };
     try {
       await this.media.start();
-      this.update({ phase: "listening", started: Date.now() });
+      this.started = Date.now();
+      this.update({ phase: "listening", started: this.started });
     } catch (e) {
       this.close(e instanceof Error ? e.message : "Could not start voice");
     }
@@ -99,7 +111,7 @@ class Call {
     this.media.close();
     this.flush();
     voice.value = error ? { ...voice.peek()!, error, phase: "error", level: 0 } : null;
-    return this.saving.then(() => { archiveRevision.value++; });
+    return this.saving;
   }
 
   private update(patch: Partial<VoiceState>) {
@@ -129,8 +141,10 @@ class Call {
       if (typeof e.delta !== "string" || !e.delta) return;
       if (typeof e.end_ms !== "number") return;
       if (!owner) this.lastOutput = Date.now();
-      this.buffer += this.speech.add(owner, e.delta, e.end_ms);
-      this.flushTimer ??= setTimeout(() => this.flush(), 800);
+      this.speech.add(owner, e.delta, e.end_ms);
+      if (typeof e.start_ms === "number") {
+        this.record({ speaker: owner ? "owner" : "assistant", text: e.delta, start_ms: e.start_ms, end_ms: e.end_ms });
+      }
     } else if (e.type === "session.delegation.created") {
       const d = e.delegation as { id?: unknown; target?: unknown } | undefined;
       if (d?.target !== "client" || typeof d.id !== "string" || !d.id) return;
@@ -139,23 +153,43 @@ class Call {
       // Allow the last 200 ms transcription frame to arrive after the handoff.
       const timer = setTimeout(() => {
         this.handoffs.delete(timer);
-        const request = this.speech.take(offset);
-        if (request) void this.delegate(id, request);
-        else this.send(id, "No new owner speech was available. Ask the owner to repeat the request.", true);
+        // Serialize admission, not execution: two rapid requests must not send
+        // the same prior dialogue while the first receipt is in flight.
+        this.submitting = this.submitting.then(async () => {
+          if (current !== this) return;
+          const request = this.speech.take(offset);
+          if (request) await this.delegate(id, request);
+          else this.send(id, "No new owner speech was available. Ask the owner to repeat the request.", true);
+        });
       }, 250);
       this.handoffs.add(timer);
     }
   }
 
+  private record(frame: Frame) {
+    frame.start_ms = Math.round(frame.start_ms);
+    frame.end_ms = Math.round(frame.end_ms);
+    const last = this.buffer.at(-1);
+    if (last && last.speaker !== "delegation" && last.speaker === frame.speaker && last.end_ms === frame.start_ms) {
+      last.text += frame.text;
+      last.end_ms = frame.end_ms;
+    } else {
+      this.buffer.push(frame);
+    }
+    this.flushTimer ??= setTimeout(() => this.flush(), 800);
+  }
+
   private flush() {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
-    if (!this.buffer) return;
-    const text = this.buffer, seq = this.seq++;
-    this.buffer = "";
+    if (!this.buffer.length) return;
+    const frames = this.buffer, seq = this.seq++;
+    this.buffer = [];
     this.saving = this.saving.then(async () => {
       if (generation.peek() !== this.generation) return;
-      await scoped<boolean>("AppendVoice", this.profile, this.conversation, this.id, seq, text);
+      await scoped<boolean>("AppendVoice", this.profile, this.conversation, this.id, seq, frames);
+      this.savedCount += frames.length;
+      savedFrames(this.profile, this.conversation, this.id, this.started, frames, this.savedCount);
     }).catch(e => {
       const error = e?.code === "too_large" ? "Transcript limit reached. Start another call." : "Could not save the voice transcript. Check the connection.";
       if (current === this) this.close(error);
@@ -174,20 +208,28 @@ class Call {
     this.update({ tasks: voice.peek()!.tasks.map(t => t.id === id ? { ...t, status } : t) });
   }
 
-  private async delegate(id: string, request: { text: string; prompt: string }) {
+  private async delegate(id: string, request: { text: string; prior: string; offset: number }) {
     const key = requestID();
     this.requests.set(key, id);
     this.update({ tasks: [...voice.peek()!.tasks, { id, text: request.text, status: "Sending" }] });
     try {
-      const receipt = await Submit(this.profile, key, this.conversation, request.prompt, "follow_up")
+      const receipt = await scoped<Admission>("SubmitVoice", this.profile, key, this.conversation, request.text, request.prior)
         .catch(() => {
           if (current !== this) throw new Error("Call ended");
           return Receipt(this.profile, key);
         });
+      if (current !== this) return;
+      if (receipt.status === "accepted" || receipt.status === "settled") {
+        this.speech.accepted(request.offset);
+        this.record({ speaker: "delegation", start_ms: request.offset, end_ms: request.offset, request_id: key });
+      }
       if (current !== this || voice.peek()!.tasks.find(t => t.id === id)?.status !== "Sending") return;
       if (receipt.status === "rejected") {
         this.status(id, "Rejected");
         this.send(id, "The request was rejected.", true);
+      } else if (receipt.status === "pending") {
+        this.status(id, "Unconfirmed");
+        this.send(id, "Submission pending. No result yet.");
       } else {
         this.status(id, "Waiting");
         this.send(id, "Request received. No result yet.");

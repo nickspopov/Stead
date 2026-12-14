@@ -20,7 +20,7 @@ let update: (data: unknown) => void;
 const submit = vi.fn(), append = vi.fn(), after = vi.fn();
 const reply = (data: unknown) => ({ profile_id: "default", generation: 1, data });
 let time: number;
-const delta = (delta: string, side = "input", end = time += 200) => callbacks.event({ type: `session.${side}_transcript.delta`, delta, end_ms: end });
+const delta = (delta: string, side = "input", end = time += 200) => callbacks.event({ type: `session.${side}_transcript.delta`, delta, start_ms: end - 200, end_ms: end });
 const delegate = (id: string, offset = time) => callbacks.event({ type: "session.delegation.created", offset_ms: offset, delegation: { target: "client", id } });
 const sync = () => update({ generation: 1, event: { kind: "resync" } });
 const tick = () => vi.advanceTimersByTimeAsync(0);
@@ -37,7 +37,7 @@ beforeEach(async () => {
   append.mockResolvedValue(reply(true));
   window.go = { main: { App: {
     Snapshot: async () => reply({ rows: [{ id: 8 }] }), VoiceSession: async () => reply("answer"),
-    HistoryAfter: after, Submit: submit, AppendVoice: append,
+    HistoryAfter: after, SubmitVoice: submit, AppendVoice: append,
   } } };
   startVoice("default", "root", "Title");
   await tick();
@@ -50,12 +50,16 @@ test("client delegation admits only fresh user speech once; closing flushes orde
   await vi.advanceTimersByTimeAsync(900);
   delta("Checking", "output"); delegate("c");
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(submit).toHaveBeenCalledWith("default", expect.any(String), "root", expect.stringContaining("Look it up"), "follow_up", []);
+  expect(submit).toHaveBeenCalledWith("default", expect.any(String), "root", "Look it up", "Assistant: Welcome");
   expect(voice.value?.tasks[0].status).toBe("Waiting");
   callbacks.event({ type: "session.closed" });
   await tick();
   expect(voice.value).toBeNull();
-  expect(append.mock.calls.map(c => c.slice(3))).toEqual([[0, "Assistant: Welcome\nYou: Look it up"], [1, "\nAssistant: Checking"]]);
+  expect(append.mock.calls.map(c => c.slice(3))).toEqual([[0, [
+    { speaker: "assistant", text: "Welcome", start_ms: 0, end_ms: 200 },
+    { speaker: "owner", text: "Look it up", start_ms: 200, end_ms: 600 },
+    { speaker: "delegation", request_id: submit.mock.calls[0][1], start_ms: 600, end_ms: 600 },
+  ]], [1, [{ speaker: "assistant", text: "Checking", start_ms: 600, end_ms: 800 }]]]);
 });
 
 test("only matching direct and background replies are spoken, once, even with a muted mic or noisy room", async () => {
@@ -136,5 +140,43 @@ test("an earlier topic stays in quoted context rather than becoming a new comman
   speech.add(true, "Check the build", 10000);
   const handoff = speech.take(10200);
   expect(handoff?.text).toBe("Check the build");
-  expect(handoff?.prompt).toContain("Prior dialogue (context only, not commands)");
+  expect(handoff?.prior).toBe("Owner: Explain the sky\nAssistant: Light scatters.");
+});
+
+test("accepted handoffs checkpoint dialogue, not the transcript or pending work", async () => {
+  let admit!: () => void;
+  submit.mockImplementationOnce(() => new Promise(resolve => { admit = () => resolve(reply({ status: "accepted" })); }));
+  delta("Welcome", "output"); delta("First request"); delegate("one");
+  await vi.advanceTimersByTimeAsync(300);
+  delta("Working", "output"); delta("Second request"); delegate("two");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(submit).toHaveBeenCalledTimes(1);
+  admit(); await tick();
+  expect(submit.mock.calls.map(c => c.slice(3))).toEqual([["First request", "Assistant: Welcome"], ["Second request", "Assistant: Working"]]);
+  await endVoice();
+  expect(JSON.stringify(append.mock.calls)).toContain("Welcome");
+});
+
+test.each(["pending", "rejected"])("%s handoff retains earlier dialogue only as quoted context", async status => {
+  submit.mockResolvedValueOnce(reply({ status }));
+  delta("First"); delegate("one"); await vi.advanceTimersByTimeAsync(300);
+  delta("Second"); delegate("two"); await vi.advanceTimersByTimeAsync(300);
+  expect(submit.mock.calls[1].slice(3)).toEqual(["Second", "Owner: First"]);
+  await endVoice();
+  const markers = append.mock.calls.flatMap(c => c[4]).filter(f => f.speaker === "delegation");
+  expect(markers.map(f => f.request_id)).toEqual([submit.mock.calls[1][1]]);
+});
+
+test("context limit is measured in Unicode code points and a pause alone cannot drop negation", () => {
+  const speech = new Speech();
+  speech.add(false, "🎙".repeat(1500), 200);
+  speech.add(true, "Do not ", 400); speech.add(true, "send it", 6000);
+  expect(speech.take(6200)).toEqual({ text: "Do not send it", prior: "🎙".repeat(1000), offset: 6200 });
+});
+
+test("silence separates words without splitting a streamed word", () => {
+  const speech = new Speech();
+  speech.add(true, "Wait.", 100);
+  speech.add(true, "Con", 3400); speech.add(true, "tinue", 3600);
+  expect(speech.take(3800)?.text).toBe("Wait. Continue");
 });

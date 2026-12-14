@@ -1,0 +1,11 @@
+/* Voice settings: the voice chooser in the Agent sheet and the key control in Settings. */
+.voice-set{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3);margin-bottom:var(--s2)}
+.voice-set select{flex:0 1 calc(var(--kv-key) * 2)}
+.voice-preview{gap:var(--s1)}
+.voice-key{display:flex;flex-direction:column;gap:var(--s2)}
+.voice-key-note{margin:0;font:var(--t-small)}
+.voice-key-form{display:flex;flex-direction:column;gap:var(--s2)}
+.voice-key-form input{width:100%}
+.voice-key-acts{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-end}
+:root[data-phone] .voice-set select{flex:1 1 100%}
+:root[data-phone] .voice-set .btn,:root[data-phone] .voice-key-acts .btn{min-height:var(--touch)}

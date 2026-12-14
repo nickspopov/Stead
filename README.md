@@ -105,6 +105,22 @@ cd .. && ./bin/stead desktop       # opens Stead.app for the current agent home
 
 The app is a thin window: it attaches to the running daemon and never starts one.
 
+### Voice calls
+
+Set one OpenAI API key per host in desktop **Settings → Voice** or from a terminal on the host:
+
+```sh
+stead voice set-key     # hidden prompt; run again to replace
+stead voice status      # configured or not, never the key
+stead voice remove-key
+```
+
+Use `--root PATH` for a specific host or `--home PATH` for a standalone home. On macOS Stead uses the login Keychain. On Linux the key is a private file (`auth/openai-voice-key`, mode `0600`) under the root or home. Protect backups too. These interfaces never display a stored key; they do not isolate it from other processes running as your user. The web gateway cannot set or remove the key.
+
+Choose a voice in **Agent → Voice** for each profile. Preview starts a billed OpenAI session without the microphone or chat history. Changes apply to the next call. In a writable local conversation, select **Voice** next to Send. Browser microphone access requires HTTPS or localhost. Calls and previews use GPT-Live; voice usage is billed separately from agent work.
+
+During a call OpenAI receives audio, recent conversation context and delegated replies. Speech is treated as owner input, with the same authority as typing. Mute stops microphone input; End stops the call, not work already submitted. The clock button opens saved transcripts for this conversation. Stead stores text and timing, not audio. Older calls remain readable as plain text.
+
 ### Web gateway
 
 Add a listen address to the home's `config.json` (for a host root, to `host.json`) and create a device token:

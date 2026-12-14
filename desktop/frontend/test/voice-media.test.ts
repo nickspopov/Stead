@@ -67,6 +67,11 @@ class FakeAudioContext {
     return { connect: (analyser: FakeAnalyser) => { analyser.stream = stream; } };
   }
   createAnalyser() { return new FakeAnalyser(); }
+  silent = new FakeStream();
+  gain = { gain: { value: 1 }, connect: vi.fn() };
+  createGain() { return this.gain; }
+  createOscillator() { return { connect: vi.fn(), start: vi.fn() }; }
+  createMediaStreamDestination() { return { stream: this.silent }; }
 }
 
 let peers: FakePeer[];
@@ -302,4 +307,15 @@ test("End stops the microphone even if the close event cannot be sent", async ()
   peer.channel!.send = () => { throw new DOMException("buffer full", "OperationError"); };
   media.close();
   released(peer);
+});
+
+test("voice preview sends silence without microphone permission", async () => {
+  const media = new LiveMedia(callbacks(), { preview: true });
+  const peer = await connected(media);
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(peer.tracks).toEqual(contexts[0].silent.tracks);
+  expect(contexts[0].gain.gain.value).toBe(0);
+  media.close();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(peer.closed).toBe(true);
 });

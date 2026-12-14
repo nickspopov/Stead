@@ -34,8 +34,9 @@ function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "ow
   const [all, setAll] = useState(false);
   const long = (row.text?.text ?? "").split("\n").length > ownerClampLines;
   const slack = row.source?.via === "slack";
-  const prefix = kind === "steer" ? "Steered · " : slack ? "via Slack · " : "";
-  const action = parseBoardAction(row.text?.text);
+  const voice = row.source?.via === "voice";
+  const prefix = kind === "steer" ? "Steered · " : slack ? "via Slack · " : voice ? "Voice · " : "";
+  const action = !voice && parseBoardAction(row.text?.text);
   if (action) {
     return (
       <div class="owner">
@@ -63,6 +64,7 @@ function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "ow
         </button>
       )}
       <span class={`cap${time || prefix || kind === "legacy" ? "" : " quiet"}`}>
+        {voice && <Icon name="mic" size={12} />}
         {kind === "legacy" ? "Earlier message" : <Time iso={row.created_at} prefix={prefix} />}
       </span>
     </div>

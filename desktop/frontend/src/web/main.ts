@@ -5,9 +5,12 @@ import { boot } from "../main";
 import { mediaRoot } from "../media/url";
 import { slots } from "../shell/slots";
 import { installWeb } from "./host";
+import { endVoice } from "../voice/controller";
+import { VoiceControls, VoicePanel } from "../voice/panel";
 import { SignOut } from "./signout";
 
 installWeb();
 mediaRoot.of = (profileId) => `/v1/profiles/${encodeURIComponent(profileId)}`;
 slots.connection = SignOut;
+slots.voice = { controls: VoiceControls, panel: VoicePanel, end: endVoice };
 boot(document.getElementById("app")!);

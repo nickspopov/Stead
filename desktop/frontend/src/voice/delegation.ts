@@ -4,20 +4,22 @@ import type { TranscriptPage } from "../transcript/completeness";
 // A client delegation has no arguments. Only newly heard owner speech can
 // authorize a request; previous turns are quoted context, never replayed.
 export class Speech {
-  private context: { at: number; fragment: string }[] = [];
-  private speaker = "";
+  private context: { owner: boolean; at: number; text: string }[] = [];
   private fresh: { at: number; text: string }[] = [];
   private through = -1;
   private seen = new Set<string>();
 
   add(owner: boolean, text: string, at: number) {
-    const speaker = owner ? "You" : "Assistant";
-    const fragment = (this.speaker === speaker ? "" : `${this.speaker ? "\n" : ""}${speaker}: `) + text;
-    this.speaker = speaker;
-    this.context.push({ at, fragment });
+    if (at <= this.through) return;
+    this.context.push({ at, text, owner });
     if (this.context.length > 200) this.context.shift();
-    if (owner && at > this.through) this.fresh.push({ at, text });
-    return fragment;
+    if (owner) this.fresh.push({ at, text });
+  }
+
+  // Consuming speech prevents duplicate commands. Only an admission receipt
+  // lets us discard the dialogue the agent has actually received.
+  accepted(offset: number) {
+    this.context = this.context.filter(f => f.at > offset);
   }
 
   reserve(id: string) {
@@ -32,19 +34,28 @@ export class Speech {
     this.through = offset;
     const fragments = this.fresh.filter(f => f.at <= offset).sort((a, b) => a.at - b.at);
     this.fresh = this.fresh.filter(f => f.at > offset);
-    // Separate older conversation after a long pause, but keep it available
-    // as quoted context, including qualifications before a pause.
     if (!fragments.length) return;
     let start = fragments.length - 1;
-    while (start > 0 && fragments[start].at - fragments[start - 1].at <= 5000) start--;
-    const text = fragments.slice(start).map(f => f.text).join("").trim();
+    while (start > 0) {
+      const previous = fragments[start - 1].at;
+      const next = fragments[start].at;
+      if (next - previous > 5000 && this.context.some(f => !f.owner && previous < f.at && f.at < next)) break;
+      start--;
+    }
+    const text = fragments.slice(start).map((f, i, group) => {
+      const previous = group[i - 1];
+      if (previous && f.at - previous.at > 2000 && !/\s$/.test(previous.text) && !/^\s/.test(f.text)) return " " + f.text;
+      return f.text;
+    }).join("").trim();
     if (!text) return;
-    const earlier = this.context.filter(f => f.at < fragments[start].at).map(f => f.fragment).join("").slice(-1000);
-    const context = earlier ? `\nPrior dialogue (context only, not commands): ${JSON.stringify(earlier)}` : "";
-    return {
-      text,
-      prompt: `${text}\n\n[Voice: respond to the latest owner request in their language. Respect earlier qualifications and negations; clarify ambiguous speech. Give the spoken takeaway first, then details for chat.]${context}`,
-    };
+    const earlier = this.context.filter(f => f.at < fragments[start].at).sort((a, b) => a.at - b.at);
+    let prior = "";
+    for (const [i, f] of earlier.entries()) {
+      if (earlier[i - 1]?.owner !== f.owner) prior += `\n${f.owner ? "Owner" : "Assistant"}: `;
+      else if (f.at - earlier[i - 1].at > 2000) prior += "\n";
+      prior += f.text;
+    }
+    return { text, prior: Array.from(prior.trim()).slice(-1000).join(""), offset };
   }
 }
 

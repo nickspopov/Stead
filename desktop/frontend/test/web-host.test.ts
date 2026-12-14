@@ -191,3 +191,20 @@ describe("web host events", () => {
     expect(sources).toHaveLength(2);
   });
 });
+
+test("web voice calls are profile scoped and cannot mutate the shared key", async () => {
+  const { App, calls } = setup(() => json({ sdp: "answer", appended: true }));
+  expect(await App.VoiceSession("other", "chat", "offer")).toMatchObject({ data: "answer" });
+  await App.VoiceSettings("other");
+  await App.SetVoice("other", "cedar");
+  await App.PreviewVoice("other", "ash", "offer");
+  await App.VoiceHistory("other", "chat", 0);
+  expect(await App.AppendVoice("other", "chat", "id", 0, [])).toMatchObject({ data: true });
+  await App.SubmitVoice("other", "request", "chat", "Check this", "Earlier");
+  for (const name of ["SetVoiceKey", "RemoveVoiceKey"]) await expect(App[name]("other")).rejects.toContain("unsupported");
+  expect(calls.map(c => c.url)).toEqual([
+    "conversations/chat/voice/session", "voice/settings", "voice/settings", "voice/preview",
+    "conversations/chat/voice?before=0", "conversations/chat/voice", "commands",
+  ].map(p => `/v1/profiles/other/${p}`));
+  expect(JSON.parse(String(calls.at(-1)?.body)).payload).toEqual({ text: "Check this", mode: "follow_up", voice: { context: "Earlier" } });
+});

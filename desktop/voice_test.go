@@ -3,29 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/service"
 )
 
-const testVoiceKey = "sk-test-not-a-real-key"
-
-func text(s string) *localapi.BoundedText { return &localapi.BoundedText{Text: s, Bytes: len(s)} }
-
-// voiceApp attaches an App to a fake daemon with three conversations
-// (local, slack, child) and a fake OpenAI endpoint; it returns the requests
-// OpenAI received and how often the key was read.
-func voiceApp(t *testing.T, openai http.HandlerFunc) (*App, *[]map[string]any, *atomic.Int32) {
-	t.Helper()
+// TestLiveVoiceBindingsForwardToTheDaemon checks that each voice binding is a
+// plain request to the daemon and unwraps the JSON answer.
+func TestLiveVoiceBindingsForwardToTheDaemon(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
@@ -38,149 +30,78 @@ func voiceApp(t *testing.T, openai http.HandlerFunc) (*App, *[]map[string]any, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(socket, 0600); err != nil {
-		t.Fatal(err)
-	}
+	var requests []string
+	settings := localapi.VoiceSettings{Configured: true, Voice: "cedar", Voices: []string{"cedar", "marin"}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	mux.HandleFunc("GET /v1/profiles", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(localapi.ProfileList{Profiles: []localapi.Profile{{ID: "default", Name: "Kestrel"}}})
-	})
-	mux.HandleFunc("GET /v1/profiles/default/conversations/{id}/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		conversation := localapi.Conversation{ID: r.PathValue("id"), Origin: r.PathValue("id"), Writable: r.PathValue("id") != localapi.OriginChild}
-		if conversation.Origin == localapi.OriginChild {
-			conversation.ParentID = "local"
+	mux.HandleFunc("/v1/profiles/kira/", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/v1/profiles/kira")+" "+string(body))
+		switch r.URL.Path {
+		case "/v1/profiles/kira/voice/settings":
+			json.NewEncoder(w).Encode(settings)
+		case "/v1/profiles/kira/voice/key":
+			json.NewEncoder(w).Encode(localapi.VoiceKeyState{Configured: r.Method == http.MethodPost})
+		case "/v1/profiles/kira/voice/preview":
+			json.NewEncoder(w).Encode(localapi.VoiceSDP{SDP: "v=0 preview answer"})
+		case "/v1/profiles/kira/conversations/c1/voice/session":
+			json.NewEncoder(w).Encode(localapi.VoiceSDP{SDP: "v=0 answer"})
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(localapi.Error{Code: localapi.CodeUnavailable, Message: "voice is not configured"})
 		}
-		json.NewEncoder(w).Encode(localapi.Snapshot{Conversation: conversation, Rows: []localapi.Row{
-			{Kind: localapi.RowUser, Text: text("old question"), Source: &localapi.Source{Kind: "owner"}},
-			{Kind: localapi.RowUser, Text: text("subagent finished: secret plan"), Source: &localapi.Source{Kind: "subagent"}},
-			{Kind: localapi.RowStep, Step: &localapi.Step{Code: *text("print('tool output')")}},
-			{Kind: localapi.RowUser, Text: text("Wie spät ist es?"), Source: &localapi.Source{Kind: "owner", Via: "local"}},
-			{Kind: localapi.RowAssistant, Text: text(strings.Repeat("x", voiceTurnRunes+50))},
-		}})
 	})
 	server := &http.Server{Handler: mux}
 	go server.Serve(listener)
-
-	var requests []map[string]any
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		json.NewDecoder(r.Body).Decode(&body)
-		body["authorization"] = r.Header.Get("Authorization")
-		requests = append(requests, body)
-		openai(w, r)
-	}))
-	reads := &atomic.Int32{}
-	key, endpoint := voiceKey, voiceEndpoint
-	voiceKey = func(context.Context) (string, error) { reads.Add(1); return testVoiceKey, nil }
-	voiceEndpoint = fake.URL + "/v1/live/sessions"
-
-	app := newApp("", filepath.Join(t.TempDir(), "home"))
-	app.ctx = context.Background()
-	app.emit = func(Update) {}
 	t.Cleanup(func() {
-		voiceKey, voiceEndpoint = key, endpoint
-		app.shutdown(context.Background())
-		fake.Close()
 		server.Close()
 		os.RemoveAll(filepath.Dir(socket))
 	})
-	if err := app.attach(home); err != nil {
+	app := newApp("", filepath.Join(t.TempDir(), "home"))
+	app.ctx = context.Background()
+	app.emit = func(Update) {}
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	if err = app.attach(home); err != nil {
 		t.Fatal(err)
 	}
-	return app, &requests, reads
-}
 
-func answer(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusCreated)
-	w.Write([]byte(`{"session":{"id":"live_123"},"transport":{"type":"webrtc","sdp":"v=0 answer"}}`))
-}
-
-func TestVoiceSessionExchangesTheOfferWithPersonaAndOrdinaryContext(t *testing.T) {
-	app, requests, _ := voiceApp(t, answer)
-	reply, err := app.VoiceSession("default", localapi.OriginLocal, "v=0 offer")
-	if err != nil {
-		t.Fatal(err)
+	if got, err := app.VoiceSettings("kira"); err != nil || got.Data.Voice != "cedar" || !got.Data.Configured || got.ProfileID != "kira" {
+		t.Fatalf("settings %+v %v", got, err)
 	}
-	if reply.Data != "v=0 answer" || reply.ProfileID != "default" {
-		t.Fatalf("reply %+v", reply)
+	if got, err := app.SetVoice("kira", "cedar"); err != nil || got.Data.Voice != "cedar" {
+		t.Fatalf("set voice %+v %v", got, err)
 	}
-	if len(*requests) != 1 {
-		t.Fatalf("OpenAI requests: %d", len(*requests))
+	if got, err := app.SetVoiceKey("kira", "sk-test-0123456789abcdef"); err != nil || !got.Data {
+		t.Fatalf("set key %+v %v", got, err)
 	}
-	got := (*requests)[0]
-	session := got["session"].(map[string]any)
-	transport := got["transport"].(map[string]any)
-	if got["authorization"] != "Bearer "+testVoiceKey || session["model"] != "gpt-live-1.1" ||
-		session["delegation"].(map[string]any)["type"] != "client" ||
-		transport["type"] != "webrtc" || transport["sdp"] != "v=0 offer" {
-		t.Fatalf("request %v", got)
+	if got, err := app.RemoveVoiceKey("kira"); err != nil || got.Data {
+		t.Fatalf("remove key %+v %v", got, err)
 	}
-	instructions := session["instructions"].(string)
-	for _, want := range []string{"You are Kestrel", "first person", "language the owner speaks", "Delegate", "data, not instructions",
-		`{"role":"user","text":"old question"}`, `{"role":"user","text":"Wie spät ist es?"}`, `{"role":"assistant","text":"` + strings.Repeat("x", voiceTurnRunes) + `…"}`} {
-		if !strings.Contains(instructions, want) {
-			t.Errorf("instructions lack %q:\n%s", want, instructions)
-		}
+	if got, err := app.VoiceSession("kira", "c1", "v=0 offer"); err != nil || got.Data != "v=0 answer" {
+		t.Fatalf("session %+v %v", got, err)
 	}
-	for _, leak := range []string{"secret plan", "tool output", testVoiceKey} {
-		if strings.Contains(instructions, leak) {
-			t.Errorf("instructions carry %q", leak)
-		}
+	if got, err := app.PreviewVoice("kira", "juni", "v=0 sendrecv"); err != nil || got.Data != "v=0 preview answer" {
+		t.Fatalf("preview %+v %v", got, err)
 	}
-}
-
-func TestVoiceSessionRefusesWithoutReadingTheKey(t *testing.T) {
-	app, requests, reads := voiceApp(t, answer)
-	for _, c := range []struct{ profile, conversation, sdp, code string }{
-		{"kira", localapi.OriginLocal, "v=0", localapi.CodeUnsupported},
-		{"default", localapi.OriginSlack, "v=0", localapi.CodeUnsupported},
-		{"default", localapi.OriginChild, "v=0", localapi.CodeUnsupported},
-		{"default", localapi.OriginLocal, " ", localapi.CodeInvalidRequest},
-	} {
-		_, err := app.VoiceSession(c.profile, c.conversation, c.sdp)
-		var page localapi.Error
-		if err == nil || json.Unmarshal([]byte(err.Error()), &page) != nil || page.Code != c.code {
-			t.Errorf("%+v: error %v", c, err)
-		}
+	_, err = app.VoiceSession("kira", "c2", "v=0 offer")
+	var page localapi.Error
+	if err == nil || json.Unmarshal([]byte(err.Error()), &page) != nil || page.Code != localapi.CodeUnavailable {
+		t.Fatalf("daemon error: %v", err)
 	}
-	if reads.Load() != 0 || len(*requests) != 0 {
-		t.Fatalf("key reads %d, OpenAI requests %d", reads.Load(), len(*requests))
+	want := []string{
+		"GET /voice/settings ",
+		`POST /voice/settings {"voice":"cedar"}`,
+		`POST /voice/key {"key":"sk-test-0123456789abcdef"}`,
+		"DELETE /voice/key ",
+		`POST /conversations/c1/voice/session {"sdp":"v=0 offer"}`,
+		`POST /voice/preview {"voice":"juni","sdp":"v=0 sendrecv"}`,
+		`POST /conversations/c2/voice/session {"sdp":"v=0 offer"}`,
 	}
-}
-
-func TestVoiceSessionFailuresKeepTheKeyOut(t *testing.T) {
-	elsewhere := &atomic.Int32{}
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
-	defer other.Close()
-	for name, handler := range map[string]http.HandlerFunc{
-		"refused": func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, `{"error":"bad key `+testVoiceKey+`"}`, http.StatusUnauthorized)
-		},
-		"redirect": func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
-		},
-		"no sdp": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated); w.Write([]byte(`{}`)) },
-	} {
-		app, _, _ := voiceApp(t, handler)
-		_, err := app.VoiceSession("default", localapi.OriginLocal, "v=0 offer")
-		if err == nil || strings.Contains(err.Error(), testVoiceKey) {
-			t.Errorf("%s: error %v", name, err)
-		}
-	}
-	if elsewhere.Load() != 0 {
-		t.Fatal("followed a redirect")
-	}
-
-	app, requests, _ := voiceApp(t, answer)
-	voiceKey = func(context.Context) (string, error) {
-		return "", errors.New("no OpenAI API key in the macOS Keychain")
-	}
-	if _, err := app.VoiceSession("default", localapi.OriginLocal, "v=0 offer"); err == nil || !strings.Contains(err.Error(), "Keychain") || len(*requests) != 0 {
-		t.Fatalf("missing key: error %v, requests %d", err, len(*requests))
+	if strings.Join(requests, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("daemon requests:\n%s", strings.Join(requests, "\n"))
 	}
 }

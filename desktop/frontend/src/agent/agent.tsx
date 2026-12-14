@@ -16,6 +16,7 @@ import { KernelCheckpoint } from "../inspector/kernel";
 import { explainer } from "../inspector/context";
 import { loadCatalog } from "../picker/state";
 import { info, shownConversation } from "../shell/data";
+import { phone } from "../shell/state";
 import type { SectionProps } from "../shell/slots";
 import { limits, prefs, setPref, type Appearance } from "../state/prefs";
 import { home, profiles } from "../state/profile";
@@ -26,6 +27,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { Badge, Tag } from "../ui/labels";
 import { Path } from "../ui/Path";
 import { KeyValue } from "../ui/Row";
+import { VoiceSection } from "../voice/settings";
 import { Freshness, useResource } from "./resource";
 
 export const agentSections = [
@@ -33,6 +35,7 @@ export const agentSections = [
   { id: "skills", label: "Skills", icon: "layers" },
   { id: "mcp", label: "MCP", icon: "branch" },
   { id: "models", label: "Models", icon: "brain" },
+  { id: "voice", label: "Voice", icon: "mic" },
   { id: "diagnostics", label: "Diagnostics", icon: "cpu" },
   { id: "appearance", label: "Appearance", icon: "sliders" },
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
@@ -357,21 +360,28 @@ export function AgentSection({ store }: SectionProps) {
   const tab = agentTab.value;
   return (
     <div class="asheet">
-      <nav class="asheet-nav" aria-label="Agent sections">
-        {agentSections.map((t) => (
-          <button type="button" key={t.id} class={`row${tab === t.id ? " selected" : ""}`} aria-current={tab === t.id || undefined} onClick={() => (agentTab.value = t.id)}>
-            <span class="lead">
-              <Icon name={t.icon} size={14} />
-            </span>
-            <span class="lbl">{t.label}</span>
-          </button>
-        ))}
-      </nav>
+      {phone.value ? (
+        <select class="field-input asheet-section" aria-label="Agent section" value={tab} onChange={(e) => (agentTab.value = e.currentTarget.value as AgentTab)}>
+          {agentSections.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+        </select>
+      ) : (
+        <nav class="asheet-nav" aria-label="Agent sections">
+          {agentSections.map((t) => (
+            <button type="button" key={t.id} class={`row${tab === t.id ? " selected" : ""}`} aria-current={tab === t.id || undefined} onClick={() => (agentTab.value = t.id)}>
+              <span class="lead">
+                <Icon name={t.icon} size={14} />
+              </span>
+              <span class="lbl">{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
       <div class="asheet-body" aria-label={agentSections.find((t) => t.id === tab)!.label}>
         {tab === "identity" && <IdentityView store={store} />}
         {tab === "skills" && (has("skills") ? <SkillsView store={store} /> : <Absent what="skills" />)}
         {tab === "mcp" && (has("mcp") ? <MCPView store={store} /> : <Absent what="MCP connections" />)}
         {tab === "models" && <ModelsView />}
+        {tab === "voice" && <VoiceSection key={`${store.generation}:${store.profileId}`} store={store} />}
         {tab === "diagnostics" && <DiagnosticsView store={store} />}
         {tab === "appearance" && <AppearanceView />}
       </div>

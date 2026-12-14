@@ -11,7 +11,7 @@ import { adopt } from "../src/bridge/events";
 import type { Conversation, Info } from "../src/bridge/types";
 import { commands, dispatch } from "../src/commands/dispatcher";
 import { info } from "../src/shell/data";
-import { agentOpen } from "../src/shell/state";
+import { agentOpen, windowWidth } from "../src/shell/state";
 import { prefs } from "../src/state/prefs";
 import { connection, home, profileStore } from "../src/state/profile";
 
@@ -120,8 +120,8 @@ test("each section button switches the sheet; the text size option writes the re
       render(<AgentSection store={profileStore("default")} />, root);
     });
     const nav = Array.from(root.querySelectorAll<HTMLButtonElement>(".asheet-nav button"));
-    expect(nav.map((b) => b.textContent)).toEqual(["Identity & defaults", "Skills", "MCP", "Models", "Diagnostics", "Appearance"]);
-    await act(() => nav[5].click());
+    expect(nav.map((b) => b.textContent)).toEqual(["Identity & defaults", "Skills", "MCP", "Models", "Voice", "Diagnostics", "Appearance"]);
+    await act(() => nav[6].click());
     expect(agentTab.value).toBe("appearance");
     const size = Array.from(root.querySelectorAll<HTMLButtonElement>('[aria-label="Text size"] button')).find((b) => b.textContent === "16")!;
     await act(() => size.click());
@@ -159,5 +159,25 @@ test("the identity tab shows the agent home under the user's home as ~", async (
     expect(path.textContent).toBe("~/.stead");
   } finally {
     off();
+  }
+});
+
+test("the phone section picker leaves the width of the sheet for voice controls", async () => {
+  const width = windowWidth.peek();
+  try {
+    windowWidth.value = 390;
+    agentTab.value = "appearance";
+    await act(() => { render(<AgentSection store={profileStore("default")} />, root); });
+    const picker = root.querySelector<HTMLSelectElement>(".asheet-section")!;
+    expect(root.querySelector(".asheet-nav")).toBeNull();
+    expect(picker.value).toBe("appearance");
+    await act(() => {
+      picker.value = "voice";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(agentTab.value).toBe("voice");
+  } finally {
+    windowWidth.value = width;
+    agentTab.value = "identity";
   }
 });

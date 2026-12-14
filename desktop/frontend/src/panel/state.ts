@@ -10,7 +10,9 @@ export type PanelTarget =
   | { kind: "step"; conversationId: string; messageId: number }
   | { kind: "context"; conversationId: string }
   | { kind: "details"; conversationId: string }
-  | { kind: "board"; conversationId: string };
+  | { kind: "board"; conversationId: string }
+  /** The conversation's voice calls; with callId, one call's transcript. */
+  | { kind: "voice"; conversationId: string; callId?: string };
 
 export const panelStack: Signal<PanelTarget[]> = signal([]);
 

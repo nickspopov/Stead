@@ -32,7 +32,7 @@ export class LiveMedia {
   private deadline?: ReturnType<typeof setTimeout>;
   private meter?: ReturnType<typeof setInterval>;
 
-  constructor(callbacks: LiveMediaCallbacks) {
+  constructor(callbacks: LiveMediaCallbacks, private options: { preview?: boolean } = {}) {
     this.callbacks = callbacks;
     this.aborted.catch(() => {});
   }
@@ -43,7 +43,11 @@ export class LiveMedia {
     if (this.started || this.done) return Promise.reject(new Error("Voice session already used"));
     this.started = true;
     const ready = new Promise<void>((resolve, reject) => { this.pending = { resolve, reject }; });
-    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection !== "function" || typeof AudioContext !== "function") {
+    if (window.isSecureContext === false) {
+      this.fail("Voice requires HTTPS or localhost");
+      return ready;
+    }
+    if ((!this.options.preview && !navigator.mediaDevices?.getUserMedia) || typeof RTCPeerConnection !== "function" || typeof AudioContext !== "function") {
       this.fail("Voice is not supported in this window");
       return ready;
     }
@@ -80,17 +84,19 @@ export class LiveMedia {
   }
 
   private async connect(): Promise<void> {
-    const request = navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    request.then((stream) => { if (this.done) stopTracks(stream); }, () => {});
-    try {
-      this.microphone = await this.wait(request);
-    } catch (error) {
-      if (this.done) return;
-      throw new Error(microphoneMessage(error));
+    if (!this.options.preview) {
+      const request = navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      request.then((stream) => { if (this.done) stopTracks(stream); }, () => {});
+      try {
+        this.microphone = await this.wait(request);
+      } catch (error) {
+        if (this.done) return;
+        throw new Error(microphoneMessage(error));
+      }
+      this.mute(this.muted);
     }
-    this.mute(this.muted);
     this.deadline = setTimeout(() => this.fail("Voice session did not start in time"), START_TIMEOUT_MS);
 
     const peer = new RTCPeerConnection();
@@ -99,11 +105,25 @@ export class LiveMedia {
     peer.onconnectionstatechange = () => {
       if (peer.connectionState === "failed") this.fail("Voice connection failed");
     };
-    for (const track of this.microphone.getAudioTracks()) {
-      track.onended = () => this.fail("Microphone disconnected");
-      peer.addTrack(track, this.microphone);
+    if (this.microphone) {
+      for (const track of this.microphone.getAudioTracks()) {
+        track.onended = () => this.fail("Microphone disconnected");
+        peer.addTrack(track, this.microphone);
+      }
+      this.input = this.analyser(this.microphone);
+    } else {
+      // Live needs incoming packets to start the greeting. An empty stream
+      // or a recvonly transceiver connects but returns silence on WebKit.
+      const audio = this.context!;
+      const output = audio.createMediaStreamDestination();
+      const source = audio.createOscillator();
+      const gain = audio.createGain();
+      gain.gain.value = 0;
+      source.connect(gain);
+      gain.connect(output);
+      source.start();
+      peer.addTrack(output.stream.getAudioTracks()[0], output.stream);
     }
-    this.input = this.analyser(this.microphone);
     this.meter = setInterval(() => this.measure(), LEVEL_INTERVAL_MS);
 
     const channel = peer.createDataChannel("oai-events");

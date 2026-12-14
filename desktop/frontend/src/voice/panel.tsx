@@ -1,16 +1,16 @@
-// Voice (desktop window only): the Voice and History buttons beside Send, and the
-// floating panel. The panel is global: it stays on screen across conversation
+// Voice: the Voice and Calls buttons beside Send, and the floating panel. The panel is global: it stays on screen across conversation
 // switches and always shows the conversation the session started in. The session
 // itself lives in ./controller.
 
 import { signal } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Conversation } from "../bridge/types";
 import { conversationTitle, selectConversation } from "../shell/data";
 import type { ConversationProps } from "../shell/slots";
-import { Button, IconButton, Icon, Popover, Tooltip } from "../ui";
+import { closePanel, openPanel, panelStack } from "../panel/state";
+import { Button, IconButton, Icon, Tooltip } from "../ui";
 import { endVoice, startVoice, toggleMute, voice, type VoiceState } from "./controller";
-import { VoiceHistory } from "./history";
+import { clock } from "./history";
 import "./voice.css";
 
 const DISCLOSURE = "Your voice and this conversation's recent messages are sent to OpenAI. The transcript is saved to this conversation.";
@@ -20,14 +20,7 @@ const phaseLabel: Record<VoiceState["phase"], string> = { connecting: "Connectin
 export const minimized = signal(false);
 
 export function voiceAvailable(profileId: string, c: Conversation): boolean {
-  return profileId === "default" && c.writable && c.origin === "local" && !c.parent_id;
-}
-
-export function clock(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const mm = String(Math.floor(s / 60) % 60);
-  const ss = String(s % 60).padStart(2, "0");
-  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+  return !!profileId && c.writable && c.origin === "local" && !c.parent_id;
 }
 
 function Elapsed({ started }: { started: number }) {
@@ -48,13 +41,13 @@ function Orb({ v, small }: { v: VoiceState; small?: boolean }) {
 }
 
 export function VoiceControls({ store, conversation }: ConversationProps) {
-  const [history, setHistory] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
   if (!voiceAvailable(store.profileId, conversation)) {
     return null;
   }
   const v = voice.value;
   const here = v?.phase !== "error" && v?.conversationID === conversation.id;
+  const top = panelStack.value.at(-1);
+  const calls = top?.kind === "voice" && top.conversationId === conversation.id;
   const busy = v && v.phase !== "error" && !here ? `Voice is on in ${v.title}` : "";
   const start = () => {
     if (here) {
@@ -66,17 +59,10 @@ export function VoiceControls({ store, conversation }: ConversationProps) {
   };
   return (
     <span class="voice-controls">
-      <span ref={anchor}>
-        <IconButton icon="clock" label="Voice transcripts" dense on={history} aria-expanded={history} onClick={() => setHistory(!history)} />
-      </span>
-      {history && (
-        <Popover label="Voice transcripts" class="voice-history-pop" anchor={anchor.current} side="top" align="end" onClose={() => setHistory(false)}>
-          <VoiceHistory profile={store.profileId} conversationID={conversation.id} />
-        </Popover>
-      )}
-      <Button variant="ghost" size="sm" class={here ? "voice-btn on" : "voice-btn"} aria-pressed={here} disabled={!!busy} tip={busy || (here ? "Show voice" : `Talk with Stead · ${DISCLOSURE}`)} onClick={start}>
+      <IconButton icon="clock" label="Voice calls" dense on={calls} onClick={() => (calls ? closePanel() : openPanel({ kind: "voice", conversationId: conversation.id }))} />
+      <Button variant="ghost" size="sm" class={here ? "voice-btn on" : "voice-btn"} aria-label="Voice" aria-pressed={here} disabled={!!busy} tip={busy || (here ? "Show voice" : `Talk with Stead · ${DISCLOSURE}`)} onClick={start}>
         {here && v ? <Orb v={v} small /> : <Icon name="mic" size={14} />}
-        Voice
+        <span class="voice-btn-label">Voice</span>
       </Button>
     </span>
   );

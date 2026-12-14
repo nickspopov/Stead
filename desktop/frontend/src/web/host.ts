@@ -143,6 +143,15 @@ export function createWebHost(deps: WebDeps) {
     HostResources: () => get("/v1/host/resources"),
   };
   const scoped: Record<string, (p: string, ...a: any[]) => Promise<unknown>> = {
+    VoiceSettings: p => get(`${P(p)}/voice/settings`),
+    SetVoice: (p, voice: string) => json(`${P(p)}/voice/settings`, { voice }),
+    PreviewVoice: async (p, voice: string, sdp: string) => (await json(`${P(p)}/voice/preview`, { voice, sdp })).sdp,
+    VoiceSession: async (p, c: string, sdp: string) => (await json(`${C(p, c)}/voice/session`, { sdp })).sdp,
+    VoiceHistory: (p, c: string, before: number) => get(`${C(p, c)}/voice`, { before }),
+    AppendVoice: async (p, c: string, call_id: string, seq: number, frames: unknown[]) =>
+      (await json(`${C(p, c)}/voice`, { call_id, seq, frames })).appended,
+    SubmitVoice: (p, rid: string, c: string, text: string, context: string) =>
+      command(p, rid, "input.submit", c, { text, mode: "follow_up", voice: { context } }),
     Conversations: (p, origin: string, limit: number, cursor: string) => get(`${P(p)}/conversations`, { origin, limit: opt(limit), cursor }),
     Snapshot: (p, c: string, limit: number) => get(`${C(p, c)}/snapshot`, { limit: opt(limit) }),
     History: (p, c: string, before: number, limit: number) => get(`${C(p, c)}/history`, { before, limit: opt(limit) }),

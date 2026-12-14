@@ -48,3 +48,8 @@
 .profile-notice .btn{align-self:flex-start}
 .new-agent form{display:flex;flex-direction:column;gap:var(--s3)}
 .new-agent form p{margin:0}
+
+:root[data-phone] .sheet.agent-sheet{width:calc(100vw - var(--s4))}
+:root[data-phone] .asheet{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+:root[data-phone] .asheet-section{margin:var(--s2) var(--s3);width:auto;min-height:var(--touch)}
+:root[data-phone] .asheet-body{padding-inline:var(--s2)}

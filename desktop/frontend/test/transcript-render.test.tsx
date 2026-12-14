@@ -228,6 +228,15 @@ const rowsOf = (...names: string[]) => names.flatMap((n) => (fixture(n) as { row
 const runsOf = (...names: string[]) => names.flatMap((n) => (fixture(n) as { runs: RunState[] }).runs);
 const items = (rows: TranscriptRow[]): Item[] => rows.map((row) => ({ kind: "row", key: row.step ? "s:" + row.step.call_id : "m:" + row.id, order: row.id, row }));
 
+test("voice provenance adds a microphone caption outside the owner's words", async () => {
+  const row: TranscriptRow = { id: 1, kind: "user", source: { kind: "owner", via: "voice" },
+    created_at: "2026-01-02T03:04:05Z", text: { text: "Did it work?", bytes: 12 } };
+  await mount(<TranscriptView store={fakeStore(items([row]))} agentName="Stead" summaryThrough={0} />);
+  expect(item(1).querySelector(".bubble")?.textContent?.trim()).toBe("Did it work?");
+  expect(item(1).querySelector(".cap svg")).not.toBeNull();
+  expect(item(1).querySelector(".cap")?.textContent).toContain("Voice");
+});
+
 test("single newlines in owner messages stay visible without changing assistant Markdown", async () => {
   const body = "first\n**second**";
   const text = { text: body, bytes: body.length };

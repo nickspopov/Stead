@@ -1,0 +1,19 @@
+/* Voice calls in the side panel: the day-grouped list and one call's turns. */
+.vcalls{display:flex;flex-direction:column;gap:var(--s0)}
+.vcall{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:var(--row-lg);padding:var(--s1) var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text);font:var(--t-ui);text-align:left}
+.vcall:hover{background:var(--fill-hover)}
+.vcall>svg{flex:none;color:var(--text-3)}
+.vcall-meta{display:flex;flex-direction:column;flex:none;min-width:calc(var(--s7) + var(--s2));font:var(--t-small);color:var(--text-2)}
+.vcall-meta .num+.num{color:var(--text-3)}
+.vcall-text{flex:1 1 0;min-width:0;color:var(--text-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.vturns{display:flex;flex-direction:column;gap:var(--s3);margin:0;padding:0;list-style:none}
+.vturn .msg-head b{font:var(--t-small);font-weight:600}
+.vturn .time{font:var(--t-small);color:var(--text-3)}
+.vturn-text{margin:0;font:var(--t-ui);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.vturn[data-speaker=owner] .vturn-text{color:var(--text-2)}
+.vreq{display:flex;align-items:center;gap:var(--s2);min-height:var(--row-lg);padding:0 var(--s1) 0 var(--s2);border-radius:var(--r-sm);background:var(--bg-sunken);font:var(--t-small);color:var(--text-2)}
+.vreq>svg{flex:none;color:var(--accent)}
+.vreq-text{flex:1 1 0;min-width:0}
+.vreq .time{color:var(--text-3)}
+.vlegacy{font:var(--t-ui);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.shell[data-phone] .vcall{min-height:var(--touch)}

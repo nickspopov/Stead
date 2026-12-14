@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { Segmented } from "../ui/controls";
 import { Dot } from "../ui/labels";
 import { Sheet } from "../ui/Sheet";
+import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
 import { slots } from "./slots";
 import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen } from "./state";
@@ -100,6 +101,12 @@ export function SettingsSheet() {
         <div class="form-row">
           <Button onClick={() => void chooseHome()}>Choose Stead root or home…</Button>
         </div>
+      )}
+      {!slots.connection && home.value?.home && (
+        <>
+          <h3 class="t-caption muted">Voice</h3>
+          <VoiceKey key={`${activeStore.value.generation}:${activeStore.value.profileId}`} />
+        </>
       )}
       <h3 class="t-caption muted">About</h3>
       <div class="form-row">

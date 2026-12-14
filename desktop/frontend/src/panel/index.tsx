@@ -12,8 +12,9 @@ import { ShellView } from "./shell";
 import { closePanel, panelStack, type PanelTarget } from "./state";
 import { StepView } from "./step";
 import { SubagentView } from "./subagent";
+import { VoiceCallsView, VoiceCallView } from "../voice/history";
 
-const labels: Record<PanelTarget["kind"], string> = { subagent: "Subagent", shell: "Shell", run: "Run", step: "Step", context: "Context", details: "Conversation details", board: "Board" };
+const labels: Record<PanelTarget["kind"], string> = { subagent: "Subagent", shell: "Shell", run: "Run", step: "Step", context: "Context", details: "Conversation details", board: "Board", voice: "Voice calls" };
 
 function View({ target }: { target: PanelTarget }) {
   switch (target.kind) {
@@ -31,6 +32,8 @@ function View({ target }: { target: PanelTarget }) {
       return <DetailsView conversationId={target.conversationId} />;
     case "board":
       return <BoardPanelView conversationId={target.conversationId} />;
+    case "voice":
+      return target.callId ? <VoiceCallView conversationId={target.conversationId} callId={target.callId} /> : <VoiceCallsView conversationId={target.conversationId} />;
   }
 }
 

@@ -7,17 +7,13 @@ import type { Conversation } from "../src/bridge/types";
 import { profileStore } from "../src/state/profile";
 import type { VoiceState } from "../src/voice/controller";
 
-const ctl = vi.hoisted(() => ({ startVoice: vi.fn(), toggleMute: vi.fn(), endVoice: vi.fn(), history: vi.fn() }));
+const ctl = vi.hoisted(() => ({ startVoice: vi.fn(), toggleMute: vi.fn(), endVoice: vi.fn() }));
 vi.mock("../src/voice/controller", () => ({ voice: signal(null), startVoice: ctl.startVoice, toggleMute: ctl.toggleMute, endVoice: ctl.endVoice }));
-vi.mock("../src/voice/history", () => ({
-  VoiceHistory: (p: { profile: string; conversationID: string }) => {
-    ctl.history(p);
-    return <div class="history-cards">cards</div>;
-  },
-}));
 
 const { voice } = await import("../src/voice/controller");
-const { VoiceControls, VoicePanel, clock, minimized } = await import("../src/voice/panel");
+const { VoiceControls, VoicePanel, minimized } = await import("../src/voice/panel");
+const { clock } = await import("../src/voice/history");
+const { panelStack } = await import("../src/panel/state");
 
 const conv: Conversation = { id: "c1", title: "Trip plan", origin: "local", writable: true, model: { provider: "p", model: "m" }, active: false };
 const state = (over: Partial<VoiceState> = {}): VoiceState => ({ title: "Trip plan", conversationID: "c1", started: Date.now(), phase: "listening", error: "", muted: false, level: 0.5, tasks: [], ...over });
@@ -41,10 +37,10 @@ afterEach(() => {
 const $ = (sel: string) => root.querySelector<HTMLElement>(sel);
 const button = (name: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === name);
 
-test("controls show only in the default profile's writable local root conversations", () => {
+test("controls show in any profile's writable local root conversations", () => {
   const cases: [string, Partial<Conversation>, boolean][] = [
     ["default", {}, true],
-    ["work", {}, false],
+    ["work", {}, true],
     ["default", { origin: "slack" }, false],
     ["default", { origin: "child", parent_id: "c0" }, false],
     ["default", { writable: false }, false],
@@ -76,14 +72,14 @@ test("Voice starts a session for this conversation, reopens it here and is disab
   expect(button("Voice")!.disabled).toBe(true);
 });
 
-test("History opens saved transcripts in a popover and mounts them only while open", () => {
-  act(() => render(<VoiceControls store={profileStore("default")} conversation={conv} />, root));
-  expect(document.querySelector(".history-cards")).toBeNull();
-  act(() => button("Voice transcripts")!.click());
-  expect(document.querySelector(".history-cards")).not.toBeNull();
-  expect(ctl.history).toHaveBeenCalledWith({ profile: "default", conversationID: "c1" });
-  act(() => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  expect(document.querySelector(".history-cards")).toBeNull();
+test("Voice calls toggles this conversation's calls in the side panel", () => {
+  panelStack.value = [];
+  act(() => render(<VoiceControls store={profileStore("work")} conversation={conv} />, root));
+  act(() => button("Voice calls")!.click());
+  expect(panelStack.value).toEqual([{ kind: "voice", conversationId: "c1" }]);
+  expect(button("Voice calls")!.getAttribute("aria-pressed")).toBe("true");
+  act(() => button("Voice calls")!.click());
+  expect(panelStack.value).toEqual([]);
 });
 
 test("the panel shows phase, timer, level, tasks, error and disclosure, pinned to its conversation", () => {

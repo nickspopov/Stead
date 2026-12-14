@@ -3,9 +3,13 @@
 .composer-keys + .voice-controls{margin-left:var(--s1-5)}
 .voice-controls + .tip-host > .send,.voice-controls + .send{margin-left:var(--s1-5)}
 @container (max-width: 680px){.composer-keys + .voice-controls{margin-left:auto}}
+.composer-row:has(.voice-controls) .chip-model{flex-shrink:1}
 .voice-btn{gap:var(--s1)}
+@container (max-width: 420px){
+  .voice-controls .voice-btn{width:var(--touch);padding:0;justify-content:center}
+  .voice-btn-label{display:none}
+}
 .voice-btn.on{color:var(--accent);background:var(--fill-accent)}
-.voice-history-pop{width:min(var(--sheet-w),calc(100vw - var(--s4)));overflow-y:auto}
 
 /* The orb follows the input or output level (--level, 0..1) and breathes, pulses or spins by phase. */
 .voice-orb{--size:var(--s7);position:relative;display:block;flex:none;width:var(--size);height:var(--size);border-radius:var(--r-full);background:radial-gradient(circle at 35% 30%,var(--mark-a),var(--mark-b));transform:scale(calc(1 + var(--level, 0) * .3));transition:transform var(--d-fast) var(--ease-out),filter var(--d-med) var(--ease),opacity var(--d-med) var(--ease)}
@@ -20,9 +24,10 @@
 @keyframes voice-ring{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.6)}}
 @media (prefers-reduced-motion:reduce){.voice-orb,.voice-orb::after{animation:none !important;transition:none}}
 
-/* Floating panel: bottom right, above the shell, below popovers and sheets. */
-.voice-panel,.voice-chip{position:fixed;right:var(--s4);bottom:var(--s4);z-index:15;border-radius:var(--r-lg);background:var(--bg-overlay);box-shadow:var(--shadow-pop);animation:rise var(--d-med) var(--ease-out)}
-.voice-panel{display:flex;flex-direction:column;gap:var(--s2);width:min(calc(var(--panel-w) - var(--s6)),calc(100vw - var(--s6)));max-height:calc(100vh - var(--s7));padding:var(--s2) var(--s3) var(--s3);overflow-y:auto}
+/* Floating panel: top right under the bar, clear of the composer and of a docked side panel;
+   above the shell, below popovers, sheets and an overlaid side panel. */
+.voice-panel,.voice-chip{position:fixed;top:calc(var(--bar) + var(--s2));right:var(--s4);z-index:15;border-radius:var(--r-lg);background:var(--bg-overlay);box-shadow:var(--shadow-pop);animation:rise var(--d-med) var(--ease-out)}
+.voice-panel{display:flex;flex-direction:column;gap:var(--s2);width:min(calc(var(--panel-w) - var(--s6)),calc(100vw - var(--s6)));max-height:calc(100dvh - var(--bar) - var(--s7) * 4);padding:var(--s2) var(--s3) var(--s3);overflow-y:auto}
 .voice-head{display:flex;align-items:center;gap:var(--s2);height:var(--ctl-lg)}
 .voice-phase{font:var(--t-head);color:var(--accent)}
 .voice-panel[data-phase=error] .voice-phase{color:var(--err)}
@@ -45,3 +50,8 @@
 .voice-chip-open{display:flex;align-items:center;gap:var(--s2);height:100%;max-width:calc(var(--panel-w) / 2);padding:0 var(--s2);border:0;border-radius:var(--r-md);background:none;color:var(--text);font:var(--t-ui)}
 .voice-chip-open:hover{background:var(--fill-hover)}
 .voice-chip-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shell[data-panel=docked]>.voice-panel,.shell[data-panel=docked]>.voice-chip{right:calc(var(--panel-w) + var(--s4))}
+.shell[data-panel=overlay]>.voice-panel,.shell[data-panel=overlay]>.voice-chip{z-index:10}
+.shell[data-phone]>.voice-panel{left:var(--s2);right:var(--s2);width:auto;top:calc(env(safe-area-inset-top) + var(--bar) + var(--s1))}
+.shell[data-phone]>.voice-chip{right:var(--s2);top:calc(env(safe-area-inset-top) + var(--bar) + var(--s1));height:var(--touch)}
+.shell[data-phone] .voice-chip-open{max-width:calc(100vw - var(--s7) * 3)}
