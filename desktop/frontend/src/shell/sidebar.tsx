@@ -1,13 +1,13 @@
 // Left column (spec §2, §4.2): bar with search and new, the agent tile, the
 // three destinations, the conversation list and host resources at the bottom.
 import { signal } from "@preact/signals";
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conversation } from "../bridge/types";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { attention, attentionState, profileAttention, type AttentionKind } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
-import { IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { Count } from "../ui/labels";
 import { List } from "../ui/List";
@@ -16,12 +16,12 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
-import { conversationTitle, listKey, listsLoaded, runningTitles, selectConversation, switchProfile } from "./data";
+import { conversationTitle, info, listKey, listsLoaded, loadArchives, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { renameItems } from "./rename";
 import { slots } from "./slots";
-import { agentOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
+import { agentOpen, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
 import { stateSentence } from "./tile";
-import { relative, sameLocalDay } from "./time";
+import { fullDate, relative, sameLocalDay } from "./time";
 
 const attentionLabels: Record<AttentionKind, string> = { failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
 
@@ -231,6 +231,73 @@ export function ConversationList({ store }: { store: ProfileStore }) {
   );
 }
 
+function ArchiveRow({ store, conversation, tabStop }: { store: ProfileStore; conversation: Conversation; tabStop: boolean }) {
+  const selected = store.selected.value === conversation.id;
+  const title = conversationTitle(conversation);
+  const button = (
+    <button
+      type="button"
+      class="conv-row"
+      role="option"
+      aria-selected={selected}
+      aria-current={selected ? "true" : undefined}
+      tabIndex={tabStop ? 0 : -1}
+      data-item
+      data-id={conversation.id}
+      onClick={() => showArchive(store, conversation)}
+    >
+      <span class="lead">
+        <span class="dot" aria-hidden="true" />
+      </span>
+      <span class="lbl t1">{title}</span>
+    </button>
+  );
+  return (
+    <div class={`conv${selected && section.value === "conversations" ? " sel" : ""}`}>
+      {title.length > 28 ? <Tooltip text={title} side="right">{button}</Tooltip> : button}
+      <span class="conv-trail">
+        <span class="conv-time num">{fullDate(conversation.last_activity_at)}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Imported history: read-only conversations from another agent, folded by default, loaded once per profile and paged on demand. */
+export function ArchiveSection({ store }: { store: ProfileStore }) {
+  const supported = (info.value?.capabilities ?? []).includes("conversations.archive");
+  useEffect(() => {
+    if (supported && !store.archives.peek().loaded) {
+      void loadArchives(store);
+    }
+  }, [store, supported]);
+  const { rows, next, loading } = store.archives.value;
+  if (!rows.length) {
+    return null;
+  }
+  const open = archivesOpen.value;
+  const tabStop = rows.find((c) => c.id === store.selected.value) ?? rows[0];
+  return (
+    <div class="conv-group archive-group" role="group" aria-label="Imported history">
+      <button type="button" class="sect fold" aria-expanded={open} onClick={() => (archivesOpen.value = !open)}>
+        <Icon name={open ? "chevronDown" : "chevronRight"} size={12} />
+        <span class="t1">Imported history</span>
+      </button>
+      {open && (
+        <List label="Imported history" class="conv-list archive-list">
+          {rows.map((c) => (
+            <ArchiveRow key={c.id} store={store} conversation={c} tabStop={c === tabStop} />
+          ))}
+        </List>
+      )}
+      {open && next && (
+        <Button variant="ghost" size="sm" class="archive-more" disabled={loading} onClick={() => void loadArchives(store)}>
+          {loading ? "Loading…" : "Show more"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function Sidebar() {
   const store = activeStore.value;
   const block = mutationBlock.value;
@@ -246,6 +313,7 @@ export function Sidebar() {
       <ProfileNotice />
       <div class="sb-list">
         <ConversationList store={store} />
+        {listsLoaded.value.includes(listKey(store)) && <ArchiveSection key={listKey(store)} store={store} />}
       </div>
       {Resources && (
         <div class="sb-foot">

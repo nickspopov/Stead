@@ -139,3 +139,50 @@ func TestImportArchiveRejectsWithoutWriting(t *testing.T) {
 		t.Fatalf("second import: %v", err)
 	}
 }
+
+func TestArchiveViewsTitlePreviewAndSearchWithoutProvenance(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	at := func(minute int) int64 { return time.Date(2025, 3, 1, 9, minute, 0, 0, time.UTC).UnixNano() }
+	conversations := append(archiveFixture(), ArchiveConversation{ID: "conv-c", Messages: []Message{
+		{Role: "assistant", Text: "Opening note.", CreatedNS: at(4)},
+		{Role: "user", Text: "Untitled question\nsecond line", CreatedNS: at(5)},
+	}})
+	if err := s.ImportArchive(ctx, conversations); err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := ArchiveConversationID("conv-a"), ArchiveConversationID("conv-b"), ArchiveConversationID("conv-c")
+	views, err := s.ArchiveViews(ctx, 0, 10)
+	if err != nil || len(views) != 3 {
+		t.Fatalf("archive views = %+v, %v", views, err)
+	}
+	want := []ConversationView{
+		{ID: c, LastMessageID: 6, Messages: 2, FirstUserText: "Untitled question\nsecond line", LastMessageNS: at(5)},
+		{ID: b, LastMessageID: 4, Messages: 2, FirstUserText: "Deploy now.", Title: "Line\n[task from parent]", LastMessageNS: at(3)},
+		{ID: a, LastMessageID: 3, Messages: 2, FirstUserText: "Which database?", Title: "Database choice", LastMessageNS: at(2)},
+	}
+	for i, w := range want {
+		if views[i] != w {
+			t.Fatalf("view %d = %+v, want %+v", i, views[i], w)
+		}
+	}
+	if page, err := s.ArchiveViews(ctx, 1, 1); err != nil || len(page) != 1 || page[0].ID != b {
+		t.Fatalf("second page = %+v, %v", page, err)
+	}
+	if one, err := s.ConversationView(ctx, a); err != nil || one != want[2] {
+		t.Fatalf("archive view = %+v, %v", one, err)
+	}
+	if _, err := s.ConversationView(ctx, ArchiveConversationID("missing")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing archive view: %v", err)
+	}
+	if listed, err := s.ConversationViews(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("live views = %+v, %v", listed, err)
+	}
+	hits, err := s.Search(ctx, "sqlite", 10)
+	if err != nil || len(hits) != 1 || hits[0].ConversationID != a || hits[0].Message.ID != 3 || hits[0].Message.Text != "We decided on SQLite." {
+		t.Fatalf("search = %+v, %v", hits, err)
+	}
+	if hits, err = s.Search(ctx, "imported history", 10); err != nil || len(hits) != 0 {
+		t.Fatalf("provenance matched: %+v, %v", hits, err)
+	}
+}

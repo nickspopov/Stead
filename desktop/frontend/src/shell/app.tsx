@@ -10,7 +10,7 @@ import { onUpdate } from "../bridge/events";
 import { closePanel, panelStack } from "../panel/state";
 import { applyPrefs, prefs } from "../state/prefs";
 import { activeStore } from "../state/profile";
-import { loadHome, onEnvelope, shownConversation } from "./data";
+import { isArchive, loadHome, onEnvelope, shownConversation } from "./data";
 import { Detail } from "./detail";
 import { installKeys } from "./keys";
 import { installPhoneHistory } from "./phone";
@@ -25,7 +25,7 @@ export function App() {
   const onPhone = phone.value;
   const collapsed = prefs.value.sidebarCollapsed && !onPhone;
   const shown = section.value === "conversations" ? shownConversation(activeStore.value) : undefined;
-  const mode = shown ? panelMode.value : "closed";
+  const mode = shown && !isArchive(shown.id) ? panelMode.value : "closed";
   const Panel = slots.panel;
   // On a phone one screen shows: the list (sidebar) or the detail (main).
   const screen = onPhone ? (section.value === "conversations" && !shown ? "list" : "detail") : undefined;
@@ -68,12 +68,12 @@ export function App() {
   );
 }
 
-/** A panel open on one conversation closes when another conversation is shown. */
+/** A panel open on one conversation closes when another conversation, or an archive, is shown. */
 function installPanelScope(): () => void {
   return effect(() => {
     const id = shownConversation(activeStore.value)?.id;
     const top = panelStack.peek().at(-1);
-    if (top && top.conversationId !== id) {
+    if (top && (top.conversationId !== id || isArchive(id))) {
       closePanel();
     }
   });

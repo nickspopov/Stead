@@ -13,12 +13,12 @@ import { homeOf } from "../conversation/pane";
 import { openPanel } from "../panel/state";
 import { leave } from "../ui/leave";
 import { score } from "../picker/fuzzy";
-import { conversationTitle, info, selectConversation, shownConversation, switchProfile } from "../shell/data";
+import { conversationTitle, info, isArchive, openArchive, selectConversation, selectedRoot, shownConversation, switchProfile } from "../shell/data";
 import { commandContext, openModelPicker } from "../shell/keys";
 import { relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { activeProfileId, activeStore, profiles, type ProfileStore } from "../state/profile";
-import { transcript } from "../state/transcript";
+import { loadAround, transcript } from "../state/transcript";
 import { reading, readingKey } from "../transcript/reading";
 import { Icon, type IconName } from "../ui/icons";
 import { splitPath } from "../ui/Path";
@@ -47,6 +47,9 @@ export const sectionOrder = ["Needs you", "Recent", "Conversations", "Actions", 
 
 /** Commands that show the agent's internals; every other command is an action. */
 const diagnostics = new Set(["kernel", "capabilities", "daemon", "diagnostics", "context-policy", "host-processes"]);
+
+/** Commands that act on a live conversation; imported history (read-only, no runs or context) does not list them. */
+const liveOnly = new Set(["model", "stop", "compact", "context", "cancel-queued", "details", "copy-cwd", "focus-composer", "writing-mode", "panel"]);
 
 const commandIcons: Record<string, IconName> = {
   new: "compose",
@@ -114,24 +117,44 @@ function cwdLabel(cwd: string): string {
   return head + tail;
 }
 
-/** reveal scrolls the transcript row of a message into view once it is rendered; the pane enters READING (spec §5.4). */
-export function reveal(messageId: number): void {
-  const selector = `.transcript-scroll .item[data-id="${messageId}"]`;
-  const show = () => {
-    const el = document.querySelector<HTMLElement>(selector);
-    const store = activeStore.value;
-    const id = shownConversation(store)?.id;
-    if (el && id) {
-      reading(readingKey(store.profileId, id)).reveal(el);
+let pendingJump: { page: ReturnType<typeof reading> } | undefined;
+
+/**
+ * jump opens a conversation at a message (spec §5.4): the page enters READING before it opens, so no
+ * saved position or bottom pin moves it meanwhile; the page around the message loads when it is not
+ * loaded, and its row is centred once rendered. A later jump wins.
+ */
+async function jump(conversationId: string, messageId: number, open: () => boolean | Promise<boolean>): Promise<void> {
+  const store = activeStore.value;
+  const page = reading(readingKey(store.profileId, conversationId));
+  if (pendingJump && pendingJump.page !== page) pendingJump.page.cancelReveal();
+  const jump = (pendingJump = { page });
+  page.revealId(messageId);
+  try {
+    if (!(await open()) || pendingJump !== jump) return;
+    const row = await loadAround(transcript(store.profileId, conversationId), messageId);
+    if (pendingJump !== jump || !row || activeStore.value !== store || shownConversation(store)?.id !== conversationId) return;
+    if (row !== messageId) page.revealId(row);
+    // Give the newly loaded page a render to consume the target.
+    await new Promise<void>((done) => requestAnimationFrame(() => done()));
+  } finally {
+    if (pendingJump === jump) {
+      pendingJump = undefined;
+      page.cancelReveal();
     }
-    return !!el;
-  };
-  if (show()) {
-    return;
   }
-  const observer = new MutationObserver(() => show() && observer.disconnect());
-  observer.observe(document.body, { childList: true, subtree: true });
-  setTimeout(() => observer.disconnect(), 5000);
+}
+
+/** reveal shows a message of the conversation on screen, or of conversationId once it is selected. */
+export function reveal(messageId: number, conversationId = shownConversation(activeStore.value)?.id): void {
+  if (conversationId) {
+    void jump(conversationId, messageId, () => true);
+  }
+}
+
+/** openMessage selects a search hit's conversation (an imported one through openArchive) at the message. */
+export function openMessage(conversationId: string, messageId: number): void {
+  void jump(conversationId, messageId, () => (isArchive(conversationId) ? openArchive(conversationId) : (selectConversation(conversationId), true)));
 }
 
 function commandBlock(command: Command, capabilities: readonly string[], selected: Conversation | undefined): string | undefined {
@@ -158,7 +181,8 @@ function commandBlock(command: Command, capabilities: readonly string[], selecte
 /** commandEntries lists the registered commands as Actions or Diagnostics. */
 export function commandEntries(query: string, selected: Conversation | undefined): Entry[] {
   const capabilities = info.value?.capabilities ?? [];
-  const list = ranked([...commands.value.values()], query, (c) => [c.title, c.id], Infinity);
+  const archived = selected?.origin === "archive";
+  const list = ranked([...commands.value.values()].filter((c) => !(archived && liveOnly.has(c.id))), query, (c) => [c.title, c.id], Infinity);
   return list.map((command) => ({
     key: `cmd:${command.id}`,
     section: diagnostics.has(command.id) ? "Diagnostics" : "Actions",
@@ -271,7 +295,7 @@ function findEntries(query: string): Entry[] {
         icon: row.step ? "terminal" : "message",
         label: text.slice(Math.max(0, at - 40), at + 80).replace(/\s+/g, " "),
         detail: row.step ? "step" : row.kind,
-        run: () => reveal(row.id),
+        run: () => reveal(row.id, id),
       });
     }
   }
@@ -297,7 +321,8 @@ function useRemote(query: string, enabled: boolean): Remote | null {
     const store = activeStore.value;
     let live = true;
     const timer = setTimeout(async () => {
-      const titles = new Map(store.conversations.value.map((c) => [c.id, c.title]));
+      const archive = store.archive.value;
+      const titles = new Map([...store.conversations.value, ...store.archives.value.rows, ...(archive ? [archive] : [])].map((c) => [c.id, c.title]));
       const [memory, messages] = await Promise.allSettled([
         capabilities.includes("memory.search") ? MemorySearch(store.profileId, q) : Promise.resolve(null),
         capabilities.includes("search") ? Search(store.profileId, q, 20) : Promise.resolve(null),
@@ -328,11 +353,8 @@ function useRemote(query: string, enabled: boolean): Remote | null {
             section: "Messages",
             icon: "search",
             label: h.snippet.text.replace(/\s+/g, " "),
-            detail: titles.get(h.conversation_id) ?? `conversation ${h.conversation_id.slice(0, 8)}`,
-            run: () => {
-              selectConversation(h.conversation_id);
-              reveal(h.message_id);
-            },
+            detail: titles.get(h.conversation_id) ?? (isArchive(h.conversation_id) ? "Imported history" : `conversation ${h.conversation_id.slice(0, 8)}`),
+            run: () => openMessage(h.conversation_id, h.message_id),
           });
         }
       } else if (!isStale(messages.reason)) {
@@ -357,7 +379,7 @@ export function Palette({ mode }: { mode: "all" | "find" }) {
   // The closing copy fades out with the shared exit motion (src/ui/leave.ts).
   useLayoutEffect(() => () => leave(panel.current?.parentElement ?? null), []);
   const store = activeStore.value;
-  const selected = store.conversations.value.find((c) => c.id === store.selected.value);
+  const selected = selectedRoot(store);
   const remote = useRemote(query, mode === "all");
 
   // Focus lands in the same commit as the panel, so a key pressed right after ⌘K reaches it.

@@ -45,6 +45,9 @@ func (s *server) content(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	value := contentField(m, field)
+	if store.IsArchive(id) {
+		value = store.ArchiveBody(value)
+	}
 	if offset > len(value) {
 		return invalid("offset exceeds the field size of %d bytes", len(value))
 	}

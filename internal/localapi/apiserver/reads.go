@@ -100,6 +100,18 @@ func (s *server) conversationView(ctx context.Context, id string) (store.Convers
 	return view, err
 }
 
+// writable validates the path conversation of a mutation; imported history
+// admits none.
+func (s *server) writable(ctx context.Context, id string) error {
+	if _, err := s.conversationView(ctx, id); err != nil {
+		return err
+	}
+	if store.IsArchive(id) {
+		return apiError(http.StatusForbidden, localapi.CodeReadOnly, "imported history is read-only")
+	}
+	return nil
+}
+
 func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 	defaultProvider, defaultModel, defaultThinking := s.Engine.DefaultModel()
 	info := localapi.Info{
@@ -108,7 +120,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -237,7 +249,14 @@ func (s *server) catalog(ctx context.Context) (map[string]sessions.Session, erro
 }
 
 func (s *server) project(ctx context.Context, view store.ConversationView, origin string, catalog map[string]sessions.Session) localapi.Conversation {
-	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild && !store.IsArchive(view.ID)}
+	if origin == localapi.OriginArchive {
+		c := localapi.Conversation{ID: view.ID, Title: titleFrom(view.Title), Origin: origin, LastActivityAt: nsTime(view.LastMessageNS)}
+		if c.Title == "" {
+			c.Title = titleFrom(view.FirstUserText)
+		}
+		return c
+	}
+	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild}
 	if item, ok := catalog[view.ID]; ok {
 		c.Name, c.CWD = item.Name, item.CWD
 	}
@@ -285,9 +304,9 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	filter := r.URL.Query().Get("origin")
 	switch filter {
-	case "", localapi.OriginLocal, localapi.OriginSlack, localapi.OriginChild:
+	case "", localapi.OriginLocal, localapi.OriginSlack, localapi.OriginChild, localapi.OriginArchive:
 	default:
-		return invalid("origin must be local, slack or child")
+		return invalid("origin must be local, slack, child or archive")
 	}
 	limit, err := intParam(r, "limit", limits.MaxPageRows, 1, limits.MaxPageRows)
 	if err != nil {
@@ -301,6 +320,9 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 			return invalid("invalid cursor")
 		}
 		offset = n
+	}
+	if filter == localapi.OriginArchive {
+		return s.archives(w, r, offset, limit)
 	}
 	views, err := s.Engine.Store.ConversationViews(ctx)
 	if err != nil {
@@ -339,6 +361,23 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 	}
 	if offset+limit < len(matches) {
 		list.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset+limit)))
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
+// archives pages imported history; archives have no runs, queue or session.
+func (s *server) archives(w http.ResponseWriter, r *http.Request, offset, limit int) error {
+	views, err := s.Engine.Store.ArchiveViews(r.Context(), offset, limit+1)
+	if err != nil {
+		return err
+	}
+	list := localapi.ConversationList{Conversations: []localapi.Conversation{}}
+	for i, view := range views {
+		if i == limit {
+			list.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset+limit)))
+			break
+		}
+		list.Conversations = append(list.Conversations, s.project(r.Context(), view, localapi.OriginArchive, nil))
 	}
 	return writeJSON(w, http.StatusOK, list)
 }
@@ -430,6 +469,14 @@ func openCall(messages []store.MessageView) bool {
 
 // transcript maps messages to rows and summarizes the runs they reference.
 func (s *server) transcript(ctx context.Context, conv string, messages []store.MessageView) ([]localapi.Row, []localapi.RunState, error) {
+	if store.IsArchive(conv) {
+		for i := range messages {
+			text := &messages[i].Text
+			body := store.ArchiveBody(text.Text)
+			text.Bytes -= len(text.Text) - len(body)
+			text.Text = body
+		}
+	}
 	out := rows(messages)
 	if err := s.linkArtifacts(ctx, conv, out); err != nil {
 		return nil, nil, err

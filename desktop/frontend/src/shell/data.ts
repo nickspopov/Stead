@@ -9,13 +9,16 @@ import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Prof
 import { observe, seen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, foreground, handleEnvelope, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, foreground, handleEnvelope, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
 export const listsLoaded = signal<string[]>([]);
 
 export const listKey = (store: ProfileStore) => `${store.generation}/${store.profileId}`;
+
+/** isArchive tells an imported, read-only history conversation by its id. */
+export const isArchive = (id: string | null | undefined) => !!id?.startsWith("archive-");
 
 function report(store: ProfileStore | null, err: unknown): void {
   if (bridge.isStale(err)) {
@@ -50,7 +53,7 @@ export async function refreshList(store: ProfileStore): Promise<void> {
 /** markForegroundSeen advances the watermark of the conversation on screen. */
 export function markForegroundSeen(): void {
   const front = foreground();
-  if (!front) {
+  if (!front || isArchive(front.conversationId)) {
     return;
   }
   const conversation = profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId);
@@ -139,7 +142,7 @@ export function previousConversation(): string | null {
 
 export function selectConversation(id: string): void {
   const store = activeStore.value;
-  if (store.selected.value && store.selected.value !== id) {
+  if (store.selected.value && store.selected.value !== id && !isArchive(store.selected.value)) {
     previous = { profileId: store.profileId, id: store.selected.value };
   }
   store.selected.value = id;
@@ -148,10 +151,74 @@ export function selectConversation(id: string): void {
   markForegroundSeen();
 }
 
+/** selectedRoot is the selected live conversation or the open archive. */
+export function selectedRoot(store: ProfileStore): Conversation | undefined {
+  const id = store.selected.value;
+  return store.conversations.value.find((c) => c.id === id) ?? (id && store.archive.value?.id === id ? store.archive.value : undefined);
+}
+
 /** shownConversation is the conversation on screen: the innermost open subagent, else the selected root. */
 export function shownConversation(store: ProfileStore): Conversation | undefined {
   const path = store.childPath.value;
-  return path.length ? path[path.length - 1] : store.conversations.value.find((c) => c.id === store.selected.value);
+  return path.length ? path[path.length - 1] : selectedRoot(store);
+}
+
+/** loadArchives fetches the next page of the store's imported history; the list never changes, so it is not refreshed. */
+export async function loadArchives(store: ProfileStore): Promise<void> {
+  const list = store.archives.value;
+  if (list.loading || (list.loaded && !list.next)) {
+    return;
+  }
+  store.archives.value = { ...list, loading: true };
+  try {
+    const page = await bridge.Conversations(store.profileId, "archive", 0, list.next);
+    if (isCurrent(store)) {
+      store.archives.value = { rows: [...list.rows, ...page.conversations], next: page.next_cursor ?? "", loaded: true, loading: false };
+    }
+  } catch (err) {
+    if (isCurrent(store)) {
+      store.archives.value = list;
+    }
+    report(store, err);
+  }
+}
+
+/** showArchive puts an archive conversation of the active profile on screen. */
+export function showArchive(store: ProfileStore, conversation: Conversation): void {
+  store.archive.value = conversation;
+  selectConversation(conversation.id);
+}
+
+let opening = 0;
+
+/**
+ * openArchive shows archive conversation id of the active profile and unfolds
+ * Imported history. A header not in the loaded pages is read from its snapshot;
+ * a later open, a profile switch or another selection meanwhile wins. Resolves
+ * true only when the archive was selected.
+ */
+export async function openArchive(id: string): Promise<boolean> {
+  if (!isArchive(id)) {
+    return false;
+  }
+  const store = activeStore.value;
+  const ticket = ++opening;
+  const before = store.selected.value;
+  let header = store.archives.value.rows.find((c) => c.id === id) ?? (store.archive.value?.id === id ? store.archive.value : undefined);
+  if (!header) {
+    try {
+      header = (await bridge.Snapshot(store.profileId, id, 1)).conversation;
+    } catch (err) {
+      report(store, err);
+      return false;
+    }
+    if (ticket !== opening || activeStore.value !== store || store.selected.value !== before) {
+      return false;
+    }
+  }
+  showArchive(store, header);
+  archivesOpen.value = true;
+  return true;
 }
 
 /** conversationTitle never shows an id: an unnamed conversation is "Untitled · Nov 26" (spec §4.2). */

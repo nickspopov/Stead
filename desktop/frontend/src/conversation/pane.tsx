@@ -20,6 +20,7 @@ import { boardUnseen, openBoardPanel } from "../board/state";
 import { closePanel, panelStack, openPanel } from "../panel/state";
 import { conversationTitle, info } from "../shell/data";
 import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../shell/keys";
+import { fullDate } from "../shell/time";
 import { PhoneBack } from "../shell/phone";
 import { renameItems, RenameTitle } from "../shell/rename";
 import { slots } from "../shell/slots";
@@ -54,6 +55,7 @@ function ancestors(store: ProfileStore): { title: string; depth: number }[] {
 }
 
 function Origin({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+  if (conversation.origin === "archive") return <span>Imported history</span>;
   const up = ancestors(store);
   if (!up.length) {
     return <span>{conversation.origin === "slack" ? "Slack" : "Local"}</span>;
@@ -80,7 +82,9 @@ function PageHeader({ store, conversation, titleRef }: { store: ProfileStore; co
   return (
     <header class="page-h">
       <div class="page-date">
-        <span>{dateLine(conversation.last_activity_at)}</span>
+        <span>{conversation.origin === "archive" && conversation.last_activity_at
+          ? fullDate(conversation.last_activity_at)
+          : dateLine(conversation.last_activity_at)}</span>
         <span class="sep">·</span>
         <Origin store={store} conversation={conversation} />
       </div>
@@ -190,6 +194,7 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
     el.addEventListener("scroll", check, { passive: true });
     return () => el.removeEventListener("scroll", check);
   }, []);
+  const archived = conversation.origin === "archive";
   const name = conversationTitle(conversation);
   const panelOpen = panelStack.value.some((t) => t.conversationId === conversation.id);
   return (
@@ -199,12 +204,16 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
         {prefs.value.sidebarCollapsed && <IconButton icon="panelLeft" label="Show sidebar" shortcut="⌘⌥S" class="sb-show" onClick={toggleSidebar} />}
         {compact && <span class="ctitle t1"><RenameTitle store={store} conversation={conversation} /></span>}
         <span class="spacer" />
-        <span ref={more}>
-          <IconButton icon="more" label="Conversation" on={menu} onClick={() => setMenu(!menu)} />
-        </span>
-        <BoardButton store={store} conversation={conversation} />
-        <IconButton icon="panelRight" label="Side panel" shortcut="⌘I" on={panelOpen} onClick={togglePanel} />
-        {menu && <ConversationMenu store={store} conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
+        {!archived && (
+          <>
+            <span ref={more}>
+              <IconButton icon="more" label="Conversation" on={menu} onClick={() => setMenu(!menu)} />
+            </span>
+            <BoardButton store={store} conversation={conversation} />
+            <IconButton icon="panelRight" label="Side panel" shortcut="⌘I" on={panelOpen} onClick={togglePanel} />
+            {menu && <ConversationMenu store={store} conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
+          </>
+        )}
       </header>
       <div ref={scroller} class="scroll transcript-scroll" data-scroll="transcript">
         <div class="measure">
@@ -214,7 +223,15 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
       </div>
       <div class="dock" data-probe="dock">
         {r.mode.value === "reading" && <LatestPill r={r} />}
-        <div class="measure composer-slot">{conversation.writable ? Composer && <Composer store={store} conversation={conversation} /> : <ReadOnly store={store} />}</div>
+        <div class="measure composer-slot">
+          {archived ? (
+            <p class="readonly">Imported history · Read-only</p>
+          ) : conversation.writable ? (
+            Composer && <Composer store={store} conversation={conversation} />
+          ) : (
+            <ReadOnly store={store} />
+          )}
+        </div>
       </div>
     </section>
   );

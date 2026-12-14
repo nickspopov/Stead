@@ -39,6 +39,18 @@ func IsArchive(id string) bool {
 	return strings.HasPrefix(id, archivePrefix)
 }
 
+// ArchiveBody is the text of an archive row without the provenance line that
+// ImportArchive writes first, for display; recall keeps the line.
+func ArchiveBody(text string) string {
+	_, body, _ := strings.Cut(text, "\n")
+	return body
+}
+
+// archiveBody strips the first line of rows written by ImportArchive in SQL.
+func archiveBody(column string) string {
+	return "substr(" + column + ",instr(" + column + ",char(10))+1)"
+}
+
 // ImportArchive writes conversations into a store that has no conversations
 // yet, in one transaction. Rows get IDs in time order across all
 // conversations, keep their timestamps and roles, and are marked as imported

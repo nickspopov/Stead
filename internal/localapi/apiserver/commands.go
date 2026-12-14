@@ -40,7 +40,7 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 		if command.ConversationID == "" {
 			return invalid("conversation_id is required")
 		}
-		if _, err := s.conversationView(ctx, command.ConversationID); err != nil {
+		if err := s.writable(ctx, command.ConversationID); err != nil {
 			return err
 		}
 	}

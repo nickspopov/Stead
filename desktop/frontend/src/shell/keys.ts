@@ -8,18 +8,18 @@ import { openPalette, palette, closePalette } from "../palette/state";
 import { closePanel, lastPanel, openPanel, panelStack } from "../panel/state";
 import { prefs, setPref } from "../state/prefs";
 import { activeStore } from "../state/profile";
-import { info, previousConversation, selectConversation, shownConversation } from "./data";
+import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation } from "./data";
 import { groupConversations } from "./sidebar";
 import { agentOpen, announce, createOpen, mutationBlock, section, sections } from "./state";
 
-/** togglePanel closes the side panel, or opens it on the conversation's last object, else its details. */
+/** togglePanel closes the side panel, or opens it on the conversation's last object, else its details. An archive has no panel. */
 export function togglePanel(): void {
   if (panelStack.value.length) {
     closePanel();
     return;
   }
   const id = shownConversation(activeStore.value)?.id;
-  if (id) {
+  if (id && !isArchive(id)) {
     section.value = "conversations";
     openPanel(lastPanel(id) ?? { kind: "details", conversationId: id });
   }
@@ -35,14 +35,9 @@ export function commandContext() {
   return { profileId: store.profileId, conversationId: store.selected.value ?? undefined };
 }
 
-function selectedConversation() {
-  const store = activeStore.value;
-  return store.conversations.value.find((c) => c.id === store.selected.value);
-}
-
 /** openModelPicker runs the `model` command for the selected conversation; read-only ones have no picker. */
 export function openModelPicker(): boolean {
-  const conversation = selectedConversation();
+  const conversation = selectedRoot(activeStore.value);
   if (!conversation?.writable) {
     announce(conversation ? "This conversation is read-only; its model cannot be changed here." : "Open a conversation to change its model.");
     return false;
@@ -52,7 +47,8 @@ export function openModelPicker(): boolean {
 }
 
 function stop(): void {
-  if (!activeStore.value.selected.value) {
+  const id = activeStore.value.selected.value;
+  if (!id || isArchive(id)) {
     return;
   }
   section.value = "conversations";

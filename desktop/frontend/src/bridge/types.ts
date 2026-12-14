@@ -156,7 +156,7 @@ export interface RunState {
   finished_at?: string;
 }
 
-export type Origin = "slack" | "local" | "child";
+export type Origin = "slack" | "local" | "child" | "archive";
 
 export interface Conversation {
   id: string;

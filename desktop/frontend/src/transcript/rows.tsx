@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Context } from "../bridge/capabilities";
 import { useRefreshOn, useResource } from "../agent/resource";
 import { openPanel } from "../panel/state";
+import { fullDate } from "../shell/time";
 import { info } from "../shell/data";
 import type { ConversationProps } from "../shell/slots";
 import { seen } from "../state/attention";
@@ -29,14 +30,17 @@ export { Markdown } from "./body";
 export const maxMounted = 400;
 const ownerClampLines = 30;
 
-/** Owner, steer and legacy rows: a right-aligned bubble with a caption under its right edge. */
-function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "owner" | "steer" | "legacy"; time: boolean }) {
+/** importedPrefix labels an imported user row: it is history, not the owner speaking here; the date because imported days often have no divider above. */
+const importedPrefix = (iso?: string) => `Imported${iso ? " · " + fullDate(iso) : ""} · `;
+
+/** Owner, steer, imported and legacy rows: a right-aligned bubble with a caption under its right edge. */
+function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "owner" | "steer" | "imported" | "legacy"; time: boolean }) {
   const [all, setAll] = useState(false);
   const long = (row.text?.text ?? "").split("\n").length > ownerClampLines;
   const slack = row.source?.via === "slack";
   const voice = row.source?.via === "voice";
-  const prefix = kind === "steer" ? "Steered · " : slack ? "via Slack · " : voice ? "Voice · " : "";
-  const action = !voice && parseBoardAction(row.text?.text);
+  const prefix = kind === "imported" ? importedPrefix(row.created_at) : kind === "steer" ? "Steered · " : slack ? "via Slack · " : voice ? "Voice · " : "";
+  const action = !voice && kind !== "imported" && parseBoardAction(row.text?.text);
   if (action) {
     return (
       <div class="owner">
@@ -232,7 +236,7 @@ const words = new Set<string>(["owner", "steer", "assistant", "report"]);
 export function Transcript({ store: profile, conversation }: ConversationProps) {
   const store = transcript(profile.profileId, conversation.id);
   const r = reading(readingKey(profile.profileId, conversation.id));
-  const hasContext = (info.value?.capabilities ?? []).includes("context");
+  const hasContext = conversation.origin !== "archive" && (info.value?.capabilities ?? []).includes("context");
   const [context, refresh] = useResource(`${profile.generation}/${profile.profileId}/${conversation.id}/${hasContext}`, () =>
     hasContext ? Context(profile.profileId, conversation.id) : Promise.resolve(null),
   );
@@ -281,7 +285,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   const count = items.length;
   useEffect(() => {
     if (count > maxMounted && r.mode.value === "following") {
-      void idle(store).then(() => trim(store, maxMounted));
+      void idle(store).then(() => r.mode.value === "following" && trim(store, maxMounted));
     }
   }, [count]);
   // Arrival transitions (ui/transcript.css) start one frame after the first loaded paint, so opening a conversation animates nothing.

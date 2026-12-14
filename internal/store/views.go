@@ -258,7 +258,13 @@ type ConversationView struct {
 	RunStartedNS  int64  `json:"runStartedNs"`
 	RunFinishedNS int64  `json:"runFinishedNs"`
 	// FirstUserText is at most firstUserChars characters of the first user row.
+	// For an archive it is the first user row, else the first row, without
+	// the provenance line.
 	FirstUserText string `json:"firstUserText,omitempty"`
+	// Title is the source title of an archive, empty when it had none.
+	Title string `json:"title,omitempty"`
+	// LastMessageNS is the time of an archive's newest row.
+	LastMessageNS int64 `json:"lastMessageNs,omitempty"`
 }
 
 const firstUserChars = 200
@@ -291,6 +297,16 @@ ORDER BY COALESCE(r.started_ns,0) DESC, c.rowid DESC`, firstUserChars, len(archi
 
 // ConversationView returns one conversation summary.
 func (s *Store) ConversationView(ctx context.Context, id string) (ConversationView, error) {
+	if IsArchive(id) {
+		views, err := s.archiveViews(ctx, "c.id=?", id)
+		if err == nil && len(views) == 0 {
+			err = fmt.Errorf("conversation %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return ConversationView{}, err
+		}
+		return views[0], nil
+	}
 	v := ConversationView{ID: id}
 	err := s.db.QueryRowContext(ctx, `SELECT
     COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id),0),
@@ -303,6 +319,37 @@ WHERE c.id=?`, firstUserChars, id).Scan(&v.LastMessageID, &v.Messages, &v.RunID,
 		return ConversationView{}, fmt.Errorf("conversation %q: %w", id, ErrNotFound)
 	}
 	return v, err
+}
+
+// ArchiveViews pages the archive conversations, newest last row first.
+func (s *Store) ArchiveViews(ctx context.Context, offset, limit int) ([]ConversationView, error) {
+	return s.archiveViews(ctx, "substr(c.id,1,?)=? ORDER BY 4 DESC, c.id LIMIT ? OFFSET ?", len(archivePrefix), archivePrefix, limit, offset)
+}
+
+func (s *Store) archiveViews(ctx context.Context, where string, args ...any) ([]ConversationView, error) {
+	body := archiveBody("m.text")
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,
+    COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id),0),
+    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id),
+    COALESCE((SELECT m.created_ns FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1),0),
+    COALESCE((SELECT json_extract(m.source,'$.name') FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id LIMIT 1),''),
+    COALESCE((SELECT substr(`+body+`,1,?) FROM messages m WHERE m.conversation_id=c.id AND m.role='user' ORDER BY m.id LIMIT 1),
+        (SELECT substr(`+body+`,1,?) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id LIMIT 1),'')
+FROM conversations c
+WHERE `+where, append([]any{firstUserChars, firstUserChars}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("list archive views: %w", err)
+	}
+	defer rows.Close()
+	out := []ConversationView{}
+	for rows.Next() {
+		var v ConversationView
+		if err := rows.Scan(&v.ID, &v.LastMessageID, &v.Messages, &v.LastMessageNS, &v.Title, &v.FirstUserText); err != nil {
+			return nil, fmt.Errorf("list archive views: %w", err)
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 var firstUserColumn = `COALESCE((SELECT substr(m.text,1,?) FROM messages m WHERE m.conversation_id=c.id AND m.role='user' ORDER BY m.id LIMIT 1),'')`

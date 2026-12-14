@@ -8,6 +8,7 @@ import (
 
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
+	"github.com/nickspopov/stead/internal/store"
 )
 
 // hostError maps host facade errors to contract error codes (contract §9).
@@ -61,6 +62,9 @@ func receipt(r host.Receipt, err error) (localapi.Receipt, error) {
 
 func (s *server) origin(ctx context.Context, conversation string) (string, error) {
 	origin, err := s.Host.Origin(ctx, conversation)
+	if err == nil && store.IsArchive(conversation) {
+		origin = localapi.OriginArchive
+	}
 	return origin, hostError(err)
 }
 

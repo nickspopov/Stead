@@ -212,7 +212,9 @@ function schedule(s: Internal, full: boolean): Promise<void> {
 
 /** load runs the first load, or the resync procedure on a loaded store. */
 export function load(store: TranscriptStore): Promise<void> {
-  return schedule(store as Internal, true);
+  const s = store as Internal;
+  // Only a first load drains an unloaded store; a second caller joins it.
+  return !s.loaded.value && s.draining ? s.done : schedule(s, true);
 }
 
 /** idle resolves when the store's current drain (loads and catch-ups) has finished. */
@@ -241,6 +243,68 @@ export function loadEarlier(store: TranscriptStore): Promise<void> {
     }
   })();
   return s.earlier;
+}
+
+/** rowOf answers the id of the row that holds message id (a step holds its result too); 0 when none is loaded. */
+function rowOf(book: Book, id: number): number {
+  for (const item of book.items.values()) {
+    if (item.kind === "row" && (item.row.id === id || item.row.step?.result_message_id === id)) {
+      return item.row.id;
+    }
+  }
+  return 0;
+}
+
+/**
+ * loadAround loads message id for a jump to it: after the first load, when it is not loaded but may
+ * exist (older than the loaded rows, or inside a gap), one page ending at it and one after it. Unknown
+ * ranges between that window and the rows around it become gap rows. It answers the id of the row
+ * holding the message, 0 when the conversation has none. Older-page reads are serialised with loadEarlier.
+ */
+export async function loadAround(store: TranscriptStore, id: number): Promise<number> {
+  const s = store as Internal;
+  await (s.loaded.value ? s.done : load(s));
+  while (s.earlier) {
+    await s.earlier;
+  }
+  const book = s.book;
+  const gap = [...book.items.values()].find((i): i is GapItem => i.kind === "gap" && i.after < id && id < i.before);
+  if (!current(s) || !s.loaded.value || rowOf(book, id) || (!gap && !(id < book.oldest && s.olderMore.value))) {
+    return rowOf(book, id);
+  }
+  const top = gap ? gap.before : book.oldest;
+  s.earlier = (async () => {
+    try {
+      const below = await s.api.before(id + 1, pageRows);
+      const above = await s.api.after(id, pageRows);
+      const out = sink(s);
+      out.check();
+      read(book, below.rows, below.oldest_id, below.newest_id);
+      read(book, above.rows, above.oldest_id, above.newest_id);
+      if (gap) {
+        book.items.delete(gap.key);
+        if (below.has_more && below.oldest_id !== undefined && below.oldest_id > gap.after) {
+          const rest = gapItem(gap.after, below.oldest_id);
+          book.items.set(rest.key, rest);
+        }
+      } else {
+        s.olderMore.value = below.has_more;
+      }
+      if (above.has_more && above.newest_id !== undefined && above.newest_id < top) {
+        const rest = gapItem(above.newest_id, top);
+        book.items.set(rest.key, rest);
+      }
+      mergeRows(book, [...below.rows, ...above.rows]);
+      out.page([], [...below.runs, ...above.runs]);
+      publish(s);
+    } catch (err) {
+      fail(s, err);
+    } finally {
+      s.earlier = null;
+    }
+  })();
+  await s.earlier;
+  return rowOf(book, id);
 }
 
 /** loadGap pages backwards into a gap; a still unresolved remainder keeps one gap row. */

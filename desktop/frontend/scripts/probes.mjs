@@ -103,6 +103,34 @@ const rowLineExpr = P(`
 const within = (v, limit) => v !== null && Math.abs(v) <= limit;
 
 export const probes = {
+  "archive-search": {
+    about: "Open a deep imported message via the palette, without a composer or a jump back to latest.",
+    defaults: { scenario: "imported", inspector: "0", open: "palette" },
+    async run(s) {
+      return s.eval(P(`
+        const input = document.querySelector(".palette-input");
+        input.value = "ultramarine";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const until = async (find) => {
+          const end = performance.now() + 4000;
+          while (!find() && performance.now() < end) await P.frames(2);
+          return find();
+        };
+        const hit = await until(() => [...document.querySelectorAll(".palette-row")].find(el => el.textContent.includes("ultramarine")));
+        if (!hit) return { pass: false, error: "missing search result" };
+        hit.click();
+        const target = () => Q.rows().find(el => el.textContent.includes("ultramarine"));
+        await until(target);
+        await P.quiet();
+        await P.frames(3);
+        const row = Q.rect(target()), box = Q.rect(Q.scroller());
+        const readOnly = !Q.card() && !!Q.dock()?.textContent.includes("Read-only");
+        const visible = !!row && !!box && row.y >= box.y && row.y + row.h <= box.y + box.h;
+        return { pass: visible && readOnly, visible, readOnly, row, box };
+      `));
+    },
+  },
+
   follow: {
     about: "FOLLOWING holds the bottom (distance ≤ 1 px) on first load, 10 appends, composer growth, live line, panel toggle and resize.",
     defaults: { scenario: "running", stream: "0" },

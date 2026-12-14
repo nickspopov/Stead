@@ -39,7 +39,9 @@
 /* opacity, not visibility: the menu returns focus here when it closes */
 .conv-more{opacity:0;pointer-events:none;transition:opacity var(--d-fast) var(--ease)}
 .conv:hover .conv-more,.conv:focus-within .conv-more{opacity:1;pointer-events:auto}
-.conv:hover .conv-time,.conv:focus-within .conv-time{visibility:hidden}
+.conv:has(.conv-more):is(:hover,:focus-within) .conv-time{visibility:hidden}
+.archive-list .conv-trail{margin-left:var(--s2);pointer-events:none}
+.archive-more{margin:var(--s1) var(--s2)}
 .sb-foot{flex:none;border-top:1px solid var(--line)}
 /* ---- main ---- */
 .main-col{position:relative;display:flex;flex-direction:column;flex:1 1 0;min-width:0;background:var(--bg-canvas)}
@@ -101,7 +103,7 @@
 .shell[data-phone] .main-bar{gap:var(--s1);padding:0 var(--s1)}
 .shell[data-phone] .conv,.shell[data-phone] .nav-item,.shell[data-phone] .sect.fold{height:var(--touch)}
 .shell[data-phone] .conv-more{opacity:1;pointer-events:auto}
-.shell[data-phone] .conv-time{display:none}
+.shell[data-phone] .conv:has(.conv-more) .conv-time{display:none}
 .shell[data-phone] .measure{padding:0 var(--s3)}
 .shell[data-phone] .page-h{padding-top:var(--s4)}
 /* notch and home indicator (viewport-fit=cover in web.html) */

@@ -22,7 +22,7 @@ if (phase !== "sequence" && !phases.includes(phase)) {
 resources.state.phase = phase;
 
 const capabilities = [
-  "conversation.create", "input.submit", "conversation.stop", "model.set", "conversations", "snapshot", "history", "commands.receipt", "work", "jobs",
+  "conversation.create", "input.submit", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
   "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
@@ -94,7 +94,16 @@ install(daemon, {
     limits: { max_body_bytes: 1 << 20, max_input_bytes: 256 << 10, max_page_rows: 50, max_text_bytes: 64 << 10, max_code_bytes: 16 << 10, max_timing_runs: 50, max_shell_tail_lines: 400, max_shell_tail_bytes: 64 << 10, max_memory_bytes: 256 << 10, max_work_agents: 200, max_event_bytes: 64 << 10 },
   }),
   Models: () => ({ models }),
-  Conversations: (p: string) => (available(p), { conversations: [...daemon.conversations.values()].map((c) => c.meta).filter((c) => c.origin !== "child").sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? "")) }),
+  Conversations: (p: string, origin: string, _limit: number, cursor: string) => {
+    available(p);
+    const conversations = [...daemon.conversations.values()].map((c) => c.meta)
+      .filter((c) => origin ? c.origin === origin : c.origin !== "child" && c.origin !== "archive")
+      .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
+    if (origin === "archive" && conversations.length > 2) {
+      return cursor ? { conversations: conversations.slice(2) } : { conversations: conversations.slice(0, 2), next_cursor: "older" };
+    }
+    return { conversations };
+  },
   Snapshot: (_p, id: string, limit: number) => daemon.snapshot(id, limit),
   History: (_p, id: string, before: number, limit: number) => daemon.before(id, before, limit),
   HistoryAfter: (_p, id: string, after: number, limit: number) => daemon.after(id, after, limit),

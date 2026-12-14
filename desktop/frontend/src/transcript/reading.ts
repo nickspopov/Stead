@@ -225,9 +225,32 @@ export class Reading {
     this.capture();
   }
 
+  /** Message id of a row a jump waits for; sync reveals it once it renders. 0 when none. */
+  private target = 0;
+
+  /**
+   * revealId is a jump to a message row that may still be loading: READING at once, so neither a
+   * saved anchor, a Needs-you start nor the bottom pin moves the page meanwhile; 0 drops a waiting jump.
+   */
+  revealId(id: number): void {
+    this.pending = null;
+    this.unseenAfter = null;
+    this.target = id;
+    if (id) {
+      this.read();
+      this.sync();
+    }
+  }
+
+  /** A superseded jump or a result inside a folded row must not capture a later render. */
+  cancelReveal(): void {
+    if (this.target) this.follow();
+  }
+
   /** follow pins to the bottom and enters FOLLOWING (sending, Latest pill, reaching the bottom). */
   follow(): void {
     this.pending = null;
+    this.target = 0;
     this.mode.value = "following";
     this.fresh.value = noneFresh;
     this.pin();
@@ -256,6 +279,11 @@ export class Reading {
     const el = this.el;
     if (!el) {
       return;
+    }
+    const target = this.target && el.querySelector<HTMLElement>(`[data-key][data-id="${this.target}"]`);
+    if (target) {
+      this.target = 0;
+      this.reveal(target);
     }
     const p = this.pending;
     if (p) {
@@ -286,7 +314,8 @@ export class Reading {
     } else {
       this.restore();
     }
-    if (el.scrollTop < 2 * el.clientHeight) {
+    // A waiting jump loads its own page; paging back meanwhile would only delay it.
+    if (!this.target && el.scrollTop < 2 * el.clientHeight) {
       this.view.loadEarlier(false);
     }
   }

@@ -195,7 +195,7 @@ func (c *Client) Info(ctx context.Context) (localapi.Info, error) {
 	return info, err
 }
 
-// Conversations lists roots by default; origin "child" lists task agents.
+// Conversations lists roots by default; "child" lists task agents and "archive" lists imported history.
 // Pass the previous NextCursor to read the next page.
 func (c *Client) Conversations(ctx context.Context, origin string, limit int, cursor string) (localapi.ConversationList, error) {
 	return get[localapi.ConversationList](c, ctx, c.scoped("/conversations"), values("origin", origin, "limit", itoa(limit), "cursor", cursor))

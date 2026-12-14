@@ -51,7 +51,7 @@ export function Body({ row, ctx, markdown, notice = false }: { row: Row; ctx: Ro
   const shown = notice ? noticeText(f.shown) : f.shown;
   return (
     <>
-      {shown && (markdown ? <Markdown text={shown} breaks={row.source?.kind === "owner"} /> : <div class="plain">{shown}</div>)}
+      {shown && (markdown ? <Markdown text={shown} breaks={row.source?.kind === "owner" || row.source?.kind === "import"} /> : <div class="plain">{shown}</div>)}
       {f.truncated && <PreviewNotice text={text} onLoad={() => void f.load()} busy={f.busy} error={f.error} />}
       <Attachments items={row.attachments} profileId={ctx.profileId} conversationId={ctx.conversationId} messageId={row.id} />
     </>

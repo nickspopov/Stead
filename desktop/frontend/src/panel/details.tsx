@@ -22,7 +22,7 @@ interface Loaded {
   context: cap.ContextState | null;
 }
 
-const origins = { local: "Local", slack: "Slack", child: "Subagent" };
+const origins = { local: "Local", slack: "Slack", child: "Subagent", archive: "Imported history" };
 const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => announce(`${what} copied`));
 const model = (provider: string, id: string) => (provider ? `${provider}/${id}` : id);
 

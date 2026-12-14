@@ -7,7 +7,7 @@ import type { GapItem, Item, RowItem, TranscriptRow } from "./completeness";
 import type { Preview } from "./previews";
 
 /** Level-1 and level-3 rows outside the rail. */
-export type FlowKind = "owner" | "steer" | "assistant" | "report" | "legacy" | "event";
+export type FlowKind = "owner" | "steer" | "imported" | "assistant" | "report" | "legacy" | "event";
 export type Role = FlowKind | "ledger";
 
 /** role answers where a row goes; trigger = the first row of its run (what started it). */
@@ -22,6 +22,8 @@ export function role(row: TranscriptRow, trigger: boolean): Role {
   switch (s?.kind) {
     case "owner":
       return trigger || !row.run_id ? "owner" : "steer";
+    case "import":
+      return "imported";
     case "subagent":
       if (!s.update && s.status !== "running" && s.status !== "started") {
         return "report";

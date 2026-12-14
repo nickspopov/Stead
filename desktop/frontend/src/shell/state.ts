@@ -25,6 +25,8 @@ export const settingsOpen = signal(false);
 export const createOpen = signal(false);
 /** The conversation the Rename sheet is open on (shell/rename.tsx). */
 export const renameTarget = signal<{ profileId: string; conversationId: string } | null>(null);
+/** The Imported history section of the sidebar is unfolded. */
+export const archivesOpen = signal(false);
 /** The Agent sheet (⌘,, spec §3.5); its body is slots.sections.agent. */
 export const agentOpen = signal(false);
 

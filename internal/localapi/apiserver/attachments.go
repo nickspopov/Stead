@@ -24,7 +24,7 @@ const maxAttachmentBody = localapi.MaxAttachmentBytes
 func (s *server) stageAttachment(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	if _, err := s.conversationView(ctx, id); err != nil {
+	if err := s.writable(ctx, id); err != nil {
 		return err
 	}
 	data, err := io.ReadAll(r.Body)
@@ -52,7 +52,7 @@ func (s *server) stageAttachment(w http.ResponseWriter, r *http.Request) error {
 func (s *server) stageAttachmentPath(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
-	if _, err := s.conversationView(ctx, id); err != nil {
+	if err := s.writable(ctx, id); err != nil {
 		return err
 	}
 	var body localapi.StagePathRequest
@@ -111,7 +111,7 @@ func (s *server) messageFile(w http.ResponseWriter, r *http.Request, conv string
 // removed an unsent file from the tray; its copy and record are deleted.
 func (s *server) deleteStaged(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
-	if _, err := s.conversationView(r.Context(), id); err != nil {
+	if err := s.writable(r.Context(), id); err != nil {
 		return err
 	}
 	if err := s.Host.DeleteStaged(r.Context(), id, r.PathValue("aid")); err != nil {

@@ -712,6 +712,7 @@ type SearchHit struct {
 
 // Search finds literal substrings in message text using SQLite LIKE (ASCII case-insensitive) across all
 // conversations, newest first. It does not search provider metadata or rank results.
+// Archive rows are matched and returned as ArchiveBody.
 // Limits must be between 1 and 100; empty queries are rejected.
 func (s *Store) Search(ctx context.Context, query string, limit int) ([]SearchHit, error) {
 	if query == "" {
@@ -721,7 +722,8 @@ func (s *Store) Search(ctx context.Context, query string, limit int) ([]SearchHi
 		return nil, errors.New("store: search limit must be 1..100")
 	}
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query) + "%"
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,text,tool_call_id,tool_name,arguments,provider_data,images FROM messages WHERE text LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT ?`, pattern, limit)
+	text := fmt.Sprintf("CASE WHEN substr(conversation_id,1,%d)='%s' THEN %s ELSE text END", len(archivePrefix), archivePrefix, archiveBody("text"))
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,`+text+`,tool_call_id,tool_name,arguments,provider_data,images FROM messages WHERE `+text+` LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT ?`, pattern, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
 	}

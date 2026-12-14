@@ -55,6 +55,9 @@ const (
 	OriginSlack = "slack" // has a route in slack.sqlite routes; writable, local answers stay local
 	OriginLocal = "local" // root without a Slack route; writable
 	OriginChild = "child" // task agent conversation (tasks agents row); read-only locally
+	// OriginArchive is imported history (store.IsArchive); read-only and
+	// listed only with origin=archive.
+	OriginArchive = "archive"
 )
 
 // Command types accepted by POST /v1/profiles/{profile}/commands.
@@ -119,7 +122,7 @@ const (
 const (
 	CodeInvalidRequest = "invalid_request" // 400
 	CodeForbidden      = "forbidden"       // 403: peer not verified as the owner UID
-	CodeReadOnly       = "read_only"       // 403: conversation origin is child
+	CodeReadOnly       = "read_only"       // 403: conversation origin is child or archive
 	CodeNotFound       = "not_found"       // 404
 	CodeConflict       = "conflict"        // 409: request_id reused with a different command
 	CodeStaleTarget    = "stale_target"    // 409: expected_run_id is not the running run
@@ -214,10 +217,10 @@ type Conversation struct {
 	ID string `json:"id"` // store conversations.id
 	// Name: sessions.Session.Name for managed roots; tasks.Agent.Name for children.
 	Name string `json:"name,omitempty"`
-	// Title is Name, else a bounded first-line preview of the first user
-	// message. Display only. NEW (derived).
+	// Title is Name (for an archive its source title), else a bounded
+	// first-line preview of the first user message. Display only. NEW (derived).
 	Title    string `json:"title"`
-	Origin   string `json:"origin"`              // OriginSlack|OriginLocal|OriginChild. NEW (derived)
+	Origin   string `json:"origin"`              // OriginSlack|OriginLocal|OriginChild|OriginArchive. NEW (derived)
 	Writable bool   `json:"writable"`            // true for roots (OriginLocal, OriginSlack). NEW
 	ParentID string `json:"parent_id,omitempty"` // tasks.Agent.ParentID for children
 	CWD      string `json:"cwd,omitempty"`       // sessions.Session.CWD
@@ -227,7 +230,8 @@ type Conversation struct {
 	// that never ran. Active == LastRun.Status == "running".
 	LastRun *RunState `json:"last_run,omitempty"`
 	Active  bool      `json:"active"`
-	// LastActivityAt: newest of the last run start/finish. NEW (derived).
+	// LastActivityAt: newest of the last run start/finish; for an archive
+	// the time of its last message. NEW (derived).
 	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	// Queued counts pending inputs of all modes (Host.QueueCounts); filled
 	// by GET /v1/conversations only, absent when zero.
@@ -235,7 +239,8 @@ type Conversation struct {
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.
-// Default lists roots (slack and local); origin=child lists task agents.
+// Default lists roots (slack and local); origin=child lists task agents,
+// origin=archive imported history, newest last message first.
 type ConversationList struct {
 	Conversations []Conversation `json:"conversations"`
 	NextCursor    string         `json:"next_cursor,omitempty"` // opaque

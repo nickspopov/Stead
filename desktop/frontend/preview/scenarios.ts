@@ -297,6 +297,25 @@ function counted(d: Daemon): Daemon {
   return d;
 }
 
+/** Search for "ultramarine" to jump behind the newest page of a runless archive. */
+function importedScenario(): Scenario {
+  const d = new Daemon();
+  sidebar(d);
+  const titles = ["Choosing the chart colors", "Export settings", "Restoring the old map"];
+  titles.forEach((title, index) => {
+    const id = `archive-${String(index).padStart(32, "0")}`;
+    const start = Date.UTC(2025, 8, 22 + index, 10);
+    const count = index ? 2 : 620;
+    const last = new Date(start + (count - 1) * 60000).toISOString();
+    const data = d.addConversation(conversation(id, title, { origin: "archive", writable: false, last_activity_at: last, model: { provider: "", model: "" } }));
+    for (let i = 0; i < count; i++) {
+      const text = i === 17 ? "We settled on ultramarine for the depth contours." : i % 2 ? `Map revision ${i} is ready.` : `Can you check layer ${i + 1}?`;
+      data.rows.push({ id: 2000 + index * 1000 + i, kind: i % 2 ? "assistant" : "user", created_at: new Date(start + i * 60000).toISOString(), text: bt(text), source: { kind: "import", via: "local-code", name: title } });
+    }
+  });
+  return { daemon: d, selected: "c-release", interval: 0, tick: () => {}, work: [] };
+}
+
 /** deep-anchor: 320 short rows, and a saved READING anchor (m:1060) six pages behind the snapshot: a cold reload. */
 function deepAnchorScenario(): Scenario {
   const d = counted(new Daemon());
@@ -359,6 +378,7 @@ export const scenarios: Record<string, () => Scenario> = {
   "no-home": noHomeScenario,
   "long-content": longContentScenario,
   resources: resourcesScenario,
+  imported: importedScenario,
   "deep-anchor": deepAnchorScenario,
   "folded-history": foldedHistoryScenario,
   "report-card": reportCardScenario,

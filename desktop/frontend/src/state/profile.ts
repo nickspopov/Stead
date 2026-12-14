@@ -15,6 +15,10 @@ export interface ProfileStore {
   childPath: Signal<Conversation[]>;
   snapshot: Signal<Snapshot | null>;
   error: Signal<string>;
+  /** Imported read-only history, paged in by the sidebar; next is the cursor of the next page. */
+  archives: Signal<{ rows: Conversation[]; next: string; loaded: boolean; loading: boolean }>;
+  /** The header of the last archive conversation opened; it is on screen while selected names it. */
+  archive: Signal<Conversation | null>;
 }
 
 export const home = signal<HomeState | null>(null);
@@ -41,6 +45,8 @@ export function profileStore(profileId: string): ProfileStore {
       childPath: signal([]),
       snapshot: signal(null),
       error: signal(""),
+      archives: signal({ rows: [], next: "", loaded: false, loading: false }),
+      archive: signal(null),
     };
     stores.set(profileId, store);
   }
