@@ -2,10 +2,11 @@ package localapi
 
 import "encoding/json"
 
-// EventBoardChanged carries BoardPayload; ConversationID is empty for the global board.
+// EventBoardChanged carries BoardPayload; ConversationID is empty for global boards.
 const EventBoardChanged = "board.changed"
 
-// BoardGlobal is the {scope} path segment of the global board; any other value is a conversation ID.
+// BoardGlobal is the {scope} path segment of the unnamed global board. A named
+// global board is BoardGlobal+":"+slug; any other value is a conversation ID.
 const BoardGlobal = "global"
 
 // Board is GET /boards/{scope}: the latest revision (0 when never written) and
@@ -20,8 +21,21 @@ type Board struct {
 	Revision       int64           `json:"revision"`
 	UpdatedAt      string          `json:"updated_at,omitempty"`
 	State          json.RawMessage `json:"state,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	Live           bool            `json:"live,omitempty"`
 }
 
+// BoardSummary is one entry of GET /boards, the written global boards; Scope is
+// the {scope} path segment.
+type BoardSummary struct {
+	Scope          string `json:"scope"`
+	Name           string `json:"name"`
+	Title          string `json:"title"`
+	ConversationID string `json:"conversation_id"`
+	Revision       int64  `json:"revision"`
+}
+
+// BoardPayload.Scope is "conversation" or the {scope} path segment of a global board.
 type BoardPayload struct {
 	Scope string `json:"scope"`
 }

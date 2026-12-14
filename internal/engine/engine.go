@@ -26,6 +26,7 @@ import (
 )
 
 type Config struct {
+	BoardHome string // agent home for board projects and shared data sources
 	// ArtifactDirectory is the transport-configured absolute staging directory, not an agent cwd.
 	ArtifactDirectory                                                         string
 	Python, KernelScript, Provider, Model, System, Thinking, WorkingDirectory string
@@ -78,6 +79,7 @@ type Engine struct {
 	kernelMu   sync.Mutex
 	reflectMu  sync.Mutex // the home's single reflection run, reflection.go
 	boardMu    sync.Mutex
+	boardData  boardDataRuntime
 	compactMu  sync.Mutex             // compaction request state, compaction.go
 	boardActed map[string][]time.Time // accepted board actions per board in the last minute, board.go
 	closed     bool
@@ -664,6 +666,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	return final.Text, started, nil
 }
 func (e *Engine) Close() error {
+	e.closeBoardData()
 	e.mu.Lock()
 	e.closed = true
 	sessions := make([]*session, 0, len(e.sessions))
@@ -782,6 +785,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		return e.taskCapability(ctx, id, method, args)
 	}
 	if strings.HasPrefix(method, "board.") {
+		if method == "board.publish" || strings.HasPrefix(method, "board.source.") {
+			return e.boardDataCall(ctx, id, method, args)
+		}
 		return e.BoardCall(ctx, id, method, args)
 	}
 	if strings.HasPrefix(method, "reflection.") {

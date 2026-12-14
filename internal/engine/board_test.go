@@ -95,7 +95,7 @@ func TestBoardWriteValidationAndSizeBound(t *testing.T) {
 	ctx := context.Background()
 	e, _, parent := roleEngine(t)
 	big, _ := json.Marshal(map[string]string{"html": strings.Repeat("x", MaxBoardBytes+1)})
-	for _, args := range []string{`{}`, `{"html":"a","template":"todo"}`, `{"template":"nope"}`, `{"html":"a","data":{}}`, `{"html":"a","scope":"team"}`, `{"html":"a","extra":1}`, string(big)} {
+	for _, args := range []string{`{}`, `{"html":"a","template":"todo"}`, `{"template":"nope"}`, `{"html":"a","name":"Plan"}`, `{"html":"a","scope":"team"}`, `{"html":"a","extra":1}`, string(big)} {
 		if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(args)); err == nil {
 			t.Fatalf("accepted %.80s", args)
 		}

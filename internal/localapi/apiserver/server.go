@@ -151,7 +151,9 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations/{id}/messages/{mid}/attachments/{index}": s.attachment,
 		"GET /artifacts/{aid}": s.artifact,
 
+		"GET /boards":                 s.boards,
 		"GET /boards/{scope}":         s.board,
+		"GET /boards/{scope}/data":    s.boardData,
 		"POST /boards/{scope}/state":  s.boardState,
 		"POST /boards/{scope}/action": s.boardAction,
 	}

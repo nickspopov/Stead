@@ -95,7 +95,7 @@ func startDaemon(t *testing.T) *daemon {
 		ValidateModel: func(context.Context, string, string, string) error { return nil },
 		Models: []provider.Model{{Provider: "codex", ID: "gpt-5.5", Name: "GPT-5.5", ContextWindow: 400000, Input: []string{"text"}, Reasoning: true},
 			{Provider: provider.ClaudeCLIProvider, ID: "opus", Name: "Claude Opus", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true}},
-		Config: engine.Config{Python: python, KernelScript: script, Provider: "test", Model: "fake", Thinking: "low"}}
+		Config: engine.Config{BoardHome: home, Python: python, KernelScript: script, Provider: "test", Model: "fake", Thinking: "low"}}
 	hub := engine.NewHub()
 	runtime.Observer = hub
 	closers = append(closers, func() { runtime.Close() })

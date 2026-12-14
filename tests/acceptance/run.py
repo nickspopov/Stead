@@ -422,6 +422,42 @@ class CLIAcceptance(unittest.TestCase):
         finally:
             connection.close()
 
+    def check_shared_boards(self, socket_path, conversation, home):
+        def request(method, route, body=None, expected=200):
+            status, data = self.host_request(socket_path, method, "/v1/profiles/kira" + route, body)
+            self.assertEqual(status, expected, data)
+            return data
+
+        code = """import stead
+stead.board.source.create(name='count', python="open('runs', 'a').write('x'); print(42)", refresh=60)
+stead.board.write(name='summary', html='<p>{{ total }}</p>', sources={'total': 'count'})
+stead.board.write(html='<p>Preview</p>', source='count')"""
+        receipt = request("POST", "/commands", {"request_id": "boards", "type": "input.submit", "conversation_id": conversation,
+                          "payload": {"text": json.dumps({"mode": "tool", "code": code}), "mode": "follow_up"}}, 202)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and receipt.get("work_status") != "completed":
+            time.sleep(0.05)
+            receipt = request("GET", "/commands/boards")
+        self.assertEqual(receipt.get("work_status"), "completed", receipt)
+        self.assertEqual([b["scope"] for b in request("GET", "/boards")], ["global:summary"])
+        self.assertEqual(self.host_request(socket_path, "GET", "/v1/profiles/default/boards"), (200, []))
+        preview = "/boards/" + conversation
+        dashboard = "/boards/global:summary"
+        rev = request("GET", preview)["revision"]
+        request("POST", preview + "/state", {"revision": rev, "state": {"tab": 3}})
+        for path, want in [(dashboard, {"total": 42}), (preview, 42)]:
+            board = request("GET", path)
+            self.assertTrue(board["live"])
+            self.assertNotIn("sources", board)
+            while True:
+                result = request("GET", path + "/data?revision=" + str(board["revision"]))
+                if "data" in result or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(result.get("data"), want, result)
+        self.assertEqual(request("GET", preview)["state"], {"tab": 3})
+        self.assertEqual((home / "sources/count/runs").read_text(), "x")
+
     def test_host_serves_two_profiles_through_the_api(self):
         import hashlib
 
@@ -478,6 +514,7 @@ class CLIAcceptance(unittest.TestCase):
             answers[profile] = json.loads(rows[-1][0])["system"]
         self.assertTrue(answers["default"].startswith("You are Stead. You live in Stead, a personal-agent harness"))
         self.assertTrue(answers["kira"].startswith("You are Kira. You live in Stead, a personal-agent harness"))
+        self.check_shared_boards(socket_path, conversation, root / "agents/kira")
         # An unqualified stead CLI run from kira's kernel targets kira's home, not agents/default.
         code = f"import subprocess\nsubprocess.run([{self.binary!r}, 'status'], capture_output=True, text=True).stdout"
         status, created = self.host_request(socket_path, "POST", "/v1/profiles/kira/commands", {"request_id": "create-cli", "type": "conversation.create", "payload": {"name": "cli"}})

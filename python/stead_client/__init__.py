@@ -87,7 +87,7 @@ def install(module):
         "artifacts": ("publish",),
         "cache": ("retention",),
         "kernel": ("checkpoint",),
-        "board": ("write", "read", "clear", "templates"),
+        "board": ("write", "read", "clear", "templates", "list", "publish"),
         "slack": ("whereami", "thread", "history", "channels", "members", "users", "user", "permalink",
                   "canvas_read", "canvas_sections", "list_items", "list_info",
                   "reply", "post", "edit", "delete", "react", "canvas_create", "canvas_edit", "canvas_share", "canvas_delete",
@@ -101,6 +101,9 @@ def install(module):
     for name, namespace in list(vars(module).items()):
         if isinstance(namespace, CapabilityNamespace):
             setattr(module.a, name, AsyncCapabilityNamespace(module.acall, namespace._prefix, namespace._methods))
+    sources = ("create", "list")
+    module.board.source = CapabilityNamespace(module.call, "board.source", sources)
+    module.a.board.source = AsyncCapabilityNamespace(module.acall, "board.source", sources)
     from .processes import bind
     module.bash = bind(module.call, module.acall)
     def attach_image(*paths):

@@ -3,18 +3,24 @@ package apiserver
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
 )
 
-// boardConversation maps the {scope} path segment to the engine's board key:
-// "" for the global board, else an existing conversation ID.
-func (s *server) boardConversation(r *http.Request) (string, error) {
+// boardKey maps the {scope} path segment to the engine's board key: "" for the
+// unnamed global board, a named global scope as is (the engine checks the
+// slug), else an existing conversation ID.
+func (s *server) boardKey(r *http.Request) (string, error) {
 	scope := r.PathValue("scope")
 	if scope == localapi.BoardGlobal {
 		return "", nil
+	}
+	if strings.HasPrefix(scope, localapi.BoardGlobal+":") {
+		return scope, nil
 	}
 	_, err := s.conversationView(r.Context(), scope)
 	return scope, err
@@ -35,19 +41,56 @@ func boardError(err error) error {
 }
 
 func (s *server) board(w http.ResponseWriter, r *http.Request) error {
-	conversation, err := s.boardConversation(r)
+	key, err := s.boardKey(r)
 	if err != nil {
 		return err
 	}
-	b, err := s.Engine.ReadBoard(r.Context(), conversation)
+	b, err := s.Engine.ReadBoard(r.Context(), key)
 	if err != nil {
-		return err
+		return boardError(err)
 	}
 	return writeJSON(w, http.StatusOK, localapi.Board(b))
 }
 
+func (s *server) boards(w http.ResponseWriter, r *http.Request) error {
+	list, err := s.Engine.ListBoards(r.Context())
+	if err != nil {
+		return err
+	}
+	boards := make([]localapi.BoardSummary, len(list))
+	for i, b := range list {
+		boards[i] = localapi.BoardSummary(b)
+	}
+	return writeJSON(w, http.StatusOK, boards)
+}
+
+// boardData is GET /boards/{scope}/data?revision=N[&force=true]: the live data
+// of the shown revision, passed through as the engine encodes it.
+func (s *server) boardData(w http.ResponseWriter, r *http.Request) error {
+	key, err := s.boardKey(r)
+	if err != nil {
+		return err
+	}
+	query := r.URL.Query()
+	revision, err := strconv.ParseInt(query.Get("revision"), 10, 64)
+	if err != nil || revision < 1 {
+		return invalid("revision must be the shown board revision")
+	}
+	force := false
+	if query.Has("force") {
+		if force, err = strconv.ParseBool(query.Get("force")); err != nil {
+			return invalid("force must be a boolean")
+		}
+	}
+	data, err := s.Engine.BoardData(r.Context(), key, revision, force)
+	if err != nil {
+		return boardError(err)
+	}
+	return writeJSON(w, http.StatusOK, data)
+}
+
 func (s *server) boardState(w http.ResponseWriter, r *http.Request) error {
-	conversation, err := s.boardConversation(r)
+	key, err := s.boardKey(r)
 	if err != nil {
 		return err
 	}
@@ -55,14 +98,14 @@ func (s *server) boardState(w http.ResponseWriter, r *http.Request) error {
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err
 	}
-	if err = s.Engine.SetBoardState(r.Context(), conversation, req.Revision, req.State); err != nil {
+	if err = s.Engine.SetBoardState(r.Context(), key, req.Revision, req.State); err != nil {
 		return boardError(err)
 	}
 	return writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *server) boardAction(w http.ResponseWriter, r *http.Request) error {
-	conversation, err := s.boardConversation(r)
+	key, err := s.boardKey(r)
 	if err != nil {
 		return err
 	}
@@ -73,7 +116,7 @@ func (s *server) boardAction(w http.ResponseWriter, r *http.Request) error {
 	if !validRequestID(req.RequestID) {
 		return invalid("request_id must be 1..%d printable bytes without spaces or '/'", maxRequestIDBytes)
 	}
-	target, text, release, err := s.Engine.BoardAction(r.Context(), conversation, req.Revision, req.Label, req.Payload)
+	target, text, release, err := s.Engine.BoardAction(r.Context(), key, req.Revision, req.Label, req.Payload)
 	if err != nil {
 		return boardError(err)
 	}

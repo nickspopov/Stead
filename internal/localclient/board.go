@@ -5,13 +5,28 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/nickspopov/stead/internal/localapi"
 )
 
-// Board reads a board; scope is localapi.BoardGlobal or a conversation ID.
+// Boards lists the written global boards.
+func (c *Client) Boards(ctx context.Context) ([]localapi.BoardSummary, error) {
+	return get[[]localapi.BoardSummary](c, ctx, c.scoped("/boards"), nil)
+}
+
+// Board reads a board; scope is localapi.BoardGlobal, BoardGlobal+":"+slug or a conversation ID.
 func (c *Client) Board(ctx context.Context, scope string) (localapi.Board, error) {
 	return get[localapi.Board](c, ctx, c.scoped("/boards/"+url.PathEscape(scope)), nil)
+}
+
+// BoardData reads the live data of a board's shown revision; force refreshes its sources now.
+func (c *Client) BoardData(ctx context.Context, scope string, revision int64, force bool) (json.RawMessage, error) {
+	query := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+	if force {
+		query.Set("force", "true")
+	}
+	return get[json.RawMessage](c, ctx, c.scoped("/boards/"+url.PathEscape(scope)+"/data"), query)
 }
 
 // SetBoardState persists the board's UI state object.

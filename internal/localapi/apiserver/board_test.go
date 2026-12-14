@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +172,62 @@ func TestBoardActionRoutesToTheWriterOfTheShownRevision(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	if _, err = d.client.BoardAction(ctx, localapi.BoardGlobal, localapi.BoardActionRequest{RequestID: "g-cleared", Revision: 3, Label: "x", Payload: json.RawMessage(`{}`)}); apiCode(err) != localapi.CodeNotFound {
 		t.Fatalf("cleared board: %v", err)
+	}
+}
+
+// A named global board is listed, read, given data and announced as a global
+// board: its event reaches a conversation's stream without a conversation ID.
+func TestNamedGlobalBoardListDataAndEvent(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	conv := createLocal(t, d, "board-named", "")
+	updates := d.client.Subscribe(ctx, conv)
+	awaitConnected(t, updates)
+	if _, err := d.host.Engine.BoardCall(ctx, conv, "board.write", json.RawMessage(`{"scope":"global","name":"notes","title":"Notes","html":"<p>x</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for seen := false; !seen; {
+		select {
+		case u := <-updates:
+			if u.Event != nil && u.Event.Kind == localapi.EventBoardChanged {
+				var p localapi.BoardPayload
+				if json.Unmarshal(u.Event.Payload, &p) != nil || p.Scope != "global:notes" || u.Event.ConversationID != "" {
+					t.Fatalf("board.changed %+v %s", u.Event, u.Event.Payload)
+				}
+				seen = true
+			}
+		case <-deadline:
+			t.Fatal("no board.changed event")
+		}
+	}
+	boards, err := d.client.Boards(ctx)
+	want := []localapi.BoardSummary{{Scope: "global:notes", Name: "notes", Title: "Notes", ConversationID: conv, Revision: 1}}
+	if err != nil || !reflect.DeepEqual(boards, want) {
+		t.Fatalf("boards %+v %v", boards, err)
+	}
+	if b, err := d.client.Board(ctx, "global:notes"); err != nil || b.Name != "notes" || b.HTML != "<p>x</p>" || b.Revision != 1 {
+		t.Fatalf("board %+v %v", b, err)
+	}
+	if err = d.client.SetBoardState(ctx, "global:notes", 1, json.RawMessage(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := d.client.BoardData(ctx, "global:notes", 1, true)
+	if err != nil || string(data) != `{"version":"","sources":{}}` {
+		t.Fatalf("data %s %v", data, err)
+	}
+	if _, err = d.client.BoardData(ctx, "global:notes", 2, false); apiCode(err) != localapi.CodeConflict {
+		t.Fatalf("data of another revision: %v", err)
+	}
+	if _, err = d.client.Board(ctx, "global:Bad!"); apiCode(err) != localapi.CodeInvalidRequest {
+		t.Fatalf("invalid name: %v", err)
+	}
+	if _, err = d.client.BoardData(ctx, "missing", 1, false); apiCode(err) != localapi.CodeNotFound {
+		t.Fatalf("unknown conversation: %v", err)
+	}
+	for _, query := range []string{"", "?revision=0", "?revision=x", "?revision=1&force=maybe"} {
+		if status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/boards/global:notes/data"+query, ""); status != http.StatusBadRequest {
+			t.Fatalf("query %q: %d %s", query, status, body)
+		}
 	}
 }

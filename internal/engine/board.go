@@ -11,10 +11,13 @@ import (
 	"unicode"
 )
 
-// Boards are Stead's owner-facing HTML surfaces: one global board and one per
-// root conversation. Each is a single SQLite state row holding the latest
-// revision; the persisted UI state (SteadBoard.state) is a separate row so a
-// board.write keeps it.
+// Boards are Stead's owner-facing HTML surfaces: the unnamed global board, named
+// global boards and one board per root conversation. A board is addressed by its
+// key: "" for the unnamed global board, "global:<slug>" for a named one, else a
+// conversation ID. Unnamed and conversation boards are a SQLite state row each;
+// a named board is a project directory (board_project.go). The persisted UI state
+// (SteadBoard.state), pushed data and source spec are separate rows, so a
+// board.write can keep the state.
 
 const (
 	// MaxBoardBytes bounds the JSON-encoded board.write arguments, so a board
@@ -23,6 +26,7 @@ const (
 	MaxBoardStateBytes = 256 << 10
 	EventBoardChanged  = "board.changed"
 	BoardScopeGlobal   = "global"
+	boardNamedPrefix   = BoardScopeGlobal + ":"
 	boardScopeConv     = "conversation"
 	boardActionGap     = time.Second
 	boardActionBurst   = 10
@@ -32,10 +36,12 @@ const (
 
 func init() {
 	scope := "optional conversation (default; a subagent reads its root conversation's board) or global"
+	name := "optional named global board (lowercase letters, digits, _ and -, at most 64, starting with a letter or digit); implies scope global"
 	registerCapabilities(
-		Capability{"board.write", "Replace a board shown to the owner beside the chat (desktop Board tab, a narrow strip; global: Board page) with your own HTML document (sandboxed, inline CSS/JS only, no network) or a template with data; never blocks. Recipes: todo for checklists, actions for a yes/no confirmation, options for choosing a direction, questionnaire for several open questions. Inside the board, window.SteadBoard offers templates.{todo,actions,options,questionnaire,kanban,table,chart}(el, data), state.get()/set(obj) persisted per board, and send(payload, {label}) which arrives later as a [board action: label] input. Forwarded only after an owner click or key in the board (sends within the next few seconds also pass); at most one action per second and 10 per minute. Keeps the persisted state unless reset_state (always reset for actions and options). Arguments at most 1 MiB encoded. Root conversations only (any origin; the owner answers in the desktop app; from Slack, say in the thread that the board is waiting); returns {scope, revision}.", map[string]string{"html": "complete HTML document or fragment, or use template", "template": "todo, actions, options, questionnaire, kanban, table or chart, or use html", "data": "template data object (see board.templates)", "title": "optional board title", "scope": scope, "reset_state": "optional bool, default false: clear the persisted SteadBoard.state"}},
-		Capability{"board.read", "Read a board: title, html or template+data, revision, updated_at and the owner's persisted SteadBoard.state (ticked todos, moved cards, draft answers).", map[string]string{"scope": scope}},
-		Capability{"board.clear", "Clear a board and its persisted state (root conversations only).", map[string]string{"scope": scope}},
+		Capability{"board.write", "Replace a board shown to the owner beside the chat (desktop Board tab, a narrow strip; global boards: Board page) with your own HTML document (sandboxed, inline CSS/JS only, no network) or a template with data; never blocks. A named global board is a project directory boards/<name>/ in the agent home (board.json, index.html; edits to these files show on the next read, other files there are yours); actions on it go to the conversation that first wrote it unless rebind. Recipes: todo for checklists, actions for a yes/no confirmation, options for choosing a direction, questionnaire for several open questions. Inside the board, window.SteadBoard offers templates.{todo,actions,options,questionnaire,kanban,table,chart}(el, data), state.get()/set(obj) persisted per board, onData(fn) called with the board's data first and again on every update, and send(payload, {label}) which arrives later as a [board action: label] input. HTML text {{ path }} and <progress value=\"{{ path }}\" max=\"{{ path }}\"> fill from the data. Live data: source names one data source (its value is the data, alias $), sources maps aliases to sources (data is an object by alias, paths like alias.x); a source is a shared source name or inline {python or command, refresh, timeout}; a board without sources takes board.publish. Forwarded only after an owner click or key in the board (sends within the next few seconds also pass); at most one action per second and 10 per minute. Keeps the persisted state unless reset_state (always reset for actions and options). Arguments at most 1 MiB encoded. Root conversations only (any origin; the owner answers in the desktop app; from Slack, say in the thread that the board is waiting); returns {scope, revision}.", map[string]string{"html": "complete HTML document or fragment, or use template", "template": "todo, actions, options, questionnaire, kanban, table or chart, or use html", "data": "template data object (see board.templates), or initial data for html", "source": "optional data source: shared source name or inline {python|command, refresh, timeout}", "sources": "optional {alias: source} for several data sources", "title": "optional board title", "scope": scope, "name": name, "rebind": "optional bool, default false: send a named board's actions to this conversation from now on", "reset_state": "optional bool, default false: clear the persisted SteadBoard.state"}},
+		Capability{"board.read", "Read a board: title, html or template+data, revision, updated_at, live and the owner's persisted SteadBoard.state (ticked todos, moved cards, draft answers).", map[string]string{"scope": scope, "name": name}},
+		Capability{"board.list", "List the global boards (unnamed and named) with content: scope, name, title, conversation_id (receives actions) and revision.", map[string]string{}},
+		Capability{"board.clear", "Clear a board, its persisted state and data sources (root conversations only); other files of a named board's directory stay.", map[string]string{"scope": scope, "name": name}},
 		Capability{"board.templates", "Data shapes of the board templates (plain text everywhere): todo {groups:[{title,items:[{id,text,done,note}]}]}; actions {prompt,context,buttons:[{id,label,style:primary|secondary|danger}]} sends {choice:id} labelled with the button label, then shows the choice and disables the buttons; options {prompt,context,items:[{id,title,text,recommended:bool}],free_text:bool (default true: one optional note)} sends {choice:id,note} labelled with the item title, recommended items first; questionnaire {submit_label, topics:[{title,questions:[{id,prompt,context,options:[str],recommended:str,free_text:bool}]}]} sends {answers:{id:value}}; kanban {columns:[{id,title,cards:[{id,title,text}]}]} (stacked collapsible columns in the narrow strip); table {columns:[str],rows:[[cell]]}; chart {kind:bar|line,labels:[str],series:[{name,values:[num]}]}. State keys used: todo {done:{itemId:bool}}, actions {choice}, options {choice,note}, questionnaire {answers}, kanban {columns:{cardId:columnId},collapsed:{columnId:bool}}.", map[string]string{}},
 	)
 }
@@ -54,35 +60,135 @@ type Board struct {
 	Revision       int64           `json:"revision"`
 	UpdatedAt      string          `json:"updated_at,omitempty"`
 	State          json.RawMessage `json:"state,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	Live           bool            `json:"live,omitempty"`
 }
 
-func boardKey(conversation string) string {
-	if conversation == "" {
+// BoardSummary lists a global board; Scope is its full key on the wire.
+type BoardSummary struct {
+	Scope          string `json:"scope"`
+	Name           string `json:"name"`
+	Title          string `json:"title"`
+	ConversationID string `json:"conversation_id"`
+	Revision       int64  `json:"revision"`
+}
+
+// boardSlug reports whether s names a named global board.
+func boardSlug(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || i > 0 && (r == '_' || r == '-')) {
+			return false
+		}
+	}
+	return true
+}
+
+// boardName returns the slug of a named board key; a malformed one is invalid.
+func boardName(key string) (slug string, named bool, err error) {
+	slug, named = strings.CutPrefix(key, boardNamedPrefix)
+	if named && !boardSlug(slug) {
+		return "", false, fmt.Errorf("%w: board name must be 1..64 of a-z, 0-9, _ and -, starting with a letter or digit", ErrBoardInvalid)
+	}
+	return slug, named, nil
+}
+
+// boardKey is the state key prefix of a board; the three kinds never share one.
+func boardKey(key string) string {
+	if key == "" {
 		return "board/global"
 	}
-	return "board/conversation/" + conversation
+	if slug, ok := strings.CutPrefix(key, boardNamedPrefix); ok {
+		return "board/named/" + slug
+	}
+	return "board/conversation/" + key
 }
 
-// ReadBoard returns the board of a conversation, or the global board for "".
-// A board never written has revision 0.
-func (e *Engine) ReadBoard(ctx context.Context, conversation string) (Board, error) {
-	board := Board{Scope: boardScopeConv, ConversationID: conversation}
-	if conversation == "" {
-		board.Scope = BoardScopeGlobal
-	}
-	raw, err := e.Store.GetState(ctx, boardKey(conversation))
-	if err != nil || raw == nil {
-		return board, err
-	}
-	if err := json.Unmarshal(raw, &board); err != nil {
-		return board, err
-	}
-	board.State, err = e.Store.GetState(ctx, boardKey(conversation)+"/state")
+func boardHasContent(board Board) bool { return board.HTML != "" || board.Template != "" }
+
+// ReadBoard returns the board of key. A board never written has revision 0.
+func (e *Engine) ReadBoard(ctx context.Context, key string) (Board, error) {
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	return e.readBoard(ctx, key)
+}
+
+// readBoard is ReadBoard for callers holding boardMu.
+func (e *Engine) readBoard(ctx context.Context, key string) (Board, error) {
+	board, _, err := e.readBoardWithSources(ctx, key)
 	return board, err
 }
 
+// readBoardWithSources reads a board and its stored source spec (or nil) from
+// one snapshot; the caller holds boardMu.
+func (e *Engine) readBoardWithSources(ctx context.Context, key string) (Board, json.RawMessage, error) {
+	slug, named, err := boardName(key)
+	if err != nil {
+		return Board{}, nil, err
+	}
+	var board Board
+	var sources json.RawMessage
+	switch {
+	case named:
+		board, sources, err = e.readBoardProject(ctx, slug)
+	case key == "":
+		board, err = e.readBoardRow(ctx, key, Board{Scope: BoardScopeGlobal})
+	default:
+		board, err = e.readBoardRow(ctx, key, Board{Scope: boardScopeConv, ConversationID: key})
+	}
+	if err != nil || board.Revision == 0 {
+		return board, nil, err
+	}
+	if !named && board.Live {
+		if sources, err = e.Store.GetState(ctx, boardKey(key)+"/sources"); err != nil {
+			return board, nil, err
+		}
+	}
+	board.State, err = e.Store.GetState(ctx, boardKey(key)+"/state")
+	return board, sources, err
+}
+
+func (e *Engine) readBoardRow(ctx context.Context, key string, board Board) (Board, error) {
+	raw, err := e.Store.GetState(ctx, boardKey(key))
+	if err != nil || raw == nil {
+		return board, err
+	}
+	return board, json.Unmarshal(raw, &board)
+}
+
+// ListBoards returns the global boards with content, the unnamed one first, then by name.
+// A named board whose files do not parse is left out; reading it reports why.
+func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	boards := []BoardSummary{}
+	global, err := e.readBoard(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	if boardHasContent(global) {
+		boards = append(boards, boardSummary(global))
+	}
+	slugs, err := e.boardProjects()
+	if err != nil {
+		return nil, err
+	}
+	for _, slug := range slugs {
+		if board, _, err := e.readBoardProject(ctx, slug); err == nil && boardHasContent(board) {
+			boards = append(boards, boardSummary(board))
+		}
+	}
+	return boards, nil
+}
+
+func boardSummary(b Board) BoardSummary {
+	return BoardSummary{Scope: b.Scope, Name: b.Name, Title: b.Title, ConversationID: b.ConversationID, Revision: b.Revision}
+}
+
 // SetBoardState replaces the persisted UI state of the board at revision.
-func (e *Engine) SetBoardState(ctx context.Context, conversation string, revision int64, state json.RawMessage) error {
+func (e *Engine) SetBoardState(ctx context.Context, key string, revision int64, state json.RawMessage) error {
 	if len(state) > MaxBoardStateBytes {
 		return fmt.Errorf("%w: state exceeds %d bytes", ErrBoardInvalid, MaxBoardStateBytes)
 	}
@@ -92,24 +198,30 @@ func (e *Engine) SetBoardState(ctx context.Context, conversation string, revisio
 	}
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
-	if _, err := e.currentBoard(ctx, conversation, revision); err != nil {
+	if _, err := e.currentBoard(ctx, key, revision); err != nil {
 		return err
 	}
-	return e.Store.PutState(ctx, boardKey(conversation)+"/state", state)
+	return e.Store.PutState(ctx, boardKey(key)+"/state", state)
 }
 
-// currentBoard returns the board when it has content at exactly revision.
-func (e *Engine) currentBoard(ctx context.Context, conversation string, revision int64) (Board, error) {
-	board, err := e.ReadBoard(ctx, conversation)
+// currentBoard returns the board when it has content at exactly revision; the caller holds boardMu.
+func (e *Engine) currentBoard(ctx context.Context, key string, revision int64) (Board, error) {
+	board, _, err := e.currentBoardWithSources(ctx, key, revision)
+	return board, err
+}
+
+// currentBoardWithSources is currentBoard with the source spec of the same snapshot.
+func (e *Engine) currentBoardWithSources(ctx context.Context, key string, revision int64) (Board, json.RawMessage, error) {
+	board, sources, err := e.readBoardWithSources(ctx, key)
 	switch {
 	case err != nil:
-		return board, err
-	case board.Revision == 0 || board.HTML == "" && board.Template == "":
-		return board, ErrBoardNotFound
+		return board, nil, err
+	case board.Revision == 0 || !boardHasContent(board):
+		return board, nil, ErrBoardNotFound
 	case board.Revision != revision:
-		return board, fmt.Errorf("%w: shown revision %d, current %d", ErrBoardConflict, revision, board.Revision)
+		return board, nil, fmt.Errorf("%w: shown revision %d, current %d", ErrBoardConflict, revision, board.Revision)
 	}
-	return board, nil
+	return board, sources, nil
 }
 
 // boardLabel keeps a label to one printable line without the brackets of host labels.
@@ -127,7 +239,7 @@ func boardLabel(label string) string {
 // conversation that wrote that revision. It reserves a rate slot (one per
 // second and boardActionBurst per minute per board); call release when the input
 // was not admitted.
-func (e *Engine) BoardAction(ctx context.Context, conversation string, revision int64, label string, payload json.RawMessage) (target, text string, release func(), err error) {
+func (e *Engine) BoardAction(ctx context.Context, key string, revision int64, label string, payload json.RawMessage) (target, text string, release func(), err error) {
 	label = boardLabel(label)
 	if label == "" || len(label) > 200 {
 		return "", "", nil, fmt.Errorf("%w: label must be 1..200 bytes of text", ErrBoardInvalid)
@@ -138,15 +250,18 @@ func (e *Engine) BoardAction(ctx context.Context, conversation string, revision 
 	}
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
-	board, err := e.currentBoard(ctx, conversation, revision)
+	board, err := e.currentBoard(ctx, key, revision)
 	if err != nil {
 		return "", "", nil, err
+	}
+	if board.ConversationID == "" {
+		return "", "", nil, fmt.Errorf("%w: no conversation owns this board yet; write it with board.write", ErrBoardInvalid)
 	}
 	text = fmt.Sprintf("[board action: %s] (%s board %q, revision %d)\n%s", label, board.Scope, board.Title, board.Revision, compact)
 	if len(text) > MaxBoardActionBytes {
 		return "", "", nil, fmt.Errorf("%w: action exceeds %d bytes", ErrBoardInvalid, MaxBoardActionBytes)
 	}
-	key := boardKey(conversation)
+	key = boardKey(key)
 	now := time.Now()
 	recent := e.boardActed[key][:0:0]
 	for _, at := range e.boardActed[key] {
@@ -186,10 +301,14 @@ var (
 func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	var a struct {
 		Scope      string          `json:"scope"`
+		Name       string          `json:"name"`
 		Title      *string         `json:"title"`
 		HTML       *string         `json:"html"`
 		Template   *string         `json:"template"`
 		Data       json.RawMessage `json:"data"`
+		Source     json.RawMessage `json:"source"`
+		Sources    json.RawMessage `json:"sources"`
+		Rebind     bool            `json:"rebind"`
 		ResetState bool            `json:"reset_state"`
 	}
 	if len(raw) > 0 {
@@ -201,31 +320,46 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 	if err != nil {
 		return nil, err
 	}
-	conversation := root
-	switch a.Scope {
-	case "", boardScopeConv:
-	case BoardScopeGlobal:
-		conversation = ""
+	key := root
+	switch {
+	case a.Name != "":
+		if a.Scope != "" && a.Scope != BoardScopeGlobal {
+			return nil, fmt.Errorf("%s: a named board is global", method)
+		}
+		key = boardNamedPrefix + a.Name
+		if _, _, err := boardName(key); err != nil {
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
+	case a.Scope == "" || a.Scope == boardScopeConv:
+	case a.Scope == BoardScopeGlobal:
+		key = ""
 	default:
 		return nil, fmt.Errorf("%s: scope must be conversation or global", method)
 	}
-	if method == "board.templates" {
+	switch method {
+	case "board.templates":
 		return json.Marshal(capabilityCatalog[method].Description)
-	}
-	if method == "board.read" {
-		board, err := e.ReadBoard(ctx, conversation)
+	case "board.list":
+		boards, err := e.ListBoards(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(boards)
+	case "board.read":
+		board, err := e.ReadBoard(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 		return marshalBoard(board)
-	}
-	if method != "board.write" && method != "board.clear" {
+	case "board.write", "board.clear":
+	default:
 		return nil, fmt.Errorf("unknown capability %q", method)
 	}
 	if isChild {
 		return nil, fmt.Errorf("%s requires a root conversation; subagents may only read boards", method)
 	}
 	next := Board{}
+	var sources json.RawMessage
 	if method == "board.write" {
 		html, template := deref(a.HTML), deref(a.Template)
 		if (html == "") == (template == "") {
@@ -234,37 +368,65 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 		if template != "" && !boardTemplates[template] {
 			return nil, fmt.Errorf("board.write: unknown template %q; use todo, actions, options, questionnaire, kanban, table or chart", template)
 		}
-		if template != "" && len(a.Data) > 0 && !json.Valid(a.Data) {
+		if len(a.Data) > 0 && !json.Valid(a.Data) {
 			return nil, errors.New("board.write: data must be JSON")
 		}
-		if html != "" && len(a.Data) > 0 {
-			return nil, errors.New("board.write: data goes with template; embed data in html instead")
-		}
-		next = Board{Title: deref(a.Title), HTML: html, Template: template, Data: a.Data}
 		if len(raw) > MaxBoardBytes {
 			return nil, fmt.Errorf("board.write: arguments exceed %d encoded bytes", MaxBoardBytes)
 		}
+		if sources, err = e.prepareBoardSources(a.Source, a.Sources, a.Data); err != nil {
+			return nil, fmt.Errorf("board.write: %w", err)
+		}
+		next = Board{Title: deref(a.Title), HTML: html, Template: template, Data: a.Data, Live: len(sources) > 0}
 	}
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
-	current, err := e.ReadBoard(ctx, conversation)
-	if err != nil {
+	var current Board
+	if a.Name != "" {
+		// Only the managed row: a write or clear must repair a project whose files no longer read.
+		meta, err := e.readBoardMeta(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		current = Board{Scope: key, Name: a.Name, Revision: meta.Revision, ConversationID: meta.ConversationID, Live: true}
+	} else if current, err = e.readBoard(ctx, key); err != nil {
 		return nil, err
 	}
-	next.Scope, next.ConversationID = current.Scope, root
+	next.Scope, next.Name, next.ConversationID = current.Scope, current.Name, root
+	if current.Name != "" && current.ConversationID != "" && !a.Rebind {
+		next.ConversationID = current.ConversationID
+	}
 	next.Revision = current.Revision + 1
 	next.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	value, err := marshalBoard(next)
+	prefix := boardKey(key)
+	values := map[string]json.RawMessage{prefix + "/push": json.RawMessage(`{}`)}
+	// A new actions or options board is a new question: a kept choice would show it answered.
+	if method == "board.clear" || a.ResetState || next.Template == "actions" || next.Template == "options" {
+		values[prefix+"/state"] = json.RawMessage(`{}`)
+	}
+	if next.Name != "" {
+		values[prefix], err = e.writeBoardProject(next, sources)
+	} else {
+		values[prefix], err = marshalBoard(next)
+		values[prefix+"/sources"] = json.RawMessage(`null`)
+		if sources != nil {
+			values[prefix+"/sources"] = sources
+		}
+	}
+	if err == nil {
+		err = e.Store.PutStates(ctx, values)
+	}
 	if err != nil {
 		return nil, err
 	}
-	values := map[string]json.RawMessage{boardKey(conversation): value}
-	// A new actions or options board is a new question: a kept choice would show it answered.
-	if method == "board.clear" || a.ResetState || next.Template == "actions" || next.Template == "options" {
-		values[boardKey(conversation)+"/state"] = json.RawMessage(`{}`)
+	if current.Live {
+		if err := e.forgetBoardSources(ctx, key); err != nil {
+			return nil, err
+		}
 	}
-	if err := e.Store.PutStates(ctx, values); err != nil {
-		return nil, err
+	conversation := key
+	if next.Name != "" {
+		conversation = ""
 	}
 	e.observe(Event{Kind: EventBoardChanged, ConversationID: conversation, Status: next.Scope})
 	return json.Marshal(map[string]any{"scope": next.Scope, "revision": next.Revision, "updated_at": next.UpdatedAt})
