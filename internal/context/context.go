@@ -405,6 +405,9 @@ func historyTokens(messages []store.Message, cfg Config) (int, error) {
 		return 0, err
 	}
 	for i := range projected {
+		if projected[i].Role == "user" {
+			projected[i].Text += VoiceNote(projected[i].Source)
+		}
 		if cfg.ProviderData == nil {
 			projected[i].ProviderData = nil
 		} else if projected[i].ProviderData, err = cfg.ProviderData(projected[i].ProviderData); err != nil {

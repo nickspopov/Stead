@@ -69,7 +69,11 @@ func (s *server) create(ctx context.Context, requestID string, p localapi.Create
 }
 
 func (s *server) submit(ctx context.Context, requestID, conversation string, p localapi.InputPayload) (localapi.Receipt, error) {
-	return receipt(s.Host.SendInput(ctx, host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs}))
+	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs}
+	if p.Voice != nil {
+		req.Voice, req.VoiceContext = true, p.Voice.Context
+	}
+	return receipt(s.Host.SendInput(ctx, req))
 }
 
 func (s *server) deliver(ctx context.Context, requestID, conversation string, p localapi.ChannelPayload) (localapi.Receipt, error) {

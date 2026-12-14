@@ -77,8 +77,9 @@ const (
 	EventSnapshotInvalidate = "snapshot.invalidate"
 
 	// MaxInputBytes reuses the chat CLI's 1 MiB line bound.
-	MaxInputBytes = 1 << 20
-	maxRequestID  = 128
+	MaxInputBytes        = 1 << 20
+	maxRequestID         = 128
+	MaxVoiceContextRunes = 1000
 )
 
 // StopScope is Engine.Cancel's actual effect on one conversation. Children,
@@ -517,6 +518,10 @@ type InputRequest struct {
 	RequestID, ConversationID, Text, Mode string
 	// AttachmentIDs are staged owner images (StageAttachment), follow_up only.
 	AttachmentIDs []string
+	// Voice marks Text as the owner's recognized speech (Source.Via voice);
+	// VoiceContext is the earlier voice dialogue the model sees as context.
+	Voice        bool
+	VoiceContext string
 }
 
 func inputKey(requestID string) string { return "local:" + requestID }
@@ -553,9 +558,20 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	if len(req.AttachmentIDs) > 0 && req.Mode != ModeFollowUp {
 		return Receipt{}, fmt.Errorf("%w: inputs with attachments run as the next turn; use mode follow_up", ErrInvalid)
 	}
-	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode,
-		Digest: digest(append([]string{CommandInput, req.ConversationID, req.Mode, req.Text}, req.AttachmentIDs...)...)}
-	return h.admit(ctx, r, req.Text, req.AttachmentIDs, store.Source{Kind: "owner", Via: "local", RequestID: req.RequestID})
+	parts := append([]string{CommandInput, req.ConversationID, req.Mode, req.Text}, req.AttachmentIDs...)
+	source := store.Source{Kind: "owner", Via: "local", RequestID: req.RequestID}
+	if req.Voice {
+		if req.Mode != ModeFollowUp {
+			return Receipt{}, fmt.Errorf("%w: voice input runs as the next turn; use mode follow_up", ErrInvalid)
+		}
+		if !utf8.ValidString(req.VoiceContext) || utf8.RuneCountInString(req.VoiceContext) > MaxVoiceContextRunes {
+			return Receipt{}, fmt.Errorf("%w: voice context must be UTF-8 of at most %d characters", ErrInvalid, MaxVoiceContextRunes)
+		}
+		parts = append(parts, "voice", req.VoiceContext)
+		source.Via, source.VoiceContext = "voice", req.VoiceContext
+	}
+	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode, Digest: digest(parts...)}
+	return h.admit(ctx, r, req.Text, req.AttachmentIDs, source)
 }
 
 // ChannelRequest is a message an external program delivers over a named
@@ -613,6 +629,9 @@ func (h *Host) admit(ctx context.Context, first Receipt, text string, attachment
 		r.ConversationID = first.ConversationID
 	}
 	origin, err := h.requireRoot(ctx, first.ConversationID)
+	if err == nil && source.Kind == "owner" && source.Via == "voice" && origin != OriginLocal {
+		err = fmt.Errorf("%w: voice input needs a local root conversation", ErrUnsupported)
+	}
 	if err != nil {
 		if r != nil {
 			return Receipt{}, h.reject(durable, *r, err)

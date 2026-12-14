@@ -282,7 +282,7 @@ type Row struct {
 
 // Source mirrors store.Source (internal/store/store.go): who produced a row,
 // recorded at admission. Kind is owner, assistant, tool, subagent, agent, host,
-// job or channel; the other fields depend on it: Via (owner: local|slack; Relation owner on Slack rows whose sender
+// job or channel; the other fields depend on it: Via (owner: local|voice|slack; Relation owner on Slack rows whose sender
 // the adapter checked), a Slack peer agent is channel slack with Relation peer, ID/Name/Relation (agent), ID/Name/
 // Status/Update (subagent), Event (host, tool), ID/Name/JobKind (job), Via/ID/
 // Name/Relation = channel/message id/sender/trust (channel). WorkID is
@@ -411,6 +411,17 @@ type InputPayload struct {
 	// AttachmentIDs are staged owner images (StagedAttachment.ID), at most
 	// MaxInputAttachments, follow_up only. Consumed on admission.
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	// Voice marks Text as the owner's recognized speech: the row's
+	// Source.Via is voice and the turn gets the host's voice instruction.
+	// follow_up in a local root only.
+	Voice *VoiceInput `json:"voice,omitempty"`
+}
+
+// VoiceInput is InputPayload.Voice. Context is the earlier voice dialogue, at
+// most 1000 Unicode code points; the model sees it as context only, and
+// it is never shown in history.
+type VoiceInput struct {
+	Context string `json:"context"`
 }
 
 // StopPayload is conversation.stop. It runs Engine.Cancel

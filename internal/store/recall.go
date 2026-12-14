@@ -248,6 +248,7 @@ func (s *Store) RecallRead(ctx context.Context, only string, messageID, through 
 			if err := json.Unmarshal([]byte(source), m.Source); err != nil {
 				return RecallPage{}, fmt.Errorf("message %d source: %w", m.ID, err)
 			}
+			m.Source.VoiceContext = ""
 		}
 		if created > 0 {
 			m.CreatedAt = time.Unix(0, created).UTC().Format(time.RFC3339)

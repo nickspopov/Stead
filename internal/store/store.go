@@ -69,6 +69,10 @@ type Source struct {
 	// HostTextAt is the byte offset in an input row's text where lines the
 	// host appended (attachment paths and errors) begin; zero when none.
 	HostTextAt int `json:"host_text_at,omitempty"`
+	// VoiceContext is the earlier voice dialogue of a Via voice owner row.
+	// Only the engine's model request shows it; reads for clients and recall
+	// leave it out.
+	VoiceContext string `json:"voice_context,omitempty"`
 }
 
 type Store struct {

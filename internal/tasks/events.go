@@ -37,7 +37,7 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 	}
 	// Owner input from a local client answers locally, also in a Slack-routed root.
 	destination := ""
-	if source.Kind != "owner" || source.Via != "local" {
+	if source.Kind != "owner" || (source.Via != "local" && source.Via != "voice") {
 		var err error
 		if destination, err = s.destination(ctx, conversation); err != nil {
 			return Admission{}, err

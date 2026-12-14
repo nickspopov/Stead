@@ -351,6 +351,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if fitErr != nil {
 				return "", started, fitErr
 			}
+			if m.Role == "user" {
+				text += contextmanager.VoiceNote(m.Source)
+			}
 			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images}
 		}
 		goal, goalErr := e.GoalPrompt(ctx, id)
