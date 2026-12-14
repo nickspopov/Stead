@@ -181,6 +181,9 @@ func TestHistoryPagesAreCompleteAcrossStepEdges(t *testing.T) {
 	if err != nil || len(full.Runs) != 1 || full.Runs[0].ID != completed {
 		t.Fatalf("oldest page runs = %+v err %v", full.Runs, err)
 	}
+	if full.Runs[0].FinalMessageID == 0 || snapshot.Runs[0].FinalMessageID != 0 {
+		t.Fatalf("final message ids: completed %+v, running %+v", full.Runs[0], snapshot.Runs[0])
+	}
 	for _, page := range []localapi.HistoryPage{{Runs: snapshot.Runs}, tail, full} {
 		for _, run := range page.Runs {
 			s := byID[run.ID]

@@ -50,7 +50,7 @@ func main() {
 		// A file dropped on a WKWebView would navigate the window to it; Wails
 		// hands the dropped paths to Go instead (watchDrops).
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: true},
-		Mac:         &mac.Options{TitleBar: mac.TitleBarHiddenInset(), About: &mac.AboutInfo{Title: "Stead", Message: "Stead agent window. Closing the window does not stop the agent."}},
+		Mac:         &mac.Options{Preferences: &mac.Preferences{EnableAutoplayWithoutUserAction: mac.Enabled}, TitleBar: mac.TitleBarHiddenInset(), About: &mac.AboutInfo{Title: "Stead", Message: "Stead agent window. Closing the window does not stop the agent."}},
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

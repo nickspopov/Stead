@@ -117,6 +117,7 @@ func purgeConversation(ctx context.Context, tx *sql.Tx, id, protectedKey string)
 		"DELETE FROM run_events WHERE conversation_id=?",
 		"DELETE FROM runs WHERE conversation_id=?",
 		"DELETE FROM summaries WHERE conversation_id=?",
+		"DELETE FROM voice_chunks WHERE conversation_id=?",
 		"DELETE FROM messages WHERE conversation_id=?",
 		"DELETE FROM conversations WHERE id=?",
 	}

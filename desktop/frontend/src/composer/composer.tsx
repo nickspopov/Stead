@@ -44,6 +44,8 @@ export interface ComposerProps {
   attachments?: ComponentChildren;
   /** Control-row items owned by other items: attach, model and thinking chips, context gauge. */
   footer?: ComponentChildren;
+  /** Control-row items just before Send. */
+  actions?: ComponentChildren;
 }
 
 /** Caption is a local command note (paused commands, /cwd), not delivery state. */
@@ -394,6 +396,7 @@ export function Composer(props: ComposerProps) {
         {props.showHints !== false && !softKeys.value && (
           <span class="composer-keys">{running ? (images || !steers ? "↵ Queue" : "↵ Steer · ⇧⌘↵ Queue") : "↵ Send · ⇧↵ New line"}</span>
         )}
+        {props.actions}
         <Tooltip text={block || (steers && !images ? STEER_HELP : "")}>
           <button type="button" class="btn primary send" disabled={inFlight || !!block} onClick={() => sendMode(primary)}>
             {label}

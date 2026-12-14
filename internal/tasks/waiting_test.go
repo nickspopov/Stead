@@ -205,7 +205,7 @@ func TestChildWaitsForItsChildren(t *testing.T) {
 }
 
 func TestWaitingChildIsWokenWhenWorkEndsWithoutEvent(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRunOrigin(context.Background(), "root", store.Source{RequestID: "parent-request"})
 	s, engine := openCommands(t, "")
 	child, err := s.Spawn(ctx, "root", "builder", "kickoff")
 	if err != nil {
@@ -227,7 +227,7 @@ func TestWaitingChildIsWokenWhenWorkEndsWithoutEvent(t *testing.T) {
 		}
 	}
 	var wakes int
-	if err = s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE conversation_id=? AND prompt=?`, child.ID, WaitEnded).Scan(&wakes); err != nil || wakes != 1 {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE conversation_id=? AND prompt=? AND json_extract(source,'$.origin_request_id')='parent-request'`, child.ID, WaitEnded).Scan(&wakes); err != nil || wakes != 1 {
 		t.Fatalf("wakes %d %v", wakes, err)
 	}
 	settle(t, s)

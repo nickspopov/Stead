@@ -88,7 +88,7 @@ func (e *Engine) NotifyProcess(ctx context.Context, event processes.Event) error
 	if event.Destination != nil {
 		enqueueCtx = tasks.WithRunDestination(ctx, event.OwnerID, *event.Destination)
 	}
-	_, err = e.Tasks.Enqueue(enqueueCtx, event.OwnerID, event.ID, "[bash-done]\n"+string(data), store.Source{Kind: "host", Event: "bash-done", ID: event.Handle.ID})
+	_, err = e.Tasks.Enqueue(enqueueCtx, event.OwnerID, event.ID, "[bash-done]\n"+string(data), store.Source{Kind: "host", Event: "bash-done", ID: event.Handle.ID, OriginRequestID: event.OriginRequestID})
 	if errors.Is(err, tasks.ErrRecipientCancelled) {
 		return nil
 	}

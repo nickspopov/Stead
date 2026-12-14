@@ -242,8 +242,8 @@ func (s *Service) execute(ctx context.Context, w work) {
 	s.mu.Unlock()
 	defer func() { cancel(); s.mu.Lock(); delete(s.active, w.id); s.mu.Unlock() }()
 	// Cancellation can win between the durable claim and active registration.
-	var status, destination string
-	if err := s.db.QueryRowContext(runCtx, `SELECT status,destination FROM work WHERE id=?`, w.id).Scan(&status, &destination); err != nil {
+	var status, destination, rawSource string
+	if err := s.db.QueryRowContext(runCtx, `SELECT status,destination,source FROM work WHERE id=?`, w.id).Scan(&status, &destination, &rawSource); err != nil {
 		s.finish(context.WithoutCancel(ctx), w, "", err, ctx.Err() != nil)
 		return
 	}
@@ -254,9 +254,13 @@ func (s *Service) execute(ctx context.Context, w work) {
 	if status != "running" {
 		return
 	}
-	runCtx = WithRunDestination(runCtx, w.conv, destination)
+	source, err := decodeSource(rawSource)
+	if err != nil {
+		s.finish(context.WithoutCancel(ctx), w, "", err, false)
+		return
+	}
+	runCtx = withRunOrigin(WithRunDestination(runCtx, w.conv, destination), w.conv, source)
 	var result string
-	var err error
 	if w.kind == "watch" {
 		var spec WatchSpec
 		err = json.Unmarshal([]byte(w.watchSpec), &spec)
@@ -563,18 +567,18 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
 	if err != nil {
 		return err
 	}
 	type notice struct {
-		id, child, parent, name, status, result, err, destination, sender string
-		notify                                                            int
+		id, child, parent, name, status, result, err, destination, sender, source string
+		notify                                                                    int
 	}
 	notices := []notice{}
 	for rows.Next() {
 		var n notice
-		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify); err != nil {
+		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify, &n.source); err != nil {
 			rows.Close()
 			return err
 		}
@@ -599,7 +603,13 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		if update {
 			prompt = fmt.Sprintf("[subagent-update %s]\n\nSubagent %q (%s) update: %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
 		}
-		source := store.Source{Kind: "subagent", ID: n.child, Name: n.name, Status: n.status, Update: update}
+		var done store.Source
+		if done, err = decodeSource(n.source); err != nil {
+			return err
+		}
+		// Only a continuation carries its origin upward: input admitted
+		// directly to the child does not belong to the parent's requests.
+		source := store.Source{Kind: "subagent", ID: n.child, Name: n.name, Status: n.status, Update: update, OriginRequestID: done.OriginRequestID}
 		if n.err != "" {
 			prompt += "\nError: " + n.err
 		}
@@ -696,9 +706,20 @@ func (s *Service) wake(ctx context.Context, agent, deferred string) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixNano()
+	var raw string
+	if err = tx.QueryRowContext(ctx, `SELECT source FROM work WHERE id=? AND conversation_id=?`, deferred, agent).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	original, err := decodeSource(raw)
+	if err != nil {
+		return err
+	}
 	// A turn that ran meanwhile changed deferred_work or still owns work; the
 	// guard keeps at most one live wake, so the key need not.
-	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,notify_parent,source) SELECT ?,a.id,?,?,'pending',?,?,1,? FROM agents a WHERE a.id=? AND a.deferred_work=? AND a.status NOT IN ('cancelled','deleted') AND NOT `+ownActiveWork, id(), "wait-ended:"+id(), WaitEnded, now, now, encodeSource(store.Source{Kind: "host", Event: "wait-ended"}), agent, deferred)
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,notify_parent,source) SELECT ?,a.id,?,?,'pending',?,?,1,? FROM agents a WHERE a.id=? AND a.deferred_work=? AND a.status NOT IN ('cancelled','deleted') AND NOT `+ownActiveWork, id(), "wait-ended:"+id(), WaitEnded, now, now, encodeSource(store.Source{Kind: "host", Event: "wait-ended", OriginRequestID: original.OriginRequestID}), agent, deferred)
 	if err != nil {
 		return err
 	}

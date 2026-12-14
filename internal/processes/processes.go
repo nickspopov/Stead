@@ -44,6 +44,8 @@ type Options struct {
 	// Destination is the transport destination of the run that started the
 	// process ("" keeps its completion local); nil when no run decided it.
 	Destination *string `json:"-"`
+	// OriginRequestID is tasks.RunOrigin of the run that started the process.
+	OriginRequestID string `json:"-"`
 }
 type Handle struct {
 	Generation int64      `json:"generation"`
@@ -70,8 +72,9 @@ type Event struct {
 	ID      string `json:"id"`
 	OwnerID string `json:"owner_id"`
 	Handle  Handle `json:"handle"`
-	// Destination is Options.Destination of the start.
-	Destination *string `json:"-"`
+	// Destination and OriginRequestID are those of Options at the start.
+	Destination     *string `json:"-"`
+	OriginRequestID string  `json:"-"`
 }
 type Service struct {
 	cfg       Config
@@ -159,7 +162,7 @@ func openDB(root string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
- CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,command TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,persistent INTEGER NOT NULL,status TEXT NOT NULL,pid INTEGER NOT NULL DEFAULT 0,exit_code INTEGER,error TEXT NOT NULL DEFAULT '',created_ns INTEGER NOT NULL,finished_ns INTEGER,memory_limit INTEGER NOT NULL,disk_limit INTEGER NOT NULL,kill_grace_ns INTEGER,notified INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,destination TEXT);
+ CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,command TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,persistent INTEGER NOT NULL,status TEXT NOT NULL,pid INTEGER NOT NULL DEFAULT 0,exit_code INTEGER,error TEXT NOT NULL DEFAULT '',created_ns INTEGER NOT NULL,finished_ns INTEGER,memory_limit INTEGER NOT NULL,disk_limit INTEGER NOT NULL,kill_grace_ns INTEGER,notified INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,destination TEXT,origin_request_id TEXT NOT NULL DEFAULT '');
  CREATE INDEX IF NOT EXISTS executions_owner ON executions(owner,created_ns);`)
 	if err != nil {
 		db.Close()
@@ -188,7 +191,7 @@ func openDB(root string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	for name, definition := range map[string]string{"generation": "INTEGER NOT NULL DEFAULT 0", "destination": "TEXT"} {
+	for name, definition := range map[string]string{"generation": "INTEGER NOT NULL DEFAULT 0", "destination": "TEXT", "origin_request_id": "TEXT NOT NULL DEFAULT ''"} {
 		if columns[name] {
 			continue
 		}
@@ -281,7 +284,7 @@ func (s *Service) Start(ctx context.Context, owner, command string, opts Options
 	if s.closed {
 		return Handle{}, errors.New("processes: service closed")
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO executions(id,owner,command,cwd,env,persistent,status,created_ns,memory_limit,disk_limit,generation,destination) VALUES(?,?,?,?,?,?,'starting',?,?,?,?,?)`, id, owner, command, cwd, string(raw), opts.Persistent, time.Now().UnixNano(), s.cfg.MaxMemoryBytes, s.cfg.MaxDiskBytes, opts.Generation, opts.Destination)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO executions(id,owner,command,cwd,env,persistent,status,created_ns,memory_limit,disk_limit,generation,destination,origin_request_id) VALUES(?,?,?,?,?,?,'starting',?,?,?,?,?,?)`, id, owner, command, cwd, string(raw), opts.Persistent, time.Now().UnixNano(), s.cfg.MaxMemoryBytes, s.cfg.MaxDiskBytes, opts.Generation, opts.Destination, opts.OriginRequestID)
 	if err != nil {
 		return Handle{}, err
 	}
@@ -761,10 +764,10 @@ func (s *Service) events(ctx context.Context) {
 				return
 			}
 			var destination sql.NullString
-			if err = s.db.QueryRowContext(ctx, `SELECT destination FROM executions WHERE id=?`, h.ID).Scan(&destination); err != nil {
+			event := Event{ID: h.ID + ":completed", OwnerID: h.OwnerID, Handle: h}
+			if err = s.db.QueryRowContext(ctx, `SELECT destination,origin_request_id FROM executions WHERE id=?`, h.ID).Scan(&destination, &event.OriginRequestID); err != nil {
 				continue
 			}
-			event := Event{ID: h.ID + ":completed", OwnerID: h.OwnerID, Handle: h}
 			if destination.Valid {
 				event.Destination = &destination.String
 			}

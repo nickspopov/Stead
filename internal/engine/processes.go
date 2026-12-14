@@ -46,6 +46,7 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		if d, ok := tasks.RunDestination(ctx, owner); ok {
 			options.Destination = &d
 		}
+		options.OriginRequestID = tasks.RunOrigin(ctx, owner)
 		value, err = e.Processes.Start(ctx, owner, a.Command, options)
 	case "shell.poll":
 		value, err = e.Processes.Poll(ctx, owner, a.ID)

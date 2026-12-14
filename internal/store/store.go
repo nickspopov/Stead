@@ -62,6 +62,10 @@ type Source struct {
 	// client request (input.submit, channel.deliver) behind that work.
 	WorkID    string `json:"work_id,omitempty"`
 	RequestID string `json:"request_id,omitempty"`
+	// OriginRequestID is the RequestID of the input whose run, directly or
+	// through commands and subagents, caused this continuation; empty when
+	// that cause is unknown or the causing run absorbed input of other requests.
+	OriginRequestID string `json:"origin_request_id,omitempty"`
 	// HostTextAt is the byte offset in an input row's text where lines the
 	// host appended (attachment paths and errors) begin; zero when none.
 	HostTextAt int `json:"host_text_at,omitempty"`
@@ -158,6 +162,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 		}
 		if err == nil {
 			err = ensureMemoryReads(tx, time.Now())
+		}
+		if err == nil {
+			_, err = tx.Exec(voiceSchema)
 		}
 		if err == nil {
 			err = tx.Commit()

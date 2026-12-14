@@ -465,7 +465,7 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if err != nil {
 		return Agent{}, err
 	}
-	source := store.Source{Kind: "agent", ID: parentID, Name: parentName, Relation: "parent"}
+	source := store.Source{Kind: "agent", ID: parentID, Name: parentName, Relation: "parent", OriginRequestID: RunOrigin(ctx, parentID)}
 	var conv string
 	if engine, ok := s.cfg.Engine.(AgentEngine); ok {
 		conv, options, err = engine.StartAgentConversation(ctx, parentID, options)
@@ -651,7 +651,7 @@ func (s *Service) SendWithMode(ctx context.Context, senderID, recipientID, dedup
 	if recipient.ParentID, err = parentOf(ctx, tx, recipientID); err != nil {
 		return Admission{}, err
 	}
-	source := store.Source{Kind: "agent", ID: senderID, Name: senderName, Relation: Relationship(sender, recipient)}
+	source := store.Source{Kind: "agent", ID: senderID, Name: senderName, Relation: Relationship(sender, recipient), OriginRequestID: RunOrigin(ctx, senderID)}
 	a.ID = id()
 	a.Status = "pending"
 	// A parent's message continues its child: the child's final answer returns to

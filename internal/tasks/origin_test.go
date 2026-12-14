@@ -177,3 +177,98 @@ func TestChildSendFromAnotherDestinationWaitsForUnfinishedWork(t *testing.T) {
 		t.Fatalf("send after the child settled: %v", err)
 	}
 }
+
+// continuationEngine starts a child from an owner input and, nested, another
+// child from the turn that reports the first one done.
+type continuationEngine struct {
+	*fakeEngine
+	s *Service
+}
+
+func (e *continuationEngine) Respond(ctx context.Context, conv, text string) (string, error) {
+	switch {
+	case strings.HasPrefix(text, "start "):
+		if _, err := e.s.Spawn(ctx, conv, strings.TrimPrefix(text, "start "), "child task"); err != nil {
+			return "", err
+		}
+	case strings.HasPrefix(text, "[subagent-done first]"):
+		if _, err := e.s.Spawn(ctx, conv, "second", "child task"); err != nil {
+			return "", err
+		}
+	}
+	return e.fakeEngine.Respond(ctx, conv, text)
+}
+
+// Subagent-done turns, also those of a child started in an earlier
+// subagent-done turn, carry the request that admitted the chain. A child
+// started by a run without a request carries none.
+func TestSubagentDoneContinuationsCarryTheAdmittingRequest(t *testing.T) {
+	e := &continuationEngine{fakeEngine: newFake()}
+	e.s = openTest(t, e.fakeEngine, func(c *Config) { c.Engine = e })
+	start(t, e.s)
+	ctx := context.Background()
+	if _, err := e.s.Enqueue(ctx, "root", "req-1", "start first", store.Source{Kind: "owner", Via: "local", RequestID: "req-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Enqueue(ctx, "root", "beat", "start other", store.Source{Kind: "job", ID: "j1"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		var n int
+		_ = e.s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE conversation_id='root' AND dedup_key LIKE 'completion:%' AND status='completed'`).Scan(&n)
+		return n == 3
+	})
+	for name, want := range map[string]string{"first": "req-1", "second": "req-1", "other": ""} {
+		var child string
+		if err := e.s.db.QueryRow(`SELECT id FROM agents WHERE name=?`, name).Scan(&child); err != nil {
+			t.Fatal(err)
+		}
+		if kickoff, _ := workSource(t, e.s, `conversation_id=?`, child); kickoff.OriginRequestID != want {
+			t.Errorf("%s kickoff origin %q, want %q", name, kickoff.OriginRequestID, want)
+		}
+		if done, _ := workSource(t, e.s, `conversation_id='root' AND sender_id=?`, child); done.Kind != "subagent" || done.OriginRequestID != want {
+			t.Errorf("%s done source %+v, want origin %q", name, done, want)
+		}
+	}
+}
+
+// A run that absorbs input of another request is no longer attributed: what
+// it starts afterwards, and its own completion notice, carry no origin.
+// Input of the same request keeps the attribution.
+func TestSteeringAnotherRequestMakesTheRunMixed(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, newFake(), nil)
+	child, err := s.Spawn(withRunOrigin(ctx, "root", store.Source{RequestID: "req-1"}), "root", "worker", "child task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var primary string
+	if err = s.db.QueryRow(`SELECT id FROM work WHERE conversation_id=?`, child.ID).Scan(&primary); err != nil {
+		t.Fatal(err)
+	}
+	run := withRunOrigin(ctx, child.ID, store.Source{OriginRequestID: "req-1"})
+	steer := func(origin, key string) {
+		t.Helper()
+		if _, err := s.Send(withRunOrigin(ctx, "root", store.Source{RequestID: origin}), "root", child.ID, key, "more"); err != nil {
+			t.Fatal(err)
+		}
+		if steered, err := s.SteerExcept(run, child.ID, "task:"+primary, func(string, string, store.Source, *FinalDelivery) error { return nil }); err != nil || !steered {
+			t.Fatal(steered, err)
+		}
+	}
+	steer("req-1", "same")
+	if got, _ := workSource(t, s, `id=?`, primary); RunOrigin(run, child.ID) != "req-1" || got.OriginRequestID != "req-1" {
+		t.Fatalf("same request: run origin %q, work source %+v", RunOrigin(run, child.ID), got)
+	}
+	steer("req-2", "other")
+	if got, _ := workSource(t, s, `id=?`, primary); RunOrigin(run, child.ID) != "" || got.OriginRequestID != "" || got.Kind != "agent" {
+		t.Fatalf("mixed: run origin %q, work source %+v", RunOrigin(run, child.ID), got)
+	}
+	grandchild, err := s.Spawn(run, child.ID, "helper", "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := workSource(t, s, `conversation_id=?`, grandchild.ID); got.OriginRequestID != "" {
+		t.Fatalf("work started after mixing has origin %+v", got)
+	}
+}

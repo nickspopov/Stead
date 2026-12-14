@@ -76,6 +76,13 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 		if err != nil {
 			return false, err
 		}
+		// A run that absorbs input of another request is mixed: nothing it
+		// causes from now on, including its own completion notice, is attributed.
+		if origin := runOriginOf(ctx, conversation); origin != nil && origin.absorb(sourceOrigin(source)) {
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET source=json_remove(source,'$.origin_request_id') WHERE ('task:' || id)=? AND source<>''`, primaryInputKey); err != nil {
+				return false, err
+			}
+		}
 		// The absorbed input settles without a notice of its own, so the run that
 		// answers it inherits the duty to notify the parent. notify_parent=2 marks a
 		// run answering the parent's own message: a done notice, even when empty.

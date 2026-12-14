@@ -128,14 +128,14 @@ func TestBashDoneAdmissionIsHostEvent(t *testing.T) {
 	ctx := context.Background()
 	e := sessionEngine(t)
 	id, _ := e.StartConversation(ctx)
-	if err := e.NotifyProcess(ctx, processes.Event{ID: "proc-1", OwnerID: id, Handle: processes.Handle{ID: "h1", OwnerID: id, Status: "completed"}}); err != nil {
+	if err := e.NotifyProcess(ctx, processes.Event{ID: "proc-1", OwnerID: id, Handle: processes.Handle{ID: "h1", OwnerID: id, Status: "completed"}, OriginRequestID: "req-1"}); err != nil {
 		t.Fatal(err)
 	}
 	a, ok, err := e.Tasks.AdmissionByKey(ctx, id, "proc-1")
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", ID: "h1", WorkID: a.ID}) {
+	if got, err := e.Tasks.InputSource(ctx, "task:"+a.ID); err != nil || got != (store.Source{Kind: "host", Event: "bash-done", ID: "h1", WorkID: a.ID, OriginRequestID: "req-1"}) {
 		t.Fatalf("bash-done source %+v %v", got, err)
 	}
 }

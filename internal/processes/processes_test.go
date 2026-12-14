@@ -762,3 +762,17 @@ func TestUnsettledUntilCompletionIsDelivered(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompletionEventCarriesTheStartingRequest(t *testing.T) {
+	events := make(chan Event, 1)
+	s := openTest(t, Config{Notify: func(_ context.Context, event Event) error { events <- event; return nil }})
+	startTest(t, s, "true", Options{OriginRequestID: "req-1"})
+	select {
+	case event := <-events:
+		if event.OriginRequestID != "req-1" {
+			t.Fatalf("event origin %q", event.OriginRequestID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion event")
+	}
+}

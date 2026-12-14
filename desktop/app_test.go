@@ -23,12 +23,12 @@ import (
 // RevealFile only files the daemon serves from its artifact directory.
 func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 	approved := []string{
-		"ArchiveProfile", "AttachHome", "Board", "BoardAction", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome", "Content", "Context", "Conversations",
+		"AppendVoice", "ArchiveProfile", "AttachHome", "Board", "BoardAction", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome", "Content", "Context", "Conversations",
 		"CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info", "JobControl", "Jobs", "Kernel", "KnownHomes",
 		"MCPConnections", "MCPTools", "MemoryFile", "MemorySearch", "MemoryStats", "MemoryTree", "Model", "Models", "Occurrences",
 		"OpenFile", "OpenURL", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles", "Receipt", "RemoveAttachment", "RenameConversation", "RenameProfile", "RequestCompaction", "RevealArtifact", "RevealFile", "RunEvents",
 		"Runtime", "Search", "SetBoardState", "SetModel", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
-		"StageClipboardFile", "StageDropped", "Stop", "Submit", "Timings", "Work",
+		"StageClipboardFile", "StageDropped", "Stop", "Submit", "Timings", "VoiceHistory", "VoiceSession", "Work",
 	}
 	var bound []string
 	typ := reflect.TypeOf(&App{})

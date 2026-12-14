@@ -448,7 +448,7 @@ func (s *server) transcript(ctx context.Context, conv string, messages []store.M
 	}
 	runs := []localapi.RunState{}
 	for _, run := range summaries {
-		state := localapi.RunState{ID: run.ID, Status: run.Status, StartedAt: nsTime(run.StartedNS), FinishedAt: nsTime(run.FinishedNS)}
+		state := localapi.RunState{FinalMessageID: run.FinalMessageID, ID: run.ID, Status: run.Status, StartedAt: nsTime(run.StartedNS), FinishedAt: nsTime(run.FinishedNS)}
 		if run.Status == "running" {
 			state.FinishedAt = nil
 		}
@@ -498,7 +498,7 @@ func row(m store.MessageView, kind string, text *localapi.BoundedText, step *loc
 	r := localapi.Row{ID: m.ID, Kind: kind, Text: text, Step: step, CreatedAt: nsTime(m.CreatedNS), RunID: m.RunID}
 	if m.Source != nil {
 		s := m.Source
-		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID}
+		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID, OriginRequestID: s.OriginRequestID}
 	}
 	return r
 }

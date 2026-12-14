@@ -22,6 +22,7 @@ export interface Source {
   work_id?: string;
   /** The input.submit request (Receipt.request_id) of local owner input. */
   request_id?: string;
+  origin_request_id?: string;
 }
 
 export interface TranscriptRow extends Row {

@@ -202,10 +202,11 @@ type Limits struct {
 // completed, failed, cancelled, interrupted. A running row after a crash is
 // rewritten to interrupted by store.RecoverInterrupted.
 type RunState struct {
-	ID         string     `json:"id"`
-	Status     string     `json:"status"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	FinalMessageID int64      `json:"final_message_id,omitempty"`
+	ID             string     `json:"id"`
+	Status         string     `json:"status"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 }
 
 // Conversation is one row of GET /v1/conversations and the header of a snapshot.
@@ -287,18 +288,23 @@ type Row struct {
 // Name/Relation = channel/message id/sender/trust (channel). WorkID is
 // the admitting work (QueueItem.WorkID) of a row that came from the work queue;
 // RequestID the input.submit or channel.deliver request (Receipt.RequestID).
+// OriginRequestID, on a host bash-done or subagent-done/update row, is the
+// RequestID of the input that started the chain of runs this continuation
+// belongs to; empty when unknown or when a run in that chain also absorbed
+// input of another request.
 type Source struct {
-	Kind      string `json:"kind"`
-	Via       string `json:"via,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Relation  string `json:"relation,omitempty"`
-	Event     string `json:"event,omitempty"`
-	JobKind   string `json:"job_kind,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Update    bool   `json:"update,omitempty"`
-	WorkID    string `json:"work_id,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
+	Kind            string `json:"kind"`
+	Via             string `json:"via,omitempty"`
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name,omitempty"`
+	Relation        string `json:"relation,omitempty"`
+	Event           string `json:"event,omitempty"`
+	JobKind         string `json:"job_kind,omitempty"`
+	Status          string `json:"status,omitempty"`
+	Update          bool   `json:"update,omitempty"`
+	WorkID          string `json:"work_id,omitempty"`
+	RequestID       string `json:"request_id,omitempty"`
+	OriginRequestID string `json:"origin_request_id,omitempty"`
 }
 
 // Step is one python_repl cell. Code comes from the call Arguments {"code"};

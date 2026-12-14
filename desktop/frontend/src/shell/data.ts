@@ -1,6 +1,7 @@
 // Connection, profile list and conversation list loading for the shell.
 // Transcript data belongs to the transcript store; the shell refreshes lists only.
 
+import { slots } from "./slots";
 import { signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
@@ -112,6 +113,7 @@ export async function loadKnownHomes(): Promise<void> {
 
 async function switchHome(choose: () => Promise<HomeState>): Promise<void> {
   try {
+    await slots.voice?.end();
     const state = await choose();
     adopt(state.generation);
     home.value = state;

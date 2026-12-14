@@ -1,0 +1,47 @@
+/* Voice: controls beside Send, the floating panel and its chip. */
+.voice-controls{display:inline-flex;align-items:center;gap:var(--s0);flex:none;margin-left:auto}
+.composer-keys + .voice-controls{margin-left:var(--s1-5)}
+.voice-controls + .tip-host > .send,.voice-controls + .send{margin-left:var(--s1-5)}
+@container (max-width: 680px){.composer-keys + .voice-controls{margin-left:auto}}
+.voice-btn{gap:var(--s1)}
+.voice-btn.on{color:var(--accent);background:var(--fill-accent)}
+.voice-history-pop{width:min(var(--sheet-w),calc(100vw - var(--s4)));overflow-y:auto}
+
+/* The orb follows the input or output level (--level, 0..1) and breathes, pulses or spins by phase. */
+.voice-orb{--size:var(--s7);position:relative;display:block;flex:none;width:var(--size);height:var(--size);border-radius:var(--r-full);background:radial-gradient(circle at 35% 30%,var(--mark-a),var(--mark-b));transform:scale(calc(1 + var(--level, 0) * .3));transition:transform var(--d-fast) var(--ease-out),filter var(--d-med) var(--ease),opacity var(--d-med) var(--ease)}
+.voice-orb::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:0 0 0 calc(var(--s1) * .75) var(--fill-accent);opacity:0}
+.voice-orb.sm{--size:var(--icon-sm)}
+.voice-orb[data-phase=connecting]{opacity:.55;animation:voice-breathe 1.2s var(--ease) infinite}
+.voice-orb[data-phase=listening]{animation:voice-breathe 2.4s var(--ease) infinite}
+.voice-orb[data-phase=speaking]::after{animation:voice-ring 1.2s var(--ease-out) infinite}
+.voice-orb[data-phase=error]{filter:grayscale(1);opacity:.5}
+.voice-orb[data-muted]{filter:grayscale(.8)}
+@keyframes voice-breathe{50%{filter:brightness(1.15)}}
+@keyframes voice-ring{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.6)}}
+@media (prefers-reduced-motion:reduce){.voice-orb,.voice-orb::after{animation:none !important;transition:none}}
+
+/* Floating panel: bottom right, above the shell, below popovers and sheets. */
+.voice-panel,.voice-chip{position:fixed;right:var(--s4);bottom:var(--s4);z-index:15;border-radius:var(--r-lg);background:var(--bg-overlay);box-shadow:var(--shadow-pop);animation:rise var(--d-med) var(--ease-out)}
+.voice-panel{display:flex;flex-direction:column;gap:var(--s2);width:min(calc(var(--panel-w) - var(--s6)),calc(100vw - var(--s6)));max-height:calc(100vh - var(--s7));padding:var(--s2) var(--s3) var(--s3);overflow-y:auto}
+.voice-head{display:flex;align-items:center;gap:var(--s2);height:var(--ctl-lg)}
+.voice-phase{font:var(--t-head);color:var(--accent)}
+.voice-panel[data-phase=error] .voice-phase{color:var(--err)}
+.voice-time{color:var(--text-2);font:var(--t-small);font-variant-numeric:tabular-nums}
+.voice-head .spacer{flex:1 1 0}
+.voice-title{display:block;max-width:100%;padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:var(--r-xs)}
+.voice-title:hover{text-decoration:underline}
+.voice-stage{display:grid;place-items:center;height:calc(var(--s7) * 2)}
+.voice-error{display:flex;gap:var(--s1-5);align-items:flex-start;margin:0;padding:var(--s2);border-radius:var(--r-sm);background:var(--fill-err);color:var(--err);font:var(--t-small)}
+.voice-error svg{flex:none;margin-top:var(--s0)}
+.voice-tasks{display:flex;flex-direction:column;gap:var(--s1);margin:0;padding:0;list-style:none;font:var(--t-small)}
+.voice-tasks li{display:flex;gap:var(--s2);align-items:baseline;padding:var(--s1) var(--s2);border-radius:var(--r-sm);background:var(--bg-sunken)}
+.voice-task-text{flex:1 1 0;min-width:0;overflow-wrap:anywhere}
+.voice-task-status{flex:none;color:var(--text-3)}
+.voice-note{margin:0;color:var(--text-3);font:var(--t-caption)}
+.voice-acts{display:flex;gap:var(--s2);justify-content:flex-end}
+.voice-acts .btn{min-width:calc(var(--s7) * 2)}
+
+.voice-chip{display:flex;align-items:center;gap:var(--s0);height:var(--row-lg);padding:0 var(--s1) 0 var(--s0)}
+.voice-chip-open{display:flex;align-items:center;gap:var(--s2);height:100%;max-width:calc(var(--panel-w) / 2);padding:0 var(--s2);border:0;border-radius:var(--r-md);background:none;color:var(--text);font:var(--t-ui)}
+.voice-chip-open:hover{background:var(--fill-hover)}
+.voice-chip-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

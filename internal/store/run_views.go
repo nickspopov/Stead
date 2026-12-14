@@ -8,10 +8,11 @@ import (
 
 // RunSummary is one runs row. Zero times are unknown.
 type RunSummary struct {
-	ID         string
-	Status     string
-	StartedNS  int64
-	FinishedNS int64
+	ID             string
+	Status         string
+	StartedNS      int64
+	FinishedNS     int64
+	FinalMessageID int64
 }
 
 // RunSummaries returns the conversation's runs among ids, oldest first.
@@ -25,14 +26,14 @@ func (s *Store) RunSummaries(ctx context.Context, conversationID string, ids []s
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status,COALESCE(started_ns,0),COALESCE(finished_ns,0) FROM runs WHERE conversation_id=? AND id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY rowid`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,COALESCE(started_ns,0),COALESCE(finished_ns,0),COALESCE(final_message_id,0) FROM runs WHERE conversation_id=? AND id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read run summaries: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var r RunSummary
-		if err := rows.Scan(&r.ID, &r.Status, &r.StartedNS, &r.FinishedNS); err != nil {
+		if err := rows.Scan(&r.ID, &r.Status, &r.StartedNS, &r.FinishedNS, &r.FinalMessageID); err != nil {
 			return nil, fmt.Errorf("read run summaries: %w", err)
 		}
 		out = append(out, r)

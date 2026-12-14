@@ -61,6 +61,7 @@ function ComposerSlot({ store, conversation }: ConversationProps) {
       composer={composerFor(store.profileId)}
       capabilities={capabilities}
       showHints={prefs.value.keyHints}
+      actions={slots.voice && <slots.voice.controls store={store} conversation={conversation} />}
       submit={submitterFor(store.profileId)}
       allowEmpty={hasReady(store.profileId, conversation.id)}
       attachments={<AttachTray profileId={store.profileId} conversationId={conversation.id} />}
@@ -81,7 +82,7 @@ export function boot(root: HTMLElement): () => void {
   slots.panel = SidePanel;
   slots.resources = HostResources;
   slots.sections.now = () => <NowPage />;
-  slots.overlays = [WorkSheets];
+  slots.overlays = slots.voice ? [WorkSheets, slots.voice.panel] : [WorkSheets];
   slots.counts = {
     subagents: () => workData(activeStore.value).value.trees.reduce((n, t) => n + t.agents.filter(unsettled).length, 0),
     // Conversations that are running or have queued input (spec §3.3 Running + Waiting).
