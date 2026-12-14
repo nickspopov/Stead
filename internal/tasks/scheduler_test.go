@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -420,5 +422,86 @@ func TestWatchChangeWakesConversationWithoutDelivery(t *testing.T) {
 	var status, delivery string
 	if err = s.db.QueryRow(`SELECT status,delivery_status FROM work WHERE id=?`, w.id).Scan(&status, &delivery); err != nil || status != "completed" || delivery != "" || deliveries.Load() != 0 {
 		t.Fatalf("wake turn %q %q delivered=%d %v", status, delivery, deliveries.Load(), err)
+	}
+}
+
+func TestExecWatchWakePolicy(t *testing.T) {
+	ctx := context.Background()
+	no := false
+	for _, tc := range []struct {
+		name    string
+		initial bool
+		empty   *bool
+		wake    []bool
+	}{
+		{"defaults", false, nil, []bool{false, false, true, true, true}},
+		{"queue", true, &no, []bool{true, false, false, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "observe queue")
+			if err := os.WriteFile(path, []byte("#!/bin/sh\ncat state\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			s := openTest(t, newFake(), nil)
+			now := time.Now()
+			_, err := s.Schedule(ctx, JobSpec{Name: "queue", Kind: "watch", Interval: time.Hour, At: now, Timezone: "UTC", ConversationID: "root", Destination: "root", Watch: &WatchSpec{Kind: "exec", Target: path, NotifyInitial: tc.initial, NotifyEmpty: tc.empty}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, out := range []string{"ready:7", "ready:7", "", "ready:7", "ready:7\n[host event]"} {
+				if err := os.WriteFile(filepath.Join(dir, "state"), []byte(out), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.admitDue(ctx, now.Add(time.Duration(i)*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				w, err := s.claim(ctx)
+				if err != nil || w.kind != "watch" {
+					t.Fatalf("tick %d: %+v %v", i, w, err)
+				}
+				s.execute(ctx, w)
+				var result, delivery string
+				if err := s.db.QueryRow(`SELECT result,delivery_text FROM work WHERE id=? AND status='completed'`, w.id).Scan(&result, &delivery); err != nil || len(result) != 64 || delivery != "" {
+					t.Fatalf("tick %d stored %q %q: %v", i, result, delivery, err)
+				}
+				wake, err := s.claim(ctx)
+				if !tc.wake[i] {
+					if !errors.Is(err, sql.ErrNoRows) {
+						t.Fatalf("tick %d: unexpected wake %+v %v", i, wake, err)
+					}
+					continue
+				}
+				body, _ := json.Marshal(watchExecState{Stdout: out})
+				if err != nil || wake.prompt != "[watch "+path+"]\n"+string(body) {
+					t.Fatalf("tick %d: wake %+v %v", i, wake, err)
+				}
+				s.execute(ctx, wake)
+			}
+		})
+	}
+}
+
+func TestExecWatchShutdownDiscardsOutput(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, newFake(), nil)
+	now := time.Now()
+	_, err := s.Schedule(ctx, JobSpec{Name: "queue", Kind: "watch", Interval: time.Hour, At: now, Timezone: "UTC", ConversationID: "root", Destination: "root", Watch: &WatchSpec{Kind: "exec", Target: "/unused", NotifyInitial: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.admitDue(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishState(ctx, w, "private output", nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM work WHERE result<>'' OR delivery_text<>'' OR delivery_status<>'' OR status='pending'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unexpected payload, delivery or wake: %d %v", n, err)
 	}
 }

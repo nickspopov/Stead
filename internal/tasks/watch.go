@@ -16,10 +16,16 @@ import (
 	"time"
 )
 
-// WatchSpec describes state to observe, not a command to execute.
+// WatchSpec describes one periodic observation. Notification options are exec-only.
 type WatchSpec struct {
-	Kind   string `json:"kind"`
-	Target string `json:"target"`
+	Kind          string `json:"kind"`
+	Target        string `json:"target"`
+	NotifyInitial bool   `json:"notify_initial,omitempty"`
+	NotifyEmpty   *bool  `json:"notify_empty,omitempty"`
+}
+
+type watchExecState struct {
+	Stdout string `json:"stdout"`
 }
 
 const (
@@ -42,8 +48,11 @@ type watchHTTPState struct {
 }
 
 func validateWatch(spec WatchSpec) error {
+	if spec.Kind != "exec" && (spec.NotifyInitial || spec.NotifyEmpty != nil) {
+		return errors.New("tasks: notification options require an exec watch")
+	}
 	switch spec.Kind {
-	case "file":
+	case "file", "exec":
 		if !filepath.IsAbs(spec.Target) {
 			return errors.New("tasks: watch target must be an absolute path")
 		}
@@ -53,7 +62,7 @@ func validateWatch(spec WatchSpec) error {
 			return errors.New("tasks: HTTP watch target must be an http(s) URL with a host and no userinfo")
 		}
 	default:
-		return errors.New("tasks: watch kind must be file or http")
+		return errors.New("tasks: watch kind must be file, http or exec")
 	}
 	return nil
 }
@@ -64,6 +73,9 @@ func observeWatch(ctx context.Context, spec WatchSpec) (string, error) {
 	}
 	if err := validateWatch(spec); err != nil {
 		return "", err
+	}
+	if spec.Kind == "exec" {
+		return observeExecWatch(ctx, spec.Target)
 	}
 	if spec.Kind == "http" {
 		return observeHTTPWatch(ctx, spec.Target)

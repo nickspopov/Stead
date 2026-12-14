@@ -16,7 +16,7 @@ func TestSystemPromptKeyRules(t *testing.T) {
 		"Sleeping, polling, repeated awaits and jobs used as polls",
 		"recurring jobs, heartbeats and goals are created only on request",
 		"Follow a reply: line",
-		"stead.jobs.schedule runs work later or on a schedule, and watches a file or URL (kind watch)",
+		"stead.jobs.schedule runs work later or on a schedule, and watches a file, URL or executable stdout (kind watch)",
 		"stead.slack reads and writes Slack",
 		"A result that says queued, accepted or admitted means only that",
 		"when you are unsure of a method's arguments, stead.describe",

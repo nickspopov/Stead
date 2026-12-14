@@ -85,13 +85,13 @@ At is omitted. A supplied At explicitly seeds the initial due instant.
   rejected: the expression is five fields and timezone is separate.
 - There is no execution while the host is asleep/off.
 
-## Watch contract (explicit provisional product assumption)
+## Watch contract
 
 A watch periodically observes declared state and notifies only on a change.
 The first successful observation quietly establishes a persisted baseline.
 The first observation failure is visible; repeated identical errors are quiet;
-recovery is a change. The initial product meaning of watch is a state-change
-notification, not an arbitrary Python predicate or model judgment.
+recovery is a change. Checks run without a model. A successful change queues a
+conversation turn, not an outgoing message. Exec can override the first/empty rules.
 
 - `WatchSpec{Kind:"file", Target:"/absolute/path"}` observes existence, SHA-256 and
   byte length. Missing files are valid state; symlinks/nonregular files are rejected.
@@ -103,9 +103,35 @@ notification, not an arbitrary Python predicate or model judgment.
   (10-request redirect limit). Embedded URL credentials are rejected. Raw bodies
   and headers are not persisted. No host allowlist/private-network block is
   claimed: this is an owner-trusted host.
+- `WatchSpec{Kind:"exec", Target:"/absolute/path"}` runs a trusted executable
+  directly, with no arguments, shell expansion or stdin. Use an executable bit
+  and a shebang for scripts. The working directory is the executable's directory;
+  the environment is the kernel worker allowlist, not the interactive shell.
+  The path is checked on every tick (regular file, not a symlink). This is not a
+  sandbox: the current file runs with the owner's permissions. Keep it in an
+  owner-controlled directory. Use short, read-only checks, not background daemons.
+  Nonzero exit, timeout (30 seconds), invalid UTF-8 or stdout over 64 KiB fail
+  the check. Stderr is discarded. Exact stdout including whitespace is compared
+  via a SHA-256 digest. Only wake inputs include the actual output,
+  as JSON data (`{"stdout":"..."}`), retained in history. Never print secrets.
 - `Config.Observe` can replace observation without introducing another scheduler.
-  Returned canonical state is capped at **1 MiB**. Built-in WatchSpec validation
+  Return raw stdout for exec and canonical state otherwise (overall cap **1 MiB**). Built-in WatchSpec validation
   still applies. Observer functions must honor cancellation.
+
+For example, with the owner's approval, check a queue every five minutes:
+
+```python
+stead.jobs.schedule(name="queue", kind="watch", interval_seconds=300,
+    watch={"kind": "exec", "target": "/absolute/path/check-queue",
+           "notify_initial": True, "notify_empty": False})
+```
+
+Print a stable task ID when ready and zero bytes otherwise. `notify_initial`
+(default false) includes the first observation; `notify_empty` (default true)
+can suppress an empty success even on the first check or recovery. Suppressed
+results still update the baseline, so the same ID after an empty check wakes
+again. A newline is not empty. This detects transitions, not every queued item:
+recheck availability and claim the task atomically when woken.
 
 ## Durability and lifecycle
 

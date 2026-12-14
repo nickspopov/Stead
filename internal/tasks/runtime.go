@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -386,28 +387,41 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 	// owner delivers that answer; settling this receipt must not post it again.
 	deliver := destination != "" && current != "awaiting_response"
 	deliveryText := result
-	if w.kind == "watch" && !shutdown {
+	if w.kind == "watch" && shutdown {
+		// Shutdown can race a successful observation. Never deliver or retain its payload.
+		result, deliveryText, deliver = "", "", false
+	} else if w.kind == "watch" {
 		var prior, spec string
 		var initialized bool
 		if err = tx.QueryRowContext(ctx, `SELECT watch_state,watch_initialized,watch_spec FROM jobs WHERE id=?`, w.jobID).Scan(&prior, &initialized, &spec); err != nil {
 			return err
 		}
-		state := result
+		var target WatchSpec
+		_ = json.Unmarshal([]byte(w.watchSpec), &target)
+		state, baseline := result, result
+		notify := true
 		if runErr != nil {
 			encoded, _ := json.Marshal(map[string]string{"observation_error": errText})
-			state = string(encoded)
+			state, baseline, result = string(encoded), string(encoded), ""
+		} else if target.Kind == "exec" {
+			// Only the wake input needs stdout. Store a digest for comparisons and history.
+			notify = result != "" || target.NotifyEmpty == nil || *target.NotifyEmpty
+			baseline = fmt.Sprintf("%x", sha256.Sum256([]byte(state)))
+			result = baseline
 		}
-		// Baseline is quiet. A first observation error is visible, repeated identical
-		// errors are quiet, and recovery is a state change. No failure-notice flood.
-		changed := spec == w.watchSpec && ((initialized && prior != state) || (!initialized && runErr != nil))
+		// Suppressing a wake must not suppress the baseline update below.
+		initial := !initialized && (runErr != nil || target.NotifyInitial)
+		changed := spec == w.watchSpec && notify && (initial || (initialized && prior != baseline))
 		deliver = deliver && changed
 		if spec == w.watchSpec {
-			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET watch_state=?,watch_initialized=1 WHERE id=?`, state, w.jobID); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET watch_state=?,watch_initialized=1 WHERE id=?`, baseline, w.jobID); err != nil {
 				return err
 			}
 		}
-		var target WatchSpec
-		_ = json.Unmarshal([]byte(w.watchSpec), &target)
+		if changed && target.Kind == "exec" && runErr == nil {
+			encoded, _ := json.Marshal(watchExecState{Stdout: state})
+			state = string(encoded)
+		}
 		deliveryText = fmt.Sprintf("[watch %s]\n%s", strings.NewReplacer("\n", " ", "\r", " ").Replace(target.Target), state)
 		// Only an observation error posts. A state change wakes the conversation
 		// as a host event; the model decides whether the owner must see it.
@@ -422,6 +436,9 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 					return err
 				}
 			}
+		}
+		if target.Kind == "exec" && !deliver {
+			deliveryText = ""
 		}
 	}
 	// Owner input admitted through this queue (local API, session creation) keeps

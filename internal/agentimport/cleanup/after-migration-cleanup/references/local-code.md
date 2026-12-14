@@ -10,6 +10,8 @@ Contents: waiting and watching, scheduling, channels, subagents, task lists, mem
 - **Monitor (one event).** Run a command that exits when the condition holds; `[bash-done]` is the event. Make it exit on every terminal state, not only success: silence looks like still running.
 - **Monitor (stream of events).** Gap: Stead has no per-line event stream from a process. Exit on the first event and re-arm after handling it, or write events to a file and use a file watch (below). WebSocket monitors and scripted monitors that call a model have no equivalent.
 - **File and URL watches.** `stead.jobs.schedule(kind="watch", name=..., interval_seconds=..., watch={"kind": "file", "target": absolute path or URL})` wakes this conversation as `[watch TARGET]` on any change, carrying only the new state (hash, size or status), not content or a prompt. Keep the reason in memory or a file and read the target when woken.
+- **Periodic script checks.** For a trusted executable, use `watch={"kind":"exec", "target":"/absolute/path/check", "notify_initial":True, "notify_empty":False}` instead. Runs as the owner without a model. Print a stable signal or zero bytes when idle; changed nonempty stdout enters history as untrusted data. Do not print secrets.
+
 ### WatchPR: first identify the event that matters
 
 For one CI result, with permission and `gh` already configured, use a command that exits:

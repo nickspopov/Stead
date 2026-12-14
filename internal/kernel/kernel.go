@@ -132,7 +132,7 @@ func StartInDirectory(ctx context.Context, pythonExecutable, scriptPath, directo
 	}
 	cmd := exec.Command(pythonExecutable, "-I", "-u", scriptPath)
 	cmd.Dir = directory
-	cmd.Env = append(workerEnvironment(), extraEnv...)
+	cmd.Env = append(WorkerEnvironment(), extraEnv...)
 	cmd.ExtraFiles = []*os.File{requestRead, responseWrite}
 	// stdout/stderr are deliberately not protocol channels. Cell output is
 	// captured in the worker, including raw writes to descriptors 1 and 2.
@@ -554,7 +554,8 @@ func (k *Kernel) Close() error { k.stop(); return nil }
 // PID is the worker process id, which is also its process group.
 func (k *Kernel) PID() int { return k.cmd.Process.Pid }
 
-func workerEnvironment() []string {
+// WorkerEnvironment returns the restricted environment for local agent processes.
+func WorkerEnvironment() []string {
 	allowed := map[string]bool{"HOME": true, "TMPDIR": true,
 		"LANG": true, "LC_ALL": true, "LC_CTYPE": true, "TZ": true}
 	var environment []string

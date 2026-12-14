@@ -75,6 +75,8 @@ func TestValidateWatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing")
 	for _, spec := range []WatchSpec{
 		{Kind: "command", Target: path},
+		{Kind: "exec", Target: "relative"},
+		{Kind: "file", Target: path, NotifyInitial: true},
 		{Kind: "", Target: path},
 		{Kind: "file", Target: "relative"},
 		{Kind: "file", Target: ""},
