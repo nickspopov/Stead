@@ -471,6 +471,13 @@ func TestSessionAdapterChildDeletionPurgesSubtreeHistoryAndRetries(t *testing.T)
 	}
 }
 
+func TestArchiveCannotResume(t *testing.T) {
+	e := sessionEngine(t)
+	if err := e.RequireSessionAdmission(context.Background(), store.ArchiveConversationID("old")); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatal(err)
+	}
+}
+
 func TestSessionAdapterAdmissionDeniesClosedEngine(t *testing.T) {
 	e := sessionEngine(t)
 	root := managedRoot(t, e, "root")

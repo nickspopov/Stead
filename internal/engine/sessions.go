@@ -87,6 +87,9 @@ func (e *Engine) RootSessionConfig(ctx context.Context, id string) (sessions.Ses
 // not just before waiting for it. Cleanup cancels first and waits for that gate;
 // a late waiter then observes the durable deleting/deleted record and cannot run.
 func (e *Engine) RequireSessionAdmission(ctx context.Context, id string) error {
+	if store.IsArchive(id) {
+		return errors.New("imported history is read-only")
+	}
 	e.mu.Lock()
 	closed := e.closed
 	e.mu.Unlock()

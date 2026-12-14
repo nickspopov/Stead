@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nickspopov/stead/internal/agentimport"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/nickspopov/stead/internal/profiles"
@@ -26,12 +27,15 @@ const agentUsage = `Usage: stead agent COMMAND [--root ROOT]   (root default $ST
   list [--json]                     agents under the root; * marks the current one
   create NAME [--id ID] [--model PROVIDER/MODEL] [--role TEXT] [--from ID] [--copy FILES]
                                     new agent; copies human.md from default unless --copy ""
+  import --source DIR --source-id AGENT --id NEW-ID [--model PROVIDER/MODEL] [--apply]
+                                    preview a local-code snapshot; --apply creates a stopped profile
   switch ID                         make ID the current agent of stead commands (<root>/current-agent)
   rename ID NAME                    change the display name (the id stays)
   stop ID | start ID                stop or start an agent of the host
   delete ID                         archive the agent to <root>/archive/ (not default)
 
-With the host running these go through its local API; otherwise they change files.
+Import uses files only; a running host sees the new profile on its next start.
+Other changes go through the local API when the host is running.
 Other commands select an agent with --agent ID or $STEAD_AGENT.`
 
 // selectedAgent is the --agent of the current command line (or $STEAD_AGENT)
@@ -181,8 +185,15 @@ func agentCommand(args []string, out io.Writer) error {
 	root := flags.String("root", defaultRoot(), "Stead root")
 	var asJSON *bool
 	var create profiles.CreateOptions
+	var imp agentimport.Options
 	var copyFiles string
 	switch command {
+	case "import":
+		flags.StringVar(&imp.Source, "source", "", "offline local-code snapshot directory")
+		flags.StringVar(&imp.AgentID, "source-id", "", "source agent identifier")
+		flags.StringVar(&imp.ID, "id", "", "new profile identifier")
+		flags.StringVar(&imp.Model, "model", "", "target provider/model (defaults to the default profile's)")
+		flags.BoolVar(&imp.Apply, "apply", false, "publish the new profile, stopped")
 	case "list":
 		asJSON = flags.Bool("json", false, "print JSON")
 	case "create":
@@ -218,6 +229,19 @@ func agentCommand(args []string, out io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
+	if command == "import" {
+		report, err := agentimport.Run(ctx, absolute, imp)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(out, report)
+		if imp.Apply {
+			fmt.Fprintf(out, "\nCreated stopped profile %s. A running host must restart to discover it. Review before running stead agent start %s.\n", imp.ID, imp.ID)
+		} else {
+			fmt.Fprintln(out, "\nPreview only. No profile created. Repeat with --apply to import.")
+		}
+		return nil
+	}
 	client := hostAPI(ctx, absolute)
 	if client != nil {
 		defer client.Close()

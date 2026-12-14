@@ -73,6 +73,26 @@ type CreateOptions struct {
 // Create writes <root>/agents/<id> with config.json and a memory repository
 // seeded with persona.md (and the copied files), and returns the id.
 func Create(ctx context.Context, root string, o CreateOptions) (string, error) {
+	return create(ctx, root, o, nil)
+}
+
+// Import builds a stopped profile without copying any default memory. A preview
+// exercises the same seed, database and file writes in a disposable directory.
+func Import(ctx context.Context, root, id, name, model string, files map[string]string, apply bool, populate func(string) error) error {
+	if !IDPattern.MatchString(id) || id == DefaultID {
+		return fmt.Errorf("%w: a new non-default profile id is required", ErrInvalid)
+	}
+	_, err := create(ctx, root, CreateOptions{ID: id, Name: name, Model: model, Copy: []string{}}, &importSeed{files, apply, populate})
+	return err
+}
+
+type importSeed struct {
+	files    map[string]string
+	apply    bool
+	populate func(string) error
+}
+
+func create(ctx context.Context, root string, o CreateOptions, seed *importSeed) (string, error) {
 	name, err := validName(o.Name)
 	if err != nil {
 		return "", err
@@ -147,10 +167,11 @@ func Create(ctx context.Context, root string, o CreateOptions) (string, error) {
 		}
 	}
 	// Build aside and rename into place: a host scan never sees half a profile.
-	if err = os.MkdirAll(filepath.Join(root, "agents"), 0700); err != nil {
-		return "", err
+	parent := filepath.Join(root, "agents")
+	if seed != nil && !seed.apply {
+		parent = ""
 	}
-	staging, err := os.MkdirTemp(filepath.Join(root, "agents"), ".create-"+id+"-")
+	staging, err := os.MkdirTemp(parent, ".create-"+id+"-")
 	if err != nil {
 		return "", err
 	}
@@ -169,8 +190,39 @@ func Create(ctx context.Context, root string, o CreateOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = mem.CommitAt(ctx, snapshot.Revision, files, nil, "Seed profile "+id); err != nil {
+	var remove []string
+	if seed != nil {
+		files = seed.files
+		paths, err := mem.PathsAt(ctx, snapshot.Revision)
+		if err != nil {
+			return "", err
+		}
+		for _, path := range paths {
+			if _, ok := files[path]; !ok {
+				remove = append(remove, path)
+			}
+		}
+	}
+	if _, err = mem.CommitAt(ctx, snapshot.Revision, files, remove, "Seed profile "+id); err != nil {
 		return "", err
+	}
+	if seed != nil {
+		if err = seed.populate(staging); err != nil {
+			return "", err
+		}
+		owner, err := service.Acquire(staging)
+		if err != nil {
+			return "", err
+		}
+		if err = errors.Join(owner.WriteStatus(service.Status{State: "stopped", Intent: "stopped"}), owner.Close()); err != nil {
+			return "", err
+		}
+		if !seed.apply {
+			return id, nil
+		}
+		if err = ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if err = os.Rename(staging, home); err != nil {
 		if errors.Is(err, os.ErrExist) {

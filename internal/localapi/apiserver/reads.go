@@ -237,7 +237,7 @@ func (s *server) catalog(ctx context.Context) (map[string]sessions.Session, erro
 }
 
 func (s *server) project(ctx context.Context, view store.ConversationView, origin string, catalog map[string]sessions.Session) localapi.Conversation {
-	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild}
+	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild && !store.IsArchive(view.ID)}
 	if item, ok := catalog[view.ID]; ok {
 		c.Name, c.CWD = item.Name, item.CWD
 	}

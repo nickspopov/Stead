@@ -263,8 +263,8 @@ type ConversationView struct {
 
 const firstUserChars = 200
 
-// ConversationViews lists every conversation, most recently started run first,
-// then newest created. It reads only per-conversation aggregates.
+// ConversationViews lists every conversation except archives, most recently
+// started run first, then newest created. It reads only per-conversation aggregates.
 func (s *Store) ConversationViews(ctx context.Context) ([]ConversationView, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id,
     COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id),0),
@@ -272,7 +272,8 @@ func (s *Store) ConversationViews(ctx context.Context) ([]ConversationView, erro
     COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.started_ns,0),COALESCE(r.finished_ns,0),`+firstUserColumn+`
 FROM conversations c
 LEFT JOIN runs r ON r.rowid=(SELECT MAX(x.rowid) FROM runs x WHERE x.conversation_id=c.id)
-ORDER BY COALESCE(r.started_ns,0) DESC, c.rowid DESC`, firstUserChars)
+WHERE substr(c.id,1,?)<>?
+ORDER BY COALESCE(r.started_ns,0) DESC, c.rowid DESC`, firstUserChars, len(archivePrefix), archivePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("list conversation views: %w", err)
 	}

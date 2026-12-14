@@ -216,6 +216,17 @@ The unit's `PATH` is systemd's minimal default, so `claude` in `~/.local/bin` is
 
 Each agent lives in `~/.stead/agents/<id>/`. `stead agent switch ID` changes which agent plain `stead` commands address.
 
+**Import a local-code snapshot.** Use an offline, trusted copy of the local storage directory (`agents/`, `memfs/`, `conversations/`), not a running agent or a memory-only export. Leave it unchanged during import. Use a new profile ID and an existing Stead root with a configured default profile.
+
+```sh
+./bin/stead agent import --source /path/to/snapshot --source-id agent-local-EXAMPLE --id harbor
+# Read the preview, then repeat with --apply to publish a stopped profile.
+```
+
+The preview builds a disposable home. Import starts fresh Git history from the memory files on disk. It stages personal skills under `imported-skills/` without activating them. Visible top-level v2 session-entry transcripts become a dated `recall` archive, not live chats. The importer keeps dialogue, available voice-note transcripts and channel replies, reduces tool activity to text, and omits raw results, reasoning, media and compaction summaries. Check `migration-report.md` for skips and warnings. Review the memory, staged files and any inactive `source-review.json` locally: text may contain sensitive data. No source connections, schedules or permissions are activated.
+
+The new profile uses the default profile's model unless `--model PROVIDER/MODEL` is specified. A running host discovers it on its next start. After review, use `stead agent start harbor` and ask the agent to read `after-migration-cleanup`. There is no automatic cleanup or deadline.
+
 **Skills and MCP.** Put skill folders in the home's `skills/` (or list more directories in `skillPaths`). Configure MCP servers in `mcp.json`; `stead mcp validate` checks it and `stead mcp login --server ID` handles OAuth.
 
 **Memory Insights.** Desktop and web show explicit agent reads in Memory → Insights. The agent can use `stead.memory.stats(offset=0, limit=100)` to page through the same file statistics. Successful `memory.read` calls (including subagents) count; searches, listings, human browsing and automatic prompt loading do not. Local SQLite stores daily counts and last-read times by profile and exact path, starting with the first launch that tracks reads. No earlier counts are inferred. The 7- and 30-day windows include today in UTC. The file list follows the selected Git revision; counts are live. Editing or recreating a path keeps its counts. A rename starts a new path. The activity chart includes reads of files that have since been removed.
