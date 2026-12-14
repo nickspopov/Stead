@@ -163,7 +163,9 @@ func openDB(root string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS executions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,command TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,persistent INTEGER NOT NULL,status TEXT NOT NULL,pid INTEGER NOT NULL DEFAULT 0,exit_code INTEGER,error TEXT NOT NULL DEFAULT '',created_ns INTEGER NOT NULL,finished_ns INTEGER,memory_limit INTEGER NOT NULL,disk_limit INTEGER NOT NULL,kill_grace_ns INTEGER,notified INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0,destination TEXT,origin_request_id TEXT NOT NULL DEFAULT '');
- CREATE INDEX IF NOT EXISTS executions_owner ON executions(owner,created_ns);`)
+ CREATE INDEX IF NOT EXISTS executions_owner ON executions(owner,created_ns);
+ CREATE INDEX IF NOT EXISTS executions_active ON executions(status) WHERE status IN ('starting','running');
+ CREATE INDEX IF NOT EXISTS executions_notify ON executions(created_ns) WHERE notified=0;`)
 	if err != nil {
 		db.Close()
 		return nil, err

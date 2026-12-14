@@ -47,5 +47,10 @@ func migrateSchema(db *sql.DB) error {
 			}
 		}
 	}
+	// Older databases gain the outbox columns above. Keep idle polling off completed history.
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS work_delivery ON work(created_ns) WHERE delivery_status='pending';
+ CREATE INDEX IF NOT EXISTS work_notify ON work(status,created_ns) WHERE notify_parent<>0 AND notified=0;`); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
