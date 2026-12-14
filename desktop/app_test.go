@@ -23,7 +23,7 @@ import (
 // RevealFile only files the daemon serves from its artifact directory.
 func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 	approved := []string{
-		"AppendVoice", "ArchiveProfile", "AttachHome", "Board", "BoardAction", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome",
+		"AppendVoice", "ArchiveProfile", "AttachHome", "Board", "BoardAction", "BoardData", "Boards", "CancelAgent", "CancelQueued", "ChooseAttachments", "ChooseDirectory", "ChooseHome",
 		"Content", "Context", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info",
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemorySearch", "MemoryStats", "MemoryTree",
 		"Model", "Models", "Occurrences", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",

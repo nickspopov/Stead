@@ -87,15 +87,21 @@ describe("web host requests", () => {
     const { App, calls } = setup((c) => (c.method === "GET" ? json({ scope: "global", title: "Plan", revision: 3 }) : c.url.endsWith("/state") ? new Response(null, { status: 204 }) : json({ request_id: "r9", status: "accepted" }, 202)));
     const board = await App.Board("kira", "global");
     expect(board).toEqual({ generation: webGeneration, profile_id: "kira", data: { scope: "global", title: "Plan", revision: 3 } });
+    await App.Boards("kira");
+    await App.BoardData("kira", "global:ops", 3, true);
+    await App.BoardData("kira", "global:ops", 3, false);
     await App.SetBoardState("kira", "c/1", 3, { tick: true });
     const receipt = await App.BoardAction("kira", "c/1", "r9", 3, "Approve", { choice: "a" });
     expect((receipt as any).data).toEqual({ request_id: "r9", status: "accepted" });
     expect(calls.map((c) => [c.method, c.url, c.headers["Content-Type"]])).toEqual([
       ["GET", "/v1/profiles/kira/boards/global", undefined],
+      ["GET", "/v1/profiles/kira/boards", undefined],
+      ["GET", "/v1/profiles/kira/boards/global%3Aops/data?revision=3&force=true", undefined],
+      ["GET", "/v1/profiles/kira/boards/global%3Aops/data?revision=3", undefined],
       ["POST", "/v1/profiles/kira/boards/c%2F1/state", "application/json"],
       ["POST", "/v1/profiles/kira/boards/c%2F1/action", "application/json"],
     ]);
-    expect(calls.slice(1).map((c) => JSON.parse(String(c.body)))).toEqual([
+    expect(calls.slice(4).map((c) => JSON.parse(String(c.body)))).toEqual([
       { revision: 3, state: { tick: true } },
       { request_id: "r9", revision: 3, label: "Approve", payload: { choice: "a" } },
     ]);

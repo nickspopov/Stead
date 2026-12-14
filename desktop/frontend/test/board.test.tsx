@@ -6,8 +6,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { parseBoardAction } from "../src/board/action";
 import { boardCSP, boardDocument, boardSandbox } from "../src/board/document";
 import { BoardFrame } from "../src/board/frame";
+import type { BoardData } from "../src/board/api";
+import { dataFeed, pollMs } from "../src/board/data";
 import { GlobalBoardPage, installBoard } from "../src/board/index";
-import { activationGuard, boardEnvelope, boardUnseen, markSeen, openBoardPanel } from "../src/board/state";
+import { activationGuard, boardEnvelope, boardUnseen, markSeen, openBoardPanel, selectedBoard } from "../src/board/state";
 import { prefs, setPref } from "../src/state/prefs";
 import { adopt } from "../src/bridge/events";
 import { SidePanel } from "../src/panel";
@@ -29,6 +31,8 @@ beforeEach(() => {
     Board: vi.fn<Handler>((_p, scope) => reply({ ...board, scope: scope === "global" ? "global" : "conversation" })),
     SetBoardState: vi.fn<Handler>(() => reply({})),
     BoardAction: vi.fn<Handler>((_p, _s, requestID) => reply({ request_id: requestID, status: "accepted" })),
+    BoardData: vi.fn<Handler>(() => reply({ version: "", sources: {} })),
+    Boards: vi.fn<Handler>(() => reply([])),
   };
   window.runtime = { EventsOn: () => () => {} };
   window.go = { main: { App: app as unknown as Record<string, Handler> } };
@@ -254,6 +258,7 @@ test("boardDocument escapes data and carries the CSP and runtime", () => {
 
 test("board action input reads as a Board label in the transcript", () => {
   expect(parseBoardAction('[board action: Submit answers] (global board "Open [x]", revision 4)\n{"answers":{}}')).toEqual({ label: "Submit answers", origin: 'global board "Open [x]", revision 4', payload: '{"answers":{}}' });
+  expect(parseBoardAction('[board action: Go] (global:ops board "Ops", revision 2)\n{}')?.origin).toBe('global:ops board "Ops", revision 2');
   expect(parseBoardAction("[board action: no origin]")).toBeNull();
 });
 
@@ -276,4 +281,111 @@ test("the app CSP allows frames only for the board and Mermaid pages", async () 
   for (const file of ["index.html", "dist/index.html"]) {
     expect(readFileSync(file, "utf8")).toContain("frame-src wails://wails/board.html wails://wails/mermaid.html\"");
   }
+});
+
+const changed = (seq: number, scope: string, conversation = "") =>
+  boardEnvelope({ generation: generationNo, event: { seq, cursor: String(seq), profile_id: "default", conversation_id: conversation, kind: "board.changed", payload: { scope } } });
+
+test("the Board page shows a tab per global board; a named change marks its tab and refreshes the list", async () => {
+  selectedBoard.value = {};
+  const list = [
+    { scope: "global", name: "", title: "Shared", conversation_id: "c1", revision: 2 },
+    { scope: "global:ops", name: "ops", title: "", conversation_id: "c1", revision: 2 },
+  ];
+  app.Boards = vi.fn<Handler>(() => reply(list));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<GlobalBoardPage store={profileStore("default")} />);
+  const tabs = () => [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  expect(tabs().map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Shared", "true"], ["ops", "false"]]);
+  expect(app.Board.mock.calls.at(-1)![1]).toBe("global");
+  await act(async () => changed(1, "global:ops"));
+  await flush();
+  expect(app.Boards).toHaveBeenCalledTimes(2);
+  expect(tabs()[1].getAttribute("aria-label")).toBe("ops, changed");
+  const before = root.querySelector("iframe");
+  await act(async () => tabs()[1].click());
+  await flush();
+  expect(app.Board.mock.calls.at(-1)![1]).toBe("global:ops");
+  // Same revision, another board: a fresh frame, never the previous board's document.
+  expect(root.querySelector("iframe")).not.toBe(before);
+  expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+  expect(boardUnseen("default", "global:ops")).toBe(false);
+  // A conversation board change does not reread the global list.
+  changed(2, "conversation", "c1");
+  await flush();
+  expect(app.Boards).toHaveBeenCalledTimes(2);
+  expect(boardUnseen("default", "c1")).toBe(true);
+});
+
+test("new data reaches the shown frame by message without reloading it; the same version is not sent again", async () => {
+  let version = "v1";
+  app.BoardData = vi.fn<Handler>(() => reply({ version, data: { n: version }, sources: { $: { updated_at: new Date().toISOString() } } }));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<BoardFrame profileId="default" scope="global:ops" empty="none" />);
+  const frame = root.querySelector("iframe")!;
+  const posted = vi.spyOn(frame.contentWindow!, "postMessage");
+  fromFrame(frame, { steadBoard: 1, type: "ready" });
+  // The first document already carries the newest data.
+  expect((posted.mock.calls[0][0] as { doc: string }).doc).toContain('"data":{"n":"v1"}');
+  expect(root.querySelector(".board-fresh")!.textContent).toBe("data now");
+  await act(async () => changed(1, "global:ops"));
+  await flush();
+  expect(posted).toHaveBeenCalledTimes(1);
+  version = "v2";
+  await act(async () => changed(2, "global:ops"));
+  await flush();
+  expect(posted).toHaveBeenLastCalledWith({ steadBoard: 1, type: "data", data: { n: "v2" } }, "*");
+  expect(root.querySelector("iframe")).toBe(frame);
+  expect(app.BoardData.mock.calls.at(-1)!.slice(1)).toEqual(["global:ops", 2, false]);
+  await act(async () => root.querySelector<HTMLButtonElement>(".board-refresh")!.click());
+  await flush();
+  expect(app.BoardData.mock.calls.at(-1)!.slice(1)).toEqual(["global:ops", 2, true]);
+  // A hidden page skips change requests and asks once when shown again.
+  const calls = app.BoardData.mock.calls.length;
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  await act(async () => changed(3, "global:ops"));
+  await flush();
+  expect(app.BoardData.mock.calls.length).toBe(calls);
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  await flush();
+  expect(app.BoardData.mock.calls.length).toBe(calls + 1);
+});
+
+test("source errors and running sources show beside the title", async () => {
+  app.BoardData = vi.fn<Handler>(() => reply({ version: "", sources: { cpu: { error: "exit 1" }, mem: { running: true } } }));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<BoardFrame profileId="default" scope="c1" empty="none" />);
+  expect(root.querySelector(".board-source-err")!.textContent).toBe("cpu: exit 1");
+  expect(root.querySelector(".board-meta .spin")).not.toBeNull();
+});
+
+test("dataFeed never overlaps requests, coalesces a burst into one more and polls after each answer", async () => {
+  vi.useFakeTimers();
+  const answers: ((v: BoardData) => void)[] = [];
+  const calls: boolean[] = [];
+  const delivered: string[] = [];
+  const feed = dataFeed(
+    (force) => (calls.push(force), new Promise((r) => answers.push(r))),
+    (d) => delivered.push(d.version),
+    () => {},
+  );
+  feed.request();
+  feed.request();
+  feed.request(true);
+  expect(calls).toEqual([false]);
+  answers[0]({ version: "a", sources: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toEqual([false, true]);
+  feed.poll(true);
+  answers[1]({ version: "b", sources: {} });
+  await vi.advanceTimersByTimeAsync(pollMs - 1);
+  expect(calls.length).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls.length).toBe(3);
+  feed.stop();
+  answers[2]({ version: "late", sources: {} });
+  await vi.advanceTimersByTimeAsync(pollMs * 3);
+  expect(delivered).toEqual(["a", "b"]);
+  expect(calls.length).toBe(3);
 });

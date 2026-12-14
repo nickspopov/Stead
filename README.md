@@ -25,7 +25,7 @@ The screenshots are rendered from fixture data (`desktop/frontend/preview/readme
 - **Work that outlives a turn.** Cron jobs, interval heartbeats, watches and goals with budgets run inside the daemon. Missed runs coalesce; nothing runs while the machine sleeps.
 - **Providers.** Anthropic (API key or Claude Pro/Max login), OpenAI Codex (subscription login), Kimi (API key), and the official `claude` CLI as a backend. Switch the default model or one conversation's model while the daemon runs.
 - **Interfaces.** A macOS desktop app, a web gateway with the same interface for other devices (including a phone layout), a terminal UI, a console chat, a CLI for administration, and Slack (DMs, threads, channels, a slash command, canvases and Lists).
-- **Boards.** The agent can put HTML or ready-made templates (questionnaire, actions, options, to-do, kanban, table, chart) next to a conversation. Your clicks and answers come back to it as input.
+- **Boards.** Show an interactive view beside the chat or keep named dashboards on the agent’s Board page. Views can share live JSON feeds without waking the model. Your clicks and answers come back to the agent as input.
 - **Several agents, one host.** `stead host` runs multiple agent profiles under one root. Each has its own home, memory, default model and Slack app.
 - **Skills and project instructions.** Skills are folders with a `SKILL.md` (optionally Python modules). `AGENTS.md` / `CLAUDE.md` files from the working directory up to the repository root are read as project instructions.
 
@@ -104,6 +104,27 @@ cd .. && ./bin/stead desktop       # opens Stead.app for the current agent home
 ```
 
 The app is a thin window: it attaches to the running daemon and never starts one.
+
+### Live boards
+
+Ask the agent to build a dashboard. In its Python tool, for example:
+
+```python
+stead.board.source.create(name="disk", refresh=30, python="""
+import json, shutil
+space = shutil.disk_usage('.')
+print(json.dumps({'free': space.free // 2**30}))
+""")
+stead.board.write(name="system", title="System", sources={"disk": "disk"},
+                  html="<h1>{{ disk.free }} GiB free</h1>")
+stead.board.write(source="disk", html="<p>Free: {{ free }} GiB</p>")
+```
+
+The first view lives in `boards/system/` in the agent home. The second stays in the conversation, with no project directory. Both use `sources/disk/source.json`. One visible subscriber is enough to drive refreshes, and opening another shares the cached result. Set `refresh=0` to load once, then refresh manually. Each source keeps its last successful result on a failed run. For a one-off feed, pass an inline `source={"python": code, "refresh": 5}` instead of a name.
+
+HTML runs in a network-isolated frame. Use `SteadBoard.onData(fn)` for custom updates. To push data instead of pulling it, write a board with `data` and no sources, then call `stead.board.publish(data=..., revision=...)` with the revision from the write. Add `name` for a named board. Publishing does not replace the view or reset UI state.
+
+**Source scripts are trusted local programs, not sandboxed HTML.** Only use code you trust to run with your permissions. A command runs as an argument list, without an implicit shell. Keep sources read-only and keep secrets out of their output: JSON is cached locally and sent to the view. Each run defaults to a 10-second timeout and may return up to 256 KiB.
 
 ### Voice calls
 

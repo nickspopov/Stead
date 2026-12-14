@@ -2,9 +2,17 @@
 .board-page{display:flex;flex-direction:column;min-height:0;height:100%;padding:var(--s4) var(--s5) var(--s4)}
 .board-host{display:flex;flex-direction:column;flex:1;min-height:0;outline:none}
 .panel .board-host{height:100%}
-.board-meta{display:flex;gap:var(--s3);align-items:baseline;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.board-meta{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:baseline;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
 .board-title{font:var(--t-head);color:var(--text)}
 .board-frame{flex:1;min-height:calc(10*var(--s6));width:100%;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-canvas)}
+.board-tabs{display:flex;gap:var(--s1);overflow-x:auto;padding:0 0 var(--s3);scrollbar-width:none}
+.board-tab{position:relative;flex:none;max-width:var(--chip-max);height:var(--ctl);padding:0 var(--s3);border:0;border-radius:var(--r-sm);background:none;font:var(--t-small);color:var(--text-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+.board-tab:hover{background:var(--fill-hover);color:var(--text)}
+.board-tab[aria-selected=true]{background:var(--fill-active);color:var(--text);font-weight:500}
+.board-tab-dot{position:absolute;top:var(--s1);right:var(--s1);width:var(--s1-5);height:var(--s1-5);border-radius:var(--r-full);background:var(--accent)}
+.board-meta .board-refresh{margin-left:auto;align-self:center}
+.board-fresh{font-variant-numeric:tabular-nums}
+.board-source-err{color:var(--err);overflow-wrap:anywhere}
 .board-note{font:var(--t-ui);color:var(--text-2);padding:var(--s3) 0}
 .board-note.err{color:var(--err)}
 .board-empty{max-width:calc(16*var(--s6))}

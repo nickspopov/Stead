@@ -5,7 +5,7 @@ export interface BoardAction {
   payload: string;
 }
 
-const pattern = /^\[board action: (.+?)\] \(((?:conversation|global) board ".*", revision \d+)\)\n([\s\S]*)$/;
+const pattern = /^\[board action: (.+?)\] \(((?:conversation|global(?::[^ ]+)?) board ".*", revision \d+)\)\n([\s\S]*)$/;
 
 export function parseBoardAction(text: string | undefined): BoardAction | null {
   const m = pattern.exec(text ?? "");

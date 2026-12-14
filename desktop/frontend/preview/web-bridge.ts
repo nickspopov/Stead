@@ -47,6 +47,11 @@ const routes: [string, string, Args][] = [
   ["GET /mcp/connections", "MCPConnections", ([p]) => [p]],
   ["GET /mcp/connections/:id/tools", "MCPTools", ([p, id]) => [p, id]],
   ["GET /commands/:r", "Receipt", ([p, r]) => [p, r]],
+  ["GET /boards", "Boards", ([p]) => [p]],
+  ["GET /boards/:b", "Board", ([p, b]) => [p, b]],
+  ["GET /boards/:b/data", "BoardData", ([p, b], q) => [p, b, n(q.get("revision")), q.get("force") === "true"]],
+  ["POST /boards/:b/state", "SetBoardState", ([p, b], _q, body) => [p, b, JSON.parse(body).revision, JSON.parse(body).state]],
+  ["POST /boards/:b/action", "BoardAction", ([p, b], _q, body) => [p, b, ...((j) => [j.request_id, j.revision, j.label, j.payload])(JSON.parse(body))]],
 ];
 
 const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {

@@ -6,7 +6,7 @@ import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNot
 import { bt, Daemon, type Spec } from "./fixture";
 import type { Phase } from "./host";
 import type { QueueItem } from "../src/work/api";
-import type { Board } from "../src/board/api";
+import type { Board, BoardData } from "../src/board/api";
 import { boardScenarios } from "./boards";
 import { readmeScenarios } from "./readme";
 
@@ -26,8 +26,10 @@ export interface Scenario {
   section?: string;
   panel?: string;
   resources?: Phase;
-  /** Boards by scope ("global" or a conversation id), for the board bindings. */
+  /** Boards by scope ("global", "global:<slug>" or a conversation id), for the board bindings. */
   boards?: Record<string, Board>;
+  /** boardData answers BoardData for a board scope; absent = no data beyond the board's own. */
+  boardData?(scope: string): BoardData | undefined;
   /** Profiles of a host root; absent = a single home serving "default". */
   profiles?: Profile[];
   /** No home attached yet: the launcher lists these roots and homes (KnownHomes). */

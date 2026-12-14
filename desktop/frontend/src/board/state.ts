@@ -1,5 +1,5 @@
 // Board change tracking: board.changed bumps a per-board tick; a shown board
-// marks its tick seen, so the conversation's Board button can show a dot.
+// marks its tick seen, so the conversation's Board button and the board tabs can show a dot.
 import { signal } from "@preact/signals";
 import type { Envelope } from "../bridge/types";
 import { openPanel } from "../panel/state";
@@ -24,13 +24,25 @@ export function markSeen(profileId: string, scope: string): void {
 /** boardUnseen is true when the board changed since it was last shown. */
 export const boardUnseen = (profileId: string, scope: string) => (ticks.value[key(profileId, scope)] ?? 0) > (seen.value[key(profileId, scope)] ?? 0);
 
+/** globalChanges counts board.changed events of global boards per profile, so the board list follows them. */
+export const globalChanges = signal<Record<string, number>>({});
+
+/** selectedBoard is the global board shown per profile. */
+export const selectedBoard = signal<Record<string, string>>({});
+
+/** boardEnvelope follows board.changed; payload.scope is "global", "global:<slug>" or "conversation". */
 export function boardEnvelope(envelope: Envelope): void {
   const event = envelope.event;
   if (event?.kind !== "board.changed" || !event.profile_id) {
     return;
   }
-  const k = key(event.profile_id, event.conversation_id || globalScope);
+  const scope = (event.payload as { scope?: string } | undefined)?.scope ?? "";
+  const global = scope === globalScope || scope.startsWith(`${globalScope}:`);
+  const k = key(event.profile_id, global ? scope : event.conversation_id || globalScope);
   ticks.value = { ...ticks.value, [k]: (ticks.value[k] ?? 0) + 1 };
+  if (global) {
+    globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
+  }
 }
 
 /** activationGuard admits a board send only for an owner interaction inside the

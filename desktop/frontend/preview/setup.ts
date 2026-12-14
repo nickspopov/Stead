@@ -197,7 +197,12 @@ install(daemon, {
   Stop: (_p, requestID: string, id: string) => receipt(requestID, id, "conversation.stop"),
   Receipt: (_p, requestID: string) => receipt(requestID, scenario.selected, "input.submit"),
   SetModel: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "model.set"), status: "settled" }),
-  Board: (_p, scope: string) => scenario.boards?.[scope] ?? { scope: scope === "global" ? "global" : "conversation", title: "", revision: 0 },
+  Boards: () =>
+    Object.values(scenario.boards ?? {})
+      .filter((b) => b.scope.startsWith("global"))
+      .map((b) => ({ scope: b.scope, name: b.name ?? "", title: b.title, conversation_id: b.conversation_id ?? "", revision: b.revision })),
+  Board: (_p, scope: string) => scenario.boards?.[scope] ?? { scope: scope.startsWith("global") ? scope : "conversation", title: "", revision: 0 },
+  BoardData: (_p, scope: string) => scenario.boardData?.(scope) ?? { version: "", sources: {} },
   SetBoardState: (_p, scope: string, _revision: number, state: Record<string, unknown>) => (scenario.boards?.[scope] && (scenario.boards[scope].state = state), {}),
   BoardAction: (_p, scope: string, requestID: string, _revision: number, label: string, payload: unknown) => {
     const b = scenario.boards?.[scope];

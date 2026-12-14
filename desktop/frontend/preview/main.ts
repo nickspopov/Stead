@@ -133,7 +133,8 @@ window.__preview = {
   /** writeBoard replaces a board as board.write would and emits board.changed. */
   writeBoard(scope: string, board: Board) {
     scenario.boards = { ...scenario.boards, [scope]: board };
-    daemon.emit(scope === "global" ? "" : scope, "board.changed", { scope });
+    const global = scope.startsWith("global");
+    daemon.emit(global ? "" : scope, "board.changed", { scope: global ? scope : "conversation" });
   },
   /** append commits the next n live changes of the scenario, two frames apart. */
   async append(n = 1) {

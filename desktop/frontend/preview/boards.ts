@@ -1,5 +1,5 @@
 // Board scenarios: one conversation with a board in the side panel, or the
-// global Board page. Board fixtures are what Stead would pass to board.write.
+// Board page with two global boards, one of them live. Board fixtures are what Stead would pass to board.write.
 import type { Board } from "../src/board/api";
 import { repo } from "./content";
 import { Daemon } from "./fixture";
@@ -90,6 +90,21 @@ SteadBoard.templates.questionnaire(document.getElementById("q"),{submit_label:"S
 </script>`,
 };
 
+/** A named live board: bindings and onData follow BoardData, which changes every second. */
+const ops: Board = {
+  scope: "global:ops", name: "ops", conversation_id: "c-board", title: "Build farm", revision: 3, updated_at: at, live: true,
+  data: { queue: { done: 0, total: 40 }, host: "m1" },
+  html: `<h1>Build farm</h1><p>{{ queue.done }} of {{ queue.total }} jobs on {{ host }}</p><progress value="{{ queue.done }}" max="{{ queue.total }}" style="width:100%"></progress>
+<h2>Notes</h2><textarea placeholder="Typing here survives data updates"></textarea><ul id="log"></ul>
+<script>SteadBoard.onData((d) => { const li = document.createElement("li"); li.textContent = "update: " + d.queue.done; document.getElementById("log").prepend(li); });</script>`,
+};
+
+const liveData = (scope: string) => {
+  if (scope !== "global:ops") return undefined;
+  const done = Math.floor(Date.now() / 1000) % 41;
+  return { version: String(done), data: { queue: { done, total: 40 }, host: "m1" }, sources: { $: { updated_at: new Date().toISOString() } } };
+};
+
 export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html };
 
 function boardScenario(kind: string): Scenario {
@@ -99,8 +114,8 @@ function boardScenario(kind: string): Scenario {
     { id: "run-b", status: "completed", rows: [{ t: "owner", text: "Review three directions and ask questions." }, { t: "assistant", text: "I put the open questions on the board." },
       { t: "owner", text: '[board action: Submit answers] (conversation board "Open questions after the research round", revision 3)\n{"answers":{"store":"SQLite state","history":"Last 10"}}' }] },
   ]);
-  const boards: Record<string, Board> = kind === "global" ? { global } : { [id]: boardFixtures[kind] };
-  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [], boards, ...(kind === "global" ? { section: "board" } : { panel: "board" }) };
+  const boards: Record<string, Board> = kind === "global" ? { global, [ops.scope]: ops } : { [id]: boardFixtures[kind] };
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [], boards, boardData: liveData, ...(kind === "global" ? { section: "board" } : { panel: "board" }) };
 }
 
 export const boardScenarios: Record<string, () => Scenario> = Object.fromEntries(

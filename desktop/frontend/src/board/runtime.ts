@@ -15,10 +15,23 @@ export function boardRuntime(boot: BoardBoot): void {
   const post = (message: Record<string, unknown>) => up.postMessage({ steadBoard: 1, ...message }, "*");
   let state: Record<string, any> = boot.state && typeof boot.state === "object" ? boot.state : {};
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const listeners: ((m: any) => void)[] = [];
+  let data: any = boot.data;
+  let results: ((m: any) => void)[] = [];
+  const watchers: ((data: any) => void)[] = [];
+  let refresh = () => {};
+  /** awaiting is true from a send until its result; settled runs after the result's listeners. */
+  let awaiting = false;
+  let settled = () => {};
   window.addEventListener("message", (e) => {
-    if (e.source === up && e.data && e.data.steadBoard === 1) {
-      listeners.forEach((l) => l(e.data));
+    if (e.source !== up || !e.data || e.data.steadBoard !== 1) return;
+    if (e.data.type === "data") {
+      data = e.data.data;
+      refresh();
+      watchers.forEach((l) => l(data));
+    } else if (e.data.type === "sent" || e.data.type === "rejected") {
+      results.forEach((l) => l(e.data));
+      awaiting = false;
+      settled();
     }
   });
 
@@ -50,11 +63,17 @@ export function boardRuntime(boot: BoardBoot): void {
     },
     /** send forwards a click-initiated action to Stead; the host drops sends without a recent owner click. */
     send(payload: unknown, options?: { label?: string }) {
+      awaiting = true;
       post({ type: "send", payload: payload === undefined ? {} : payload, label: str(options?.label) || "Action" });
     },
     /** onResult receives {type: "sent"} or {type: "rejected", reason} for the last send. */
     onResult(listener: (m: any) => void) {
-      listeners.push(listener);
+      results.push(listener);
+    },
+    /** onData calls listener with the current data now and again with every update. */
+    onData(listener: (data: any) => void) {
+      watchers.push(listener);
+      listener(data);
     },
     templates: {} as Record<string, (el: HTMLElement, data: any) => void>,
   };
@@ -110,7 +129,11 @@ export function boardRuntime(boot: BoardBoot): void {
       series.length > 1 ? h("div", { class: "stead-legend" }, series.map((x, si) => h("span", {}, h("i", { style: `background:var(--hue-${(si % 6) + 1})` }), str(x.name)))) : null));
     draw();
     let width = plot.clientWidth;
-    new ResizeObserver(() => plot.clientWidth !== width && ((width = plot.clientWidth), draw())).observe(plot);
+    const resize = new ResizeObserver(() => {
+      if (!plot.isConnected) resize.disconnect(); // replaced by a data update
+      else if (plot.clientWidth !== width) (width = plot.clientWidth), draw();
+    });
+    resize.observe(plot);
   };
 
   board.templates.todo = (el, data) => {
@@ -122,7 +145,7 @@ export function boardRuntime(boot: BoardBoot): void {
             h("ul", { class: "stead-todo" }, arr(g.items).map((it) => {
               const id = str(it.id || it.text);
               const checked = id in done ? done[id] : !!it.done;
-              return h("li", { class: checked ? "done" : undefined },
+              return h("li", { class: checked ? "done" : undefined, "data-item": id },
                 h("label", {}, h("input", { type: "checkbox", checked, onchange: (e: Event) => {
                   const next = board.state.get();
                   next.done = { ...(next.done ?? {}), [id]: (e.target as HTMLInputElement).checked };
@@ -330,14 +353,85 @@ export function boardRuntime(boot: BoardBoot): void {
   // The parent replaces the frame when its document goes away (navigation away from the board).
   window.addEventListener("pagehide", () => post({ type: "left" }));
   w.SteadBoard = board;
-  if (boot.template) {
-    const run = () => {
-      const root = document.getElementById("stead-board")!;
-      const t = board.templates[boot.template!];
-      if (t) t(root, boot.data ?? {});
-      else root.textContent = `Unknown template ${boot.template}`;
+
+  const lookup = (path: string) => path.split(".").reduce((v: any, k) => (v == null || !Object.hasOwn(v, k) ? undefined : v[k]), data);
+  const fill = (text: string) =>
+    text.replace(/\{\{\s*([\w$-]+(?:\.[\w$-]+)*)\s*\}\}/g, (match, path: string) => {
+      if (data === undefined) return match;
+      const v = lookup(path);
+      return v !== null && typeof v === "object" ? JSON.stringify(v) : str(v);
+    });
+  /** bind fills {{ dotted.path }} in text and in progress value/max from data, as text only; nothing else binds. */
+  const bind = () => {
+    const filled: (() => void)[] = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (/^(SCRIPT|STYLE|TEXTAREA)$/.test(n.parentNode?.nodeName ?? "") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const node = n;
+      const text = node.nodeValue ?? "";
+      if (text.includes("{{")) filled.push(() => (node.nodeValue = fill(text)));
+    }
+    document.querySelectorAll("progress").forEach((p) =>
+      ["value", "max"].forEach((a) => {
+        const text = p.getAttribute(a);
+        if (text?.includes("{{")) filled.push(() => p.setAttribute(a, fill(text)));
+      }),
+    );
+    refresh = () => filled.forEach((f) => f());
+    refresh();
+  };
+  /** Template controls are identified by these data attributes of the control and its ancestors, never by position. */
+  const stableIDs = ["question", "option", "choice", "card", "column", "item"];
+  const identity = (el: Element, root: Element) => {
+    const parts: string[] = [];
+    for (let n: Element | null = el; n && n !== root; n = n.parentElement) {
+      for (const k of stableIDs) if (n.hasAttribute(`data-${k}`)) parts.push(`${k}=${n.getAttribute(`data-${k}`)}`);
+    }
+    parts.push(el.tagName, el.getAttribute("type") ?? "", el.getAttribute("value") ?? "", el.getAttribute("aria-label") ?? "");
+    return JSON.stringify(parts);
+  };
+  /** mount renders the template and renders it again on each data update, keeping focus and selection on the same control.
+   *  While a send awaits its result the update waits, so the template's pending choice still receives it. */
+  const mount = () => {
+    const root = document.getElementById("stead-board")!;
+    const t = board.templates[boot.template!];
+    if (!t) {
+      root.textContent = `Unknown template ${boot.template}`;
+      return;
+    }
+    let owned: ((m: any) => void)[] = [];
+    let deferred = false;
+    const render = () => {
+      const was = document.activeElement as HTMLInputElement | null;
+      const key = was && was !== root && root.contains(was) ? identity(was, root) : "";
+      const selection = key && typeof was!.selectionStart === "number" ? ([was!.selectionStart, was!.selectionEnd, was!.selectionDirection] as const) : null;
+      // The last send's outcome ("Not sent: …") belongs to the board, not to the data.
+      const status = root.querySelector('[role="status"]')?.textContent;
+      results = results.filter((l) => !owned.includes(l));
+      const before = results.length;
+      root.replaceChildren();
+      t(root, data ?? {});
+      owned = results.slice(before);
+      const shown = root.querySelector('[role="status"]');
+      if (shown && status) shown.textContent = status;
+      if (!key) return;
+      const next = [...root.querySelectorAll<HTMLInputElement>(was!.tagName)].find((el) => identity(el, root) === key);
+      if (!next) return;
+      next.focus({ preventScroll: true });
+      if (selection) next.setSelectionRange(selection[0], selection[1], selection[2] ?? undefined);
     };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
-    else run();
-  }
+    refresh = () => {
+      if (awaiting) deferred = true;
+      else render();
+    };
+    settled = () => {
+      if (deferred) (deferred = false), render();
+    };
+    render();
+  };
+
+  const run = boot.template ? mount : bind;
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
+  else run();
 }

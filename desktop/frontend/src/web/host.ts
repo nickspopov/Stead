@@ -196,7 +196,9 @@ export function createWebHost(deps: WebDeps) {
       keys.forEach((k) => drops.delete(k));
       return uploadAll(p, c, files);
     },
+    Boards: (p) => get(`${P(p)}/boards`),
     Board: (p, scope: string) => get(`${P(p)}/boards/${enc(scope)}`),
+    BoardData: (p, scope: string, revision: number, force: boolean) => get(`${P(p)}/boards/${enc(scope)}/data${query({ revision, force: force ? "true" : "" })}`),
     SetBoardState: (p, scope: string, revision: number, state: unknown) => json(`${P(p)}/boards/${enc(scope)}/state`, { revision, state }),
     BoardAction: (p, scope: string, rid: string, revision: number, label: string, payload: unknown) =>
       json(`${P(p)}/boards/${enc(scope)}/action`, { request_id: rid, revision, label, payload }),
