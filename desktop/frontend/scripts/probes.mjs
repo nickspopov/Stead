@@ -103,6 +103,39 @@ const rowLineExpr = P(`
 const within = (v, limit) => v !== null && Math.abs(v) <= limit;
 
 export const probes = {
+  "create-paged": {
+    about: "Create an empty conversation after 64 chats, leave it and reopen it by title with Cmd+K.",
+    defaults: { scenario: "many-convs", inspector: "0" },
+    async run(s) {
+      return s.eval(P(`
+        const name = "Harbor forecast";
+        const press = key => document.dispatchEvent(new KeyboardEvent("keydown", { key, code: "Key" + key.toUpperCase(), metaKey: true, bubbles: true }));
+        const type = async (selector) => {
+          await P.frames(3);
+          const el = document.querySelector(selector);
+          el.value = name;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          await P.frames(2);
+        };
+        const opened = () => document.querySelector(".conversation-pane")?.getAttribute("aria-label") === name && !!Q.card();
+        press("n");
+        await type(".create input");
+        document.querySelector(".create button[type=submit]").click();
+        await P.quiet();
+        await P.frames(3);
+        const created = opened();
+        await P.select("c-02");
+        press("k");
+        await type(".palette-input");
+        const hit = [...document.querySelectorAll(".palette-row")].find(el => el.textContent.includes(name));
+        hit?.click();
+        await P.quiet();
+        await P.frames(3);
+        return { pass: created && !!hit && opened(), created, found: !!hit, reopened: opened() };
+      `));
+    },
+  },
+
   "archive-search": {
     about: "Open a deep imported message via the palette, without a composer or a jump back to latest.",
     defaults: { scenario: "imported", inspector: "0", open: "palette" },

@@ -99,10 +99,9 @@ install(daemon, {
     const conversations = [...daemon.conversations.values()].map((c) => c.meta)
       .filter((c) => origin ? c.origin === origin : c.origin !== "child" && c.origin !== "archive")
       .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
-    if (origin === "archive" && conversations.length > 2) {
-      return cursor ? { conversations: conversations.slice(2) } : { conversations: conversations.slice(0, 2), next_cursor: "older" };
-    }
-    return { conversations };
+    const start = Number(cursor);
+    const end = start + (origin === "archive" ? 2 : 50);
+    return { conversations: conversations.slice(start, end), next_cursor: end < conversations.length ? String(end) : undefined };
   },
   Snapshot: (_p, id: string, limit: number) => daemon.snapshot(id, limit),
   History: (_p, id: string, before: number, limit: number) => daemon.before(id, before, limit),
@@ -220,5 +219,9 @@ install(daemon, {
     return receipt(requestID, target, "input.submit");
   },
   RenameConversation: (_p, requestID: string, id: string, name: string) => (Object.assign(conv(id).meta, { name, title: name }), { ...receipt(requestID, id, "conversation.rename"), status: "settled" }),
-  CreateConversation: (_p, requestID: string) => ({ ...receipt(requestID, "", "conversation.create"), status: "settled" }),
+  CreateConversation: (_p, requestID: string, { name, cwd }: { name: string; cwd?: string }) => {
+    const id = `new-${requestID}`;
+    daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });
+    return { ...receipt(requestID, id, "conversation.create"), status: "settled" };
+  },
 });

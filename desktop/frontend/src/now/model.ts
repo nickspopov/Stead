@@ -1,5 +1,5 @@
 // Now page model (spec §3.3): pure functions from conversations, work, shells
-// and jobs to the four groups and the lede sentence.
+// and jobs to the groups and the lede sentence.
 
 import { unsettled, type Conversation, type Job, type Shell, type WorkAgent, type WorkTree } from "../bridge/types";
 import { formatDuration } from "../ui/format";
@@ -10,7 +10,7 @@ export interface RootRow {
   shells: Shell[];
 }
 
-/** A settled, not deleted subagent of the bounded work tree; the work API gives it no finish time. */
+/** A settled, not deleted subagent that finished within finishedWindowMs. */
 export interface FinishedAgent {
   agent: WorkAgent;
   rootId: string;
@@ -21,7 +21,6 @@ export interface NowModel {
   waiting: Conversation[];
   scheduled: Job[];
   finishedAgents: FinishedAgent[];
-  finishedShells: Shell[];
   counts: { conversations: number; subagents: number; shells: number };
 }
 
@@ -30,6 +29,8 @@ export function rootOf(trees: WorkTree[]): (id: string) => string {
   const roots = new Map(trees.flatMap((t) => t.agents.map((a) => [a.id, t.root_id] as const)));
   return (id) => roots.get(id) ?? id;
 }
+
+export const finishedWindowMs = 24 * 3600_000;
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
@@ -41,7 +42,7 @@ export function buildNow(conversations: Conversation[], trees: WorkTree[], shell
     for (const a of tree.agents) {
       if (unsettled(a)) {
         runningAgents.set(tree.root_id, [...(runningAgents.get(tree.root_id) ?? []), a]);
-      } else if (a.status !== "deleted") {
+      } else if (a.status !== "deleted" && a.finished_at && now - Date.parse(a.finished_at) <= finishedWindowMs) {
         finishedAgents.push({ agent: a, rootId: tree.root_id });
       }
     }
@@ -57,13 +58,11 @@ export function buildNow(conversations: Conversation[], trees: WorkTree[], shell
     .filter((c) => c.active || runningAgents.has(c.id) || runningShells.has(c.id))
     .map((c) => ({ conversation: c, agents: runningAgents.get(c.id) ?? [], shells: runningShells.get(c.id) ?? [] }));
   const runningSet = new Set(running.map((r) => r.conversation.id));
-  const today = new Date(now);
   return {
     running,
     waiting: conversations.filter((c) => !runningSet.has(c.id) && (c.queued ?? 0) > 0),
     scheduled: jobs.filter((j) => !j.cancelled).sort((a, b) => (a.next_at ?? "\uffff").localeCompare(b.next_at ?? "\uffff")),
-    finishedAgents,
-    finishedShells: shells.filter((s) => !s.running && s.finished_at && sameDay(new Date(s.finished_at), today)).sort((a, b) => b.finished_at!.localeCompare(a.finished_at!)),
+    finishedAgents: finishedAgents.sort((a, b) => Date.parse(b.agent.finished_at!) - Date.parse(a.agent.finished_at!)),
     counts: {
       conversations: running.length,
       subagents: running.reduce((n, r) => n + r.agents.length, 0),

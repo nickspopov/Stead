@@ -7,33 +7,41 @@ import (
 
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
-// profileWork is GET /work: the subagent trees of every root, bounded by
-// MaxWorkAgents in total.
+// profileWork is GET /work (localapi.ProfileWork).
 func (s *server) profileWork(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	work := localapi.ProfileWork{Trees: []localapi.WorkTree{}}
 	if s.Engine.Tasks == nil {
 		return writeJSON(w, http.StatusOK, work)
 	}
-	roots, err := s.Engine.Tasks.AgentRoots(ctx)
-	if err != nil {
-		return err
-	}
-	budget := limits.MaxWorkAgents
-	for _, root := range roots {
-		if budget == 0 {
-			work.Truncated = true
-			break
-		}
-		tree, err := s.workTree(ctx, root, budget)
+	var owners []string
+	if s.Engine.Processes != nil {
+		handles, err := s.Engine.Processes.ListRunning(ctx, limits.MaxWorkAgents)
 		if err != nil {
 			return err
 		}
-		budget -= len(tree.Agents)
-		work.Truncated = work.Truncated || tree.Truncated
-		work.Trees = append(work.Trees, tree)
+		for _, h := range handles {
+			owners = append(owners, h.OwnerID)
+		}
+	}
+	agents, truncated, err := s.Engine.Tasks.NowAgents(ctx, time.Now().Add(-localapi.NowFinishedWindow), limits.MaxWorkAgents, owners)
+	if err != nil {
+		return err
+	}
+	work.Truncated = truncated
+	for _, agent := range agents {
+		if n := len(work.Trees); n == 0 || work.Trees[n-1].RootID != agent.RootID {
+			work.Trees = append(work.Trees, localapi.WorkTree{RootID: agent.RootID, Agents: []localapi.WorkAgent{}})
+		}
+		node := s.workAgent(ctx, agent.Agent, agent.Depth)
+		if !agent.Active && !agent.FinishedAt.IsZero() {
+			node.FinishedAt = &agent.FinishedAt
+		}
+		tree := &work.Trees[len(work.Trees)-1]
+		tree.Agents = append(tree.Agents, node)
 	}
 	return writeJSON(w, http.StatusOK, work)
 }
@@ -59,30 +67,34 @@ func (s *server) workTree(ctx context.Context, root string, max int) (localapi.W
 				tree.Truncated = true
 				break
 			}
-			node := localapi.WorkAgent{ID: agent.ID, ParentID: agent.ParentID, Depth: parent.depth + 1, Name: agent.Name, Status: agent.Status, Model: agent.Model, Thinking: agent.Thinking,
-				Progress: agent.Progress, Result: boundedPtr(agent.Result, limits.MaxTextBytes), Error: boundedPtr(agent.Error, limits.MaxTextBytes)}
-			if activity, elapsed, err := s.Engine.Tasks.Activity(ctx, agent.ID); err == nil {
-				node.Activity, node.ElapsedSeconds = activity, elapsed
-			}
-			if count, last, err := s.Engine.Store.ToolActivity(ctx, agent.ID); err == nil {
-				node.ToolCount, node.LastTool = count, last
-			}
-			tree.Agents = append(tree.Agents, node)
+			tree.Agents = append(tree.Agents, s.workAgent(ctx, agent, parent.depth+1))
 			queue = append(queue, level{agent.ID, parent.depth + 1})
 		}
 	}
 	return tree, nil
 }
 
-// profileShells is GET /shells: shells of every conversation, running first,
-// then newest, at most MaxWorkAgents. Persistent shells of idle roots are
-// included.
+func (s *server) workAgent(ctx context.Context, agent tasks.Agent, depth int) localapi.WorkAgent {
+	node := localapi.WorkAgent{ID: agent.ID, ParentID: agent.ParentID, Depth: depth, Name: agent.Name, Status: agent.Status, Model: agent.Model, Thinking: agent.Thinking,
+		Progress: agent.Progress, Result: boundedPtr(agent.Result, limits.MaxTextBytes), Error: boundedPtr(agent.Error, limits.MaxTextBytes)}
+	if activity, elapsed, err := s.Engine.Tasks.Activity(ctx, agent.ID); err == nil {
+		node.Activity, node.ElapsedSeconds = activity, elapsed
+	}
+	if count, last, err := s.Engine.Store.ToolActivity(ctx, agent.ID); err == nil {
+		node.ToolCount, node.LastTool = count, last
+	}
+	return node
+}
+
+// profileShells is GET /shells: the running shells of every conversation,
+// persistent shells of idle roots included, newest first, at most
+// MaxWorkAgents. Finished shells stay in GET /conversations/{id}/shells.
 func (s *server) profileShells(w http.ResponseWriter, r *http.Request) error {
 	list := localapi.ShellList{Shells: []localapi.Shell{}}
 	if s.Engine.Processes == nil {
 		return writeJSON(w, http.StatusOK, list)
 	}
-	handles, err := s.Engine.Processes.ListAll(r.Context(), limits.MaxWorkAgents)
+	handles, err := s.Engine.Processes.ListRunning(r.Context(), limits.MaxWorkAgents)
 	if err != nil {
 		return err
 	}

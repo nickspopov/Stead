@@ -17,6 +17,9 @@ type AgentCancelPayload struct {
 	ChildID string `json:"child_id"`
 }
 
+// NowFinishedWindow is how long a settled agent stays in GET /work.
+const NowFinishedWindow = 24 * time.Hour
+
 // MaxQueueCancelIDs bounds queue.cancel.
 const MaxQueueCancelIDs = 64
 
@@ -45,9 +48,14 @@ type QueueItem struct {
 	CreatedAt time.Time   `json:"created_at"`
 }
 
-// ProfileWork is GET /work: the subagent tree of every root that owns
-// subagents, most recently spawned first. Agents across all trees are bounded
-// by Limits.MaxWorkAgents.
+// ProfileWork is GET /work: the subagents of the Now view, grouped by root.
+// It holds every active agent (pending, running, waiting or with unfinished
+// work), every owner of a running shell of GET /shells, and the settled agents
+// that finished within NowFinishedWindow, newest first, each with its
+// ancestors so it keeps its route. Settled agents are bounded by
+// Limits.MaxWorkAgents and Truncated reports those left out; active ones are
+// never left out. Trees with active agents come first, then the most recently
+// spawned; within a tree parents come before children.
 type ProfileWork struct {
 	Trees     []WorkTree `json:"trees"`
 	Truncated bool       `json:"truncated,omitempty"`

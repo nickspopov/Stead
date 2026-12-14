@@ -1,6 +1,6 @@
 // Settings (profile menu), the Agent sheet (⌘,) and New conversation (⌘N).
 import { signal } from "@preact/signals";
-import { useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError } from "../bridge/types";
@@ -153,10 +153,16 @@ export function CreateSheet() {
   // One request id per sheet: a retry after an unknown outcome cannot create twice.
   const [requestID] = useState(bridge.requestID);
   const fallback = defaultName(requestID);
+  const [created, setCreated] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const block = mutationBlock.value;
-  const close = () => (createOpen.value = false);
+  const dismissed = useRef(false);
+  useLayoutEffect(() => () => { dismissed.current = true; }, []);
+  const close = () => {
+    dismissed.current = true;
+    createOpen.value = false;
+  };
   const choose = async () => {
     try {
       const dir = await bridge.ChooseDirectory();
@@ -175,17 +181,25 @@ export function CreateSheet() {
     const chosen = name.trim() || fallback;
     setBusy(true);
     try {
-      const receipt = await bridge.CreateConversation(store.profileId, requestID, { name: chosen, cwd: cwd.trim() || undefined });
-      if (receipt.status === "rejected") {
-        setError(receipt.detail || "The daemon rejected the conversation.");
+      let id = created;
+      if (!id) {
+        const receipt = await bridge.CreateConversation(store.profileId, requestID, { name: chosen, cwd: cwd.trim() || undefined });
+        if (receipt.status === "rejected" || !receipt.conversation_id) {
+          setError(receipt.detail || "The daemon did not confirm the conversation.");
+          return;
+        }
+        id = receipt.conversation_id;
+        setCreated(id);
+      }
+      await refreshList(store);
+      if (dismissed.current || activeStore.value !== store) return;
+      if (!store.conversations.value.some((c) => c.id === id)) {
+        setError(`Created ${chosen}, but the list could not be refreshed. Retry to open it.`);
         return;
       }
       close();
+      selectConversation(id);
       announce(`Created ${chosen}`);
-      await refreshList(store);
-      if (receipt.conversation_id) {
-        selectConversation(receipt.conversation_id);
-      }
     } catch (err) {
       setError((err as ApiError).message ?? String(err));
     } finally {
@@ -197,16 +211,16 @@ export function CreateSheet() {
       <form onSubmit={submit}>
         <label class="field">
           <span class="form-label">Name (optional)</span>
-          <input value={name} placeholder={fallback} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
+          <input disabled={busy || !!created} value={name} placeholder={fallback} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
         </label>
         <div class="field">
           <label class="form-label" for="create-cwd">
             Working directory
           </label>
           <div class="form-row">
-            <input id="create-cwd" class="mono" value={cwd} placeholder="Agent default" onInput={(e) => setCwd((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
+            <input disabled={busy || !!created} id="create-cwd" class="mono" value={cwd} placeholder="Agent default" onInput={(e) => setCwd((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
             {!phone.value && (
-              <Button class="choose-dir" onClick={() => void choose()}>
+              <Button disabled={busy || !!created} class="choose-dir" onClick={() => void choose()}>
                 Choose…
               </Button>
             )}
@@ -217,7 +231,7 @@ export function CreateSheet() {
         <div class="sheet-actions">
           <Button onClick={close}>Cancel</Button>
           <Button variant="primary" type="submit" disabled={busy || !!block}>
-            Create
+            {created ? "Retry opening" : "Create"}
           </Button>
         </div>
       </form>

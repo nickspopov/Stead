@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // unsettledChildren: any descendant agent of conversation has active work,
@@ -125,7 +126,7 @@ func (s *Service) StopSubtree(ctx context.Context, conversation string) (members
 		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='stopped by owner',deferred_work='' WHERE id=? AND status<>'deleted'`, id); err != nil {
 			return nil, nil, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='stopped by owner' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='stopped by owner',finished_ns=CASE WHEN status='running' THEN finished_ns ELSE ? END WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, time.Now().UnixNano(), id); err != nil {
 			return nil, nil, err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,cancelled=1 WHERE conversation_id=?`, id); err != nil {

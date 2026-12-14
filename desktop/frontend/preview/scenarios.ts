@@ -146,7 +146,7 @@ function panelScenario(): Scenario {
   return { ...runningScenario(), interval: 0, panel: "subagent:c-child-designer" };
 }
 
-/** nowScenario: two running conversations, two subagents, one shell, one queued input, two jobs (§3.3). */
+/** nowScenario: two running conversations, a running subagent with its shell, a root shell, one queued input, two jobs and two subagents finished within 24 h (§3.3). */
 function nowScenario(): Scenario {
   const d = new Daemon();
   const started = (s: number) => new Date(Date.now() - s * 1000).toISOString();
@@ -165,17 +165,16 @@ function nowScenario(): Scenario {
       root_id: "c-ui",
       agents: [
         { id: "c-child-designer", parent_id: "c-ui", depth: 1, name: "designer", status: "running", model: "anthropic/claude-fable-5-2", thinking: "medium", progress: "bash  node scripts/preview.mjs shot", tool_count: 18, last_tool: "python_repl", elapsed_seconds: 124 },
-        { id: "c-child-product-review", parent_id: "c-ui", depth: 1, name: "product-review", status: "completed", model: "openai-codex/gpt-6-astra", tool_count: 38, elapsed_seconds: 341, result: bt("Report ready: notes/product-review.md") },
+        { id: "c-child-product-review", parent_id: "c-ui", depth: 1, name: "product-review", status: "completed", model: "openai-codex/gpt-6-astra", tool_count: 38, elapsed_seconds: 341, result: bt("Report ready: notes/product-review.md"), finished_at: minutes(35) },
       ],
     },
-    { root_id: "c-core", agents: [{ id: "c-child-a-refinement", parent_id: "c-core", depth: 1, name: "a-refinement", status: "completed", model: "anthropic/claude-opus-5-5", tool_count: 22, elapsed_seconds: 480, result: bt("Refinement notes in notes/ui-bugs.md") }] },
+    { root_id: "c-core", agents: [{ id: "c-child-a-refinement", parent_id: "c-core", depth: 1, name: "a-refinement", status: "completed", model: "anthropic/claude-opus-5-5", tool_count: 22, elapsed_seconds: 480, result: bt("Refinement notes in notes/ui-bugs.md"), finished_at: minutes(9 * 60) }] },
   ];
   childConversation(d, work[0].agents[0]);
   const shells = [
     liveShell("c-ui"),
     // A subagent's own shell: the daemon lists it under the child, Now shows it under c-ui.
     liveShell("c-child-designer", { id: "5be1c41d", command: "npm run build", pid: 31702 }),
-    liveShell("c-core", { id: "1c2d3e4f", command: "go vet ./...", pid: 30211, status: "exited", running: false, exit_code: 1, created_at: minutes(8 * 60), finished_at: minutes(8 * 60 - 1) }),
   ];
   const jobs: Job[] = [
     { id: "j-heartbeat", name: "heartbeat", kind: "heartbeat", conversation_id: "c-core", interval_seconds: 1800, timezone: "Europe/Berlin", next_at: minutes(-25), enabled: true, cancelled: false, delivery_mode: "conversation", source: "owner" },
@@ -265,7 +264,7 @@ const titles = [
 function manyScenario(): Scenario {
   const d = new Daemon();
   const statuses = ["completed", "failed", "cancelled", "interrupted", "completed", "completed"] as const;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 64; i++) {
     const slack = i % 6 === 5;
     const title = slack ? `#shop-dev · ${titles[i % titles.length]}` : `${titles[i % titles.length]}${i >= titles.length ? ` (${Math.floor(i / titles.length) + 1})` : ""}`;
     const status = statuses[i % statuses.length];

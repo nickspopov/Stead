@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -147,23 +149,169 @@ func (s *Service) Progress(ctx context.Context, childID, text string) error {
 	return nil
 }
 
-// AgentRoots lists root conversations that own subagents, most recently
-// spawned first.
-func (s *Service) AgentRoots(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT parent_id FROM agents WHERE parent_id NOT IN (SELECT id FROM agents) GROUP BY parent_id ORDER BY MAX(rowid) DESC`)
+// NowAgent is an agent of the profile-wide Now view.
+type NowAgent struct {
+	Agent
+	RootID string // the root conversation that owns the agent's tree
+	Depth  int    // 1 = direct child of the root
+	// Active: the agent is pending, running or waiting, or its own work has
+	// not finished.
+	Active bool
+	// FinishedAt is the newest completion of the agent's own work, zero when
+	// none finished.
+	FinishedAt time.Time
+}
+
+// NowAgents lists every active agent and every agent in keep, then the
+// settled agents whose work finished at or after since, newest first; each
+// comes with its ancestors. Settled agents beyond limit (ancestors they bring
+// included) are left out and reported as truncated; active and kept ones
+// never are. Trees with active agents come first, then the most recently
+// spawned; within a tree parents come before children and siblings by name.
+func (s *Service) NowAgents(ctx context.Context, since time.Time, limit int, keep []string) ([]NowAgent, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	defer rows.Close()
-	roots := []string{}
+	defer tx.Rollback()
+	type row struct {
+		order    int64
+		parent   string
+		active   bool
+		finished int64
+	}
+	all := map[string]row{}
+	rows, err := tx.QueryContext(ctx, `SELECT a.rowid,a.id,a.parent_id,a.status IN ('pending','running') OR a.deferred_work<>'' OR `+ownActiveWork+`,
+ COALESCE((SELECT MAX(finished_ns) FROM work WHERE conversation_id=a.id),0) FROM agents a WHERE a.status<>'deleted'`)
+	if err != nil {
+		return nil, false, err
+	}
 	for rows.Next() {
-		var root string
-		if err = rows.Scan(&root); err != nil {
-			return nil, err
+		var id string
+		var r row
+		if err = rows.Scan(&r.order, &id, &r.parent, &r.active, &r.finished); err != nil {
+			rows.Close()
+			return nil, false, err
 		}
-		roots = append(roots, root)
+		all[id] = r
 	}
-	return roots, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	chosen := map[string]bool{}
+	// route lists id and its ancestors not chosen yet.
+	route := func(id string) []string {
+		var ids []string
+		for {
+			if _, ok := all[id]; !ok || chosen[id] {
+				return ids
+			}
+			ids = append(ids, id)
+			id = all[id].parent
+		}
+	}
+	var recent []string
+	for id, r := range all {
+		if r.active {
+			for _, id := range route(id) {
+				chosen[id] = true
+			}
+		} else if r.finished >= since.UnixNano() {
+			recent = append(recent, id)
+		}
+	}
+	for _, id := range keep {
+		for _, id := range route(id) {
+			chosen[id] = true
+		}
+	}
+	sort.Slice(recent, func(i, j int) bool {
+		a, b := all[recent[i]], all[recent[j]]
+		return a.finished > b.finished || a.finished == b.finished && a.order > b.order
+	})
+	truncated, past := false, 0
+	for _, id := range recent {
+		ids := route(id)
+		if past+len(ids) > limit {
+			truncated = true
+			break
+		}
+		past += len(ids)
+		for _, id := range ids {
+			chosen[id] = true
+		}
+	}
+	if len(chosen) == 0 {
+		return []NowAgent{}, truncated, tx.Commit()
+	}
+	ids := make([]any, 0, len(chosen))
+	for id := range chosen {
+		ids = append(ids, id)
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT id,parent_id,name,`+agentStatus+`,result,error,model,thinking,memory,progress FROM agents WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY name`, ids...)
+	if err != nil {
+		return nil, false, err
+	}
+	children := map[string][]Agent{}
+	for rows.Next() {
+		var a Agent
+		if err = rows.Scan(&a.ID, &a.ParentID, &a.Name, &a.Status, &a.Result, &a.Error, &a.Model, &a.Thinking, &a.Memory, &a.Progress); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		children[a.ParentID] = append(children[a.ParentID], a)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	type tree struct {
+		root   string
+		active bool
+		order  int64
+	}
+	var trees []tree
+	for parent, agents := range children {
+		if _, ok := all[parent]; ok {
+			continue
+		}
+		t := tree{root: parent}
+		for queue := append([]Agent(nil), agents...); len(queue) > 0; queue = queue[1:] {
+			r := all[queue[0].ID]
+			t.active = t.active || r.active
+			t.order = max(t.order, r.order)
+			queue = append(queue, children[queue[0].ID]...)
+		}
+		trees = append(trees, t)
+	}
+	sort.Slice(trees, func(i, j int) bool {
+		if trees[i].active != trees[j].active {
+			return trees[i].active
+		}
+		return trees[i].order > trees[j].order
+	})
+	out := make([]NowAgent, 0, len(chosen))
+	for _, t := range trees {
+		type level struct {
+			id    string
+			depth int
+		}
+		for queue := []level{{t.root, 0}}; len(queue) > 0; queue = queue[1:] {
+			for _, a := range children[queue[0].id] {
+				r := all[a.ID]
+				agent := NowAgent{Agent: a, RootID: t.root, Depth: queue[0].depth + 1, Active: r.active}
+				if r.finished > 0 {
+					agent.FinishedAt = time.Unix(0, r.finished).UTC()
+				}
+				out = append(out, agent)
+				queue = append(queue, level{a.ID, agent.Depth})
+			}
+		}
+	}
+	return out, truncated, tx.Commit()
 }
 
 // Parent identifies task-owned subagents without treating root conversation IDs

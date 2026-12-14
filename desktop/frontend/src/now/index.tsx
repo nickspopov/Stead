@@ -1,7 +1,7 @@
-// Now page (spec §3.3): Running · Waiting · Scheduled · Finished today (shells,
-// by finish time) · Finished subagents (the work tree gives no finish time) for the
-// active profile. Rows open their object; Stop, Cancel queued and the job
-// controls go through the existing stop sheet, queue sheet and job receipts.
+// Now page (spec §3.3): Running · Waiting · Scheduled · Finished subagents (the
+// last 24 h, folded) for the active profile. Rows open their object; Stop,
+// Cancel queued and the job controls go through the existing stop sheet, queue
+// sheet and job receipts.
 
 import { Fragment, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -11,7 +11,6 @@ import type { JobAction } from "../jobs/api";
 import { openPanel } from "../panel/state";
 import { conversationTitle, selectConversation } from "../shell/data";
 import { mutationBlock } from "../shell/state";
-import { hhmm } from "../shell/time";
 import { openStop } from "../stop/sheet";
 import { activeProfileId, activeStore, profiles, type ProfileStore } from "../state/profile";
 import { Button } from "../ui/Button";
@@ -23,7 +22,7 @@ import "../ui/now.css";
 import { openQueueCancel, openQueueCancelFresh } from "../work/cancel-queued";
 import { openShell } from "../work/open";
 import { capabilities, workData } from "../work/state";
-import { agentLine, buildNow, jobLine, nowSentence, rootOf } from "./model";
+import { agentLine, buildNow, clock, jobLine, nowSentence } from "./model";
 
 /** useJobsFeed loads jobs on open and every 30 s while the page is shown and the window visible. */
 function useJobsFeed(store: ProfileStore) {
@@ -67,12 +66,25 @@ function NowRow(props: { lead: ComponentChildren; name: string; detail: string; 
   );
 }
 
-function Group({ label, n, children }: { label: string; n?: number; children: ComponentChildren }) {
+function Group({ label, n, fold, children }: { label: string; n?: number; fold?: { open: boolean; toggle: () => void; note: string }; children: ComponentChildren }) {
+  const head = (
+    <>
+      {label}
+      {!!n && <Count n={n} />}
+    </>
+  );
   return (
     <div class="grp" role="group" aria-label={label}>
       <div class="gh">
-        {label}
-        {!!n && <Count n={n} />}
+        {fold ? (
+          <button type="button" class="run-toggle" aria-expanded={fold.open} onClick={fold.toggle}>
+            <Icon name={fold.open ? "chevronDown" : "chevronRight"} size={12} />
+            {head}
+            <span class="muted">{fold.note}</span>
+          </button>
+        ) : (
+          head
+        )}
       </div>
       {children}
     </div>
@@ -156,6 +168,7 @@ export function NowPage(): JSX.Element {
   const store = activeStore.value;
   useJobsFeed(store);
   const now = useClock();
+  const [finishedOpen, setFinishedOpen] = useState(false);
   const work = workData(store).value;
   const jobs = jobsState(store).jobs.value;
   const conversations = store.conversations.value;
@@ -169,7 +182,6 @@ export function NowPage(): JSX.Element {
   const agentExtra = work.fetchedAt === null ? 0 : now - work.fetchedAt;
   const canCancelQueued = capabilities().includes("queue.cancel");
   const errors = [work.error, jobs.error].filter(Boolean);
-  const root = rootOf(work.trees);
 
   const agentRow = (a: WorkAgent, rootId: string) => (
     <NowRow key={a.id} id={a.id} child lead={<Avatar name={a.name} />} name={a.name} detail={agentLine(a, agentExtra)} open={() => openAgent(rootId, a.id)} />
@@ -253,30 +265,15 @@ export function NowPage(): JSX.Element {
           </Group>
         )}
 
-        {m.finishedShells.length > 0 && (
-          <Group label="Finished today" n={m.finishedShells.length}>
-            {m.finishedShells.map((s) => (
-              <NowRow
-                key={s.id}
-                id={s.id}
-                lead={s.exit_code === 0 ? icon("check", "ok") : icon("x", "err")}
-                name={s.command}
-                detail={[`shell in ${title(root(s.conversation_id))}`, s.exit_code === null ? s.status : `exit ${s.exit_code}`, hhmm(Date.parse(s.finished_at!))].join(" · ")}
-                open={() => openShell(store, s.conversation_id, s.id)}
-              />
-            ))}
-          </Group>
-        )}
-
         {m.finishedAgents.length > 0 && (
-          <Group label="Finished subagents" n={m.finishedAgents.length}>
-            {m.finishedAgents.map(({ agent: a, rootId }) => (
+          <Group label="Finished subagents" n={m.finishedAgents.length} fold={{ open: finishedOpen, toggle: () => setFinishedOpen(!finishedOpen), note: work.truncated ? "Last 24h · latest only" : "Last 24h" }}>
+            {finishedOpen && m.finishedAgents.map(({ agent: a, rootId }) => (
               <NowRow
                 key={a.id}
                 id={a.id}
                 lead={a.status === "completed" ? icon("check", "ok") : icon("x", a.status === "failed" ? "err" : "warn")}
                 name={a.name}
-                detail={[`subagent of ${title(rootId)}`, a.status === "completed" ? (a.result ? "report ready" : "") : a.status, formatDuration(a.elapsed_seconds * 1000)].filter(Boolean).join(" · ")}
+                detail={[`subagent of ${title(rootId)}`, a.status === "completed" ? (a.result ? "report ready" : "") : a.status, formatDuration(a.elapsed_seconds * 1000), clock(a.finished_at!, now)].filter(Boolean).join(" · ")}
                 open={() => openAgent(rootId, a.id)}
               />
             ))}

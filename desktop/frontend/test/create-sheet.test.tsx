@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt } from "../src/bridge/events";
 import type { Conversation } from "../src/bridge/types";
 import { CreateSheet, createName, defaultName } from "../src/shell/sheets";
+import { refreshList, shownConversation } from "../src/shell/data";
 import { createOpen } from "../src/shell/state";
 import { connection, home, profileStore } from "../src/state/profile";
 
@@ -12,12 +13,14 @@ type Handler = (...args: unknown[]) => Promise<unknown>;
 const reply = (data: unknown, profile = "default") => Promise.resolve({ generation: 1, profile_id: profile, data: structuredClone(data) });
 const conv: Conversation = { id: "c1", title: "stead-dev", origin: "local", writable: true, cwd: "/home/owner/projects/stead", model: { provider: "fake", model: "echo" }, active: false };
 let create: ReturnType<typeof vi.fn<Handler>>;
+let list: ReturnType<typeof vi.fn<Handler>>;
 let root: HTMLElement;
 
 beforeEach(() => {
   create = vi.fn<Handler>(() => reply({ request_id: "r", status: "applied", conversation_id: "c2" }));
   window.runtime = { EventsOn: () => () => {} };
-  window.go = { main: { App: { CreateConversation: create, Conversations: vi.fn<Handler>(() => reply({ conversations: [conv] })) } } };
+  list = vi.fn<Handler>(() => reply({ conversations: [conv, { ...conv, id: "c2" }] }));
+  window.go = { main: { App: { CreateConversation: create, Conversations: list } } };
   adopt(1);
   home.value = { home: "/tmp/home", generation: 1, connection: "connected" };
   connection.value = "connected";
@@ -62,6 +65,71 @@ test.each(["", "   "])("a blank name %j creates the conversation under the place
   expect(payload).toEqual({ name: defaultName(requestID), cwd: conv.cwd });
   expect(payload.name).toMatch(/^[a-z]+-[a-z]+-[0-9a-f]{6}$/);
   expect(input.placeholder).toBe(payload.name);
+});
+
+test("creating the 51st conversation opens it even before its first run", async () => {
+  const first = Array.from({ length: 50 }, (_, i) => ({ ...conv, id: `old-${i}` }));
+  list.mockImplementation((_p, _origin, _limit, cursor) =>
+    reply(cursor === "next" ? { conversations: [{ ...conv, id: "c2", title: "New project" }] } : { conversations: first, next_cursor: "next" }),
+  );
+  await submit("New project");
+  expect(shownConversation(profileStore("default"))?.title).toBe("New project");
+  expect(createOpen.value).toBe(false);
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+test("a failed later page keeps the old list and retries opening without creating twice", async () => {
+  list.mockResolvedValueOnce(await reply({ conversations: [], next_cursor: "p2" })).mockRejectedValueOnce(new Error("offline"));
+  await submit("New project");
+  const store = profileStore("default");
+  expect(store.conversations.value).toEqual([conv]);
+  expect(createOpen.value).toBe(true);
+  expect(root.querySelector(".error")?.textContent).toContain("Retry to open");
+  await act(async () => {
+    root.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(shownConversation(store)?.id).toBe("c2");
+});
+
+test("events during a paged refresh share a single trailing pass", async () => {
+  const store = profileStore("default");
+  list.mockResolvedValueOnce(await reply({ conversations: [conv], next_cursor: "older" }))
+    .mockResolvedValueOnce(await reply({ conversations: [conv] }));
+  const selected = { ...conv, id: "c2" };
+  store.selected.value = selected.id;
+  store.conversations.value = [conv, selected];
+  list.mockImplementationOnce(() => {
+    expect(shownConversation(store)?.id).toBe(selected.id);
+    return reply({ conversations: [selected, conv] });
+  });
+  const first = refreshList(store);
+  await Promise.all([first, refreshList(store), refreshList(store)]);
+  expect(list.mock.calls.map((args) => args[3])).toEqual(["", "older", ""]);
+  expect(store.conversations.value.map((c) => c.id)).toEqual(["c2", "c1"]);
+});
+
+test("a delayed page after Cancel cannot close the next sheet or change selection", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  list.mockResolvedValueOnce(await reply({ conversations: [conv], next_cursor: "older" }))
+    .mockImplementationOnce(async () => { await held; return reply({ conversations: [{ ...conv, id: "c2" }] }); });
+  await submit("First");
+  expect(list).toHaveBeenCalledTimes(2);
+  await act(() => root.querySelector<HTMLButtonElement>(".sheet-actions button")!.click());
+  await act(() => render(null, root));
+  createName.value = "Second draft";
+  createOpen.value = true;
+  await act(() => render(<CreateSheet />, root));
+  await act(async () => {
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(createOpen.value).toBe(true);
+  expect(root.querySelector<HTMLInputElement>(".create input")!.value).toBe("Second draft");
+  expect(profileStore("default").selected.value).toBe("c1");
+  expect(profileStore("default").conversations.value).toHaveLength(2);
 });
 
 test("an explicit name is kept, trimmed", async () => {

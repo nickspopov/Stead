@@ -14,24 +14,44 @@ import (
 	"github.com/nickspopov/stead/internal/processes"
 )
 
-func TestProfileShellsListPersistentShellOfIdleRoot(t *testing.T) {
+// The profile-wide Now reads hold running shells only and the active or
+// recently finished subagents; the conversation reads keep the full history.
+func TestProfileNowReads(t *testing.T) {
 	d := startDaemon(t)
 	ctx := context.Background()
-	idle := createLocal(t, d, "idle-root", "")
-	h, err := d.host.Processes.Start(ctx, idle, "/bin/sleep 30", processes.Options{Persistent: true})
+	root := createLocal(t, d, "now-root", "")
+	done, err := d.host.Processes.Start(ctx, root, "printf done", processes.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.host.Processes.Kill(context.Background(), idle, h.ID, 0) })
-	// This test binary has no process monitor, so the shell may already have
-	// failed; the running case is covered in processes.TestListAll*.
-	list, err := d.client.ProfileShells(ctx)
-	if err != nil || len(list.Shells) != 1 || list.Shells[0].ID != h.ID || list.Shells[0].ConversationID != idle || !list.Shells[0].Persistent {
-		t.Fatalf("shells %+v %v", list, err)
+	if done, err = d.host.Processes.Await(ctx, root, done.ID, 10*time.Second); err != nil || done.Running {
+		t.Fatalf("done shell %+v %v", done, err)
+	}
+	child, err := d.host.Tasks.Spawn(ctx, root, "worker", "child task")
+	if err != nil {
+		t.Fatal(err)
 	}
 	work, err := d.client.ProfileWork(ctx)
-	if err != nil || len(work.Trees) != 0 {
-		t.Fatalf("work %+v %v", work, err)
+	if err != nil || len(work.Trees) != 1 || work.Trees[0].RootID != root || len(work.Trees[0].Agents) != 1 || work.Trees[0].Agents[0].FinishedAt != nil {
+		t.Fatalf("pending child %+v %v", work, err)
+	}
+	if err = d.host.Tasks.Cancel(ctx, root, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	work, err = d.client.ProfileWork(ctx)
+	if err != nil || len(work.Trees) != 1 || work.Trees[0].Agents[0].Status != "cancelled" || work.Trees[0].Agents[0].FinishedAt == nil {
+		t.Fatalf("cancelled child %+v %v", work, err)
+	}
+	tree, err := d.client.Work(ctx, root)
+	if err != nil || len(tree.Agents) != 1 || tree.Agents[0].FinishedAt != nil {
+		t.Fatalf("conversation work %+v %v", tree, err)
+	}
+	list, err := d.client.ProfileShells(ctx)
+	if err != nil || len(list.Shells) != 0 {
+		t.Fatalf("profile shells must hold running shells only: %+v %v", list, err)
+	}
+	if list, err = d.client.Shells(ctx, root); err != nil || len(list.Shells) != 1 || list.Shells[0].ID != done.ID {
+		t.Fatalf("conversation shells %+v %v", list, err)
 	}
 }
 

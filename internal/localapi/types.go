@@ -493,6 +493,9 @@ type WorkAgent struct {
 	ElapsedSeconds float64      `json:"elapsed_seconds"`
 	Result         *BoundedText `json:"result,omitempty"`
 	Error          *BoundedText `json:"error,omitempty"`
+	// FinishedAt is set by GET /v1/work only, on a settled agent whose work
+	// finished: the newest completion of its own work.
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 // WorkTree is GET /v1/conversations/{id}/work: every descendant of the root

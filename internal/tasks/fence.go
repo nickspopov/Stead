@@ -16,7 +16,7 @@ func (s *Service) CancelConversation(ctx context.Context, conversation string) e
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='conversation stopped' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, conversation); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='running' THEN finished_ns ELSE ? END,status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='conversation stopped' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, time.Now().UnixNano(), conversation); err != nil {
 		return err
 	}
 	// A stopped waiting child reports to its parent once: an interrupted
@@ -65,7 +65,7 @@ func (s *Service) CancelPending(ctx context.Context, conversation string, ids []
 			outcomes[id] = QueueNotPending
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE work SET status='cancelled',error='cancelled by owner' WHERE id=? AND status='pending'`, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=?,status='cancelled',error='cancelled by owner' WHERE id=? AND status='pending'`, time.Now().UnixNano(), id); err != nil {
 			return nil, err
 		}
 		outcomes[id] = QueueCancelled

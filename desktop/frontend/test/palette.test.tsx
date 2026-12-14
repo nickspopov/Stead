@@ -283,6 +283,25 @@ test("groups follow the spec order: Conversations · Actions · Running now · M
   expect(row.querySelector(".lbl")!.textContent).toBe("kernel notes");
 });
 
+test("⌘K finds an empty conversation by title beyond the first two pages", async () => {
+  const all = Array.from({ length: 100 }, (_, i) => conversation(`old-${i}`));
+  all.push(conversation("empty", { title: "Tide charts", last_activity_at: undefined }));
+  app.Conversations.mockImplementation(async (_p, _origin, _limit, cursor) => {
+    const offset = Number(cursor);
+    return { generation: 1, profile_id: "default", data: {
+      conversations: all.slice(offset, offset + 50), next_cursor: offset < 100 ? String(offset + 50) : undefined,
+    } };
+  });
+  const root = await mount();
+  press("KeyK", { metaKey: true });
+  await until(paletteInput);
+  type("Tide charts");
+  const hit = await until(() => rows().find((r) => r.textContent?.includes("Tide charts")));
+  hit.click();
+  await until(() => root.querySelector(".conversation-pane[aria-label='Tide charts']"));
+  expect(app.Conversations).toHaveBeenCalledTimes(3);
+});
+
 test("an empty query lists needs-you, recent and running work; a running shell opens its conversation and panel", async () => {
   const unread = { seen: { messageId: 0, runId: "" }, known: { messageId: 5, runId: "", status: "" }, quiet: "", marks: [] };
   localStorage.setItem("stead.attention.v1", JSON.stringify({ default: { c2: unread } }));

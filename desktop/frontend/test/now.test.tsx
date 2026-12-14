@@ -1,6 +1,7 @@
 // W8 Now page (spec §3.3), fed by the local API fixtures. Done checks: the
 // groups from a fixture with running roots, subagents, a shell, one queued
-// conversation and jobs; every row navigates; Stop, Cancel queued and the job
+// conversation and jobs; finished subagents only from the last 24 h, latest
+// first, folded by default; no finished shells; every row navigates; Stop, Cancel queued and the job
 // controls go through the existing sheets and receipts; the idle sentence; the
 // 30 s job refresh runs only while the page is shown and the window visible.
 import { render } from "preact";
@@ -10,7 +11,7 @@ import { adopt } from "../src/bridge/events";
 import type { Conversation, Envelope, Info, Job, Shell, WorkTree } from "../src/bridge/types";
 import { installJobs } from "../src/jobs/index";
 import { NowPage } from "../src/now/index";
-import { agentLine, buildNow, jobLine, nowSentence, schedule } from "../src/now/model";
+import { agentLine, buildNow, finishedWindowMs, jobLine, nowSentence, schedule } from "../src/now/model";
 import { panelStack } from "../src/panel/state";
 import { info } from "../src/shell/data";
 import { section } from "../src/shell/state";
@@ -35,6 +36,13 @@ const heartbeat = "j0b00000000000000000000000000032";
 const morning = "j0b00000000000000000000000000031";
 
 const iso = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
+
+/** work is the fixture tree with finish times: fetcher finished 10 min ago, summarizer an hour ago. */
+function work(): WorkTree {
+  const tree = fixture("work") as WorkTree;
+  const finished: Record<string, string> = { summarizer: iso(3_600_000), fetcher: iso(600_000) };
+  return { ...tree, agents: tree.agents.map((a) => (finished[a.name] ? { ...a, finished_at: finished[a.name] } : a)) };
+}
 
 function conversations(): Conversation[] {
   const model = { provider: "anthropic", model: "claude-opus-5-5" };
@@ -69,7 +77,7 @@ beforeEach(() => {
   jobs = fixture("jobs").jobs as Job[];
   app = {
     Jobs: vi.fn<Handler>(() => reply({ jobs })),
-    ProfileWork: vi.fn<Handler>(() => reply({ trees: [fixture("work")] })),
+    ProfileWork: vi.fn<Handler>(() => reply({ trees: [work()] })),
     ProfileShells: vi.fn<Handler>(() => reply({ shells: shells() })),
     Snapshot: vi.fn<Handler>((_p, c) => {
       const s = fixture("snapshot");
@@ -141,15 +149,15 @@ async function click(el: Element | undefined | null) {
 
 test("model: groups, counts, the lede and schedules", () => {
   const now = Date.now();
-  const trees = [fixture("work")] as WorkTree[];
+  const trees = [work()];
   const m = buildNow(conversations(), trees, shells(), fixture("jobs").jobs, now);
   expect(m.running.map((r) => r.conversation.id)).toEqual([ui, core]);
   expect(m.running[0].agents.map((a) => a.id)).toEqual([researcher]);
   expect(m.running[0].shells.map((s) => s.id)).toEqual([liveShell]);
   expect(m.waiting.map((c) => c.id)).toEqual([cutover]);
   expect(m.scheduled.map((j) => j.id)).toEqual([morning, heartbeat]); // by next run, none last
-  expect(m.finishedAgents.map((f) => f.agent.name)).toEqual(["summarizer", "fetcher"]);
-  expect(m.finishedShells.map((s) => s.command)).toEqual(["npm test"]);
+  expect(m.finishedAgents.map((f) => f.agent.name)).toEqual(["fetcher", "summarizer"]); // latest first
+  expect(m.running.flatMap((r) => r.shells).map((s) => s.command)).not.toContain("npm test"); // a finished shell is not shown
   expect(nowSentence("Stead", m.counts)).toBe("Stead is working in 2 conversations · 1 subagent · 1 shell");
 
   // A root whose run ended but whose subagent still runs stays in Running.
@@ -168,13 +176,17 @@ test("model: groups, counts, the lede and schedules", () => {
   // Only a running child's elapsed time grows with the time since the fetch.
   const summary = waitingTrees[0].agents.find((a) => a.name === "summarizer")!;
   expect(agentLine(summary, 60_000)).toBe("waiting · kimi-k2 · 12.0 s · 2 steps");
-  // A shell that finished yesterday is not in Finished today.
-  expect(buildNow([], [], [{ ...shells()[0], finished_at: new Date(now - 86_400_000 * 2).toISOString() }], [], now).finishedShells).toEqual([]);
+  // Finished subagents are the rolling 24 h before now; one without a finish time is not shown.
+  const at = (ms: number) => new Date(now - ms).toISOString();
+  const aged = (finished: Record<string, string | undefined>) =>
+    buildNow([], [{ ...trees[0], agents: trees[0].agents.map((a) => ({ ...a, finished_at: finished[a.name] })) }], [], [], now).finishedAgents.map((f) => f.agent.name);
+  expect(aged({ summarizer: at(finishedWindowMs), fetcher: at(finishedWindowMs + 1) })).toEqual(["summarizer"]);
+  expect(aged({ summarizer: undefined, fetcher: at(1000) })).toEqual(["fetcher"]);
 
-  const at = new Date(now);
-  at.setHours(21, 30, 0, 0);
-  const next = { ...jobs[1], next_at: at.toISOString() };
-  expect(nowSentence("Stead", { conversations: 0, subagents: 0, shells: 0 }, next, at.getTime() - 60_000)).toMatch(/^Stead is idle\. Next: heartbeat at 21:30 [A-Z]{2,5}[+-]?\d*\.$/);
+  const evening = new Date(now);
+  evening.setHours(21, 30, 0, 0);
+  const next = { ...jobs[1], next_at: evening.toISOString() };
+  expect(nowSentence("Stead", { conversations: 0, subagents: 0, shells: 0 }, next, evening.getTime() - 60_000)).toMatch(/^Stead is idle\. Next: heartbeat at 21:30 [A-Z]{2,5}[+-]?\d*\.$/);
   expect(nowSentence("Stead", { conversations: 0, subagents: 0, shells: 0 })).toBe("Stead is idle.");
 
   expect(schedule({ ...jobs[1], interval_seconds: 1800 })).toBe("every 30 min");
@@ -186,7 +198,7 @@ test("model: groups, counts, the lede and schedules", () => {
   expect(jobLine(jobs[1])).toBe("every 5 min · no next run");
 });
 
-test("the page shows Running, Waiting, Scheduled and Finished today from the fixtures", async () => {
+test("the page shows Running, Waiting, Scheduled and folded Finished subagents from the fixtures", async () => {
   await mountNow();
   expect(root.querySelector("h1")!.textContent).toBe("Now");
   expect(root.querySelector(".lede")!.textContent).toBe("Stead is working in 2 conversations · 1 subagent · 1 shell");
@@ -196,10 +208,17 @@ test("the page shows Running, Waiting, Scheduled and Finished today from the fix
   expect(group("Waiting")!.textContent).toContain("1 queued message · “after the release, check Slack images”");
   expect(group("Scheduled")!.textContent).toContain("morning-brief");
   expect(group("Scheduled")!.textContent).toContain("every 5 min");
-  // Subagents carry no finish time, so they are not claimed as finished today.
-  expect(group("Finished subagents")!.textContent).toContain("subagent of UI v2 — design round · report ready · 12.0 s");
-  expect(group("Finished today")!.textContent).not.toContain("subagent of");
-  expect(group("Finished today")!.textContent).toContain("shell in core · exit 1");
+  // No finished shells; Finished subagents is folded with its full count, then latest first.
+  expect(group("Finished today")).toBeNull();
+  expect(row("5be11000000000000000000000000051")).toBeNull();
+  const toggle = group("Finished subagents")!.querySelector("button")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toBe("Finished subagents2Last 24h");
+  expect(row(summarizer)).toBeNull();
+  await click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(Array.from(group("Finished subagents")!.querySelectorAll(".nrow")).map((r) => r.getAttribute("data-id"))).toEqual(["c4110000000000000000000000000007", summarizer]);
+  expect(row(summarizer).textContent).toMatch(/subagent of UI v2 — design round · report ready · 12\.0 s · \d\d:\d\d \S+$/);
   // Stop only on running roots; no Stop on child rows.
   expect(button("Stop", row(ui))).toBeTruthy();
   expect(button("Stop", row(researcher))).toBeUndefined();
@@ -216,10 +235,10 @@ test("every row navigates: roots and waiting to the conversation, children to th
   };
   expect(await open(ui)).toEqual({ selected: ui, panel: undefined });
   expect(await open(cutover)).toEqual({ selected: cutover, panel: undefined });
+  await click(group("Finished subagents")!.querySelector("button"));
   expect(await open(researcher)).toEqual({ selected: ui, panel: { kind: "subagent", conversationId: ui, childId: researcher } });
   expect(await open(summarizer)).toEqual({ selected: ui, panel: { kind: "subagent", conversationId: ui, childId: summarizer } });
   expect(await open(liveShell)).toEqual({ selected: ui, panel: { kind: "shell", conversationId: ui, shellId: liveShell } });
-  expect(await open("5be11000000000000000000000000051")).toEqual({ selected: core, panel: { kind: "shell", conversationId: core, shellId: "5be11000000000000000000000000051" } });
   expect(await open(heartbeat)).toEqual({ selected: ui, panel: undefined });
   // Enter on a focused row opens it too.
   section.value = "now";
@@ -236,7 +255,7 @@ test("a shell owned by a subagent runs under its root and opens in the owning ch
   await mountNow();
   expect(root.querySelector(".lede")!.textContent).toBe("Stead is working in 2 conversations · 1 subagent · 2 shells");
   expect(row(childShell).textContent).toContain("pytest -x");
-  expect(buildNow(conversations(), [fixture("work")], [{ ...shells()[1], conversation_id: researcher }], [], Date.now()).running[0].shells.length).toBe(1);
+  expect(buildNow(conversations(), [work()], [{ ...shells()[1], conversation_id: researcher }], [], Date.now()).running[0].shells.length).toBe(1);
   section.value = "now";
   await click(row(childShell));
   expect(section.value).toBe("conversations");

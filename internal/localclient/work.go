@@ -10,7 +10,7 @@ import (
 	"github.com/nickspopov/stead/internal/localapi"
 )
 
-// ProfileWork lists the subagent trees of every root in the profile.
+// ProfileWork lists active and recently finished subagents with their ancestors.
 func (c *Client) ProfileWork(ctx context.Context) (localapi.ProfileWork, error) {
 	return get[localapi.ProfileWork](c, ctx, c.scoped("/work"), nil)
 }
@@ -20,7 +20,7 @@ func (c *Client) Settled(ctx context.Context, conv string) (localapi.Settlement,
 	return get[localapi.Settlement](c, ctx, c.conversationPath(conv, "/settled"), nil)
 }
 
-// ProfileShells lists shells of every conversation, running first.
+// ProfileShells lists running shells across the profile.
 func (c *Client) ProfileShells(ctx context.Context) (localapi.ShellList, error) {
 	return get[localapi.ShellList](c, ctx, c.scoped("/shells"), nil)
 }

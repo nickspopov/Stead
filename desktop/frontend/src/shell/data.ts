@@ -31,16 +31,42 @@ function report(store: ProfileStore | null, err: unknown): void {
   announce(message);
 }
 
-export async function refreshList(store: ProfileStore): Promise<void> {
+// A burst of run events during paging needs one more pass, not one scan per event.
+const refreshing = new WeakMap<ProfileStore, { current: Promise<void>; next?: Promise<void> }>();
+
+export function refreshList(store: ProfileStore): Promise<void> {
+  const active = refreshing.get(store);
+  if (active) {
+    return (active.next ??= active.current.then(() => refreshList(store)));
+  }
+  const current = readList(store).finally(() => refreshing.delete(store));
+  refreshing.set(store, { current });
+  return current;
+}
+
+async function readList(store: ProfileStore): Promise<void> {
   try {
-    const list = await bridge.Conversations(store.profileId, "", 0, "");
-    if (!isCurrent(store)) {
-      return;
-    }
-    store.conversations.value = list.conversations;
+    // Publish only a complete list. A run can change the order between pages.
+    const rows = new Map<string, Conversation>();
+    let overlap = false;
+    let cursor = "";
+    do {
+      const page = await bridge.Conversations(store.profileId, "", 0, cursor);
+      if (!isCurrent(store)) return;
+      for (const c of page.conversations) {
+        if (rows.has(c.id)) overlap = true;
+        rows.set(c.id, c);
+      }
+      cursor = page.next_cursor ?? "";
+    } while (cursor);
+    // A row that moved to the front can leave another page one short.
+    // Keep the open pane mounted while the queued pass gets a fresh order.
+    if (overlap && refreshing.get(store)?.next) return;
+    const conversations = [...rows.values()];
+    store.conversations.value = conversations;
     store.error.value = "";
-    observe(store.profileId, list.conversations);
-    seedRunning(store.profileId, list.conversations);
+    observe(store.profileId, conversations);
+    seedRunning(store.profileId, conversations);
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }

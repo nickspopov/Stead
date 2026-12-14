@@ -261,6 +261,8 @@ export interface WorkAgent {
   elapsed_seconds: number;
   result?: BoundedText;
   error?: BoundedText;
+  /** RFC3339; only on a settled child, from the profile-wide /work. */
+  finished_at?: string;
 }
 
 /** unsettled reports a child whose work is not over: pending, running, or waiting (its last turn ended while its commands or children run). */

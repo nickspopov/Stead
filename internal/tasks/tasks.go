@@ -350,10 +350,10 @@ func (s *Service) Start(parent context.Context) error {
 	if _, err = tx.ExecContext(parent, `UPDATE agents SET deferred_work='' WHERE deferred_work<>'' AND EXISTS (SELECT 1 FROM work WHERE conversation_id=agents.id AND status IN ('running','receipt_unknown'))`); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(parent, `UPDATE work SET status='interrupted',error='execution interrupted; effects may have occurred',delivery_status=CASE WHEN destination<>'' THEN 'pending' ELSE '' END WHERE status IN ('running','receipt_unknown')`); err != nil {
+	if _, err = tx.ExecContext(parent, `UPDATE work SET finished_ns=?,status='interrupted',error='execution interrupted; effects may have occurred',delivery_status=CASE WHEN destination<>'' THEN 'pending' ELSE '' END WHERE status IN ('running','receipt_unknown')`, time.Now().UnixNano()); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(parent, `UPDATE work SET status='cancelled',error='cancelled execution interrupted; effects may have occurred' WHERE status='cancelling'`); err != nil {
+	if _, err = tx.ExecContext(parent, `UPDATE work SET finished_ns=?,status='cancelled',error='cancelled execution interrupted; effects may have occurred' WHERE status='cancelling'`, time.Now().UnixNano()); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(parent, `UPDATE agents SET status='interrupted',error='execution interrupted; effects may have occurred' WHERE status='running'`); err != nil {
@@ -719,7 +719,7 @@ func (s *Service) Cancel(ctx context.Context, parentID, childID string) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='cancelled',error='cancelled by parent',deferred_work='' WHERE id=? AND status<>'deleted'`, child); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='cancelled by parent' WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, child); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='cancelled by parent',finished_ns=CASE WHEN status='running' THEN finished_ns ELSE ? END WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response')`, time.Now().UnixNano(), child); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET enabled=0,cancelled=1 WHERE conversation_id=?`, child); err != nil {
@@ -1015,7 +1015,7 @@ func (s *Service) CancelJob(ctx context.Context, jobID string) error {
 	if n == 0 {
 		return errors.New("tasks: unknown job")
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET status='cancelled',error='schedule cancelled before execution' WHERE job_id=? AND status='pending'`, jobID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=?,status='cancelled',error='schedule cancelled before execution' WHERE job_id=? AND status='pending'`, time.Now().UnixNano(), jobID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1033,7 +1033,7 @@ func (s *Service) CancelOccurrence(ctx context.Context, occurrenceID string) err
 	if status != "pending" && status != "running" && status != "receipt_unknown" && status != "awaiting_response" {
 		return errors.New("tasks: occurrence is not active")
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='occurrence cancelled' WHERE id=?`, occurrenceID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='running' THEN finished_ns ELSE ? END,status=CASE WHEN status='running' THEN 'cancelling' ELSE 'cancelled' END,error='occurrence cancelled' WHERE id=?`, time.Now().UnixNano(), occurrenceID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

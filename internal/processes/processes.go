@@ -537,13 +537,8 @@ func (s *Service) Version(ctx context.Context) (string, error) {
 	return fmt.Sprintf("%d.%d", changes, version), nil
 }
 
-// ListAll lists executions of every owner, running ones first, then newest
-// first, at most limit rows. Owner views use it for the profile-wide shell list.
-func (s *Service) ListAll(ctx context.Context, limit int) ([]Handle, error) {
-	return s.listHandles(ctx, ` ORDER BY status IN ('starting','running') DESC,created_ns DESC,id LIMIT ?`, limit)
-}
-
-// ListRunning returns the running prefix of ListAll without sorting historical receipts.
+// ListRunning lists the running executions of every owner, newest first, at
+// most limit rows.
 func (s *Service) ListRunning(ctx context.Context, limit int) ([]Handle, error) {
 	return s.listHandles(ctx, ` WHERE status IN ('starting','running') ORDER BY created_ns DESC,id LIMIT ?`, limit)
 }
