@@ -11,7 +11,6 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// voiceRoutes are served on the owner socket only, never by the gateway.
 func (s *server) voiceRoutes() map[string]handler {
 	return map[string]handler{
 		"POST /conversations/{id}/voice": s.appendVoice,
@@ -41,7 +40,11 @@ func (s *server) appendVoice(w http.ResponseWriter, r *http.Request) error {
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err
 	}
-	appended, err := s.Engine.Store.AppendVoice(r.Context(), conversation, req.CallID, req.Seq, req.Text)
+	frames := make([]store.VoiceFrame, len(req.Frames))
+	for i, f := range req.Frames {
+		frames[i] = store.VoiceFrame(f)
+	}
+	appended, err := s.Engine.Store.AppendVoice(r.Context(), conversation, req.CallID, req.Seq, frames)
 	switch {
 	case errors.Is(err, store.ErrVoiceInvalid):
 		return invalid("%s", err.Error())
@@ -75,6 +78,12 @@ func (s *server) voiceHistory(w http.ResponseWriter, r *http.Request) error {
 	page := localapi.VoicePage{Calls: make([]localapi.VoiceCall, len(calls)), Next: next}
 	for i, call := range calls {
 		page.Calls[i] = localapi.VoiceCall{ID: call.ID, StartedAt: time.Unix(0, call.StartedNS).UTC().Format(time.RFC3339Nano), Text: call.Text}
+		if call.Frames != nil {
+			page.Calls[i].Frames = make([]localapi.VoiceFrame, len(call.Frames))
+			for j, f := range call.Frames {
+				page.Calls[i].Frames[j] = localapi.VoiceFrame(f)
+			}
+		}
 	}
 	return writeJSON(w, http.StatusOK, page)
 }

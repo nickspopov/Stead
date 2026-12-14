@@ -155,10 +155,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"POST /boards/{scope}/state":  s.boardState,
 		"POST /boards/{scope}/action": s.boardAction,
 	}
-	if !network {
-		for pattern, handle := range s.voiceRoutes() {
-			scoped[pattern] = handle
-		}
+	for pattern, handle := range s.voiceRoutes() {
+		scoped[pattern] = handle
 	}
 	for pattern, handle := range s.liveRoutes(network) {
 		scoped[pattern] = handle

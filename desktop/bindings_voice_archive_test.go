@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/localapi"
@@ -38,7 +39,10 @@ func TestVoiceBindingsForwardToTheDaemon(t *testing.T) {
 		json.NewEncoder(w).Encode(localapi.VoiceAppended{Appended: true})
 	})
 	mux.HandleFunc("GET /v1/profiles/default/conversations/c1/voice", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(localapi.VoicePage{Calls: []localapi.VoiceCall{{ID: "rtc_1", StartedAt: "2026-01-02T03:04:05Z", Text: r.URL.Query().Get("before")}}})
+		json.NewEncoder(w).Encode(localapi.VoicePage{Calls: []localapi.VoiceCall{
+			{ID: "rtc_2", StartedAt: "2026-01-02T03:04:05Z", Frames: []localapi.VoiceFrame{{Speaker: "delegation", StartMS: 5, EndMS: 5, RequestID: r.URL.Query().Get("before")}}},
+			{ID: "rtc_1", StartedAt: "2026-01-01T03:04:05Z", Text: "Owner: hi"},
+		}})
 	})
 	server := &http.Server{Handler: mux}
 	go server.Serve(listener)
@@ -54,13 +58,14 @@ func TestVoiceBindingsForwardToTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ok, err := app.AppendVoice("default", "c1", "rtc_1", 2, "Owner: hi")
-	if err != nil || !ok.Data || appended != (localapi.VoiceAppend{CallID: "rtc_1", Seq: 2, Text: "Owner: hi"}) {
+	frames := []localapi.VoiceFrame{{Speaker: "owner", StartMS: 0, EndMS: 800, Text: "hi"}}
+	ok, err := app.AppendVoice("default", "c1", "rtc_1", 2, frames)
+	if err != nil || !ok.Data || !reflect.DeepEqual(appended, localapi.VoiceAppend{CallID: "rtc_1", Seq: 2, Frames: frames}) {
 		t.Fatalf("append %+v %v, daemon got %+v", ok, err, appended)
 	}
 	page, err := app.VoiceHistory("default", "c1", 42)
 	data, _ := json.Marshal(page.Data)
-	if err != nil || string(data) != `{"calls":[{"id":"rtc_1","started_at":"2026-01-02T03:04:05Z","text":"42"}],"next":0}` {
+	if err != nil || string(data) != `{"calls":[{"id":"rtc_2","started_at":"2026-01-02T03:04:05Z","frames":[{"speaker":"delegation","start_ms":5,"end_ms":5,"request_id":"42"}]},{"id":"rtc_1","started_at":"2026-01-01T03:04:05Z","text":"Owner: hi"}],"next":0}` {
 		t.Fatalf("history %s %v", data, err)
 	}
 }

@@ -168,7 +168,7 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			err = ensureMemoryReads(tx, time.Now())
 		}
 		if err == nil {
-			_, err = tx.Exec(voiceSchema)
+			err = ensureVoiceSchema(tx)
 		}
 		if err == nil {
 			err = tx.Commit()

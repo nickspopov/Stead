@@ -8,11 +8,12 @@ import (
 	"github.com/nickspopov/stead/internal/localapi"
 )
 
-// AppendVoice stores chunk seq of the transcript of voice call callID in conv;
-// it answers false when that chunk was already stored with the same text.
-func (c *Client) AppendVoice(ctx context.Context, conv, callID string, seq int, text string) (bool, error) {
+// AppendVoice stores frame batch seq of the transcript of voice call callID in
+// conv; it answers false when that batch was already stored with the same
+// frames.
+func (c *Client) AppendVoice(ctx context.Context, conv, callID string, seq int, frames []localapi.VoiceFrame) (bool, error) {
 	var out localapi.VoiceAppended
-	err := c.do(ctx, http.MethodPost, c.conversationPath(conv, "/voice"), nil, localapi.VoiceAppend{CallID: callID, Seq: seq, Text: text}, &out)
+	err := c.do(ctx, http.MethodPost, c.conversationPath(conv, "/voice"), nil, localapi.VoiceAppend{CallID: callID, Seq: seq, Frames: frames}, &out)
 	return out.Appended, err
 }
 

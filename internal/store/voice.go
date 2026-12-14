@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -13,6 +14,9 @@ import (
 
 // The voice transcript is an owner-facing record of live voice calls. It is
 // kept apart from messages: nothing here reaches the model context or recall.
+// A chunk holds either text (calls stored before frames existed, frames NULL)
+// or a JSON batch of frames (text empty) with the call's frame count and text
+// bytes through that chunk, so an append reads only the last chunk.
 const voiceSchema = `CREATE TABLE IF NOT EXISTS voice_chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -24,38 +28,114 @@ const voiceSchema = `CREATE TABLE IF NOT EXISTS voice_chunks (
 );
 CREATE INDEX IF NOT EXISTS voice_chunks_calls ON voice_chunks(conversation_id, seq, id);`
 
+func ensureVoiceSchema(tx *sql.Tx) error {
+	if _, err := tx.Exec(voiceSchema); err != nil {
+		return err
+	}
+	for _, column := range []string{"frames TEXT", "frame_total INTEGER", "text_total INTEGER"} {
+		name, _, _ := strings.Cut(column, " ")
+		var present int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('voice_chunks') WHERE name=?`, name).Scan(&present); err != nil {
+			return err
+		}
+		if present == 0 {
+			if _, err := tx.Exec("ALTER TABLE voice_chunks ADD COLUMN " + column); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 const (
-	MaxVoiceChunkBytes = 16 << 10
-	MaxVoiceCallBytes  = 256 << 10
-	MaxVoicePageCalls  = 20
+	MaxVoiceChunkBytes  = 16 << 10 // frame text of one batch
+	MaxVoiceCallBytes   = 1 << 20  // frame text of one call
+	MaxVoiceBatchFrames = 128
+	MaxVoiceCallFrames  = 16384
+	MaxVoicePageCalls   = 20
+	// A page stops after the call that brings its stored transcript to this
+	// size; with the call bounds a page stays below the 32 MiB a localclient
+	// reads, even with JSON escaping of every text byte.
+	MaxVoicePageBytes = 2 << 20
+)
+
+const (
+	VoiceOwner      = "owner"
+	VoiceAssistant  = "assistant"
+	VoiceDelegation = "delegation"
 )
 
 var (
 	ErrVoiceInvalid = errors.New("store: invalid voice chunk")
 	ErrVoiceFull    = errors.New("store: voice call transcript is full")
 	voiceCallID     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	voiceRequestID  = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 )
 
-// VoiceCall is one call's transcript: its chunks joined in seq order. Cursor
-// is the row id of chunk 0; pages read calls with a smaller cursor.
+// VoiceFrame is one utterance of a call, or for VoiceDelegation the moment
+// the owner's request RequestID was handed to the agent. Times are
+// milliseconds from the start of the call.
+type VoiceFrame struct {
+	Speaker   string `json:"speaker"`
+	StartMS   int64  `json:"start_ms"`
+	EndMS     int64  `json:"end_ms"`
+	Text      string `json:"text,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// VoiceCall is one call's transcript: Frames in seq order, or for a call
+// stored before frames existed its Text chunks joined. Cursor is the row id
+// of chunk 0; pages read calls with a smaller cursor.
 type VoiceCall struct {
 	ID        string
 	Cursor    int64
 	StartedNS int64
 	Text      string
+	Frames    []VoiceFrame
 }
 
-// AppendVoice stores chunk seq of call in conversation. Chunks start at 0 and
-// arrive in order; a repeated chunk with the same text is a no-op and answers
-// false, with other text it fails with ErrInvalidState, as does a gap.
-func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq int, text string) (bool, error) {
-	switch {
-	case !voiceCallID.MatchString(call):
+func validVoiceFrames(frames []VoiceFrame) error {
+	if len(frames) == 0 || len(frames) > MaxVoiceBatchFrames {
+		return fmt.Errorf("%w: a batch holds 1..%d frames", ErrVoiceInvalid, MaxVoiceBatchFrames)
+	}
+	size := 0
+	for i, f := range frames {
+		switch {
+		case f.StartMS < 0 || f.EndMS < f.StartMS:
+			return fmt.Errorf("%w: frame %d needs 0 <= start_ms <= end_ms", ErrVoiceInvalid, i)
+		case f.Speaker == VoiceDelegation && (f.Text != "" || !voiceRequestID.MatchString(f.RequestID)):
+			return fmt.Errorf("%w: delegation frame %d carries a request_id matching %s and no text", ErrVoiceInvalid, i, voiceRequestID)
+		case f.Speaker == VoiceDelegation:
+		case f.Speaker != VoiceOwner && f.Speaker != VoiceAssistant:
+			return fmt.Errorf("%w: frame %d speaker must be owner, assistant or delegation", ErrVoiceInvalid, i)
+		case f.RequestID != "" || f.Text == "" || !utf8.ValidString(f.Text) || strings.ContainsRune(f.Text, 0):
+			return fmt.Errorf("%w: frame %d carries UTF-8 text without NUL and no request_id", ErrVoiceInvalid, i)
+		}
+		size += len(f.Text)
+	}
+	if size > MaxVoiceChunkBytes {
+		return fmt.Errorf("%w: at most %d bytes of text per batch", ErrVoiceInvalid, MaxVoiceChunkBytes)
+	}
+	return nil
+}
+
+// AppendVoice stores frame batch seq of call in conversation. Batches start
+// at 0 and arrive in order; a repeated batch with the same frames is a no-op
+// and answers false, with other frames it fails with ErrInvalidState, as do a
+// gap and a call stored before frames existed.
+func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq int, frames []VoiceFrame) (bool, error) {
+	if !voiceCallID.MatchString(call) {
 		return false, fmt.Errorf("%w: call id must match %s", ErrVoiceInvalid, voiceCallID)
-	case seq < 0:
+	}
+	if seq < 0 {
 		return false, fmt.Errorf("%w: seq must not be negative", ErrVoiceInvalid)
-	case text == "" || len(text) > MaxVoiceChunkBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0):
-		return false, fmt.Errorf("%w: text must be 1..%d bytes of UTF-8 without NUL", ErrVoiceInvalid, MaxVoiceChunkBytes)
+	}
+	if err := validVoiceFrames(frames); err != nil {
+		return false, err
+	}
+	encoded, err := json.Marshal(frames)
+	if err != nil {
+		return false, fmt.Errorf("append voice: %w", err)
 	}
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -67,27 +147,41 @@ func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq 
 	if err = conversationExists(ctx, tx, conversation); err != nil {
 		return false, err
 	}
-	var stored string
-	err = tx.QueryRowContext(ctx, `SELECT text FROM voice_chunks WHERE conversation_id=? AND call_id=? AND seq=?`, conversation, call, seq).Scan(&stored)
+	var last, frameTotal, textTotal int
+	var lastFrames sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT seq,frames,COALESCE(frame_total,0),COALESCE(text_total,0) FROM voice_chunks
+WHERE conversation_id=? AND call_id=? ORDER BY seq DESC LIMIT 1`, conversation, call).Scan(&last, &lastFrames, &frameTotal, &textTotal)
+	chunks := last + 1
 	switch {
-	case err == nil && stored == text:
-		return false, nil
-	case err == nil:
-		return false, fmt.Errorf("voice chunk %d of call %s holds other text: %w", seq, call, ErrInvalidState)
-	case !errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
+		chunks = 0
+	case err != nil:
 		return false, fmt.Errorf("append voice: %w", err)
+	case !lastFrames.Valid:
+		return false, fmt.Errorf("voice call %s holds a text transcript: %w", call, ErrInvalidState)
 	}
-	var chunks, size int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(length(CAST(text AS BLOB))),0) FROM voice_chunks WHERE conversation_id=? AND call_id=?`, conversation, call).Scan(&chunks, &size); err != nil {
-		return false, fmt.Errorf("append voice: %w", err)
+	if seq < chunks {
+		var stored string
+		if err = tx.QueryRowContext(ctx, `SELECT frames FROM voice_chunks WHERE conversation_id=? AND call_id=? AND seq=?`, conversation, call, seq).Scan(&stored); err != nil {
+			return false, fmt.Errorf("append voice: %w", err)
+		}
+		if stored != string(encoded) {
+			return false, fmt.Errorf("voice batch %d of call %s holds other frames: %w", seq, call, ErrInvalidState)
+		}
+		return false, nil
 	}
 	if seq != chunks {
-		return false, fmt.Errorf("voice chunk %d of call %s, expected %d: %w", seq, call, chunks, ErrInvalidState)
+		return false, fmt.Errorf("voice batch %d of call %s, expected %d: %w", seq, call, chunks, ErrInvalidState)
 	}
-	if size+len(text) > MaxVoiceCallBytes {
-		return false, fmt.Errorf("%w: at most %d bytes per call", ErrVoiceFull, MaxVoiceCallBytes)
+	frameTotal += len(frames)
+	for _, f := range frames {
+		textTotal += len(f.Text)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO voice_chunks(conversation_id,call_id,seq,text,created_ns) VALUES (?,?,?,?,?)`, conversation, call, seq, text, time.Now().UnixNano()); err != nil {
+	if textTotal > MaxVoiceCallBytes || frameTotal > MaxVoiceCallFrames {
+		return false, fmt.Errorf("%w: at most %d bytes of text and %d frames per call", ErrVoiceFull, MaxVoiceCallBytes, MaxVoiceCallFrames)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO voice_chunks(conversation_id,call_id,seq,text,frames,frame_total,text_total,created_ns) VALUES (?,?,?,'',?,?,?,?)`,
+		conversation, call, seq, string(encoded), frameTotal, textTotal, time.Now().UnixNano()); err != nil {
 		return false, fmt.Errorf("append voice: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -97,8 +191,9 @@ func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq 
 }
 
 // VoiceCalls reads up to MaxVoicePageCalls calls of conversation, newest
-// first, whose cursor is below before (0 reads from the newest). next is the
-// cursor for the following page, 0 when no older call exists.
+// first, whose cursor is below before (0 reads from the newest), ending early
+// after MaxVoicePageBytes of stored transcript. next is the cursor for the
+// following page, 0 when no older call exists.
 func (s *Store) VoiceCalls(ctx context.Context, conversation string, before int64) ([]VoiceCall, int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -124,32 +219,46 @@ WHERE conversation_id=? AND seq=0 AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?`, c
 	if err != nil {
 		return nil, 0, fmt.Errorf("voice calls: %w", err)
 	}
-	var next int64
-	if len(calls) > MaxVoicePageCalls {
-		calls = calls[:MaxVoicePageCalls]
-		next = calls[MaxVoicePageCalls-1].Cursor
-	}
+	size := 0
 	for i := range calls {
-		if calls[i].Text, err = voiceText(ctx, tx, conversation, calls[i].ID); err != nil {
+		if i == MaxVoicePageCalls || size >= MaxVoicePageBytes {
+			return calls[:i], calls[i-1].Cursor, nil
+		}
+		read, err := readVoiceCall(ctx, tx, conversation, &calls[i])
+		if err != nil {
 			return nil, 0, fmt.Errorf("voice calls: %w", err)
 		}
+		size += read
 	}
-	return calls, next, nil
+	return calls, 0, nil
 }
 
-func voiceText(ctx context.Context, tx *sql.Tx, conversation, call string) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT text FROM voice_chunks WHERE conversation_id=? AND call_id=? ORDER BY seq`, conversation, call)
+// readVoiceCall fills call from its chunks and answers their stored size.
+func readVoiceCall(ctx context.Context, tx *sql.Tx, conversation string, call *VoiceCall) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT text,frames FROM voice_chunks WHERE conversation_id=? AND call_id=? ORDER BY seq`, conversation, call.ID)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	defer rows.Close()
 	var text strings.Builder
+	size := 0
 	for rows.Next() {
 		var chunk string
-		if err = rows.Scan(&chunk); err != nil {
-			return "", err
+		var frames sql.NullString
+		if err = rows.Scan(&chunk, &frames); err != nil {
+			return 0, err
 		}
-		text.WriteString(chunk)
+		size += len(chunk) + len(frames.String)
+		if !frames.Valid {
+			text.WriteString(chunk)
+			continue
+		}
+		var batch []VoiceFrame
+		if err = json.Unmarshal([]byte(frames.String), &batch); err != nil {
+			return 0, err
+		}
+		call.Frames = append(call.Frames, batch...)
 	}
-	return text.String(), rows.Err()
+	call.Text = text.String()
+	return size, rows.Err()
 }

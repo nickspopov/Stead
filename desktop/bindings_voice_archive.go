@@ -7,12 +7,12 @@ import (
 	"github.com/nickspopov/stead/internal/localclient"
 )
 
-// AppendVoice stores chunk seq (0 based, in order) of the plain-text
-// transcript of a voice call in a root conversation; false means the chunk was
-// already stored with the same text.
-func (a *App) AppendVoice(profile, conversationID, callID string, seq int, text string) (Reply[bool], error) {
+// AppendVoice stores frame batch seq (0 based, in order) of the transcript of
+// a voice call in a root conversation; false means the batch was already
+// stored with the same frames.
+func (a *App) AppendVoice(profile, conversationID, callID string, seq int, frames []localapi.VoiceFrame) (Reply[bool], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (bool, error) {
-		return c.AppendVoice(ctx, conversationID, callID, seq, text)
+		return c.AppendVoice(ctx, conversationID, callID, seq, frames)
 	})
 }
 
