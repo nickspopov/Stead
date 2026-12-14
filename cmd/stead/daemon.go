@@ -418,7 +418,15 @@ func (d *daemonRuntime) apiConfig(state func() string) (apiserver.Config, error)
 	if _, err := rand.Read(instance[:]); err != nil {
 		return apiserver.Config{}, err
 	}
-	return apiserver.Config{Host: d.host, Hub: d.hub, Instance: hex.EncodeToString(instance[:]), SlackEnabled: d.slack != nil || d.slackSlot != nil, State: state, ProfileID: d.profile}, nil
+	root, profile := d.root, d.profile
+	if root == "" {
+		root, profile = d.home, localapi.DefaultProfile
+	}
+	return apiserver.Config{
+		Host: d.host, Hub: d.hub, Instance: hex.EncodeToString(instance[:]),
+		SlackEnabled: d.slack != nil || d.slackSlot != nil, State: state, ProfileID: profile,
+		VoiceRoot: root, VoiceName: profileName(profile, d.config.Name),
+	}, nil
 }
 
 // startWork starts the scheduler and kernel maintenance.

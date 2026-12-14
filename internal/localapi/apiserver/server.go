@@ -46,6 +46,9 @@ type Config struct {
 	State func() string
 	// ProfileID is the profile this handler serves; empty means DefaultProfile.
 	ProfileID string
+	// VoiceRoot is shared by the host's profiles, or the standalone agent home.
+	VoiceRoot string
+	VoiceName string
 }
 
 type server struct {
@@ -156,6 +159,9 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		for pattern, handle := range s.voiceRoutes() {
 			scoped[pattern] = handle
 		}
+	}
+	for pattern, handle := range s.liveRoutes(network) {
+		scoped[pattern] = handle
 	}
 	for pattern, handle := range scoped {
 		method, path, _ := strings.Cut(pattern, " ")
