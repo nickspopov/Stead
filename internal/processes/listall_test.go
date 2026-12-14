@@ -25,6 +25,9 @@ func TestListAllIncludesPersistentShellOfIdleOwner(t *testing.T) {
 	if all[0].ID != persistent.ID || !all[0].Persistent || !all[0].Running || all[0].OwnerID != "idle-root" || all[1].ID != done.ID {
 		t.Fatalf("running persistent shell must come first: %+v", all)
 	}
+	if running, err := s.ListRunning(ctx, 10); err != nil || len(running) != 1 || running[0].ID != persistent.ID {
+		t.Fatalf("running list must exclude completed shells: %+v %v", running, err)
+	}
 	if bounded, err := s.ListAll(ctx, 1); err != nil || len(bounded) != 1 || bounded[0].ID != persistent.ID {
 		t.Fatalf("bounded %+v %v", bounded, err)
 	}

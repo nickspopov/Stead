@@ -480,12 +480,16 @@ func (s *Service) Await(ctx context.Context, owner, id string, yield time.Durati
 	}
 }
 func (s *Service) List(ctx context.Context, owner string) ([]Handle, error) {
+	return s.listHandles(ctx, ` WHERE owner=? ORDER BY created_ns,id`, owner)
+}
+
+func (s *Service) listHandles(ctx context.Context, suffix string, arg any) ([]Handle, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, errors.New("processes: service closed")
 	}
-	rows, err := s.db.QueryContext(ctx, selectHandle+` WHERE owner=? ORDER BY created_ns,id`, owner)
+	rows, err := s.db.QueryContext(ctx, selectHandle+suffix, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -536,26 +540,14 @@ func (s *Service) Version(ctx context.Context) (string, error) {
 // ListAll lists executions of every owner, running ones first, then newest
 // first, at most limit rows. Owner views use it for the profile-wide shell list.
 func (s *Service) ListAll(ctx context.Context, limit int) ([]Handle, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, errors.New("processes: service closed")
-	}
-	rows, err := s.db.QueryContext(ctx, selectHandle+` ORDER BY status IN ('starting','running') DESC,created_ns DESC,id LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := []Handle{}
-	for rows.Next() {
-		h, err := scanHandle(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, h)
-	}
-	return result, rows.Err()
+	return s.listHandles(ctx, ` ORDER BY status IN ('starting','running') DESC,created_ns DESC,id LIMIT ?`, limit)
 }
+
+// ListRunning returns the running prefix of ListAll without sorting historical receipts.
+func (s *Service) ListRunning(ctx context.Context, limit int) ([]Handle, error) {
+	return s.listHandles(ctx, ` WHERE status IN ('starting','running') ORDER BY created_ns DESC,id LIMIT ?`, limit)
+}
+
 func (s *Service) Kill(ctx context.Context, owner, id string, grace time.Duration) (Handle, error) {
 	if grace < 0 {
 		return Handle{}, errors.New("processes: negative kill grace")

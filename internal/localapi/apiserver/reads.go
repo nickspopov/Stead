@@ -143,12 +143,12 @@ func (s *server) hostRegistry(ctx context.Context) (hostres.Registry, error) {
 		owners = append(owners, id)
 	}
 	if s.Engine.Processes != nil {
-		handles, err := s.Engine.Processes.ListAll(ctx, limits.MaxWorkAgents)
+		handles, err := s.Engine.Processes.ListRunning(ctx, limits.MaxWorkAgents)
 		if err != nil {
 			return reg, err
 		}
 		for _, h := range handles {
-			if h.Running && h.PID > 0 {
+			if h.PID > 0 {
 				reg.Shells = append(reg.Shells, hostres.Shell{PID: h.PID, ID: h.ID, ConversationID: h.OwnerID, Command: h.Command})
 				owners = append(owners, h.OwnerID)
 			}
