@@ -192,6 +192,11 @@ const coordinationPriority = `CASE WHEN p.dedup_key LIKE 'completion:%' THEN 0 W
 func (s *Service) claim(ctx context.Context) (work, error) { return s.claimLane(ctx, false) }
 
 func (s *Service) claimLane(ctx context.Context, coordination bool) (work, error) {
+	// Avoid planning the lane and coordination joins on every idle worker tick.
+	var ready int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM work WHERE status='pending' LIMIT 1`).Scan(&ready); err != nil {
+		return work{}, err
+	}
 	lane, priority := "", ""
 	if coordination {
 		// Parent notices first, then coordinators of active children, then host events,
