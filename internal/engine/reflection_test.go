@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -161,7 +162,7 @@ func (f *reflectionFixture) revision() string {
 	return snapshot.Revision
 }
 
-// settled waits until the run left "running" and the root notice turn finished.
+// settled waits until the run left "running" and the root is quiet.
 func (f *reflectionFixture) settled(status string) {
 	f.t.Helper()
 	reviewWait(f.t, func() bool {
@@ -190,6 +191,49 @@ func (f *reflectionFixture) quiet() {
 		_, status, err3 := f.e.Store.LatestRun(ctx, f.root)
 		return err == nil && err2 == nil && err3 == nil && !unsettled && !pending && status != "running" && !f.e.Tasks.IsWorkerConversation(f.root)
 	})
+}
+
+// childrenDeleted waits until every reflector child is deleted and dequeued.
+func (f *reflectionFixture) childrenDeleted() {
+	f.t.Helper()
+	reviewWait(f.t, func() bool {
+		var cleanup []reflectionCleanup
+		if err := f.e.readContinual(context.Background(), reflectionCleanupKey, &cleanup); err != nil || len(cleanup) != 0 {
+			return false
+		}
+		for _, child := range f.children() {
+			if child.Status != "deleted" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// notWoken checks that the root ran no turn after run and holds no child notice.
+func (f *reflectionFixture) notWoken(run string) {
+	f.t.Helper()
+	ctx := context.Background()
+	latest, _, err := f.e.Store.LatestRun(ctx, f.root)
+	pending, err2 := f.e.Tasks.HasPendingInput(ctx, f.root)
+	if err != nil || err2 != nil || latest != run || pending {
+		f.t.Fatalf("root woken: run %q -> %q pending=%v %v %v", run, latest, pending, err, err2)
+	}
+	for after := int64(0); ; {
+		page, more, err := f.e.Store.MessagesAfter(ctx, f.root, after, store.MaxViewPage, 1)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		for _, m := range page {
+			after = m.ID
+			if m.Source != nil && m.Source.Kind == "subagent" {
+				f.t.Fatalf("root received a child notice: %+v", m)
+			}
+		}
+		if !more {
+			return
+		}
+	}
 }
 
 func TestReflectionAutoCommitOnePerHomeAndCleanup(t *testing.T) {
@@ -228,6 +272,10 @@ func TestReflectionAutoCommitOnePerHomeAndCleanup(t *testing.T) {
 		t.Fatalf("second reflection admitted while one runs: %d", len(f.children()))
 	}
 	base := f.revision()
+	rootRun, _, err := f.e.Store.LatestRun(ctx, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	close(release)
 	f.settled("committed")
 	if cursor := f.cursor(); cursor.ThroughID < run.ThroughID || cursor.LastRevision == base {
@@ -239,24 +287,16 @@ func TestReflectionAutoCommitOnePerHomeAndCleanup(t *testing.T) {
 	if !strings.Contains(brief, `"text":"I drink tea"`) || !strings.Contains(brief, "Base revision: ") || strings.Contains(brief, "fourth while running") {
 		t.Fatalf("brief slice %q", brief)
 	}
-	// The compaction seen while busy stayed armed: the notice turn end starts
-	// the next run, which takes the rest of the backlog.
+	// The host settles the child and deletes it without a parent turn.
+	f.childrenDeleted()
+	f.notWoken(rootRun)
+	// The compaction seen while busy stayed armed for the next root turn end.
+	f.turn("fifth")
 	reviewWait(t, func() bool {
 		_, active := f.run()
 		return !active && len(f.children()) == 2 && f.cursor().CompactionNS == compactionClock
 	})
-	f.quiet()
-	// Both notice turns are over, so the next root turn end deletes both children.
-	f.turn("fifth")
-	for _, child := range f.children() {
-		if child.Status != "deleted" {
-			t.Fatalf("successful child kept: %+v", f.children())
-		}
-	}
-	var cleanup []reflectionCleanup
-	if err := f.e.readContinual(ctx, reflectionCleanupKey, &cleanup); err != nil || len(cleanup) != 0 {
-		t.Fatalf("cleanup queue %+v %v", cleanup, err)
-	}
+	f.childrenDeleted()
 }
 
 func TestReflectionNoopAdvancesWithoutCommit(t *testing.T) {
@@ -282,11 +322,16 @@ func TestReflectionFailureKeepsCursorAndChildAndBacksOff(t *testing.T) {
 	before := f.cursor()
 	f.compacted()
 	f.turn("second")
+	rootRun, _, err := f.e.Store.LatestRun(context.Background(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.settled("failed")
 	cursor := f.cursor()
-	if cursor.ThroughID != before.ThroughID || cursor.RetryAfterRuns < reflectionBackoffRuns {
-		t.Fatalf("failure advanced or no backoff: %+v", cursor)
+	if cursor.ThroughID != before.ThroughID || cursor.RetryAfterRuns < reflectionBackoffRuns || cursor.LastStatus != "failed: child failed" {
+		t.Fatalf("failure advanced, no backoff or wrong status: %+v", cursor)
 	}
+	f.notWoken(rootRun)
 	f.setReflector(func(context.Context, provider.Request) (provider.Result, error) {
 		return provider.Result{Text: "done, no final line"}, nil
 	})
@@ -401,6 +446,65 @@ func TestReflectionNeverTriggersForChildren(t *testing.T) {
 	if _, active := f.run(); active {
 		t.Fatal("child turn started a reflection")
 	}
+	// An ordinary child still wakes its parent.
+	reviewWait(t, func() bool {
+		page, _, err := f.e.Store.MessagesAfter(ctx, f.root, 0, store.MaxViewPage, 1)
+		for _, m := range page {
+			if err == nil && m.Source != nil && m.Source.Kind == "subagent" && m.Source.ID == child.ID {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// The host drains a partial backlog only up to the history the chain started
+// with; later messages wait for the trigger.
+func TestReflectionDrainStopsAtHighWater(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	f.turn("first")
+	release := make(chan struct{})
+	f.setReflector(func(ctx context.Context, _ provider.Request) (provider.Result, error) {
+		select {
+		case <-release:
+			return provider.Result{Text: reflectionNoop}, nil
+		case <-ctx.Done():
+			return provider.Result{}, ctx.Err()
+		}
+	})
+	big := strings.Repeat("x", 4000)
+	appendN := func(n int) {
+		for range n {
+			if err := f.e.Store.Append(ctx, f.root, store.Message{Role: "user", Text: big}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	appendN(70) // three slices
+	rootRun, _, err := f.e.Store.LatestRun(ctx, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := f.call(f.root, "reflection.run", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run reflectionRun
+	if err = json.Unmarshal(raw, &run); err != nil || !run.Partial || run.HighWater <= run.ThroughID {
+		t.Fatalf("first slice %s %v", raw, err)
+	}
+	appendN(70) // arrives while the chain runs
+	close(release)
+	reviewWait(t, func() bool { _, active := f.run(); return !active && !f.cursor().Partial })
+	f.childrenDeleted()
+	f.mu.Lock()
+	runs := len(f.briefs)
+	f.mu.Unlock()
+	if cursor := f.cursor(); runs != 3 || cursor.ThroughID != run.HighWater {
+		t.Fatalf("drain took %d runs to %d, want 3 runs to high water %d", runs, cursor.ThroughID, run.HighWater)
+	}
+	f.notWoken(rootRun)
 }
 
 func TestReflectionSliceBoundPartialRearmAndSkipAhead(t *testing.T) {
@@ -416,7 +520,7 @@ func TestReflectionSliceBoundPartialRearmAndSkipAhead(t *testing.T) {
 			}
 		}
 	}
-	// drain waits until the partial chain, re-armed at each notice turn end, is done.
+	// drain waits until the host has drained the partial chain.
 	drain := func(from int) []string {
 		reviewWait(t, func() bool { _, active := f.run(); return !active && !f.cursor().Partial })
 		f.quiet()
@@ -425,6 +529,10 @@ func TestReflectionSliceBoundPartialRearmAndSkipAhead(t *testing.T) {
 		return append([]string(nil), f.briefs[from:]...)
 	}
 	appendN(70) // about 290 KiB: three slices
+	rootRun, _, err := f.e.Store.LatestRun(ctx, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := f.call(f.root, "reflection.run", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -437,6 +545,7 @@ func TestReflectionSliceBoundPartialRearmAndSkipAhead(t *testing.T) {
 	if len(briefs) != 3 {
 		t.Fatalf("partial backlog took %d runs, want 3", len(briefs))
 	}
+	f.notWoken(rootRun)
 	for _, brief := range briefs {
 		transcript := brief[strings.Index(brief, "Transcript (JSON lines"):]
 		if len(transcript) > reflectionSliceBytes+64 || !strings.Contains(transcript, "[truncated]") {
@@ -597,5 +706,67 @@ func TestReflectionBriefCarriesMemorySignalsOnlyWhenPresent(t *testing.T) {
 	}
 	if strings.Contains(second, "Memory lookups") {
 		t.Fatalf("signals without lookups %q", second)
+	}
+}
+
+// Whoever reconciles a finished run first, here reflection.settings, deletes
+// the child and continues the chain to its high water, unless reflection is
+// off (also when the same call turns it off) or the run predates high water.
+func TestReflectionReconcilerContinuesChain(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      map[string]any
+		legacy    bool
+		continues bool
+	}{
+		{name: "settings read", args: map[string]any{}, continues: true},
+		{name: "settings turned off", args: map[string]any{"trigger": "off"}},
+		{name: "legacy run", args: map[string]any{}, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newReflectionFixture(t)
+			f.turn("first")
+			for range 70 {
+				if err := f.e.Store.Append(ctx, f.root, store.Message{Role: "user", Text: strings.Repeat("x", 4000)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			slices, err := f.e.reflectionSlices(ctx, f.root, f.cursor().ThroughID, math.MaxInt64)
+			if err != nil || len(slices) != 3 {
+				t.Fatalf("%d slices %v", len(slices), err)
+			}
+			// A completed child that the host never settled: its notice
+			// reached the root before it was recorded as a reflector.
+			child, err := f.e.Tasks.Spawn(ctx, f.root, "finished", "You are the background reflector (synthetic)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.quiet()
+			run := reflectionRun{ID: "raced", Conversation: f.root, Child: child.ID, Base: f.revision(), ThroughID: slices[0].Through, Partial: true, HighWater: slices[1].Through, Status: "running"}
+			if tc.legacy {
+				run.HighWater = 0
+			}
+			for _, key := range []string{reflectionChildKey + child.ID, reflectionRunKey} {
+				if err = f.e.writeContinual(ctx, key, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = f.call(f.root, "reflection.settings", tc.args); err != nil {
+				t.Fatal(err)
+			}
+			f.childrenDeleted()
+			briefs := func() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.briefs) }
+			if !tc.continues {
+				if _, active := f.run(); active || briefs() != 1 || f.cursor().ThroughID != run.ThroughID || !f.cursor().Partial {
+					t.Fatalf("continued or dropped the backlog: active=%v briefs=%d cursor %+v", active, briefs(), f.cursor())
+				}
+				return
+			}
+			reviewWait(t, func() bool { _, active := f.run(); return !active && f.cursor().ThroughID == slices[1].Through })
+			if f.cursor().Partial || briefs() != 2 {
+				t.Fatalf("chain did not stop at its high water: briefs=%d cursor %+v", briefs(), f.cursor())
+			}
+		})
 	}
 }

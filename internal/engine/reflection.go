@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -80,6 +81,9 @@ type reflectionRun struct {
 	Base         string `json:"base"`
 	ThroughID    int64  `json:"through_id"`
 	Partial      bool   `json:"partial"`
+	// HighWater is the last message the run's chain may reach; the host
+	// drains partial slices up to it without a parent turn.
+	HighWater    int64  `json:"high_water"`
 	SkippedTo    int64  `json:"skipped_to,omitempty"`
 	CompactionNS int64  `json:"compaction_ns"`
 	Status       string `json:"status"`
@@ -169,7 +173,7 @@ func (e *Engine) reflectAtTurnEnd(ctx context.Context, id string) error {
 	if !fire {
 		return nil
 	}
-	_, err = e.startReflection(ctx, id, settings, cursor, completedCompaction(receipt))
+	_, err = e.startReflection(ctx, id, settings, cursor, completedCompaction(receipt), math.MaxInt64)
 	return err
 }
 
@@ -220,9 +224,9 @@ type reflectionSlice struct {
 	Lines          []string
 }
 
-// reflectionSlices renders history after a message ID as JSON lines and cuts it
-// greedily into slices of at most reflectionSliceBytes.
-func (e *Engine) reflectionSlices(ctx context.Context, id string, after int64) ([]reflectionSlice, error) {
+// reflectionSlices renders history in after+1..through as JSON lines and cuts
+// it greedily into slices of at most reflectionSliceBytes.
+func (e *Engine) reflectionSlices(ctx context.Context, id string, after, through int64) ([]reflectionSlice, error) {
 	var slices []reflectionSlice
 	size := 0
 	for {
@@ -231,6 +235,9 @@ func (e *Engine) reflectionSlices(ctx context.Context, id string, after int64) (
 			return nil, err
 		}
 		for _, m := range page {
+			if m.ID > through {
+				return slices, nil
+			}
 			after = m.ID
 			line, ok := reflectionRender(m)
 			if !ok {
@@ -279,8 +286,8 @@ func clipText(text string, limit int) string {
 
 // startReflection spawns the reflector child; the caller holds reflectMu, so the
 // spawn and the run record form one critical section for the reflector fence.
-func (e *Engine) startReflection(ctx context.Context, id string, settings ReflectionSettings, cursor reflectionCursor, compactionNS int64) (reflectionRun, error) {
-	slices, err := e.reflectionSlices(ctx, id, cursor.ThroughID)
+func (e *Engine) startReflection(ctx context.Context, id string, settings ReflectionSettings, cursor reflectionCursor, compactionNS, through int64) (reflectionRun, error) {
+	slices, err := e.reflectionSlices(ctx, id, cursor.ThroughID, through)
 	if err != nil {
 		return reflectionRun{}, err
 	}
@@ -289,6 +296,7 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 		cursor.Partial = false
 		return reflectionRun{}, e.writeContinual(ctx, reflectionCursorKey+id, cursor)
 	}
+	highWater := slices[len(slices)-1].Through
 	var skipped []reflectionSlice
 	if len(slices) > reflectionMaxSlices {
 		skipped, slices = slices[:len(slices)-reflectionMaxSlices], slices[len(slices)-reflectionMaxSlices:]
@@ -301,7 +309,7 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 	if _, err = rand.Read(raw[:]); err != nil {
 		return reflectionRun{}, err
 	}
-	run := reflectionRun{ID: hex.EncodeToString(raw[:]), Conversation: id, Base: snapshot.Revision, ThroughID: slices[0].Through, Partial: len(slices) > 1, CompactionNS: max(cursor.CompactionNS, compactionNS), Status: "running"}
+	run := reflectionRun{ID: hex.EncodeToString(raw[:]), Conversation: id, Base: snapshot.Revision, ThroughID: slices[0].Through, Partial: len(slices) > 1, HighWater: highWater, CompactionNS: max(cursor.CompactionNS, compactionNS), Status: "running"}
 	header := []string{"Base revision: " + run.Base}
 	more := "no"
 	if run.Partial {
@@ -418,7 +426,8 @@ func reflectionOutcome(result string) string {
 	return ""
 }
 
-// reconcileReflection settles a finished reflector child. The caller holds reflectMu.
+// reconcileReflection settles a finished reflector child; after a success it
+// deletes the child and continues a partial chain. The caller holds reflectMu.
 func (e *Engine) reconcileReflection(ctx context.Context) error {
 	run, active, err := e.activeReflection(ctx)
 	if err != nil || !active || run.Status != "running" {
@@ -448,10 +457,33 @@ func (e *Engine) reconcileReflection(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if outcome == "no-op" || outcome == "committed" && run.Commits > 0 && snapshot.Revision != run.Base {
-		return e.finishReflection(ctx, run, outcome, snapshot.Revision)
+	if outcome != "no-op" && (outcome != "committed" || run.Commits == 0 || snapshot.Revision == run.Base) {
+		return e.failReflection(ctx, run, status, outcome)
 	}
-	return e.failReflection(ctx, run, status, outcome)
+	if err = e.finishReflection(ctx, run, outcome, snapshot.Revision); err != nil {
+		return err
+	}
+	cleanupErr := e.cleanupReflections(ctx, run.Conversation)
+	return errors.Join(cleanupErr, e.continueReflection(ctx, run))
+}
+
+// continueReflection starts the next slice of a partial chain up to the
+// chain's high water, without a parent turn. A run recorded before high
+// water existed leaves the partial backlog to the turn-end trigger.
+func (e *Engine) continueReflection(ctx context.Context, run reflectionRun) error {
+	if !run.Partial || run.HighWater == 0 {
+		return nil
+	}
+	settings, err := e.reflectionSettings(ctx)
+	if err != nil || settings.Trigger == "off" {
+		return err
+	}
+	cursor, _, err := e.reflectionCursor(ctx, run.Conversation)
+	if err != nil {
+		return err
+	}
+	_, err = e.startReflection(ctx, run.Conversation, settings, cursor, run.CompactionNS, run.HighWater)
+	return err
 }
 
 // finishReflection advances the cursor, clears the run and queues the
@@ -479,7 +511,7 @@ func (e *Engine) finishReflection(ctx context.Context, run reflectionRun, outcom
 		queued = queued || item.Child == run.Child
 	}
 	if !queued {
-		cleanup = append(cleanup, reflectionCleanup{Conversation: run.Conversation, Child: run.Child, After: run.ThroughID})
+		cleanup = append(cleanup, reflectionCleanup{Conversation: run.Conversation, Child: run.Child})
 	}
 	if err = e.writeContinual(ctx, reflectionCleanupKey, cleanup); err != nil {
 		return err
@@ -515,24 +547,19 @@ func (e *Engine) failReflection(ctx context.Context, run reflectionRun, status, 
 	return e.clearReflection(ctx)
 }
 
-// reflectionCleanup is a successful reflector child awaiting deletion.
-// Tasks.Delete purges work the child sent, including its completion notice,
-// so deletion waits until a run after the one that consumed the notice.
+// reflectionCleanup is a successful reflector child awaiting deletion. Its
+// notices never reached the parent (HostChild), so nothing waits on it.
 type reflectionCleanup struct {
 	Conversation string `json:"conversation"`
 	Child        string `json:"child"`
-	After        int64  `json:"after"`
+	After        int64  `json:"after,omitempty"` // Previously persisted while waiting for parent delivery.
 }
 
-// cleanupReflections deletes queued children whose notice turn is over. The
-// caller holds reflectMu and is at the end of a turn in conversation id.
+// cleanupReflections deletes the queued children of conversation id. The
+// caller holds reflectMu.
 func (e *Engine) cleanupReflections(ctx context.Context, id string) error {
 	var cleanup []reflectionCleanup
 	if err := e.readContinual(ctx, reflectionCleanupKey, &cleanup); err != nil || len(cleanup) == 0 {
-		return err
-	}
-	current, _, err := e.Store.LatestRun(ctx, id)
-	if err != nil {
 		return err
 	}
 	kept := cleanup[:0]
@@ -542,40 +569,34 @@ func (e *Engine) cleanupReflections(ctx context.Context, id string) error {
 			kept = append(kept, item)
 			continue
 		}
-		consumed, err := e.noticeConsumed(ctx, item, current)
-		if err != nil {
-			return err
-		}
-		if !consumed {
-			kept = append(kept, item)
-			continue
-		}
-		if err = e.Tasks.Delete(ctx, item.Conversation, item.Child); err == nil {
+		err := e.Tasks.Delete(ctx, item.Conversation, item.Child)
+		if err == nil {
 			_, err = e.Store.DeleteStatePrefix(ctx, reflectionChildKey+item.Child)
 		}
-		deleteErr = errors.Join(deleteErr, err)
+		if err != nil {
+			kept = append(kept, item)
+			deleteErr = errors.Join(deleteErr, err)
+		}
 	}
 	return errors.Join(deleteErr, e.writeContinual(ctx, reflectionCleanupKey, kept))
 }
 
-func (e *Engine) noticeConsumed(ctx context.Context, item reflectionCleanup, currentRun string) (bool, error) {
-	after := item.After
-	for {
-		page, more, err := e.Store.MessagesAfter(ctx, item.Conversation, after, store.MaxViewPage, 1)
-		if err != nil {
-			return false, err
-		}
-		for _, m := range page {
-			after = m.ID
-			if m.Source != nil && m.Source.Kind == "subagent" && m.Source.ID == item.Child && m.RunID != currentRun {
-				return true, nil
-			}
-		}
-		if !more {
-			return false, nil
-		}
-	}
+// HostChild is tasks.HostChildEngine: a reflector child, identified by its
+// run record and not by name, never notifies its parent.
+func (e *Engine) HostChild(ctx context.Context, child string) (bool, error) {
+	_, ok, err := e.reflectorRun(ctx, child)
+	return ok, err
 }
+
+// SettleHostChildren is tasks.HostChildEngine: it reconciles the reflection run
+// when its child's turn ends, since that turn notifies nobody.
+func (e *Engine) SettleHostChildren(ctx context.Context) error {
+	e.reflectMu.Lock()
+	defer e.reflectMu.Unlock()
+	return e.reconcileReflection(ctx)
+}
+
+var _ tasks.HostChildEngine = (*Engine)(nil)
 
 // reflectorRun reports whether id is a reflector child and its run: the
 // active run when it is that child's, otherwise the recorded run with a
@@ -646,9 +667,6 @@ func (e *Engine) reflectionCapability(ctx context.Context, id, method string, ra
 	}
 	e.reflectMu.Lock()
 	defer e.reflectMu.Unlock()
-	if err := e.reconcileReflection(ctx); err != nil {
-		return nil, err
-	}
 	var value any
 	var err error
 	switch method {
@@ -699,7 +717,14 @@ func (e *Engine) reflectionSettingsCall(ctx context.Context, raw json.RawMessage
 		if err = e.writeContinual(ctx, reflectionSettingsKey, next); err != nil {
 			return nil, err
 		}
+		// Reconciled after the write, so a run that ends now obeys the new settings.
+		if err = e.reconcileReflection(ctx); err != nil {
+			return nil, fmt.Errorf("reflection settings saved; reconcile: %w", err)
+		}
 		return next, nil
+	}
+	if err = e.reconcileReflection(ctx); err != nil {
+		return nil, err
 	}
 	run, active, err := e.activeReflection(ctx)
 	if err != nil {
@@ -763,6 +788,9 @@ func (e *Engine) reflectionRunCall(ctx context.Context, id string, raw json.RawM
 	if err := strictHarnessJSON(raw, &struct{}{}); err != nil {
 		return nil, argumentError{err}
 	}
+	if err := e.reconcileReflection(ctx); err != nil {
+		return nil, err
+	}
 	settings, err := e.reflectionSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -792,7 +820,7 @@ func (e *Engine) reflectionRunCall(ctx context.Context, id string, raw json.RawM
 			return nil, err
 		}
 	}
-	run, err := e.startReflection(ctx, id, settings, cursor, completedCompaction(receipt))
+	run, err := e.startReflection(ctx, id, settings, cursor, completedCompaction(receipt), math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
