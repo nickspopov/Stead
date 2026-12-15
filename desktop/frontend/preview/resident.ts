@@ -365,7 +365,7 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
       const start = Math.max(0, end - limit);
       return { conversation_id: residentId, items: f.chat.slice(start, end), has_more: start > 0, ...(start > 0 ? { next_before: String(start) } : {}), local_reply: localMark(f.chat) };
     },
-    SubmitResident: (_p: string, requestID: string, id: string, text: string, _ids: string[], epoch: number) => {
+    SubmitResident: (_p: string, requestID: string, id: string, text: string, _mode: string, _ids: string[], epoch: number) => {
       const r = current();
       if (r.mode !== "on" || epoch !== r.epoch) {
         throw failure("read_only", "the Resident is not On");

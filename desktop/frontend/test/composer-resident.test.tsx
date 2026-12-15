@@ -1,5 +1,5 @@
 // Resident composer: Off and Stopping are read-only, On sends are fenced to the
-// Resident epoch (never a steer), and a pending message keeps the epoch it was sent in.
+// Resident epoch and steer a run like an ordinary chat, and a pending message keeps the epoch it was sent in.
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -88,12 +88,18 @@ test("Off and Stopping show a read-only line instead of the composer", async () 
   expect(area()).toBeNull();
 });
 
-test("an On Resident queues during a run instead of steering, stamped with its epoch", async () => {
+test("an On Resident steers a run by default and queues on request, stamped with its epoch", async () => {
   await show(resident("on", 4));
-  expect(root.querySelector(".send")!.textContent).toBe("Queue");
+  expect(root.querySelector(".send")!.textContent).toBe("Steer");
   await send("hello");
   await flush();
-  expect(posted).toEqual(["req-1:hello:follow_up:4"]);
+  await act(() => {
+    area()!.value = "later";
+    area()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => void area()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, shiftKey: true, bubbles: true, cancelable: true })));
+  await flush();
+  expect(posted).toEqual(["req-1:hello:steer:4", "req-2:later:follow_up:4"]);
 });
 
 test("a pending message keeps its epoch across Off and On; only an explicit resend takes the new epoch", async () => {
@@ -112,7 +118,7 @@ test("a pending message keeps its epoch across Off and On; only an explicit rese
   expect(shown()).toEqual(["failed:are you there"]);
   await click("Retry");
   await flush();
-  expect(posted).toEqual(["req-1:are you there:follow_up:1", "req-1:are you there:follow_up:1", "req-2:are you there:follow_up:2"]);
+  expect(posted).toEqual(["req-1:are you there:steer:1", "req-1:are you there:steer:1", "req-2:are you there:steer:2"]);
   expect(shown()).toEqual(["sending:are you there"]);
 });
 

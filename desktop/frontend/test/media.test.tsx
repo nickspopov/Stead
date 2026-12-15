@@ -314,7 +314,7 @@ test("review B1: an attachment-only input sent as steer during a run survives a 
   ]);
 });
 
-test("a Resident input with attachments goes to SubmitResident with its epoch, also when retried after a reload", async () => {
+test("a Resident input with attachments goes to SubmitResident as follow_up with its epoch, also when retried after a reload", async () => {
   localStorage.clear();
   app.SubmitResident = vi.fn<Handler>((_p, rid, c) => reply({ request_id: rid, command_id: "x", type: "input.submit", conversation_id: c, status: "accepted" }));
   app.SubmitResident.mockRejectedValueOnce(JSON.stringify({ code: "unavailable", message: "offline", retryable: true }));
@@ -325,8 +325,8 @@ test("a Resident input with attachments goes to SubmitResident with its epoch, a
   await receipts.send(c, conv, "steer", submitWithAttachments("default"), "see", false, 3);
   await receipts.retry(reload(), conv, submitWithAttachments("default"));
   expect(app.SubmitResident.mock.calls).toEqual([
-    ["default", "req-r", conv, "see", ["s-a"], 3],
-    ["default", "req-r", conv, "see", ["s-a"], 3],
+    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3],
+    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3],
   ]);
   expect(app.Submit).not.toHaveBeenCalled();
 });

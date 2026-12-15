@@ -68,11 +68,17 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 	if got, err := app.Resident("default"); err != nil || *got.Data != (localapi.Resident{ID: "r1", Mode: "off", Epoch: 2}) {
 		t.Fatalf("Resident = %+v, %v", got, err)
 	}
-	if _, err = app.SubmitResident("default", "q1", "r1", "hello", []string{"s1"}, 2); err != nil {
+	if _, err = app.SubmitResident("default", "q1", "r1", "hello", "follow_up", []string{"s1"}, 2); err != nil {
 		t.Fatal(err)
 	}
 	if command.Type != localapi.CommandInputSubmit || command.ConversationID != "r1" ||
 		string(command.Payload) != `{"text":"hello","mode":"follow_up","attachment_ids":["s1"],"resident_epoch":2}` {
 		t.Fatalf("SubmitResident sent %+v (%s)", command, command.Payload)
+	}
+	if _, err = app.SubmitResident("default", "q2", "r1", "turn left", "steer", nil, 2); err != nil {
+		t.Fatal(err)
+	}
+	if string(command.Payload) != `{"text":"turn left","mode":"steer","resident_epoch":2}` {
+		t.Fatalf("SubmitResident steer sent %s", command.Payload)
 	}
 }

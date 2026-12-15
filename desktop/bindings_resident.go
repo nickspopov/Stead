@@ -55,11 +55,11 @@ func (a *App) ResidentInspection(profile string, runsBefore, foldsBefore int64) 
 	})
 }
 
-// SubmitResident queues a follow_up the daemon admits only while the Resident
-// is On at epoch; attachmentIDs are staged as for Submit.
-func (a *App) SubmitResident(profile, requestID, conversationID, text string, attachmentIDs []string, epoch int64) (Reply[localapi.Receipt], error) {
+// SubmitResident is Submit with attachments, admitted only while the Resident
+// is On at epoch.
+func (a *App) SubmitResident(profile, requestID, conversationID, text, mode string, attachmentIDs []string, epoch int64) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
-		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: localapi.ModeFollowUp, AttachmentIDs: attachmentIDs, ResidentEpoch: epoch})
+		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: mode, AttachmentIDs: attachmentIDs, ResidentEpoch: epoch})
 		if err != nil {
 			return localapi.Receipt{}, err
 		}

@@ -149,9 +149,9 @@ export const ResidentHeartbeat = (p: string, payload: api.ResidentHeartbeatReque
 /** ResidentInspection reads the overview, or with runsBefore or foldsBefore (0 omits) one older page. */
 export const ResidentInspection = (p: string, runsBefore = 0, foldsBefore = 0) =>
   scoped<api.ResidentInspection>("ResidentInspection", p, runsBefore, foldsBefore);
-/** SubmitResident queues a follow_up admitted only while the Resident is On at epoch. */
-export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, attachmentIDs: string[], epoch: number) =>
-  scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, attachmentIDs, epoch);
+/** SubmitResident is Submit with attachments, admitted only while the Resident is On at epoch. */
+export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[], epoch: number) =>
+  scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, mode, attachmentIDs, epoch);
 
 /** requestID makes a client request id; retries of one command reuse it. */
 export function requestID(): string {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+During a Resident turn, Enter now sends text as **Steer**. If the current turn cannot take it, the message runs next. Use **Queue** to request a separate turn. Attachments stay queued, and local messages cannot steer a Slack turn.
+
 ## v0.2.0-alpha
 
 ### Changes by default

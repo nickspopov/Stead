@@ -132,7 +132,7 @@ func newFixture(t *testing.T, p provider.Client, python string) *fixture {
 	h := &host.Host{Home: home, ArtifactDir: filepath.Join(home, "artifacts"), Engine: e, Store: db,
 		SlackDeliver: f.slack.deliver, SlackFile: f.slack.file, SlackStop: f.slack.stop}
 	f.h = h
-	service, err := tasks.Open(tasks.Config{Path: filepath.Join(home, "tasks.sqlite"), Engine: e, PollInterval: 5 * time.Millisecond,
+	service, err := tasks.Open(tasks.Config{Path: filepath.Join(home, "tasks.sqlite"), Engine: e, ResidentEpoch: e.ResidentEpochAt, PollInterval: 5 * time.Millisecond,
 		ResolveDestination: h.ResolveDestination, Deliver: h.Deliver, RootPeers: e.RootSessionPeers, ListRootPeers: e.ListRootSessionPeers,
 		DeleteConversation: e.DeleteAgentConversation})
 	if err != nil {

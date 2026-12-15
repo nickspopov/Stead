@@ -216,7 +216,7 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * a follow_up (the daemon refuses steering images). On admission the draft is
  * cleared if it was not edited meanwhile. allowEmpty admits whitespace-only
  * text (the caller has ready attachments). A nonzero epoch fences the input to
- * that Resident epoch; a Resident input never steers.
+ * that Resident epoch.
  */
 export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0): Promise<SendResult> | null {
   const typed = draft(c, conversationID);
@@ -225,7 +225,7 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
     return null;
   }
   const attachments = c.attachments(conversationID);
-  const effective: InputMode = attachments.length || epoch ? "follow_up" : mode;
+  const effective: InputMode = attachments.length ? "follow_up" : mode;
   let p = c.pending[conversationID];
   if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch) {
     p = snapshot(c.newID(), body, effective, attachments, epoch);

@@ -176,8 +176,8 @@ export function createWebHost(deps: WebDeps) {
     ResidentHeartbeat: (p, payload: unknown) => json(`${P(p)}/resident/heartbeat`, payload),
     ResidentInspection: (p, runsBefore: number, foldsBefore: number) =>
       get(`${P(p)}/resident/inspection`, { runs_before: opt(runsBefore), folds_before: opt(foldsBefore) }),
-    SubmitResident: (p, rid: string, c: string, text: string, ids: string[], epoch: number) =>
-      command(p, rid, "input.submit", c, { text, mode: "follow_up", ...(ids.length ? { attachment_ids: ids } : {}), resident_epoch: epoch }),
+    SubmitResident: (p, rid: string, c: string, text: string, mode: string, ids: string[], epoch: number) =>
+      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), resident_epoch: epoch }),
     Work: (p, root: string) => get(`${C(p, root)}/work`),
     Jobs: (p) => get(`${P(p)}/jobs`),
     Shells: (p, c: string) => get(`${C(p, c)}/shells`),

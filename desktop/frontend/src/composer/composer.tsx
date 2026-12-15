@@ -27,7 +27,7 @@ import * as receipts from "./receipts";
 import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
 
 const FADE_MS = 5000;
-const STEER_HELP = "Added to the current run at its next safe boundary; if the run is already finishing, it runs as the next turn.";
+const STEER_HELP = "Added to the current run at its next safe boundary if the run can take it; otherwise it runs as the next turn.";
 const builtins = new Set(["queue", "help", "cwd"]);
 
 export interface ComposerProps {
@@ -71,12 +71,12 @@ export function Composer(props: ComposerProps) {
   const running = runActive(profileId, conversation);
   const resident = conversation.resident;
   const epoch = resident?.epoch ?? 0;
-  // Local input never steers a Slack conversation's or the Resident's run; it queues as the next turn.
-  const steers = running && conversation.origin !== "slack" && !resident;
+  // Local input never steers a Slack conversation's run; it queues as the next turn.
+  const steers = running && conversation.origin !== "slack";
   const submit: receipts.SubmitFn =
     props.submit ??
     ((requestID, conversationID, text, mode, attachments, epoch) =>
-      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, [...attachments], epoch) : bridge.Submit(profileId, requestID, conversationID, text, mode));
+      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch) : bridge.Submit(profileId, requestID, conversationID, text, mode));
   const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
 
   const area = useRef<HTMLTextAreaElement>(null);
