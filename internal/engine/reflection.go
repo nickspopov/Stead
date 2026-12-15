@@ -101,6 +101,10 @@ func (e *Engine) reflectAtTurnEnd(ctx context.Context, id string) error {
 	if _, isChild, err := e.Tasks.Parent(ctx, id); err != nil || isChild {
 		return err
 	}
+	// Resident turns never trigger automatic reflection.
+	if resident, err := e.Store.IsResident(ctx, id); err != nil || resident {
+		return err
+	}
 	e.reflectMu.Lock()
 	defer e.reflectMu.Unlock()
 	if err := e.reconcileReflection(ctx); err != nil {

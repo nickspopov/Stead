@@ -121,8 +121,8 @@ func TestTailRequestAndHostBlockAfterCompaction(t *testing.T) {
 	}
 	// A request in the verbatim tail is not repeated.
 	state.messages = append(state.messages, store.Message{ID: 10, Role: "user", Text: "newer", Source: store.Source{Kind: "agent", Relation: "parent"}})
-	if got := coveredRequest(state.messages, summary{Through: 7}); got != 0 {
-		t.Fatalf("tail request repeated: %d", got)
+	if got := coveredRequest(state.messages, summary{Through: 7}, store.Message{}); got.ID != 0 {
+		t.Fatalf("tail request repeated: %d", got.ID)
 	}
 }
 

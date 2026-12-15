@@ -182,6 +182,12 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			err = ensureVoiceSchema(tx)
 		}
 		if err == nil {
+			err = ensurePendingTools(tx)
+		}
+		if err == nil {
+			err = ensureResident(tx)
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			_ = tx.Rollback()
@@ -423,36 +429,7 @@ func (s *Store) AppendBatch(ctx context.Context, conversationID string, messages
 }
 
 func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message, error) {
-	if err := conversationExists(ctx, s.db, conversationID); err != nil {
-		return nil, fmt.Errorf("read messages: %w", err)
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,source FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("read messages: %w", err)
-	}
-	defer rows.Close()
-	messages := []Message{}
-	for rows.Next() {
-		var m Message
-		var providerData, images, audio []byte
-		var source string
-		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &audio, &source); err != nil {
-			return nil, fmt.Errorf("read messages: %w", err)
-		}
-		if source != "" {
-			if err := json.Unmarshal([]byte(source), &m.Source); err != nil {
-				return nil, fmt.Errorf("read messages: message %d source: %w", m.ID, err)
-			}
-		}
-		m.ProviderData = json.RawMessage(providerData)
-		m.Images = json.RawMessage(images)
-		m.Audio = json.RawMessage(audio)
-		messages = append(messages, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read messages: %w", err)
-	}
-	return messages, nil
+	return s.MessagesFrom(ctx, conversationID, 0)
 }
 
 func (s *Store) StartRun(ctx context.Context, conversationID, input string) (string, error) {

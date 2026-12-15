@@ -298,9 +298,12 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		hostStarted := time.Now()
-		history, readErr := e.Store.Messages(ctx, id)
-		if readErr != nil {
-			return "", started, readErr
+		var history []store.Message
+		if e.Context == nil {
+			var readErr error
+			if history, readErr = e.Store.Messages(ctx, id); readErr != nil {
+				return "", started, readErr
+			}
 		}
 		var skillSnapshot skills.Catalog
 		if e.Skills != nil {
@@ -996,26 +999,13 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 
 // Missing results are visible uncertainty, never permission to replay code.
 func (e *Engine) reconcileTools(ctx context.Context, id string) error {
-	history, err := e.Store.Messages(ctx, id)
+	pending, err := e.Store.PendingToolCalls(ctx, id)
 	if err != nil {
 		return err
 	}
-	pending := map[string]store.Message{}
-	var order []string
-	for _, m := range history {
-		if m.Role == "assistant" && m.ToolCallID != "" {
-			pending[m.ToolCallID] = m
-			order = append(order, m.ToolCallID)
-		} else if m.Role == "tool" {
-			delete(pending, m.ToolCallID)
-		}
-	}
 	var repairs []store.Message
-	for _, callID := range order {
-		if m, ok := pending[callID]; ok {
-			repairs = append(repairs, store.Message{Role: "tool", ToolCallID: callID, ToolName: m.ToolName, Text: `{"error":"Execution was interrupted before a durable result. Effects may have occurred; do not automatically replay this call."}`, Source: store.Source{Kind: "tool", Event: "interrupted"}})
-			delete(pending, callID)
-		}
+	for _, m := range pending {
+		repairs = append(repairs, store.Message{Role: "tool", ToolCallID: m.ToolCallID, ToolName: m.ToolName, Text: `{"error":"Execution was interrupted before a durable result. Effects may have occurred; do not automatically replay this call."}`, Source: store.Source{Kind: "tool", Event: "interrupted"}})
 	}
 	if len(repairs) == 0 {
 		return nil

@@ -37,6 +37,7 @@ type fakeState struct {
 	putError  error
 	usage     store.ModelUsage
 	summaries []store.SummaryRecord
+	fullReads int
 }
 
 func (f *fakeState) AddSummary(ctx context.Context, r store.SummaryRecord, states func(int64) (map[string]json.RawMessage, error)) (int64, error) {
@@ -65,7 +66,25 @@ func (f *fakeState) LatestModelUsage(ctx context.Context, _ string) (store.Model
 	return f.usage, ctx.Err()
 }
 func (f *fakeState) Messages(ctx context.Context, _ string) ([]store.Message, error) {
+	f.fullReads++
 	return append([]store.Message{}, f.messages...), ctx.Err()
+}
+func (f *fakeState) MessagesFrom(ctx context.Context, _ string, first int64) ([]store.Message, error) {
+	var messages []store.Message
+	for _, m := range f.messages {
+		if m.ID >= first {
+			messages = append(messages, m)
+		}
+	}
+	return messages, ctx.Err()
+}
+func (f *fakeState) ConversationMessage(ctx context.Context, _ string, id int64) (store.Message, error) {
+	for _, m := range f.messages {
+		if m.ID == id {
+			return m, ctx.Err()
+		}
+	}
+	return store.Message{}, store.ErrNotFound
 }
 func (f *fakeState) GetState(ctx context.Context, key string) (json.RawMessage, error) {
 	return f.values[key], ctx.Err()

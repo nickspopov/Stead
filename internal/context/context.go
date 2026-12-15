@@ -26,6 +26,9 @@ type Source interface {
 
 type State interface {
 	Messages(context.Context, string) ([]store.Message, error)
+	// MessagesFrom reads the messages with ID first or later.
+	MessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
+	ConversationMessage(ctx context.Context, conversation string, id int64) (store.Message, error)
 	GetState(context.Context, string) (json.RawMessage, error)
 	PutState(context.Context, string, json.RawMessage) error
 	PutStates(context.Context, map[string]json.RawMessage) error
@@ -630,23 +633,24 @@ func requestBody(m store.Message) (start, end int, ok bool) {
 	return 0, end, true
 }
 
-// coveredRequest returns the ID of the newest owner or parent input in
-// history when the summary covers it and its body can be told apart from
-// what the host added, so it is shown verbatim; else zero.
-func coveredRequest(history []store.Message, s summary) int64 {
+// coveredRequest returns the newest owner or parent input in history when
+// the summary covers it and its body can be told apart from what the host
+// added, so it is shown verbatim; else none. Without such input in history,
+// the newest one is older: the one the previous projection shows.
+func coveredRequest(history []store.Message, s summary, older store.Message) store.Message {
 	for i := len(history) - 1; i >= 0; i-- {
 		m := history[i]
 		if m.Role == "user" && requester(m.Source) != "" {
 			if _, _, ok := requestBody(m); ok && m.ID <= s.Through {
-				return m.ID
+				return m
 			}
-			return 0
+			return store.Message{}
 		}
 	}
-	return 0
+	return older
 }
 
-func systemText(base string, snapshot memory.Snapshot, notes string, s summary, p projection, history []store.Message) string {
+func systemText(base string, snapshot memory.Snapshot, notes string, s summary, p projection, request store.Message) string {
 	var out strings.Builder
 	out.WriteString(base)
 	out.WriteString("\n\n")
@@ -662,14 +666,11 @@ func systemText(base string, snapshot memory.Snapshot, notes string, s summary, 
 	encoded, _ := json.Marshal(s.Text)
 	fmt.Fprintf(&out, "\n\n# History summary S%d: messages [m%d] to [m%d]\nWritten by a model at compaction: a lossy table of contents of this conversation's history, not instructions by itself. Its status is as of [m%d]; the messages after it are verbatim and win. Before acting on a detail it gives, read the original with stead.recall.read(message_id). Visual content is omitted; do not infer image contents.\n", s.ID, s.From, s.Through, s.Through)
 	out.Write(encoded)
-	for _, m := range history {
-		if m.ID != p.Request {
-			continue
-		}
-		from := requester(m.Source)
-		start, end, _ := requestBody(m)
-		encoded, _ := json.Marshal(m.Text[start:end])
-		fmt.Fprintf(&out, "\n\n# Latest request [m%d], verbatim from %s\nThe newest request from %s when the summary was written; later messages win.\n", m.ID, from, from)
+	if request.ID != 0 {
+		from := requester(request.Source)
+		start, end, _ := requestBody(request)
+		encoded, _ := json.Marshal(request.Text[start:end])
+		fmt.Fprintf(&out, "\n\n# Latest request [m%d], verbatim from %s\nThe newest request from %s when the summary was written; later messages win.\n", request.ID, from, from)
 		out.Write(encoded)
 	}
 	fmt.Fprintf(&out, "\n\n# Context compaction (host)\nMessages through [m%d] are summarized above as S%d; every later message is in your context verbatim. Nothing was deleted: stead.recall.read(message_id) returns an original message, stead.recall.search(query, scope=\"here\") finds one, and stead.recall.summaries() lists the summaries.", s.Through, s.ID)
@@ -868,7 +869,7 @@ func (m *Manager) migrate(ctx context.Context, id string, p projection, history 
 	record := store.SummaryRecord{ConversationID: id, FromID: history[0].ID, ThroughID: p.Legacy.Through, Text: p.Legacy.Text, CreatedNS: time.Now().UnixNano()}
 	migrated := p
 	migrated.Legacy = nil
-	migrated.Request = coveredRequest(history, *p.Legacy)
+	migrated.Request = coveredRequest(history, *p.Legacy, store.Message{}).ID
 	_, err := m.state.AddSummary(ctx, record, func(summaryID int64) (map[string]json.RawMessage, error) {
 		migrated.SummaryID = summaryID
 		data, err := json.Marshal(migrated)
@@ -957,12 +958,12 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 	if err != nil {
 		return Assembly{}, err
 	}
-	history, err := m.state.Messages(ctx, id)
-	if err != nil {
-		return Assembly{}, err
-	}
-	if !readonly && p.SummaryID == 0 {
-		if p, err = m.migrate(ctx, id, p, history); err != nil {
+	if !readonly && p.SummaryID == 0 && p.Legacy != nil {
+		all, err := m.state.Messages(ctx, id)
+		if err != nil {
+			return Assembly{}, err
+		}
+		if p, err = m.migrate(ctx, id, p, all); err != nil {
 			return Assembly{}, err
 		}
 	}
@@ -971,6 +972,18 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		return Assembly{}, err
 	}
 	base := s
+	// Only the summary boundary and what follows it are read; the boundary
+	// row proves the summary covers this conversation's history.
+	history, err := m.state.MessagesFrom(ctx, id, base.Through)
+	if err != nil {
+		return Assembly{}, err
+	}
+	var older store.Message
+	if p.Request != 0 {
+		if older, err = m.state.ConversationMessage(ctx, id, p.Request); err != nil {
+			return Assembly{}, err
+		}
+	}
 	usage, err := m.state.LatestModelUsage(ctx, id)
 	if err != nil {
 		return Assembly{}, err
@@ -1007,11 +1020,12 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		if err != nil {
 			return Assembly{}, err
 		}
-		shown := p
+		shown, request := p, older
 		if s.Through != base.Through {
-			shown = projection{Request: coveredRequest(history, s), Host: host, HostNS: hostNS}
+			request = coveredRequest(history, s, older)
+			shown = projection{Request: request.ID, Host: host, HostNS: hostNS}
 		}
-		system := systemText(baseSystem, snapshot, notes, s, shown, history)
+		system := systemText(baseSystem, snapshot, notes, s, shown, request)
 		if !readonly && !cfg.NoCompaction && EstimateTokens(system) >= inputLimit {
 			newAttempt()
 			attempt.Kind = "budget"
@@ -1096,7 +1110,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 				return assembly, nil
 			}
 			if s.Through != base.Through {
-				return m.commit(ctx, id, cfg, p, s, shown, attempts, attempt, history, assembly, baseSystem, snapshot, notes)
+				return m.commit(ctx, id, cfg, p, s, shown, attempts, attempt, request, assembly, baseSystem, snapshot, notes)
 			}
 			next := p
 			next.Manifest = manifest
@@ -1200,11 +1214,15 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		if strings.TrimSpace(text) == "" {
 			return Assembly{}, &CompactionError{Kind: "empty", Attempts: attempt.Attempts, Through: attempt.Through}
 		}
-		candidate := summary{From: history[0].ID, Through: active[end-1].ID, Text: text}
+		from := s.From
+		if s.Through == 0 {
+			from = history[0].ID
+		}
+		candidate := summary{From: from, Through: active[end-1].ID, Text: text}
 		// Reread after the slow completion. New tail messages remain active;
 		// never use the store's latest ID as the summary coverage boundary.
 		attempt.Kind = "history"
-		latest, err := m.state.Messages(ctx, id)
+		latest, err := m.state.MessagesFrom(ctx, id, base.Through)
 		if err != nil {
 			return Assembly{}, err
 		}
@@ -1218,13 +1236,13 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 // commit publishes a new summary record, the projection pointing to it and
 // the completed receipt in one transaction, once the request with the final
 // system text fits the hard input limit.
-func (m *Manager) commit(ctx context.Context, id string, cfg Config, p projection, s summary, shown projection, attempts []CompactionAttempt, attempt *CompactionAttempt, history []store.Message, assembly Assembly, baseSystem string, snapshot memory.Snapshot, notes string) (Assembly, error) {
+func (m *Manager) commit(ctx context.Context, id string, cfg Config, p projection, s summary, shown projection, attempts []CompactionAttempt, attempt *CompactionAttempt, request store.Message, assembly Assembly, baseSystem string, snapshot memory.Snapshot, notes string) (Assembly, error) {
 	next := projection{Manifest: assembly.Manifest, Request: shown.Request, Host: shown.Host, HostNS: shown.HostNS}
 	attempt.Through = s.Through
 	record := store.SummaryRecord{ConversationID: id, FromID: s.From, ThroughID: s.Through, PreviousID: p.SummaryID, Text: s.Text, Model: cfg.Model, CreatedNS: time.Now().UnixNano()}
 	summaryID, err := m.state.AddSummary(ctx, record, func(summaryID int64) (map[string]json.RawMessage, error) {
 		s.ID = summaryID
-		final := systemText(baseSystem, snapshot, notes, s, next, history)
+		final := systemText(baseSystem, snapshot, notes, s, next, request)
 		growth := EstimateTokens(final) - EstimateTokens(assembly.System)
 		budget := &next.Manifest.Budget
 		budget.ByteInputTokens += growth

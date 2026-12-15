@@ -403,6 +403,49 @@ func TestReflectionNeverTriggersForChildren(t *testing.T) {
 	}
 }
 
+// The Resident gets no cursor and no reflector under any trigger, while an
+// ordinary root in the same home keeps reflecting.
+func TestReflectionNeverTriggersForResident(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	resident, err := f.e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{"step-count", "compaction-event", "off"} {
+		if _, err = f.call(f.root, "reflection.settings", map[string]any{"trigger": trigger, "step_count": 1}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err = f.e.Respond(ctx, resident, "synthetic "+trigger); err != nil {
+				t.Fatal(err)
+			}
+			compactionClock++
+			raw := fmt.Sprintf(`{"status":"completed","completedNs":%d}`, compactionClock)
+			if err = f.e.Store.PutState(ctx, "context:compaction:"+resident, json.RawMessage(raw)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, seen, _ := f.e.reflectionCursor(ctx, resident); seen {
+		t.Fatal("resident got a reflection cursor")
+	}
+	if _, active := f.run(); active {
+		t.Fatal("resident turn started a reflection")
+	}
+	if children, err := f.e.Tasks.Collect(ctx, resident); err != nil || len(children) != 0 {
+		t.Fatalf("resident children %+v %v", children, err)
+	}
+	f.compacted()
+	f.turn("first")
+	f.compacted()
+	f.turn("second")
+	f.settled("no-op")
+	if len(f.children()) != 1 {
+		t.Fatalf("ordinary root reflector children: %+v", f.children())
+	}
+}
+
 func TestReflectionSliceBoundPartialRearmAndSkipAhead(t *testing.T) {
 	ctx := context.Background()
 	f := newReflectionFixture(t)
