@@ -107,6 +107,9 @@ var compactionClock int64
 
 func (f *reflectionFixture) compacted() {
 	f.t.Helper()
+	if _, err := f.call(f.root, "reflection.settings", map[string]any{"trigger": "compaction-event"}); err != nil {
+		f.t.Fatal(err)
+	}
 	compactionClock++
 	raw := fmt.Sprintf(`{"status":"completed","completedNs":%d}`, compactionClock)
 	if err := f.e.Store.PutState(context.Background(), "context:compaction:"+f.root, json.RawMessage(raw)); err != nil {
@@ -321,7 +324,7 @@ func TestReflectionSettingsRoundTripValidationAndChildRejection(t *testing.T) {
 		Settings  ReflectionSettings `json:"settings"`
 		ActiveRun *reflectionRun     `json:"active_run"`
 	}
-	if err != nil || json.Unmarshal(raw, &view) != nil || view.Settings != defaultReflectionSettings() || view.ActiveRun != nil {
+	if err != nil || json.Unmarshal(raw, &view) != nil || view.Settings != (ReflectionSettings{Trigger: "step-count", StepCount: 25, Thinking: "medium"}) || view.ActiveRun != nil {
 		t.Fatalf("defaults %s %v", raw, err)
 	}
 	if _, err = f.call(f.root, "reflection.settings", map[string]any{"trigger": "step-count", "step_count": 2, "model": "fixture/alternate", "thinking": "high"}); err != nil {

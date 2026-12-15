@@ -60,7 +60,7 @@ type ReflectionSettings struct {
 }
 
 func defaultReflectionSettings() ReflectionSettings {
-	return ReflectionSettings{Trigger: "compaction-event", StepCount: 25, Thinking: "medium"}
+	return ReflectionSettings{Trigger: "step-count", StepCount: 25, Thinking: "medium"}
 }
 
 type reflectionCursor struct {
