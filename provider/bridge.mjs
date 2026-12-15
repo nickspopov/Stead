@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { complete, listModels, validateModel, validateAuthorization, BridgeError, MAX_FRAME_BYTES, publicError } from "./core.mjs";
 import { parseAuthArgs } from "./auth.mjs";
 import { createAdapter } from "./pi.mjs";
+import { videoRequest } from "./video.mjs";
 export async function serve(input, output, adapter) {
   // Chunks of the incomplete frame; one concat per frame (a concat per chunk is quadratic garbage).
   let pending = [];
@@ -24,6 +25,7 @@ export async function serve(input, output, adapter) {
       if (request?.method === "models") result = listModels(request, adapter);
       else if (request?.method === "validateModel") result = validateModel(request, adapter);
       else if (request?.method === "validateAuthorization") result = await validateAuthorization(request, adapter);
+      else if (request?.method === "videoView") result = await videoRequest(request, adapter);
       else result = await complete(request, adapter);
       await send({ id: wireID(request), ok: true, result });
     }

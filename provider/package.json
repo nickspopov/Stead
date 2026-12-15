@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check bridge.mjs && node --check core.mjs && node --check auth.mjs && node --check login.mjs && node --check pi.mjs"
+    "check": "node --check bridge.mjs && node --check core.mjs && node --check auth.mjs && node --check login.mjs && node --check pi.mjs && node --check video.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.10.0"

@@ -124,8 +124,8 @@ export async function withAuthFile(path, operation, { signal, lockTimeoutMs = AU
     fail();
   } finally { await release?.(); }
 }
-// Returns undefined when this provider has no stored login.
-export async function oauthKey(path, provider, oauth, signal) {
+// Returns undefined when this provider has no stored login; one lock covers refresh, key and account.
+export async function oauthAuth(path, provider, oauth, signal) {
   return withAuthFile(path, async (credential, save) => {
     if (!credential) return undefined;
     if (credential.expires <= Date.now() + 60_000) {
@@ -135,8 +135,11 @@ export async function oauthKey(path, provider, oauth, signal) {
       if (!validCredential(credential, provider)) throw failed();
       await save(credential);
     }
-    return (await oauth.toAuth(credential)).apiKey;
+    return { apiKey: (await oauth.toAuth(credential)).apiKey, accountId: credential.accountId };
   }, { signal, provider });
+}
+export async function oauthKey(path, provider, oauth, signal) {
+  return (await oauthAuth(path, provider, oauth, signal))?.apiKey;
 }
 export function parseAuthArgs(args) {
   if (args.length === 0) return process.env.STEAD_AUTH_FILE || undefined;

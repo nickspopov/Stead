@@ -6,6 +6,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGES_BYTES = 10 * 1024 * 1024;
 // Images per history row: owner input (user) up to 10, a tool result up to 2.
 export const MAX_ROW_IMAGES = { user: 10, tool: 2 };
+// Only this model reads tool-result audio and video pages: up to 10 frames, all media of the row together
+// within MAX_IMAGE_BYTES.
+export const MAX_VIDEO_FRAMES = 10;
+export const mediaModel = (model) => model.provider === "openai-codex" && model.id === "gpt-6.3-astra";
 export const PROVIDERS = new Set(["openai-codex", "kimi-coding", "anthropic"]);
 const THINKING_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 export class BridgeError extends Error {
@@ -24,7 +28,7 @@ export function checkCall(call) {
 }
 export const TOOL = {
   name: "python_repl",
-  description: "Execute Python code in the persistent Python REPL on the owner's local host; top-level await works. Preloaded names:\n- bash(command) starts a fresh bash process per call and returns a handle immediately. Use bash(\"\"\"...\"\"\") with f-strings, not subprocess/os.system: those block the kernel and hide processes from the host. os.chdir and os.environ changes in the kernel apply to later calls. bash(..., persistent=True) only for jobs that must survive restart.\n- await of a handle waits at most 10 seconds by default (yield_after= up to 15) and returns running/exit_code/output/handle; a command still running keeps running.\n- A later [bash-done] host event carries status and exit_code, not output: read that with the handle or stead.call(\"shell.output\", id=...). It does not come when your cell already saw the command finish, or after kill or Stop.\n- edit(path=..., old_str=..., new_str=...) synchronously replaces one exact, unique match in a file; read the file first.\n- attach_image(*paths) shows local images to you.\n- stead: stead.discover(query), stead.describe(method), stead.call(method, **args). await stead.acall(method, **args) or stead.a.<namespace>.<method>(...) run independent calls with asyncio.gather, never dependent mutations. help(stead) lists the namespace shortcuts and positional arguments.",
+  description: "Execute Python code in the persistent Python REPL on the owner's local host; top-level await works. Preloaded names:\n- bash(command) starts a fresh bash process per call and returns a handle immediately. Use bash(\"\"\"...\"\"\") with f-strings, not subprocess/os.system: those block the kernel and hide processes from the host. os.chdir and os.environ changes in the kernel apply to later calls. bash(..., persistent=True) only for jobs that must survive restart.\n- await of a handle waits at most 10 seconds by default (yield_after= up to 15) and returns running/exit_code/output/handle; a command still running keeps running.\n- A later [bash-done] host event carries status and exit_code, not output: read that with the handle or stead.call(\"shell.output\", id=...). It does not come when your cell already saw the command finish, or after kill or Stop.\n- edit(path=..., old_str=..., new_str=...) synchronously replaces one exact, unique match in a file; read the file first.\n- attach_image(*paths) shows local images to you. With openai-codex/gpt-6.3-astra, stead.video.view(path=..., upload=True) shows frames and audio of an MP4 and uploads it to OpenAI, so use it only for a video the owner selected; stead.audio.attach(path=...) attaches a WAV.\n- stead: stead.discover(query), stead.describe(method), stead.call(method, **args). await stead.acall(method, **args) or stead.a.<namespace>.<method>(...) run independent calls with asyncio.gather, never dependent mutations. help(stead) lists the namespace shortcuts and positional arguments.",
   parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"], additionalProperties: false },
 };
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -71,21 +75,31 @@ export function toContext(request, model) {
     }
   }
   let imageBytes = 0;
+  const media = (data, limit) => {
+    if (!nonempty(data) || data.length > Math.ceil(limit / 3) * 4) invalid();
+    const bytes = Buffer.from(data, "base64");
+    imageBytes += bytes.length;
+    if (bytes.length === 0 || bytes.length > limit || imageBytes > MAX_IMAGES_BYTES || bytes.toString("base64") !== data) invalid();
+    return bytes.length;
+  };
   const imageContent = (row, text) => {
     // An image-only input has no text block: providers reject empty text.
     const content = text.trim() || !row.images?.length ? [{ type: "text", text }] : [];
     if (row.images?.length && !model.input?.includes("image")) {
       throw new BridgeError("unsupported_image", "Selected model does not accept images");
     }
+    let rowBytes = 0;
     for (const image of row.images ?? []) {
-      if (!object(image) || !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(image.mimeType) ||
-          !nonempty(image.data) || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) invalid();
-      const bytes = Buffer.from(image.data, "base64");
-      imageBytes += bytes.length;
-      if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES || imageBytes > MAX_IMAGES_BYTES ||
-          bytes.toString("base64") !== image.data) invalid();
+      if (!object(image) || !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(image.mimeType)) invalid();
+      rowBytes += media(image.data, MAX_IMAGE_BYTES);
       content.push({ type: "image", mimeType: image.mimeType, data: image.data });
     }
+    if (row.audio !== undefined && row.audio !== null) {
+      if (!mediaModel(model)) throw new BridgeError("unsupported_audio", "Selected model does not accept audio");
+      if (!object(row.audio) || row.audio.mimeType !== "audio/wav") invalid();
+      rowBytes += media(row.audio.data, MAX_IMAGE_BYTES);
+    }
+    if (row.role === "tool" && (row.audio || row.images?.length > MAX_ROW_IMAGES.tool) && rowBytes > MAX_IMAGE_BYTES) invalid();
     return content;
   };
   const pending = new Map();
@@ -103,8 +117,10 @@ export function toContext(request, model) {
   };
   for (const [i, row] of request.messages.entries()) {
     const text = row.text ?? "";
+    const maxImages = row.role === "tool" && mediaModel(model) ? MAX_VIDEO_FRAMES : MAX_ROW_IMAGES[row.role];
     if (row.images !== undefined && row.images !== null &&
-        (!["user", "tool"].includes(row.role) || !Array.isArray(row.images) || row.images.length > MAX_ROW_IMAGES[row.role])) invalid();
+        (!["user", "tool"].includes(row.role) || !Array.isArray(row.images) || row.images.length > maxImages)) invalid();
+    if (row.audio !== undefined && row.audio !== null && row.role !== "tool") invalid();
     if (nativeByIndex.has(i)) {
       if (pending.size) invalid();
       canonicalAssistant = undefined;
@@ -128,8 +144,10 @@ export function toContext(request, model) {
       canonicalAssistant = undefined;
       if (!nonempty(row.toolCallId) || pending.get(row.toolCallId) !== row.toolName) invalid();
       pending.delete(row.toolCallId);
+      // Pi has no audio content block; the adapter adds audio to the matching tool output on the wire.
       context.messages.push({ role: "toolResult", toolCallId: wireCallId(row.toolCallId), toolName: row.toolName,
-        content: imageContent(row, text), isError: false, timestamp: 0 });
+        content: imageContent(row, text), ...(row.audio ? { audio: { mimeType: row.audio.mimeType, data: row.audio.data } } : {}),
+        isError: false, timestamp: 0 });
     } else {
       if (!canonicalAssistant) {
         if (pending.size) invalid();

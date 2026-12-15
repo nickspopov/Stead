@@ -24,6 +24,7 @@ type Message struct {
 	Arguments    string          `json:"arguments,omitempty"`
 	ProviderData json.RawMessage `json:"providerData,omitempty"`
 	Images       json.RawMessage `json:"images,omitempty"`
+	Audio        json.RawMessage `json:"audio,omitempty"`
 }
 type ToolCall struct {
 	ID        string          `json:"id"`
@@ -109,7 +110,23 @@ func RequestDumpPath(dir, conversation string) string {
 	return filepath.Join(dir, conversation+".json")
 }
 
+type bridgeRequest struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	*Request
+	Video json.RawMessage `json:"video,omitempty"`
+}
+
+func (r *Router) VideoView(ctx context.Context, video json.RawMessage) (json.RawMessage, error) {
+	// An upload is not a completion: never retry or write a request dump.
+	return r.Bridge.exchange(ctx, bridgeRequest{Method: "videoView", Video: video})
+}
+
 func (b *Bridge) request(ctx context.Context, method string, req *Request) (json.RawMessage, error) {
+	return b.exchange(ctx, bridgeRequest{Method: method, Request: req})
+}
+
+func (b *Bridge) exchange(ctx context.Context, frame bridgeRequest) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -139,11 +156,7 @@ func (b *Bridge) request(ctx context.Context, method string, req *Request) (json
 		}
 		_ = cmd.Wait()
 	}()
-	frame := struct {
-		ID     string `json:"id"`
-		Method string `json:"method"`
-		*Request
-	}{"request-1", method, req}
+	frame.ID = "request-1"
 	if err = json.NewEncoder(stdin).Encode(frame); err != nil {
 		return nil, fmt.Errorf("write provider request: %w", err)
 	}

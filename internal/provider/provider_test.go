@@ -224,6 +224,34 @@ func TestBridgePreservesBatchOpaqueDataAndRequestBoundary(t *testing.T) {
 	}
 }
 
+func TestVideoViewSendsOnlyVideoParameters(t *testing.T) {
+	capture := filepath.Join(t.TempDir(), "request.json")
+	video := json.RawMessage(`{"source_ref":"sediment://file_test","start":3}`)
+	router := Router{Bridge: fakeBridge(t, resultFrame(t, video), "FAKE_MODE=capture", "FAKE_CAPTURE="+capture)}
+	result, err := router.VideoView(context.Background(), video)
+	if err != nil || string(result) != string(video) {
+		t.Fatalf("view: %s %v", result, err)
+	}
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Request map[string]json.RawMessage }
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Request) != 3 || string(got.Request["method"]) != `"videoView"` || string(got.Request["id"]) != `"request-1"` || !json.Valid(got.Request["video"]) {
+		t.Fatalf("unexpected video request: %s", data)
+	}
+	var args struct {
+		Ref   string `json:"source_ref"`
+		Start int
+	}
+	if err := json.Unmarshal(got.Request["video"], &args); err != nil || args.Ref != "sediment://file_test" || args.Start != 3 {
+		t.Fatalf("video arguments: %+v %v", args, err)
+	}
+}
+
 func TestBridgeToolsDisabledIsSentAndEnforced(t *testing.T) {
 	req := requestFixture()
 	req.ToolsDisabled = true

@@ -3,8 +3,9 @@ import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding"
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { lstat } from "node:fs/promises";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
-import { BridgeError } from "./core.mjs";
+import { BridgeError, mediaModel } from "./core.mjs";
 import { oauthKey, withAuthFile } from "./auth.mjs";
+import { viewVideo } from "./video.mjs";
 function rawUsageKnown(usage, provider) {
   if (usage === undefined || usage === null) return false;
   if (typeof usage !== "object" || Array.isArray(usage)) throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
@@ -17,6 +18,21 @@ function rawUsageKnown(usage, provider) {
     throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
   }
   return required.every((key) => Object.hasOwn(usage, key) && usage[key] !== undefined);
+}
+// Pi serializes tool outputs without audio, so each audio joins its tool output by call ID
+// (Codex IDs are "call|item"; the wire uses the call part).
+export function injectAudio(payload, context) {
+  const audio = new Map(context.messages.filter((m) => m.role === "toolResult" && m.audio)
+    .map((m) => [m.toolCallId.split("|")[0], m.audio]));
+  if (!audio.size) return;
+  for (const item of payload.input) {
+    const clip = item.type === "function_call_output" && audio.get(item.call_id);
+    if (!clip) continue;
+    audio.delete(item.call_id);
+    if (typeof item.output === "string") item.output = [{ type: "input_text", text: item.output }];
+    item.output.push({ type: "input_audio", audio_url: `data:${clip.mimeType};base64,${clip.data}` });
+  }
+  if (audio.size) throw new BridgeError("invalid_request", "Tool audio has no matching tool output");
 }
 // The dump is a diagnostic: a failed write must not fail the model request, nor leave an older file
 // that would pass for this request.
@@ -32,6 +48,7 @@ function writeDump(path, dump) {
     }
   }
 }
+const withAudio = (model) => mediaModel(model) ? { ...model, input: [...model.input, "audio"] } : model;
 export function createAdapter({ authFile, env = process.env, signal = new AbortController().signal, fetch } = {}) {
   const providers = new Map([
     ["openai-codex", openaiCodexProvider()], ["kimi-coding", kimiCodingProvider()],
@@ -70,14 +87,16 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
   return {
     // Anthropic readiness is local-only; Codex keeps its existing refresh-on-check behavior.
     async checkAuthorization(model) { await keyFor(model, model.provider !== "anthropic"); },
-    getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()); },
-    getModel(provider, id) { return providers.get(provider)?.getModels().find((m) => m.id === id); },
+    getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()).map(withAudio); },
+    getModel(provider, id) { const model = providers.get(provider)?.getModels().find((m) => m.id === id); return model && withAudio(model); },
+    videoView(video) { return viewVideo(video, { authFile, oauth: providers.get("openai-codex").auth.oauth, fetch, signal }); },
     async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention, dumpFile } = {}) {
       const provider = providers.get(model.provider);
       const apiKey = await keyFor(model);
       // Pi pre-fills zero counters even when the service reports no usage.
       let usageReported = false;
       let usageError;
+      let payloadError;
       let anthropicInputReported = false;
       let anthropicOutputReported = false;
       const onProviderStreamEvent = (event) => {
@@ -118,6 +137,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         // It carries no auth headers or tokens. Differences from the wire (README, dumpFile): Anthropic
         // `betas` is sent as a header, and pi then adds `thread` to the Anthropic body.
         onPayload: (payload) => {
+          try { injectAudio(payload, context); } catch (error) { payloadError = error; throw error; }
           // Anthropic shows the model its system blocks concatenated: start Stead's block on a new
           // line after the OAuth Claude Code identity block, which stays byte-identical.
           const [first, second] = model.provider === "anthropic" && Array.isArray(payload.system) ? payload.system : [];
@@ -133,6 +153,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         // none, short (pi-ai default) or long: Anthropic cache_control ttl 1h, Codex long retention.
         ...(cacheRetention !== undefined ? { cacheRetention } : {}),
       })) {
+        if (payloadError) throw payloadError;
         if (usageError) throw usageError;
         yield event.type === "done" ? { ...event, usageReported } : event;
       }
