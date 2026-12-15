@@ -160,7 +160,7 @@ func TestWaitingChildAnswersItsParentAsUpdate(t *testing.T) {
 	}
 	settle(t, s)
 	notices := parentNotices(t, s, "root")
-	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[subagent-update builder]") || !strings.Contains(notices[0], "answer:status?") {
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[subagent-update builder]\n\nSubagent \"builder\" ("+child.ID+") update: turn completed. Its task still runs") || !strings.Contains(notices[0], "answer:status?") {
 		t.Fatalf("notices %q", notices)
 	}
 	if status := agentStatusOf(t, s, "root", child.ID); status != "waiting" || !unsettled(t, s, "root") {

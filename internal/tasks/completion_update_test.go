@@ -81,7 +81,7 @@ func TestResumedChildFinalNotifiesParentOnceButRootDoesNot(t *testing.T) {
 		t.Fatalf("parent A2A completion %q", notices[2])
 	}
 	update := notices[1]
-	if !strings.HasPrefix(update, "[subagent-update builder]\n\nSubagent \"builder\" ("+child.ID+") update: completed.") || !strings.Contains(update, "answer:[bash-done] GREEN") {
+	if !strings.HasPrefix(update, "[subagent-update builder]\n\nSubagent \"builder\" ("+child.ID+") update: turn completed.\nResult:") || !strings.Contains(update, "answer:[bash-done] GREEN") {
 		t.Fatalf("update %q", update)
 	}
 	runPending(t, s)

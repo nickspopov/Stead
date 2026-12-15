@@ -589,18 +589,19 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source,a.deferred_work<>'' FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
 	if err != nil {
 		return err
 	}
 	type notice struct {
 		id, child, parent, name, status, result, err, destination, sender, source string
 		notify                                                                    int
+		waiting                                                                   bool
 	}
 	notices := []notice{}
 	for rows.Next() {
 		var n notice
-		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify, &n.source); err != nil {
+		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify, &n.source, &n.waiting); err != nil {
 			rows.Close()
 			return err
 		}
@@ -623,7 +624,12 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		}
 		prompt := fmt.Sprintf("[subagent-done %s]\n\nSubagent %q (%s) %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
 		if update {
-			prompt = fmt.Sprintf("[subagent-update %s]\n\nSubagent %q (%s) update: %s.\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, n.result)
+			// The status is the child's turn's, not its task's.
+			still := ""
+			if n.waiting {
+				still = " Its task still runs (waiting on its commands or children); [subagent-done] follows when it ends."
+			}
+			prompt = fmt.Sprintf("[subagent-update %s]\n\nSubagent %q (%s) update: turn %s.%s\nResult:\n%s", LabelName(n.name), n.name, n.child, n.status, still, n.result)
 		}
 		var done store.Source
 		if done, err = decodeSource(n.source); err != nil {
