@@ -46,7 +46,14 @@ const overview = (): ResidentInspection => ({
   lifecycle: { mode: "off", epoch: 3, on_since: null, finishing: false },
   activity: { last_run: null, last_input: null, last_action: null },
   context: null,
-  maintenance: { prewarm: "unsupported", fold_usage: [] },
+  maintenance: {
+    prewarm: "unsupported",
+    prewarm_usage: { day: "2026-12-15", attempts: 0, hits: 0, errors: 0, cancelled: 0, unknown_usage: 0, input: 0, cache_read: 0, cache_write: 0, output: 0, last_at: null, last_outcome: "" },
+    prewarm_next: null,
+    prewarm_limit: 0,
+    prewarm_reason: "",
+    fold_usage: [],
+  },
   runs: { items: [run(9)], has_more: true, next_before: 40 },
   folds: { items: [{ id: 7, level: 1, from: { message_id: 3, at: null }, through: { message_id: 5, at: null }, text_bytes: 900, model: "p/m", created_at: null, accepted: true }], has_more: true, next_before: 7 },
 });
@@ -228,4 +235,29 @@ test("a presence reply for another profile or a previous profile never shows the
   await flush();
   expect(tab()).toBeNull();
   expect(app.ResidentInspection).not.toHaveBeenCalled();
+});
+
+test("cache maintenance shows today's requests apart from conversation usage, and only its state when never granted", async () => {
+  selectedBoard.value = { default: residentBoardScope };
+  await mount();
+  const section = () => root.querySelector("[data-prewarm]")!;
+  expect(section().getAttribute("data-prewarm")).toBe("unsupported");
+  expect(section().textContent).not.toContain("Today");
+  const data = overview();
+  data.maintenance = {
+    ...data.maintenance!,
+    prewarm: "scheduled",
+    prewarm_limit: 8,
+    prewarm_next: "2026-12-15T11:00:00Z",
+    prewarm_usage: { ...data.maintenance!.prewarm_usage, attempts: 3, hits: 1, errors: 1, unknown_usage: 1, input: 12, cache_read: 9000, last_at: "2026-12-15T10:00:00Z", last_outcome: "unknown" },
+  };
+  app.ResidentInspection.mockImplementationOnce(() => reply(data));
+  await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!);
+  const text = section().textContent!;
+  expect(section().getAttribute("data-prewarm")).toBe("scheduled");
+  expect(text).toContain("Today (UTC)");
+  expect(text).toContain("3 of 8 requests · 1 hits · 1 errors · 0 cancelled · 1 without usage");
+  expect(text).toContain("over 2 reported requests");
+  expect(text).toContain("unknown · ");
+  expect(root.textContent).toContain("A reported cache read is not a measured saving.");
 });

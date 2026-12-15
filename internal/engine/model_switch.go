@@ -41,6 +41,7 @@ func (e *Engine) SetConversationModel(ctx context.Context, id, provider, model, 
 	if err != nil {
 		return err
 	}
+	defer e.dropWarm(id)
 	selected, err := e.resolveSelection(ctx, provider, model, thinking, current.Thinking)
 	if err != nil {
 		return err

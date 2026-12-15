@@ -84,11 +84,38 @@ type InspectionBudget struct {
 	MediaTokens          int    `json:"media_tokens"`
 }
 
-// InspectionMaintenance is fold usage per phase and model, apart from
-// conversation turns. Prewarm is "unsupported" until it exists.
+// InspectionMaintenance is fold usage per phase and model and cache
+// maintenance, apart from conversation turns. Prewarm is the state:
+// unsupported, retention_required, disabled, waiting, scheduled, warming,
+// paused or off. PrewarmNext is the next planned request, null when none;
+// PrewarmLimit is the owner's daily limit; PrewarmReason is empty or a fixed
+// English text.
 type InspectionMaintenance struct {
-	Prewarm   string                `json:"prewarm"`
-	FoldUsage []InspectionFoldUsage `json:"fold_usage"`
+	Prewarm       string                 `json:"prewarm"`
+	PrewarmUsage  InspectionPrewarmUsage `json:"prewarm_usage"`
+	PrewarmNext   *time.Time             `json:"prewarm_next"`
+	PrewarmLimit  int                    `json:"prewarm_limit"`
+	PrewarmReason string                 `json:"prewarm_reason"`
+	FoldUsage     []InspectionFoldUsage  `json:"fold_usage"`
+}
+
+// InspectionPrewarmUsage counts today's (UTC Day) cache maintenance requests.
+// Tokens sum only the requests that reported usage; UnknownUsage counts
+// those in flight or without a reply. A reported cache read is not a
+// measured saving. LastOutcome is hit, miss, error, cancelled or unknown.
+type InspectionPrewarmUsage struct {
+	Day          string     `json:"day"`
+	Attempts     int64      `json:"attempts"`
+	Hits         int64      `json:"hits"`
+	Errors       int64      `json:"errors"`
+	Cancelled    int64      `json:"cancelled"`
+	UnknownUsage int64      `json:"unknown_usage"`
+	Input        int64      `json:"input"`
+	CacheRead    int64      `json:"cache_read"`
+	CacheWrite   int64      `json:"cache_write"`
+	Output       int64      `json:"output"`
+	LastAt       *time.Time `json:"last_at"`
+	LastOutcome  string     `json:"last_outcome"`
 }
 
 // InspectionFoldUsage counts fold calls. Tokens sum only the ReportedCalls

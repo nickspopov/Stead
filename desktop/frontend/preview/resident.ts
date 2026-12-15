@@ -6,7 +6,7 @@
 import type { Board } from "../src/board/api";
 import type {
   ChatItem, ChatPage, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
-  ResidentInspectionFold, ResidentInspectionRun, ResidentMode, ResidentModeRequest, ResidentSettings, ResidentSettingsRequest, ResidentSettingsView,
+  ResidentInspectionFold, ResidentInspectionRun, ResidentMode, ResidentModeRequest, ResidentPrewarmRoute, ResidentSettings, ResidentSettingsRequest, ResidentSettingsView,
 } from "../src/bridge/types";
 import { repo } from "./content";
 import { bt, Daemon, type Spec } from "./fixture";
@@ -20,6 +20,8 @@ export interface ResidentFixture {
   settings: ResidentSettings;
   revision: number;
   chat: ChatItem[];
+  /** Cache maintenance on the Resident's route; unsupported unless a scenario says otherwise. */
+  prewarm?: ResidentPrewarmRoute;
 }
 
 const model = { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" };
@@ -37,6 +39,8 @@ const defaults = (): ResidentSettings => ({
   foldTokens: 2_000,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
+  prewarmDailyLimit: 0,
+  prewarmMinutes: 0,
 });
 
 const units: Record<string, string> = {
@@ -77,7 +81,7 @@ function view(f: ResidentFixture, settings = f.settings): ResidentSettingsView {
     applies,
     instructions: instructionsBlock(settings),
     slackEnabled: true,
-    prewarm: "unsupported",
+    prewarm: f.resident ? (f.prewarm ?? "unsupported") : "unsupported",
   };
 }
 
@@ -199,6 +203,23 @@ function page<T>(items: T[], before: number, key: (t: T) => number) {
   return { items: rows, has_more: more, ...(more ? { next_before: key(rows.at(-1)!) } : {}) };
 }
 
+/** prewarm is the inspection's cache maintenance: a day of requests on an available route with an allowance, else idle. */
+function prewarm(f: ResidentFixture): Omit<NonNullable<ResidentInspection["maintenance"]>, "fold_usage"> {
+  const day = new Date().toISOString().slice(0, 10);
+  const limit = f.settings.prewarmDailyLimit;
+  const idle = { day, attempts: 0, hits: 0, errors: 0, cancelled: 0, unknown_usage: 0, input: 0, cache_read: 0, cache_write: 0, output: 0, last_at: null, last_outcome: "" as const };
+  if (f.resident?.mode === "off") return { prewarm: "off", prewarm_usage: idle, prewarm_next: null, prewarm_limit: limit, prewarm_reason: "" };
+  if (f.prewarm !== "available") return { prewarm: f.prewarm ?? "unsupported", prewarm_usage: idle, prewarm_next: null, prewarm_limit: limit, prewarm_reason: "" };
+  if (!limit) return { prewarm: "disabled", prewarm_usage: idle, prewarm_next: null, prewarm_limit: 0, prewarm_reason: "" };
+  return {
+    prewarm: "scheduled",
+    prewarm_usage: { ...idle, attempts: 5, hits: 4, input: 60, cache_read: 385_600, cache_write: 96_400, last_at: minutes(52), last_outcome: "hit" },
+    prewarm_next: minutes(3 - f.settings.prewarmMinutes),
+    prewarm_limit: limit,
+    prewarm_reason: "",
+  };
+}
+
 function inspection(f: ResidentFixture, runsBefore: number, foldsBefore: number): ResidentInspection {
   const resident = f.resident;
   if (!resident) {
@@ -234,7 +255,7 @@ function inspection(f: ResidentFixture, runsBefore: number, foldsBefore: number)
       budget: { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 96_400, estimate_basis: "usage", byte_input_tokens: 101_200, media_tokens: 3_200 },
     },
     maintenance: {
-      prewarm: "unsupported",
+      ...prewarm(f),
       fold_usage: [
         { phase: "background", model: "anthropic/claude-opus-5-5", calls: 52, errors: 1, cancelled: 2, unknown_usage: 0, duration_ns: 4.1e11, reported_calls: 52, tokens: { input: 812_000, output: 61_400, total: 873_400, cache_read: 0, cache_write: 0 } },
         { phase: "inline", model: "anthropic/claude-opus-5-5", calls: 3, errors: 0, cancelled: 0, unknown_usage: 3, duration_ns: 2.6e10, reported_calls: 0, tokens: null },
@@ -358,12 +379,12 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
 const capabilities = ["resident.manage", "resident.inspection", "resident.chat"];
 
 /** residentScenario builds the everyday list, and the Resident unless absent. */
-function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void): Scenario {
+function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute): Scenario {
   const d = new Daemon();
-  const settings = { ...defaults(), prompt, slack: { dm: true, mentions: true } };
+  const settings = { ...defaults(), prompt, slack: { dm: true, mentions: true }, ...(prewarm === "available" ? { prewarmDailyLimit: 8, prewarmMinutes: 45 } : {}) };
   const fixture: ResidentFixture = state === "absent"
     ? { resident: null, settings: defaults(), revision: 0, chat: [] }
-    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3) };
+    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3), prewarm };
   sidebar(d);
   const jobs: Job[] = state === "absent" ? [] : [{ id: "j-resident-heartbeat", name: "heartbeat", kind: "heartbeat", conversation_id: residentId, interval_seconds: 3 * 3600, next_at: minutes(-70), enabled: state === "on", cancelled: false, delivery_mode: "conversation", source: "owner" }];
   return {
@@ -372,11 +393,17 @@ function residentScenario(state: "absent" | "on" | "off", open: string, sidebar:
   };
 }
 
-/** residentScenarios: open=resident is the sheet, resident-off its Off confirmation, resident-board the Board tab. */
+/**
+ * residentScenarios: open=resident is the sheet, resident-off its Off confirmation, resident-board the Board tab.
+ * resident-prewarm is the sheet on an available cache maintenance route with an allowance granted,
+ * resident-board-prewarm the Board tab on that route.
+ */
 export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, () => Scenario> => ({
   "resident-create": () => residentScenario("absent", "resident", sidebar),
   "resident-on": () => residentScenario("on", "resident", sidebar),
   "resident-off-confirm": () => residentScenario("on", "resident,resident-off", sidebar),
   "resident-off": () => residentScenario("off", "resident", sidebar),
   "resident-board": () => residentScenario("on", "resident-board", sidebar),
+  "resident-prewarm": () => residentScenario("on", "resident", sidebar, "available"),
+  "resident-board-prewarm": () => residentScenario("on", "resident-board", sidebar, "available"),
 });

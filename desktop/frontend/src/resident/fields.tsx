@@ -5,6 +5,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ApiError, ResidentInstructions, ResidentSettings, ResidentSettingsView } from "../bridge/types";
 import * as bridge from "../bridge/wails";
+import { Button } from "../ui";
 import "../ui/agent.css";
 import "./fields.css";
 
@@ -102,6 +103,148 @@ function Check(props: { id: string; label: string; checked: boolean; disabled: b
   );
 }
 
+/** Suggested on explicit opt-in only: about six idle hours a day. */
+export const PREWARM_SUGGESTED = { prewarmDailyLimit: 8, prewarmMinutes: 45 } as const;
+/** Mirrors the store limit: one request every 40 minutes covers a whole day. */
+export const PREWARM_DAILY_MAX = 36;
+
+const pick = (s: ResidentSettings) => ({ prewarmDailyLimit: s.prewarmDailyLimit, prewarmMinutes: s.prewarmMinutes });
+
+const routeNote: Record<Exclude<ResidentSettingsView["prewarm"], "available">, [string, string]> = {
+  unsupported: [
+    "Unavailable",
+    "Stead supports cache maintenance only for Opus 5.5 with a stored subscription login, not for this Resident's current model and settings. Nothing is sent to keep the cache.",
+  ],
+  retention_required: [
+    "Needs one-hour cache retention",
+    'Cache maintenance works on this route only with one-hour prompt cache retention (cacheRetention "long" in the Stead configuration). Nothing is sent until then.',
+  ],
+};
+
+/**
+ * WholeNumber applies only whole numbers in 0..max. Other text, including an empty field
+ * while retyping, stays on screen without changing the draft until it is valid or the field
+ * loses focus.
+ */
+function WholeNumber(props: { id: string; max: number; value: number; disabled: boolean; onChange: (n: number) => void }) {
+  const [text, setText] = useState(String(props.value));
+  useEffect(() => setText((t) => (Number(t) === props.value && t.trim() !== "" ? t : String(props.value))), [props.value]);
+  const valid = (s: string) => s.trim() !== "" && Number.isInteger(Number(s)) && Number(s) >= 0 && Number(s) <= props.max;
+  return (
+    <>
+      <input
+        id={props.id}
+        class="field-input"
+        type="number"
+        min={0}
+        max={props.max}
+        step={1}
+        value={text}
+        disabled={props.disabled}
+        onInput={(e) => {
+          const s = (e.target as HTMLInputElement).value;
+          setText(s);
+          if (valid(s)) props.onChange(Number(s));
+        }}
+        onFocusOut={() => setText(String(props.value))}
+      />
+      {!valid(text) && <p class="as-note err">Enter a whole number from 0 to {props.max}; {props.value} stays until then.</p>}
+    </>
+  );
+}
+
+/**
+ * CacheMaintenance offers the owner's allowance only on an available route.
+ * Elsewhere it only explains why, and lets the owner clear an allowance
+ * granted earlier; before creation there is no route to offer.
+ */
+function CacheMaintenance({ view, settings, set, disabled }: { view: ResidentSettingsView; settings: ResidentSettings; set: (patch: Partial<ResidentSettings>) => void; disabled: boolean }) {
+  const units = view.units ?? {};
+  const off = { prewarmDailyLimit: 0, prewarmMinutes: 0 };
+  const saved = view.settings.prewarmDailyLimit > 0 || view.settings.prewarmMinutes > 0;
+  const drafted = settings.prewarmDailyLimit > 0 || settings.prewarmMinutes > 0;
+  const heading = <p class="as-label rf-prewarm-h">Cache maintenance</p>;
+  if (view.mode === "absent") {
+    return (
+      <>
+        {heading}
+        <p class="as-note">You can set up cache maintenance once the Resident exists and its model is chosen. Until you do, nothing is sent.</p>
+      </>
+    );
+  }
+  if (view.prewarm !== "available") {
+    const [label, note] = routeNote[view.prewarm];
+    return (
+      <>
+        {heading}
+        <p class="as-note">
+          <strong>{label}.</strong> {note}
+        </p>
+        {drafted ? (
+          <div class="rf-prewarm">
+            <p class="as-note">
+              {saved && canon(pick(settings)) === canon(pick(view.settings)) ? "Your earlier allowance" : "This draft holds an allowance"} of {settings.prewarmDailyLimit} requests a day
+              {settings.prewarmMinutes > 0 ? ` after ${settings.prewarmMinutes} idle minutes` : ", paused"}. It sends nothing while unavailable. Clear it so it cannot start again later.
+            </p>
+            <Button disabled={disabled} onClick={() => set(off)}>
+              Clear allowance
+            </Button>
+          </div>
+        ) : (
+          saved && <p class="as-note">Your allowance is cleared in this draft. Save settings to apply.</p>
+        )}
+      </>
+    );
+  }
+  const allowed = settings.prewarmDailyLimit > 0;
+  return (
+    <>
+      {heading}
+      <p class="as-note">
+        While the Resident is idle, Stead can ask the provider to keep this conversation's prompt cache so the next run may read it instead of writing it again. Stead resends the last eligible request to the same provider. It generates no text or tool calls, but it can use quota for a cache read or, if the cache expired, a cache write.
+        Savings are not guaranteed. A miss or error stops maintenance until another eligible turn. Nothing is sent unless you allow it here.
+      </p>
+      <p class="as-note">
+        Only Opus 5.5 with a stored subscription login is supported. If that login is missing or changes, maintenance pauses until another eligible turn; it never falls back to an API key. Available
+        here means the model and cache retention qualify; Stead checks the login only when it is about to send a request.
+      </p>
+      <Check
+        id="rf-prewarm"
+        label="Allow cache maintenance"
+        checked={allowed}
+        disabled={disabled}
+        onChange={(v) => set(v ? PREWARM_SUGGESTED : off)}
+        help={`Allowing fills in a suggestion you can change before saving: one request after ${PREWARM_SUGGESTED.prewarmMinutes} idle minutes, at most ${PREWARM_SUGGESTED.prewarmDailyLimit} a day (about six idle hours). Up to ${PREWARM_DAILY_MAX} a day covers a whole idle day.`}
+      />
+      {allowed && (
+        <div class="rf-sizes">
+          <div class="rf-size">
+            <label class="as-label" for="rf-prewarmDailyLimit">
+              Requests per UTC day
+            </label>
+            <WholeNumber id="rf-prewarmDailyLimit" max={PREWARM_DAILY_MAX} value={settings.prewarmDailyLimit} disabled={disabled} onChange={(n) => set(n === 0 ? off : { prewarmDailyLimit: n })} />
+            {units.prewarmDailyLimit && <p class="as-note">{units.prewarmDailyLimit}</p>}
+            <p class="as-note">Your limit; the Resident cannot change it. 0 turns maintenance off.</p>
+          </div>
+          <div class="rf-size">
+            <label class="as-label" for="rf-prewarmMinutes">
+              Idle minutes before a request
+            </label>
+            <WholeNumber id="rf-prewarmMinutes" max={50} value={settings.prewarmMinutes} disabled={disabled} onChange={(n) => set({ prewarmMinutes: n })} />
+            {units.prewarmMinutes && <p class="as-note">{units.prewarmMinutes}</p>}
+            <p class="as-note">40 to 50, or 0 to pause. Within your limit, the Resident may change this, pause and resume.</p>
+          </div>
+        </div>
+      )}
+      {allowed && settings.prewarmMinutes === 0 && (
+        <p class="as-note" role="status">
+          Paused: no request is sent. You or the Resident can resume by setting 40 to 50 minutes; the daily limit stays yours.
+        </p>
+      )}
+    </>
+  );
+}
+
 export function ResidentFields({ profileId, view, settings, onChange, disabled }: ResidentFieldsProps) {
   const set = (patch: Partial<ResidentSettings>) => onChange({ ...settings, ...patch });
   const preview = usePreview(profileId, view, settings);
@@ -195,11 +338,7 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled }
             </div>
           ))}
         </div>
-        <div class="form-row rf-prewarm">
-          <span class="as-label">Cache prewarm</span>
-          <span>{view.prewarm === "unsupported" ? "Unavailable" : view.prewarm}</span>
-        </div>
-        {view.prewarm === "unsupported" && <p class="as-note">This version of Stead does not keep the provider cache warm between runs; nothing is sent to keep it warm.</p>}
+        <CacheMaintenance view={view} settings={settings} set={set} disabled={disabled} />
       </details>
 
       <details class="as-sec">

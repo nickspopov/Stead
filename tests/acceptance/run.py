@@ -608,6 +608,7 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         absent = ok("GET", "/resident/settings")
         self.assertEqual((absent["mode"], absent["epoch"], absent["revision"]), ("absent", 0, ""))
         self.assertIn("mergeFanIn", absent["settings"])
+        self.assertEqual((absent["settings"]["prewarmDailyLimit"], absent["settings"]["prewarmMinutes"]), (0, 0))
         self.assertTrue(absent["instructions"])
         ordinary = ok("POST", "/commands", {"request_id": "ordinary", "type": "conversation.create", "payload": {"name": "Ordinary"}})["conversation_id"]
         settle("ordinary-1", ordinary, {"mode": "echo"})
@@ -646,6 +647,9 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         self.assertIn("RESIDENT-VOICE-MARKER", answer["system"])
         self.assertEqual([(c["provider"], c["model"], c["conversation"]) for c in completions()[before_create:]], [("anthropic", "resident-fixture", resident_id)])
         inspection = ok("GET", "/resident/inspection")
+        maintenance = inspection["maintenance"]
+        self.assertEqual((maintenance["prewarm"], maintenance["prewarm_limit"], maintenance["prewarm_usage"]["attempts"]), ("unsupported", 0, 0))
+        self.assertIsNone(maintenance["prewarm_next"])
         self.assertEqual((inspection["resident_id"], inspection["lifecycle"]["mode"], inspection["lifecycle"]["epoch"]), (resident_id, "on", 1))
         self.assertEqual([(r["status"], [(i["audience"], i["outcome"]) for i in r["inputs"]]) for r in inspection["runs"]["items"]], [("completed", [("local", "replied")])])
         history, resident_runs, model_calls = messages(resident_id), runs(resident_id), len(completions())

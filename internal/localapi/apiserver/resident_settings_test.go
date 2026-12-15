@@ -17,7 +17,7 @@ const settingsPath = "/v1/profiles/default/resident/settings"
 func settingsBody(t *testing.T, revision string, preview bool, edit func(settings map[string]any)) string {
 	t.Helper()
 	settings := map[string]any{"slack": map[string]any{"dm": false, "mentions": true}, "autoReply": false, "prompt": "Be brief.", "agreement": true,
-		"budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 6,
+		"budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 6, "prewarmDailyLimit": 24, "prewarmMinutes": 45,
 		"instructions": map[string]any{"communication": true, "folding": false, "recall": true, "memory": false, "heartbeat": false, "selfManagement": true}}
 	body := map[string]any{"revision": revision, "settings": settings, "preview": preview}
 	if edit != nil {
@@ -47,7 +47,7 @@ func TestResidentSettingsRoutes(t *testing.T) {
 	ctx := context.Background()
 	status, absent, _ := settingsRequest(t, d, http.MethodGet, "")
 	if status != http.StatusOK || absent.Mode != localapi.ResidentModeAbsent || absent.Epoch != 0 || absent.Revision != "" ||
-		absent.Settings.MergeFanIn != 4 || !absent.Settings.AutoReply || !strings.HasPrefix(absent.Instructions, "# Instructions") {
+		absent.Settings.MergeFanIn != 4 || !absent.Settings.AutoReply || absent.Settings.PrewarmDailyLimit != 0 || absent.Settings.PrewarmMinutes != 0 || !strings.HasPrefix(absent.Instructions, "# Instructions") {
 		t.Fatalf("absent read %d %+v", status, absent)
 	}
 	status, preview, _ := settingsRequest(t, d, http.MethodPost, settingsBody(t, "", true, nil))
@@ -83,6 +83,11 @@ func TestResidentSettingsRoutes(t *testing.T) {
 		},
 		"string boolean":         func(b map[string]any) { b["settings"].(map[string]any)["agreement"] = "yes" },
 		"zero fan-in":            func(b map[string]any) { b["settings"].(map[string]any)["mergeFanIn"] = 0 },
+		"omitted prewarm limit":  func(b map[string]any) { delete(b["settings"].(map[string]any), "prewarmDailyLimit") },
+		"null prewarm minutes":   func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = nil },
+		"prewarm limit over 36":  func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 37 },
+		"prewarm minutes 39":     func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = 39 },
+		"minutes without limit":  func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 0 },
 		"tail over budget":       func(b map[string]any) { b["settings"].(map[string]any)["tailTokens"] = 90000 },
 		"write without revision": func(b map[string]any) { b["revision"] = "" },
 	} {
@@ -97,7 +102,11 @@ func TestResidentSettingsRoutes(t *testing.T) {
 	if status != http.StatusOK || written.Mode != "on" || written.Epoch != 1 || written.Revision == read.Revision || !written.Settings.Agreement || written.Settings.Slack.DM || !written.Settings.Slack.Mentions {
 		t.Fatalf("write %d %+v", status, written)
 	}
-	if state, _ := d.host.Store.Resident(ctx, id); !state.Settings.Agreement || state.Settings.MergeFanIn != 6 || state.Settings.Prompt != "Be brief." {
+	if written.Settings.PrewarmDailyLimit != 24 || written.Settings.PrewarmMinutes != 45 {
+		t.Fatalf("write view %+v", written.Settings)
+	}
+	if state, _ := d.host.Store.Resident(ctx, id); !state.Settings.Agreement || state.Settings.MergeFanIn != 6 || state.Settings.Prompt != "Be brief." ||
+		state.Settings.PrewarmDailyLimit != 24 || state.Settings.PrewarmMinutes != 45 {
 		t.Fatalf("stored %+v", state.Settings)
 	}
 	detach := func(b map[string]any) { b["settings"].(map[string]any)["agreement"] = false }

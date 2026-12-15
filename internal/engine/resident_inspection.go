@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"strings"
+	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/store"
@@ -10,10 +11,6 @@ import (
 
 // ResidentInspectionPage is the fixed page size of inspection runs and folds.
 const ResidentInspectionPage = 25
-
-// residentPrewarm is the Resident's generation-free cache maintenance: none
-// exists yet.
-const residentPrewarm = "unsupported"
 
 // ResidentFoldUsage is the recorded maintenance usage of one fold phase and
 // model. Tokens sum only the calls that reported usage.
@@ -36,6 +33,10 @@ type ResidentInspection struct {
 	FoldedThroughNS int64
 	FoldUsage       []ResidentFoldUsage
 	Prewarm         string
+	PrewarmUsage    PrewarmUsage
+	PrewarmNext     *time.Time
+	PrewarmLimit    int
+	PrewarmReason   string
 	Runs            []store.InspectionRun
 	RunsNext        int64
 	Folds           []store.InspectionFold
@@ -57,7 +58,10 @@ func (e *Engine) ResidentInspection(ctx context.Context) (ResidentInspection, er
 		return in, err
 	}
 	in.Status = e.residentStatus(in.ID, state)
-	in.OnSinceNS, in.Prewarm = state.OnSinceNS, residentPrewarm
+	in.OnSinceNS = state.OnSinceNS
+	if err = e.inspectPrewarm(ctx, state, &in); err != nil {
+		return in, err
+	}
 	if in.Activity, err = e.Store.ResidentActivity(ctx, in.ID); err != nil {
 		return in, err
 	}

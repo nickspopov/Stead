@@ -291,7 +291,14 @@ export interface ResidentSettings {
   foldTokens: number;
   mergeFanIn: number;
   instructions: ResidentInstructions;
+  /** Cache maintenance requests per UTC day, 0..36; the owner's grant, 0 = none. */
+  prewarmDailyLimit: number;
+  /** Idle minutes before a maintenance request, 0 or 40..50; 0 = paused or off. */
+  prewarmMinutes: number;
 }
+
+/** Cache maintenance on the Resident's current route; "unsupported" also without a selected model. */
+export type ResidentPrewarmRoute = "unsupported" | "retention_required" | "available";
 
 /** GET/POST …/resident/settings; mode "absent" with defaults before creation. */
 export interface ResidentSettingsView {
@@ -305,7 +312,7 @@ export interface ResidentSettingsView {
   /** The exact Instructions block the next run would show; "" for none. */
   instructions: string;
   slackEnabled: boolean;
-  prewarm: string;
+  prewarm: ResidentPrewarmRoute;
 }
 
 /** POST …/resident/settings; preview renders without writing. */
@@ -415,6 +422,29 @@ export interface ResidentFoldUsage {
   tokens: { input: number; output: number; total: number; cache_read: number; cache_write: number } | null;
 }
 
+/** State of the Resident's cache maintenance in the inspection. */
+export type ResidentPrewarmState = "unsupported" | "retention_required" | "disabled" | "waiting" | "scheduled" | "warming" | "paused" | "off";
+
+/**
+ * Today's (UTC day) cache maintenance requests. Token sums cover only requests
+ * that reported usage; unknown_usage counts the rest. A reported cache read is
+ * not a measured saving.
+ */
+export interface ResidentPrewarmUsage {
+  day: string;
+  attempts: number;
+  hits: number;
+  errors: number;
+  cancelled: number;
+  unknown_usage: number;
+  input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+  last_at: string | null;
+  last_outcome: "" | "hit" | "miss" | "error" | "cancelled" | "unknown";
+}
+
 /**
  * GET …/resident/inspection (capability "resident.inspection"). The overview
  * has every section; a runs_before or folds_before page has only resident_id
@@ -452,7 +482,17 @@ export interface ResidentInspection {
       media_tokens: number;
     };
   } | null;
-  maintenance?: { prewarm: string; fold_usage: ResidentFoldUsage[] };
+  maintenance?: {
+    prewarm: ResidentPrewarmState;
+    prewarm_usage: ResidentPrewarmUsage;
+    /** The next planned cache maintenance request; null when none is planned. */
+    prewarm_next: string | null;
+    /** The owner's daily limit of cache maintenance requests. */
+    prewarm_limit: number;
+    /** Empty or a fixed English text explaining the state. */
+    prewarm_reason: string;
+    fold_usage: ResidentFoldUsage[];
+  };
   runs?: ResidentInspectionPage<ResidentInspectionRun>;
   folds?: ResidentInspectionPage<ResidentInspectionFold>;
 }

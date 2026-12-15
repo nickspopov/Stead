@@ -1,7 +1,8 @@
 // The Resident inspection tab of the Board page: a native, read-only view of the
-// profile's Resident (lifecycle, last accepted context, run journal, folds and fold
-// usage). It reads only when the page is visible and on demand, never polls, and
-// message IDs open the Resident's conversation at that message.
+// profile's Resident (lifecycle, last accepted context, run journal, folds, fold
+// usage and cache maintenance). It reads only when the page is visible and on
+// demand, never polls, and message IDs open the Resident's conversation at that
+// message.
 import "./resident.css";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { onUpdate } from "../bridge/events";
@@ -188,6 +189,47 @@ function FoldUsage({ rows }: { rows: ResidentFoldUsage[] }) {
   );
 }
 
+const prewarmTone: Record<string, Tone> = { scheduled: "ok", warming: "accent", waiting: "neutral", paused: "warn", retention_required: "warn" };
+
+/** Prewarm is today's cache maintenance, apart from conversation and fold usage. */
+function Prewarm({ m }: { m: NonNullable<ResidentInspection["maintenance"]> }) {
+  const u = m.prewarm_usage;
+  const used = m.prewarm_limit > 0 || u.attempts > 0;
+  return (
+    <div data-prewarm={m.prewarm}>
+      <KeyValue
+        items={[
+          { key: "State", value: <Badge tone={prewarmTone[m.prewarm] ?? "neutral"}>{m.prewarm}</Badge> },
+          ...(m.prewarm_reason ? [{ key: "Reason", value: m.prewarm_reason }] : []),
+          ...(used
+            ? [
+                { key: "Next", value: m.prewarm_next ? when(m.prewarm_next) : "none planned" },
+                {
+                  key: "Today (UTC)",
+                  value: `${u.attempts} of ${m.prewarm_limit} requests · ${u.hits} hits · ${u.errors} errors · ${u.cancelled} cancelled · ${u.unknown_usage} without usage`,
+                },
+                {
+                  key: "Tokens",
+                  value:
+                    u.attempts === 0 ? "none today" : u.attempts > u.unknown_usage ? (
+                      <span>
+                        in <Num value={u.input} kind="tokens" /> · out <Num value={u.output} kind="tokens" /> · cache read <Num value={u.cache_read} kind="tokens" /> · cache write{" "}
+                        <Num value={u.cache_write} kind="tokens" /> <span class="t3">(over {u.attempts - u.unknown_usage} reported requests)</span>
+                      </span>
+                    ) : (
+                      <span class="t3">usage not reported</span>
+                    ),
+                },
+                { key: "Last", value: u.last_at ? `${u.last_outcome} · ${when(u.last_at)}` : "none today" },
+              ]
+            : []),
+        ]}
+      />
+      {used && <p class="board-note">A reported cache read is not a measured saving.</p>}
+    </div>
+  );
+}
+
 function Overview({ data }: { data: ResidentInspection }) {
   const id = data.resident_id;
   const life = data.lifecycle;
@@ -259,7 +301,8 @@ function Overview({ data }: { data: ResidentInspection }) {
       )}
       <h3 class="ri-h">Fold usage</h3>
       <FoldUsage rows={data.maintenance?.fold_usage ?? []} />
-      <p class="board-note">Prewarm: {data.maintenance?.prewarm ?? "unknown"}</p>
+      <h3 class="ri-h">Cache maintenance</h3>
+      {data.maintenance && <Prewarm m={data.maintenance} />}
     </>
   );
 }

@@ -28,6 +28,13 @@ const (
 
 const maxResidentPromptBytes = 64 * 1024
 
+// Prewarm bounds: requests per UTC day, and idle minutes within a one-hour cache lifetime.
+const (
+	MaxPrewarmDailyLimit = 36
+	MinPrewarmMinutes    = 40
+	MaxPrewarmMinutes    = 50
+)
+
 // ResidentInstructions selects the generated working notes shown to the Resident.
 type ResidentInstructions struct {
 	Communication  bool `json:"communication"`
@@ -57,6 +64,12 @@ type ResidentSettings struct {
 	// 0 means the default 4.
 	MergeFanIn   int                  `json:"mergeFanIn,omitempty"`
 	Instructions ResidentInstructions `json:"instructions"`
+	// PrewarmDailyLimit is the owner's grant of cache maintenance requests per
+	// UTC day; only the owner sets it. PrewarmMinutes is the idle time before a
+	// maintenance request, 0 when paused. Rows stored before these fields
+	// existed decode both as 0: no grant.
+	PrewarmDailyLimit int `json:"prewarmDailyLimit"`
+	PrewarmMinutes    int `json:"prewarmMinutes"`
 }
 
 type ResidentState struct {
@@ -84,6 +97,12 @@ func (r ResidentSettings) Validate() error {
 		return fmt.Errorf("resident settings: fold must be smaller than the segment: %w", ErrInvalidState)
 	case r.MergeFanIn != 0 && (r.MergeFanIn < 2 || r.MergeFanIn > maxFanIn):
 		return fmt.Errorf("resident settings: merge fan-in must be 2 to %d: %w", maxFanIn, ErrInvalidState)
+	case r.PrewarmDailyLimit < 0 || r.PrewarmDailyLimit > MaxPrewarmDailyLimit:
+		return fmt.Errorf("resident settings: prewarm daily limit must be 0 to %d: %w", MaxPrewarmDailyLimit, ErrInvalidState)
+	case r.PrewarmMinutes != 0 && (r.PrewarmMinutes < MinPrewarmMinutes || r.PrewarmMinutes > MaxPrewarmMinutes):
+		return fmt.Errorf("resident settings: prewarm minutes must be 0 or %d to %d: %w", MinPrewarmMinutes, MaxPrewarmMinutes, ErrInvalidState)
+	case r.PrewarmMinutes != 0 && r.PrewarmDailyLimit == 0:
+		return fmt.Errorf("resident settings: prewarm minutes need a positive daily limit from the owner: %w", ErrInvalidState)
 	}
 	return nil
 }

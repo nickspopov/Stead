@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/localapi"
@@ -62,9 +63,20 @@ func TestResidentInspectionPagesRunsWithoutText(t *testing.T) {
 	if err = db.PutState(ctx, "resident/fold-usage/"+id+"/background/p/m", json.RawMessage(`{"calls":2,"cancelled":0,"errors":2,"unknownUsage":2,"durationNS":5,"tokens":{"input":0,"output":0,"totalTokens":0}}`)); err != nil {
 		t.Fatal(err)
 	}
+	day := time.Now().UTC().Format(time.DateOnly)
+	if err = db.PutState(ctx, "resident/prewarm-usage/"+id, json.RawMessage(`{"day":"`+day+`","attempts":3,"hits":1,"errors":1,"cancelled":0,"unknown_usage":1,`+
+		`"input":12,"cache_read":9000,"cache_write":0,"output":0,"last_at":"`+day+`T08:00:00Z","last_outcome":"unknown"}`)); err != nil {
+		t.Fatal(err)
+	}
 	first, raw, err := inspect("")
 	if err != nil {
 		t.Fatal(err)
+	}
+	lastAt, _ := time.Parse(time.RFC3339, day+"T08:00:00Z")
+	m := first.Maintenance
+	if m == nil || m.PrewarmUsage != (localapi.InspectionPrewarmUsage{Day: day, Attempts: 3, Hits: 1, Errors: 1, UnknownUsage: 1, Input: 12, CacheRead: 9000, LastAt: m.PrewarmUsage.LastAt, LastOutcome: "unknown"}) ||
+		m.PrewarmUsage.LastAt == nil || !m.PrewarmUsage.LastAt.Equal(lastAt) || m.PrewarmLimit != 0 || m.PrewarmNext != nil || !strings.Contains(string(raw), `"prewarm_next":null`) {
+		t.Fatalf("prewarm maintenance %s", raw)
 	}
 	if strings.Contains(string(raw), "private") {
 		t.Fatalf("inspection carries text: %s", raw)

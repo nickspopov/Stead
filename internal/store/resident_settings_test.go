@@ -86,3 +86,54 @@ func TestUpdateResidentSettingsComparesAndSwaps(t *testing.T) {
 		t.Fatalf("stopping: %v", err)
 	}
 }
+
+func TestResidentPrewarmSettings(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A row written before the prewarm fields existed grants nothing.
+	legacy := `{"slack":{"dm":false,"mentions":false},"autoReply":true,"prompt":"","agreement":false,"budgetTokens":120000,"tailTokens":24000,"segmentTokens":16000,"foldTokens":2000,"instructions":{"communication":true,"folding":true,"recall":true,"memory":true,"heartbeat":true,"selfManagement":true}}`
+	if _, err = s.db.Exec("UPDATE resident SET settings=?", legacy); err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.Resident(ctx, id)
+	if err != nil || state.Settings != DefaultResidentSettings() || state.Settings.PrewarmDailyLimit != 0 || state.Settings.PrewarmMinutes != 0 {
+		t.Fatalf("legacy row: %v %+v", err, state.Settings)
+	}
+	for name, prewarm := range map[string][2]int{
+		"negative limit":        {-1, 0},
+		"limit over 36":         {37, 0},
+		"minutes under 40":      {36, 39},
+		"minutes over 50":       {36, 51},
+		"negative minutes":      {36, -1},
+		"minutes without limit": {0, 45},
+	} {
+		next := state.Settings
+		next.PrewarmDailyLimit, next.PrewarmMinutes = prewarm[0], prewarm[1]
+		if err = s.UpdateResidentSettings(ctx, id, 1, state.Settings, next); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+	}
+	for _, prewarm := range [][2]int{{0, 0}, {1, 40}, {36, 50}, {36, 0}} {
+		next := DefaultResidentSettings()
+		next.PrewarmDailyLimit, next.PrewarmMinutes = prewarm[0], prewarm[1]
+		if err = next.Validate(); err != nil {
+			t.Fatalf("%v refused: %v", prewarm, err)
+		}
+	}
+	next := state.Settings
+	next.PrewarmDailyLimit, next.PrewarmMinutes = 24, 45
+	if err = s.UpdateResidentSettings(ctx, id, 1, state.Settings, next); err != nil {
+		t.Fatal(err)
+	}
+	// The legacy expectation no longer matches the stored grant.
+	if err = s.UpdateResidentSettings(ctx, id, 1, state.Settings, state.Settings); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("stale write over the grant: %v", err)
+	}
+	if got, err := s.Resident(ctx, id); err != nil || got.Settings != next {
+		t.Fatalf("stored %v %+v", err, got.Settings)
+	}
+}

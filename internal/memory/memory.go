@@ -263,6 +263,9 @@ func (m *Memory) Init(ctx context.Context) error {
 	return err
 }
 
+// Revision reads the current committed identity without loading any file contents.
+func (m *Memory) Revision(ctx context.Context) (string, error) { return m.revision(ctx) }
+
 func (m *Memory) revision(ctx context.Context) (string, error) {
 	if err := m.validateRepository(); err != nil {
 		return "", err

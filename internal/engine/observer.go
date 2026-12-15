@@ -132,6 +132,7 @@ func (e *Engine) observeResidentAction(a store.ResidentAction) {
 // Resident id. Call it after a committed creation, mode transition, drain end
 // or settings write. It wakes nothing.
 func (e *Engine) ObserveResidentChanged(ctx context.Context, id string) {
+	e.dropWarm(id)
 	if e.Observer == nil {
 		return
 	}

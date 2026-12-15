@@ -20,6 +20,11 @@ type ResidentSettings struct {
 	FoldTokens    int                  `json:"foldTokens"`
 	MergeFanIn    int                  `json:"mergeFanIn"`
 	Instructions  ResidentInstructions `json:"instructions"`
+	// PrewarmDailyLimit is the owner's grant of cache maintenance requests
+	// per UTC day, 0 to 36. PrewarmMinutes is 0 (off) or 40 to 50 idle
+	// minutes; a positive value needs a positive PrewarmDailyLimit.
+	PrewarmDailyLimit int `json:"prewarmDailyLimit"`
+	PrewarmMinutes    int `json:"prewarmMinutes"`
 }
 
 // ResidentSlack routes the owner's Slack direct messages and @mentions to the

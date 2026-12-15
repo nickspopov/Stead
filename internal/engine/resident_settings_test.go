@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -341,5 +342,76 @@ func TestResidentSettingsWithoutResident(t *testing.T) {
 	}
 	if _, err = e.Store.ResidentID(ctx); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a settings call created a Resident: %v", err)
+	}
+}
+
+// The owner grants prewarm requests; the Resident, from Python, sees the
+// grant and may set or pause its minutes within it but cannot change it.
+func TestResidentPrewarmGrantIsOwnerOnly(t *testing.T) {
+	ctx := context.Background()
+	var requests []provider.Request
+	var call, cell string
+	p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		requests = append(requests, r)
+		if len(requests)%2 == 1 {
+			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell(call, cell)}}, nil
+		}
+		return provider.Result{Text: "done"}, nil
+	})
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, p, nil)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, cell = "c1", `import json
+out = {}
+v = stead.resident.settings()
+out["read"] = [v["settings"]["prewarmDailyLimit"], v["settings"]["prewarmMinutes"], "prewarmDailyLimit" in v["units"]]
+for name, args in [("limit", {"prewarmDailyLimit": 36}), ("ungranted", {"prewarmMinutes": 45})]:
+    try:
+        stead.resident.settings(revision=v["revision"], **args)
+        out[name] = "accepted"
+    except Exception as e:
+        out[name] = str(e)
+print(json.dumps(out))`
+	if _, err = e.Respond(ctx, id, "check"); err != nil || len(requests) != 2 {
+		t.Fatalf("run: %v after %d requests", err, len(requests))
+	}
+	var first struct {
+		Read             []any
+		Limit, Ungranted string
+	}
+	decodeCell(t, requests[1], "c1", &first)
+	if fmt.Sprint(first.Read) != "[0 0 true]" || !strings.Contains(first.Limit, "prewarmDailyLimit") || !strings.Contains(first.Ungranted, "positive daily limit") {
+		t.Fatalf("first cell %+v", first)
+	}
+	if state, _ := e.Store.Resident(ctx, id); state.Settings != store.DefaultResidentSettings() {
+		t.Fatalf("a refused call changed settings: %+v", state.Settings)
+	}
+
+	owner, err := e.ResidentSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := owner.Settings
+	granted.PrewarmDailyLimit = 24
+	if _, err = e.UpdateResidentSettings(ctx, owner.Revision, granted, false); err != nil {
+		t.Fatal(err)
+	}
+	call, cell = "c2", `import json
+v = stead.resident.settings()
+on = stead.resident.settings(prewarmMinutes=45, revision=v["revision"])
+paused = stead.resident.settings(prewarmMinutes=0, revision=on["revision"])
+print(json.dumps({"limit": paused["settings"]["prewarmDailyLimit"], "on": on["settings"]["prewarmMinutes"], "paused": paused["settings"]["prewarmMinutes"]}))`
+	if _, err = e.Respond(ctx, id, "tune"); err != nil || len(requests) != 4 {
+		t.Fatalf("run: %v after %d requests", err, len(requests))
+	}
+	var second struct{ Limit, On, Paused int }
+	decodeCell(t, requests[3], "c2", &second)
+	if second != (struct{ Limit, On, Paused int }{24, 45, 0}) {
+		t.Fatalf("second cell %+v", second)
+	}
+	if state, _ := e.Store.Resident(ctx, id); state.Settings.PrewarmDailyLimit != 24 || state.Settings.PrewarmMinutes != 0 {
+		t.Fatalf("stored %+v", state.Settings)
 	}
 }

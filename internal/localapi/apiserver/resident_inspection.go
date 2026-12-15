@@ -86,7 +86,11 @@ func (s *server) residentInspection(w http.ResponseWriter, r *http.Request) erro
 		slices.SortFunc(c.Folds, func(x, y localapi.InspectionLevelCount) int { return x.Level - y.Level })
 		out.Context = c
 	}
-	out.Maintenance = &localapi.InspectionMaintenance{Prewarm: in.Prewarm, FoldUsage: []localapi.InspectionFoldUsage{}}
+	p := in.PrewarmUsage
+	out.Maintenance = &localapi.InspectionMaintenance{Prewarm: in.Prewarm, PrewarmNext: in.PrewarmNext, PrewarmLimit: in.PrewarmLimit, PrewarmReason: in.PrewarmReason,
+		PrewarmUsage: localapi.InspectionPrewarmUsage{Day: p.Day, Attempts: p.Attempts, Hits: p.Hits, Errors: p.Errors, Cancelled: p.Cancelled, UnknownUsage: p.UnknownUsage,
+			Input: p.Input, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Output: p.Output, LastAt: p.LastAt, LastOutcome: p.LastOutcome},
+		FoldUsage: []localapi.InspectionFoldUsage{}}
 	for _, u := range in.FoldUsage {
 		item := localapi.InspectionFoldUsage{Phase: u.Phase, Model: u.Model, Calls: u.Calls, Errors: u.Errors, Cancelled: u.Cancelled, UnknownUsage: u.UnknownUsage,
 			ReportedCalls: u.Calls - u.UnknownUsage, DurationNS: u.DurationNS}

@@ -176,9 +176,12 @@ type Manifest struct {
 }
 
 type Assembly struct {
-	System   string
-	History  []store.Message
-	Manifest Manifest
+	// Resident-only inputs for checking whether the accepted prefix is reusable.
+	MemoryChanged bool
+	Notes         string
+	System        string
+	History       []store.Message
+	Manifest      Manifest
 	// Warning is a host notice for the model with this request: compaction
 	// is near, or automatic compaction stopped. Notice names it; the caller
 	// reports delivery with Manager.Delivered.

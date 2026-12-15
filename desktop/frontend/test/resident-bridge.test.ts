@@ -15,6 +15,8 @@ const settings: ResidentSettings = {
   foldTokens: 2000,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
+  prewarmDailyLimit: 0,
+  prewarmMinutes: 0,
 };
 const resident = { id: "r1", mode: "on", epoch: 2 };
 const calls: [string, unknown[]][] = [];

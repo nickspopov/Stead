@@ -81,17 +81,17 @@ type Engine struct {
 	// PrepareModel, when set, loads such a model's catalog entry before its context is sized.
 	PrepareModel func(ctx context.Context, provider, model string) error
 	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
-	defaultMu  sync.RWMutex
-	mu         sync.Mutex
-	kernelMu   sync.Mutex
-	reflectMu  sync.Mutex // the home's single reflection run, reflection.go
-	boardMu    sync.Mutex
-	boardData  boardDataRuntime
-	compactMu  sync.Mutex             // compaction request state, compaction.go
-	boardActed map[string][]time.Time // accepted board actions per board in the last minute, board.go
-	closed     bool
-	sessions   map[string]*session
-	// residentControl drains a requested Resident stop; resident_control.go.
+	defaultMu         sync.RWMutex
+	mu                sync.Mutex
+	kernelMu          sync.Mutex
+	reflectMu         sync.Mutex // the home's single reflection run, reflection.go
+	boardMu           sync.Mutex
+	boardData         boardDataRuntime
+	compactMu         sync.Mutex             // compaction request state, compaction.go
+	boardActed        map[string][]time.Time // accepted board actions per board in the last minute, board.go
+	closed            bool
+	sessions          map[string]*session
+	warm              *residentWarm // last eligible Resident request; guarded by mu, never persisted
 	residentControl   residentControl
 	residentStopMu    sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
 	residentChangedMu sync.Mutex // order the state read and publication of resident.changed
@@ -107,10 +107,11 @@ type session struct {
 	// restored is the checkpoint loaded into the current kernel until the next tool result reports it.
 	restored *kernel.Checkpoint
 	cancel   context.CancelFunc
-	// prep marks background fold preparation as the gate holder; waiting
+	// prep marks preemptible maintenance as the gate holder; waiting
 	// counts foreground callers blocked on the gate. Both are guarded by e.mu.
-	prep    bool
-	waiting int
+	prep       bool
+	waiting    int
+	warmReason string // current maintenance pause, guarded by e.mu
 }
 
 func (e *Engine) get(id string) *session {
@@ -132,6 +133,7 @@ func (e *Engine) StartConversation(ctx context.Context) (string, error) {
 func (e *Engine) Cancel(id string) error {
 	s := e.get(id)
 	e.mu.Lock()
+	e.dropWarmLocked(id)
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -226,16 +228,22 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		return "", started, ErrStopping
 	}
+	e.dropWarmLocked(id)
 	s.cancel = cancel
 	e.mu.Unlock()
 	// prepared is the state of a completed Resident run. The run's cancellation
 	// stays registered until the hand-off decision, so a Stop is never missed.
 	var prepared *store.ResidentState
+	var candidate *residentWarm
 	defer func() {
 		e.mu.Lock()
 		s.cancel = nil
 		if prepared != nil {
 			prepare = e.handOffLocked(ctx, id, s, prepared.Epoch, config)
+			if prepare != nil && candidate != nil {
+				e.warm = candidate
+				s.warmReason = ""
+			}
 		}
 		e.mu.Unlock()
 	}()
@@ -501,7 +509,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, goalErr
 		}
 		modelStarted := time.Now()
-		result, callErr := e.Provider.Complete(ctx, provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id})
+		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id}
+		result, callErr := e.Provider.Complete(ctx, req)
 		modelDetail := config.Provider + "/" + config.Model
 		if result.ServedModel != "" {
 			modelDetail += "→" + result.ServedModel
@@ -654,6 +663,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			e.observeMessages(id, run, []store.Message{assistant})
 			e.observeRun(ctx, EventRunFinished, id, run, "completed")
 			prepared = resident
+			if resident != nil && len(routingAccept) == 0 && !notice.MemoryChanged && notes.size(history) == 0 {
+				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemorySHA, notice.Notes, runSystem)
+			}
 			e.maybeReflect(context.WithoutCancel(ctx), id)
 			return assistant.Text, started, nil
 		}
@@ -818,6 +830,7 @@ func (e *Engine) Close() error {
 	e.closeBoardData()
 	e.mu.Lock()
 	e.closed = true
+	e.warm = nil
 	sessions := make([]*session, 0, len(e.sessions))
 	for _, s := range e.sessions {
 		if s.cancel != nil {

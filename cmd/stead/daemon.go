@@ -445,6 +445,11 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 		return err
 	}
 	d.every(ctx, time.Minute, func(tickCtx context.Context) {
+		if err := d.engine.PrewarmResident(tickCtx); err != nil && tickCtx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Resident cache maintenance paused; see the Resident board.")
+		}
+	})
+	d.every(ctx, time.Minute, func(tickCtx context.Context) {
 		if _, err := d.engine.EvictIdleKernels(tickCtx); err != nil {
 			fmt.Fprintln(os.Stderr, "Kernel maintenance failed:", err)
 		}

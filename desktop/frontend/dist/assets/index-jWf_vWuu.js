@@ -1,1 +1,0 @@
-import"./purify.es-CUU92urD.js";import{a as e,c as t,n,r,t as i}from"./panel-BezwClfj.js";t.voice={controls:i,panel:n,end:e},r(document.getElementById(`app`));

@@ -12,18 +12,19 @@ import (
 )
 
 // ResidentSettingsPatch names the Resident settings the Resident may change
-// with resident.settings; an omitted field keeps its value. Agreement, mode
-// and model are not part of it.
+// with resident.settings; an omitted field keeps its value. Agreement, mode,
+// model and the owner's prewarm daily limit are not part of it.
 type ResidentSettingsPatch struct {
-	Slack         *ResidentSlackPatch        `json:"slack,omitempty"`
-	AutoReply     *bool                      `json:"autoReply,omitempty"`
-	Prompt        *string                    `json:"prompt,omitempty"`
-	BudgetTokens  *int                       `json:"budgetTokens,omitempty"`
-	TailTokens    *int                       `json:"tailTokens,omitempty"`
-	SegmentTokens *int                       `json:"segmentTokens,omitempty"`
-	FoldTokens    *int                       `json:"foldTokens,omitempty"`
-	MergeFanIn    *int                       `json:"mergeFanIn,omitempty"`
-	Instructions  *ResidentInstructionsPatch `json:"instructions,omitempty"`
+	Slack          *ResidentSlackPatch        `json:"slack,omitempty"`
+	AutoReply      *bool                      `json:"autoReply,omitempty"`
+	Prompt         *string                    `json:"prompt,omitempty"`
+	BudgetTokens   *int                       `json:"budgetTokens,omitempty"`
+	TailTokens     *int                       `json:"tailTokens,omitempty"`
+	SegmentTokens  *int                       `json:"segmentTokens,omitempty"`
+	FoldTokens     *int                       `json:"foldTokens,omitempty"`
+	MergeFanIn     *int                       `json:"mergeFanIn,omitempty"`
+	Instructions   *ResidentInstructionsPatch `json:"instructions,omitempty"`
+	PrewarmMinutes *int                       `json:"prewarmMinutes,omitempty"`
 }
 
 type ResidentSlackPatch struct {
@@ -58,14 +59,16 @@ type ResidentSettingsView struct {
 }
 
 var residentSettingUnits = map[string]string{
-	"budgetTokens":  "estimated tokens of the visible context; folding starts above the smaller of this and the model's input limit (context.inspect reports it as compactAt)",
-	"tailTokens":    "estimated units of the newest history kept verbatim, one unit per UTF-8 byte of text",
-	"segmentTokens": "estimated units per folded segment, one unit per UTF-8 byte of text",
-	"foldTokens":    "UTF-8 bytes at most per fold text",
-	"mergeFanIn":    "folds of one level merged into one fold of the next level",
-	"prompt":        "UTF-8 bytes, at most 65536",
-	"autoReply":     "true: a run's final text answers its input as usual; false: only explicit actions publish",
-	"slack":         "dm and mentions: whether Slack direct messages and @mentions from the owner are routed here; neither grants sending",
+	"budgetTokens":      "estimated tokens of the visible context; folding starts above the smaller of this and the model's input limit (context.inspect reports it as compactAt)",
+	"tailTokens":        "estimated units of the newest history kept verbatim, one unit per UTF-8 byte of text",
+	"segmentTokens":     "estimated units per folded segment, one unit per UTF-8 byte of text",
+	"foldTokens":        "UTF-8 bytes at most per fold text",
+	"mergeFanIn":        "folds of one level merged into one fold of the next level",
+	"prompt":            "UTF-8 bytes, at most 65536",
+	"autoReply":         "true: a run's final text answers its input as usual; false: only explicit actions publish",
+	"slack":             "dm and mentions: whether Slack direct messages and @mentions from the owner are routed here; neither grants sending",
+	"prewarmDailyLimit": "cache maintenance requests per UTC day, 0 to 36; the owner's grant, 0 grants none",
+	"prewarmMinutes":    "idle minutes before a cache maintenance request, 0 (paused) or 40 to 50; a positive value needs a positive prewarmDailyLimit",
 }
 
 const residentSettingsApply = "A change starts no run and wakes nothing. slack.dm and slack.mentions apply to the next inbound Slack event. Every other setting, autoReply included, applies from the next run: the run in progress keeps the snapshot it was admitted with, prompt, Instructions and autoReply for its own input included."
@@ -99,6 +102,7 @@ func (p ResidentSettingsPatch) apply(s store.ResidentSettings) store.ResidentSet
 	set(&s.SegmentTokens, p.SegmentTokens)
 	set(&s.FoldTokens, p.FoldTokens)
 	set(&s.MergeFanIn, p.MergeFanIn)
+	set(&s.PrewarmMinutes, p.PrewarmMinutes)
 	if i := p.Instructions; i != nil {
 		for _, flag := range []struct {
 			dst *bool
@@ -135,7 +139,7 @@ func (e *Engine) residentSettingsView(ctx context.Context, id string, state stor
 	settings := state.Settings
 	settings.MergeFanIn = settings.FanIn()
 	return ResidentSettingsView{Mode: state.Mode, Epoch: state.Epoch, Revision: revision, Settings: settings,
-		Prewarm: residentPrewarm, Units: residentSettingUnits, Applies: residentSettingsApply, Instructions: block}, nil
+		Prewarm: e.prewarmCapability(ctx, id, state.Mode), Units: residentSettingUnits, Applies: residentSettingsApply, Instructions: block}, nil
 }
 
 // ResidentAbsent is ResidentSettingsView.Mode in a profile without a Resident.

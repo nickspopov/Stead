@@ -579,7 +579,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if err != nil {
 		return Assembly{}, err
 	}
-	return Assembly{System: system, History: shown, Manifest: manifest, Accept: map[string]json.RawMessage{"context:projection:" + id: data}}, nil
+	return Assembly{MemoryChanged: p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision, Notes: notes, System: system, History: shown, Manifest: manifest, Accept: map[string]json.RawMessage{"context:projection:" + id: data}}, nil
 }
 
 // mediaTokens is the part of historyTokens that allows for images and audio.

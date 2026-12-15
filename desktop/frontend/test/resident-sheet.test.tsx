@@ -26,6 +26,12 @@ vi.mock("../src/resident/fields", () => ({
         checked={p.settings.slack.dm}
         onChange={(e) => p.onChange({ ...p.settings, slack: { ...p.settings.slack, dm: (e.target as HTMLInputElement).checked } })}
       />
+      <input
+        class="limit-stub"
+        aria-label="Daily limit"
+        value={p.settings.prewarmDailyLimit}
+        onInput={(e) => p.onChange({ ...p.settings, prewarmDailyLimit: Number((e.target as HTMLInputElement).value) })}
+      />
     </>
   ),
 }));
@@ -43,6 +49,8 @@ const settings: ResidentSettings = {
   foldTokens: 2000,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
+  prewarmDailyLimit: 0,
+  prewarmMinutes: 0,
 };
 const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView => ({
   mode: "on",
@@ -338,4 +346,35 @@ test("create opens the chat when resident.changed arrives before the receipt", a
   await flush();
   expect(profileStore("default").selected.value).toBe("res");
   expect(closed).toBe(1);
+});
+
+test("cache maintenance edits are dropped on keep once the allowance changed elsewhere", async () => {
+  const granted = { ...settings, prewarmDailyLimit: 8, prewarmMinutes: 45 };
+  settingsView = view({ settings: granted, prewarm: "available" });
+  await mount();
+  await type(".limit-stub", "12");
+  await type(".fields-stub", "Mine");
+  settingsView = view({ revision: "r2", settings: { ...granted, prewarmDailyLimit: 0, prewarmMinutes: 0 }, prewarm: "available" });
+  await changed(1);
+  await flush();
+  await click("Keep my changes");
+  expect($<HTMLInputElement>(".limit-stub")!.value).toBe("0");
+  expect(root.textContent).toContain("Cache maintenance changed elsewhere");
+  app.ResidentSave.mockImplementationOnce(() => reply(view({ revision: "r3" })));
+  await click("Save settings");
+  expect(app.ResidentSave.mock.calls[0][1]).toEqual({ revision: "r2", settings: { ...settings, prompt: "Mine" }, preview: false });
+});
+
+test("cache maintenance edits survive keep when only other settings changed", async () => {
+  const granted = { ...settings, prewarmDailyLimit: 8, prewarmMinutes: 45 };
+  settingsView = view({ settings: granted, prewarm: "available" });
+  await mount();
+  await type(".limit-stub", "12");
+  settingsView = view({ revision: "r2", settings: { ...granted, prompt: "Theirs" }, prewarm: "available" });
+  await changed(1);
+  await flush();
+  await click("Keep my changes");
+  expect($<HTMLInputElement>(".limit-stub")!.value).toBe("12");
+  expect($<HTMLTextAreaElement>(".fields-stub")!.value).toBe("Theirs");
+  expect(root.textContent).not.toContain("Cache maintenance changed elsewhere");
 });

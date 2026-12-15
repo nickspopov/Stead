@@ -26,6 +26,8 @@ const base = (): ResidentSettings => ({
   foldTokens: 2000,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
+  prewarmDailyLimit: 0,
+  prewarmMinutes: 0,
 });
 const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView => ({
   mode: "on",
@@ -104,7 +106,9 @@ test("unchanged settings show the view's exact block, prewarm honestly and no da
   await show(<ResidentFields profileId="default" view={view()} settings={base()} onChange={onChange} disabled={false} />);
   expect(root.querySelector("pre")!.textContent).toBe("# Instructions\nexact text");
   expect(root.textContent).toContain("Unavailable");
-  expect(root.textContent).toContain("does not keep the provider cache warm");
+  expect(root.textContent).toContain("Nothing is sent to keep the cache");
+  expect(root.querySelector("#rf-prewarm")).toBeNull();
+  expect(button("Clear allowance")).toBeUndefined();
   expect(root.textContent).toContain("estimated tokens of the visible context");
   expect(root.querySelector("#rf-dm")).toBeNull();
   expect(app.ResidentSave).not.toHaveBeenCalled();
@@ -143,6 +147,79 @@ test("an empty block says so; disabled fields stay readable; Slack shows only wh
   expect(input<HTMLTextAreaElement>("rf-prompt").value).toBe("Be brief.");
   expect(input<HTMLInputElement>("rf-dm").disabled).toBe(true);
   expect(root.textContent).toContain("9 of 65,536 bytes");
+});
+
+const granted = { ...base(), prewarmDailyLimit: 8, prewarmMinutes: 45 };
+
+test("before creation cache maintenance waits for the Resident and offers no control", async () => {
+  await show(<ResidentFields profileId="default" view={view({ mode: "absent", epoch: 0, revision: "", prewarm: "available" })} settings={base()} onChange={() => {}} disabled={false} />);
+  expect(root.textContent).toContain("once the Resident exists and its model is chosen");
+  expect(root.querySelector("#rf-prewarm")).toBeNull();
+  expect(root.querySelector("#rf-prewarmDailyLimit")).toBeNull();
+});
+
+test("an available route explains billing and fills the suggestion only on explicit opt-in", async () => {
+  const onChange = vi.fn();
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "available" })} settings={base()} onChange={onChange} disabled={false} />);
+  const text = root.textContent!;
+  for (const s of ["generates no text or tool calls", "use quota for a cache read", "cache write", "Savings are not guaranteed", "Nothing is sent unless you allow it", "Up to 36 a day",
+    "Only Opus 5.5 with a stored subscription login", "it never falls back to an API key", "Stead checks the login only when it is about to send"]) {
+    expect(text).toContain(s);
+  }
+  expect(input<HTMLInputElement>("rf-prewarm").checked).toBe(false);
+  expect(root.querySelector("#rf-prewarmDailyLimit")).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(app.ResidentSave).not.toHaveBeenCalled();
+  await click(input("rf-prewarm"));
+  expect(onChange).toHaveBeenLastCalledWith(granted);
+});
+
+test("a granted allowance is edited within its range; limit 0 turns it off and minutes 0 pauses", async () => {
+  const onChange = vi.fn();
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "available", settings: granted })} settings={granted} onChange={onChange} disabled={false} />);
+  const limit = input<HTMLInputElement>("rf-prewarmDailyLimit");
+  expect([limit.value, limit.max]).toEqual(["8", "36"]);
+  await type(limit, "36");
+  expect(onChange).toHaveBeenLastCalledWith({ ...granted, prewarmDailyLimit: 36 });
+  await type(limit, "0");
+  expect(onChange).toHaveBeenLastCalledWith(base());
+  await type(input("rf-prewarmMinutes"), "0");
+  expect(onChange).toHaveBeenLastCalledWith({ ...granted, prewarmMinutes: 0 });
+  await click(input("rf-prewarm"));
+  expect(onChange).toHaveBeenLastCalledWith(base());
+
+  const paused = { ...granted, prewarmMinutes: 0 };
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "available", settings: paused })} settings={paused} onChange={onChange} disabled={false} />);
+  expect(root.querySelector("[role=status]")!.textContent).toContain("Paused: no request is sent. You or the Resident can resume");
+  expect(input<HTMLInputElement>("rf-prewarm").checked).toBe(true);
+});
+
+test("an unavailable route offers only clearing an existing allowance", async () => {
+  const onChange = vi.fn();
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "retention_required", settings: granted })} settings={granted} onChange={onChange} disabled={false} />);
+  expect(root.textContent).toContain("Needs one-hour cache retention");
+  expect(root.textContent).toContain("Your earlier allowance of 8 requests a day after 45 idle minutes. It sends nothing while unavailable");
+  expect(root.querySelector("#rf-prewarm")).toBeNull();
+  expect(root.querySelector("#rf-prewarmDailyLimit")).toBeNull();
+  await click(button("Clear allowance")!);
+  expect(onChange).toHaveBeenLastCalledWith(base());
+
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "unsupported", settings: granted })} settings={base()} onChange={onChange} disabled={false} />);
+  expect(root.textContent).toContain("Unavailable");
+  expect(root.textContent).toContain("only for Opus 5.5 with a stored subscription login");
+  expect(button("Clear allowance")).toBeUndefined();
+  expect(root.textContent).toContain("Save settings to apply");
+
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "unsupported", settings: granted })} settings={granted} onChange={onChange} disabled />);
+  expect(button("Clear allowance")!.disabled).toBe(true);
+});
+
+test("an unavailable route shows a pending draft grant that is not saved, with a way to clear it", async () => {
+  const onChange = vi.fn();
+  await show(<ResidentFields profileId="default" view={view({ prewarm: "unsupported" })} settings={{ ...granted, prewarmMinutes: 0 }} onChange={onChange} disabled={false} />);
+  expect(root.textContent).toContain("This draft holds an allowance of 8 requests a day, paused");
+  await click(button("Clear allowance")!);
+  expect(onChange).toHaveBeenLastCalledWith(base());
 });
 
 test("an existing heartbeat is managed with job controls; opening schedules nothing", async () => {

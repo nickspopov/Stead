@@ -52,6 +52,21 @@ export function applyEdits(settings: ResidentSettings, changed: Flat): ResidentS
 }
 
 const slackEdit = (path: string) => path.startsWith("slack.");
+const prewarmEdit = (path: string) => path.startsWith("prewarm");
+
+const prewarmOff = (s: ResidentSettings) => s.prewarmDailyLimit === 0 && s.prewarmMinutes === 0;
+
+/**
+ * holdPrewarm discards an unsaved allowance change, other than clearing it, once the route
+ * is no longer available: the fields no longer offer it, so it must not ride along on a save.
+ * It returns null when nothing is discarded.
+ */
+export function holdPrewarm(view: ResidentSettingsView, saved: ResidentSettings, draft: ResidentSettings): ResidentSettings | null {
+  if (view.prewarm === "available" || prewarmOff(draft) || !Object.keys(edits(saved, draft)).some(prewarmEdit)) return null;
+  return { ...draft, prewarmDailyLimit: saved.prewarmDailyLimit, prewarmMinutes: saved.prewarmMinutes };
+}
+
+const heldNote = "Cache maintenance is not available for the Resident's current route, so your unsaved change to its allowance was discarded. Clearing it is still possible.";
 
 interface Base {
   revision: string;
@@ -86,6 +101,8 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
   const seq = useRef(0);
   const dirty = useRef(false);
   dirty.current = !!(draft && base && Object.keys(edits(base.settings, draft)).length > 0);
+  const edited = useRef({ base, draft });
+  edited.current = { base, draft };
   const confirmStale = !!(confirming && (confirming.id !== resident?.id || confirming.epoch !== resident.epoch || confirming.from !== resident.mode));
   useEffect(() => {
     if (confirmStale) {
@@ -106,6 +123,12 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
       if (!dirty.current) {
         setBase({ revision: view.revision, epoch: view.epoch, settings: view.settings });
         setDraft(view.settings);
+      } else {
+        const held = holdPrewarm(view, edited.current.base!.settings, edited.current.draft!);
+        if (held) {
+          setDraft(held);
+          setError(heldNote);
+        }
       }
       setLoaded(true);
     } catch (err) {
@@ -185,14 +208,27 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
     setError("");
     setConfirming({ id: resident.id, epoch: resident.epoch, from: resident.mode, to });
   };
-  /** keep rebases the owner's own edits onto the newest settings; Slack routing from an earlier epoch is dropped. */
+  /**
+   * keep rebases the owner's own edits onto the newest settings. Slack routing from an earlier
+   * epoch is dropped, and so are cache maintenance edits once that allowance changed elsewhere:
+   * a stale edit must not restore an allowance that was revoked or paused since.
+   */
   const keep = () => {
     const mine = edits(base.settings, draft);
-    const dropped = latest.epoch !== base.epoch ? Object.keys(mine).filter(slackEdit) : [];
-    for (const k of dropped) delete mine[k];
+    const slack = latest.epoch !== base.epoch ? Object.keys(mine).filter(slackEdit) : [];
+    const moved = Object.keys(edits(base.settings, latest.settings)).some(prewarmEdit);
+    const prewarm = moved ? Object.keys(mine).filter(prewarmEdit) : [];
+    for (const k of [...slack, ...prewarm]) delete mine[k];
     setBase({ revision: latest.revision, epoch: latest.epoch, settings: latest.settings });
-    setDraft(applyEdits(latest.settings, mine));
-    setError(dropped.length ? "Your Slack routing changes were made before the Resident was turned off and on again; they were dropped. Set them again if you still want them." : "");
+    const rebased = applyEdits(latest.settings, mine);
+    const held = holdPrewarm(latest, latest.settings, rebased);
+    setDraft(held ?? rebased);
+    const notes = [
+      slack.length ? "Your Slack routing changes were made before the Resident was turned off and on again; they were dropped. Set them again if you still want them." : "",
+      prewarm.length ? "Cache maintenance changed elsewhere while you were editing; your changes to it were dropped. Review the current allowance and set it again if you still want it." : "",
+      held ? heldNote : "",
+    ];
+    setError(notes.filter(Boolean).join(" "));
   };
   return (
     <Sheet title="Resident" onClose={onClose} class="resident-sheet">

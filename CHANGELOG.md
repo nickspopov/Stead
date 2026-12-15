@@ -13,7 +13,8 @@ No Resident is created on upgrade. Existing conversations, Slack routing and ref
 - Route owner Slack DMs and mentions separately, or address an enabled Resident once with `stead resident message "…"` or `resident message …` under the configured Slack slash command in a DM.
 - Heartbeats require separate scheduling. Turning the Resident off keeps history readable, stops new work and clears its Slack routing. Turning it back on does not restore routes or replay missed heartbeats.
 - Automatic reflection skips the Resident. Optionally guard the profile’s `AGREEMENT.md` so only the active Resident can edit it through memory tools. This does not restrict direct filesystem or Git access.
-- Resident supports Anthropic and OpenAI Codex models. Live voice and generation-free cache prewarming are unavailable.
+- Resident supports Anthropic and OpenAI Codex models. Live voice is unavailable.
+- Optional cache maintenance for Anthropic Opus 5.5 with long retention and a stored subscription login reuses a recent request without generating a reply. It can consume quota and is off by default. Only the owner can grant a daily allowance. Codex uses normal prompt caching without background requests.
 
 ### Recall
 

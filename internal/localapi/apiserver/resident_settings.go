@@ -20,7 +20,8 @@ func residentStoreSettings(settings localapi.ResidentSettings) (store.ResidentSe
 		AutoReply: settings.AutoReply, Prompt: settings.Prompt, Agreement: settings.Agreement,
 		BudgetTokens: settings.BudgetTokens, TailTokens: settings.TailTokens, SegmentTokens: settings.SegmentTokens,
 		FoldTokens: settings.FoldTokens, MergeFanIn: settings.MergeFanIn,
-		Instructions: store.ResidentInstructions(settings.Instructions),
+		Instructions:      store.ResidentInstructions(settings.Instructions),
+		PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
 	}
 	if err := converted.Validate(); err != nil {
 		return store.ResidentSettings{}, invalid("%v", err)
@@ -36,7 +37,8 @@ func (s *server) residentSettingsView(view engine.ResidentSettingsView) localapi
 			AutoReply: settings.AutoReply, Prompt: settings.Prompt, Agreement: settings.Agreement,
 			BudgetTokens: settings.BudgetTokens, TailTokens: settings.TailTokens, SegmentTokens: settings.SegmentTokens,
 			FoldTokens: settings.FoldTokens, MergeFanIn: settings.FanIn(),
-			Instructions: localapi.ResidentInstructions(settings.Instructions),
+			Instructions:      localapi.ResidentInstructions(settings.Instructions),
+			PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
 		},
 		SlackEnabled: s.Engine.Config.SlackConfigured, Units: view.Units, Applies: view.Applies, Instructions: view.Instructions, Prewarm: view.Prewarm}
 }

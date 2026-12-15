@@ -50,6 +50,8 @@ type Result struct {
 	Usage        *Usage          `json:"usage,omitempty"`
 	// ServedModel is the model that answered when it differs from the requested one.
 	ServedModel string `json:"servedModel,omitempty"`
+	// PrewarmBinding identifies the route that established this result's cache, for Prewarm.
+	PrewarmBinding string `json:"-"`
 }
 type Request struct {
 	Provider        string    `json:"provider"`
@@ -114,7 +116,9 @@ type bridgeRequest struct {
 	ID     string `json:"id"`
 	Method string `json:"method"`
 	*Request
-	Video json.RawMessage `json:"video,omitempty"`
+	Video             json.RawMessage `json:"video,omitempty"`
+	PrewarmBinding    string          `json:"prewarmBinding,omitempty"`
+	PrewarmDeadlineMs int64           `json:"prewarmDeadlineMs,omitempty"`
 }
 
 func (r *Router) VideoView(ctx context.Context, video json.RawMessage) (json.RawMessage, error) {
@@ -353,16 +357,22 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	var terminal struct {
-		Text         *string         `json:"text"`
-		ToolCalls    *[]ToolCall     `json:"toolCalls"`
-		ProviderData json.RawMessage `json:"providerData,omitempty"`
-		Usage        json.RawMessage `json:"usage,omitempty"`
-		ServedModel  string          `json:"servedModel,omitempty"`
+		Text           *string         `json:"text"`
+		ToolCalls      *[]ToolCall     `json:"toolCalls"`
+		ProviderData   json.RawMessage `json:"providerData,omitempty"`
+		Usage          json.RawMessage `json:"usage,omitempty"`
+		ServedModel    string          `json:"servedModel,omitempty"`
+		PrewarmBinding json.RawMessage `json:"prewarmBinding"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &terminal) != nil || terminal.Text == nil || terminal.ToolCalls == nil {
 		return Result{}, errors.New("provider bridge omitted terminal result fields")
 	}
 	result := Result{Text: *terminal.Text, ToolCalls: *terminal.ToolCalls, ProviderData: terminal.ProviderData, ServedModel: terminal.ServedModel}
+	// Optional maintenance metadata must never invalidate a completed turn.
+	var binding string
+	if prewarmable(req) && len(terminal.PrewarmBinding) > 0 && json.Unmarshal(terminal.PrewarmBinding, &binding) == nil && prewarmBinding.MatchString(binding) {
+		result.PrewarmBinding = binding
+	}
 	if len(terminal.Usage) != 0 && string(terminal.Usage) != "null" {
 		var usage struct {
 			Input       *int64 `json:"input"`

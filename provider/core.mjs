@@ -216,6 +216,7 @@ export async function complete(request, adapter) {
   const context = toContext(request, model);
   let terminal;
   let usageReported;
+  let binding;
   const reasoning = request.purpose === "summary" ? getSupportedThinkingLevels(model)[0] : request.thinking;
   const options = { reasoning,
     // A request above the model's own output limit gets that limit instead of a provider error.
@@ -236,6 +237,7 @@ export async function complete(request, adapter) {
       }
       terminal = event.message;
       usageReported = event.usageReported;
+      binding = event.prewarmBinding;
     }
   }
   if (!terminal || terminal.role !== "assistant" || !Array.isArray(terminal.content) ||
@@ -263,7 +265,31 @@ export async function complete(request, adapter) {
   const served = terminal.responseModel;
   return { text, toolCalls, ...(usage && usageReported !== false ? { usage } : {}),
     ...(typeof served === "string" && served !== model.id ? { servedModel: served } : {}),
+    ...(binding && foregroundOpus(request) && served === undefined ? { prewarmBinding: binding } : {}),
     providerData: { version: 1, provider: model.provider, model: model.id, message: terminal } };
+}
+// The Resident foreground request whose cache a prewarm may refresh: Opus 5.5 on long retention,
+// with no summary, tool or output limit settings.
+const foregroundOpus = (request) => request.provider === "anthropic" && request.model === "claude-opus-5-5" &&
+  request.cacheRetention === "long" && nonempty(request.conversation) &&
+  [request.purpose, request.toolsDisabled, request.maxOutputTokens].every((x) => x === undefined);
+// A prewarm sends the foreground request of a conversation so the provider caches its prefix, with
+// no output. Only the model whose zero-output request was checked live is accepted, bound to the
+// login of the foreground turn and sent before an absolute wall-clock deadline.
+export async function prewarm(request, adapter) {
+  if (!object(request) || request.method !== "prewarm") invalid();
+  if (!foregroundOpus(request) || request.dumpFile !== undefined ||
+      typeof request.prewarmBinding !== "string" || !/^[0-9a-f]{64}$/.test(request.prewarmBinding) ||
+      !Number.isSafeInteger(request.prewarmDeadlineMs)) {
+    throw new BridgeError("unsupported_prewarm", "Prewarm takes a foreground anthropic/claude-opus-5-5 request with a conversation, long cache retention, prewarmBinding and prewarmDeadlineMs");
+  }
+  if (Date.now() >= request.prewarmDeadlineMs) throw new BridgeError("prewarm_expired", "Prewarm deadline passed before sending");
+  const { prewarmBinding: binding, prewarmDeadlineMs: deadlineMs, ...foreground } = request;
+  const model = resolveModel(foreground, adapter);
+  const context = toContext({ ...foreground, method: "complete" }, model);
+  const streamModel = request.contextWindow !== undefined ? { ...model, contextWindow: request.contextWindow } : model;
+  return { usage: await adapter.prewarm(streamModel, context,
+    { reasoning: request.thinking, sessionId: request.conversation, binding, deadlineMs }) };
 }
 // Upstream error text may echo credentials, so only a status code and known class names leave the
 // bridge, apart from the reason of a rejected request (rejectionReason).

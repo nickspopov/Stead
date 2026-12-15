@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { complete, listModels, validateModel, validateAuthorization, BridgeError, MAX_FRAME_BYTES, publicError } from "./core.mjs";
+import { complete, prewarm, listModels, validateModel, validateAuthorization, BridgeError, MAX_FRAME_BYTES, publicError } from "./core.mjs";
 import { parseAuthArgs } from "./auth.mjs";
 import { createAdapter } from "./pi.mjs";
 import { videoRequest } from "./video.mjs";
@@ -26,7 +26,9 @@ export async function serve(input, output, adapter) {
       else if (request?.method === "validateModel") result = validateModel(request, adapter);
       else if (request?.method === "validateAuthorization") result = await validateAuthorization(request, adapter);
       else if (request?.method === "videoView") result = await videoRequest(request, adapter);
-      else result = await complete(request, adapter);
+      else if (request?.method === "complete") result = await complete(request, adapter);
+      else if (request?.method === "prewarm") result = await prewarm(request, adapter);
+      else throw new BridgeError("invalid_request", "Unknown bridge method");
       await send({ id: wireID(request), ok: true, result });
     }
     catch (error) { await send({ id: wireID(request), ok: false, error: publicError(error) }); }

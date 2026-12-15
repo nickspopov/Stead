@@ -2,8 +2,9 @@ import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-code
 import { kimiCodingProvider } from "@earendil-works/pi-ai/providers/kimi-coding";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { lstat } from "node:fs/promises";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
-import { BridgeError, mediaModel } from "./core.mjs";
+import { BridgeError, mediaModel, providerFailure } from "./core.mjs";
 import { oauthKey, withAuthFile } from "./auth.mjs";
 import { viewVideo } from "./video.mjs";
 function rawUsageKnown(usage, provider) {
@@ -18,6 +19,43 @@ function rawUsageKnown(usage, provider) {
     throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
   }
   return required.every((key) => Object.hasOwn(usage, key) && usage[key] !== undefined);
+}
+// Ties a prewarm to the subscription token and conversation of the foreground turn that wrote the
+// cache, without revealing either; a refreshed or replaced login yields another binding.
+export const prewarmBinding = (accessToken, sessionId) =>
+  createHash("sha256").update(`stead-prewarm-binding-v1\0${accessToken}\0${sessionId}`).digest("hex");
+const routeChanged = () => new BridgeError("prewarm_route_changed", "Prewarm needs the unexpired subscription login of the foreground turn; it never refreshes or falls back to an API key");
+// Anthropic refuses max_tokens 0 with enabled (budget) thinking; adaptive thinking stays as built. The
+// prefix must be written with the explicit 1h TTL the foreground request uses.
+function checkPrewarmBody(params) {
+  if (params.thinking?.type === "enabled") {
+    throw new BridgeError("unsupported_prewarm", "Prewarm does not support budget thinking; it would change the cached prefix");
+  }
+  const markers = [];
+  JSON.stringify(params, (key, value) => { if (key === "cache_control") markers.push(value); return value; });
+  if (!markers.length || markers.some((m) => m?.type !== "ephemeral" || m.ttl !== "1h" || Object.keys(m).length !== 2)) {
+    throw new BridgeError("unsupported_prewarm", "Prewarm needs explicit 1h cache breakpoints");
+  }
+}
+const invalidPrewarm = (message) => new BridgeError("invalid_prewarm", message);
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+async function prewarmUsage(response, model) {
+  if (!response.ok) throw providerFailure({ error: { errorMessage: `${response.status} ${await response.text()}` } });
+  let message;
+  try { message = await response.json(); } catch { throw invalidPrewarm("Provider returned an unreadable prewarm reply"); }
+  if (message?.type !== "message" || message.role !== "assistant") throw invalidPrewarm("Provider returned an unreadable prewarm reply");
+  if (message.model !== model.id) throw invalidPrewarm("Provider served another model for the prewarm");
+  if (!Array.isArray(message.content) || message.content.length || message.stop_reason !== "max_tokens") {
+    throw invalidPrewarm("Provider generated content during the prewarm");
+  }
+  const u = message.usage;
+  if (![u?.input_tokens, u?.output_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens].every(count)) {
+    throw invalidPrewarm("Provider reported no valid prewarm usage");
+  }
+  if (u.output_tokens !== 0) throw invalidPrewarm("Provider generated output during the prewarm");
+  if (u.cache_creation?.ephemeral_5m_input_tokens > 0) throw invalidPrewarm("Provider wrote a 5 minute cache entry during the prewarm");
+  const usage = { input: u.input_tokens, output: 0, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens };
+  return { ...usage, totalTokens: usage.input + usage.cacheRead + usage.cacheWrite };
 }
 // Pi serializes tool outputs without audio, so each audio joins its tool output by call ID
 // (Codex IDs are "call|item"; the wire uses the call part).
@@ -90,9 +128,45 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
     getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()).map(withAudio); },
     getModel(provider, id) { const model = providers.get(provider)?.getModels().find((m) => m.id === id); return model && withAudio(model); },
     videoView(video) { return viewVideo(video, { authFile, oauth: providers.get("openai-codex").auth.oauth, fetch, signal }); },
-    async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention, dumpFile } = {}) {
+    // An Anthropic foreground request as pi builds it, sent once without streaming and with max_tokens 0.
+    async prewarm(model, context, { reasoning, sessionId, binding, deadlineMs }) {
+      // Read the stored login as is: a refresh would be a second request outside the deadline, and the
+      // refreshed token no longer matches the binding anyway.
+      const credential = authFile && await withAuthFile(authFile, async (c) => c, { signal, provider: "anthropic" });
+      if (!credential || credential.expires <= Date.now() + 60_000) throw routeChanged();
+      const expected = Buffer.from(prewarmBinding(credential.access, sessionId), "hex");
+      if (!timingSafeEqual(expected, Buffer.from(binding, "hex"))) throw routeChanged();
+      let sent = false;
+      let failure;
+      let usage;
+      const transport = async (url, init) => {
+        try {
+          if (sent) throw invalidPrewarm("Prewarm attempted a second provider request");
+          sent = true;
+          // Pi always streams and clamps max_tokens to a minimum, so both are set on the body pi built.
+          const params = JSON.parse(init.body);
+          checkPrewarmBody(params);
+          delete params.stream;
+          if (Date.now() >= deadlineMs) throw new BridgeError("prewarm_expired", "Prewarm deadline passed before sending");
+          const response = await (fetch ?? globalThis.fetch)(url, { ...init, body: JSON.stringify({ ...params, max_tokens: 0 }), redirect: "error" });
+          if (response.redirected || (response.status >= 300 && response.status < 400)) throw invalidPrewarm("Provider redirected the prewarm request");
+          usage = await prewarmUsage(response, model);
+        } catch (error) {
+          failure ??= error instanceof BridgeError ? error : new BridgeError("provider_failed", "Provider request failed or was cancelled");
+        }
+        // Pi must not parse the non-streaming reply; this ends its request.
+        throw new Error("prewarm reply consumed");
+      };
+      for await (const _ of this.stream(model, context, { reasoning, sessionId, cacheRetention: "long" }, { transport, apiKey: credential.access })) {
+        if (failure) throw failure;
+      }
+      if (failure) throw failure;
+      if (!usage) throw invalidPrewarm("Provider returned no prewarm reply");
+      return usage;
+    },
+    async *stream(model, context, { reasoning, maxTokens, sessionId, cacheRetention, dumpFile } = {}, { transport = fetch, apiKey } = {}) {
       const provider = providers.get(model.provider);
-      const apiKey = await keyFor(model);
+      apiKey ??= await keyFor(model);
       // Pi pre-fills zero counters even when the service reports no usage.
       let usageReported = false;
       let usageError;
@@ -128,7 +202,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       };
       // No upstream retries: the Go engine owns retry and interruption policy.
       for await (const event of provider.streamSimple(model, context, {
-        apiKey, signal, fetch,
+        apiKey, signal, fetch: transport,
         // Internal summary minimum may be "off". Pi's Anthropic simple API
         // otherwise treats that truthy string as enabled/high thinking.
         reasoning: model.provider === "anthropic" && reasoning === "off" ? undefined : reasoning,
@@ -155,7 +229,10 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       })) {
         if (payloadError) throw payloadError;
         if (usageError) throw usageError;
-        yield event.type === "done" ? { ...event, usageReported } : event;
+        // Only a stored subscription login is an OAuth token: an environment one is refused in keyFor.
+        const binding = event.type === "done" && model.provider === "anthropic" && sessionId !== undefined && /sk-ant-oat/.test(apiKey)
+          ? { prewarmBinding: prewarmBinding(apiKey, sessionId) } : {};
+        yield event.type === "done" ? { ...event, usageReported, ...binding } : event;
       }
     },
   };
