@@ -45,7 +45,8 @@ export function SidePanel(props: { overlay: boolean }): JSX.Element | null {
   const open = !!top;
   useEffect(() => {
     if (open && !ref.current?.contains(document.activeElement)) {
-      ref.current?.focus();
+      // Without preventScroll the reveal scrolls the window toward the panel while its enter animation still offsets it.
+      ref.current?.focus({ preventScroll: true });
     }
   }, [open]);
   // A layout cleanup: it runs while the panel is still in the document, so the exit copy can be taken.

@@ -211,6 +211,13 @@ test("back stack: Back shows the previous object; Esc closes and returns focus t
   trigger.remove();
 });
 
+test("opening focuses the panel without scrolling it into view during its enter animation", async () => {
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  await show({ kind: "details", conversationId: id });
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  focus.mockRestore();
+});
+
 test("segments: agent messages with step groups between them; the last group of a running child is Working", () => {
   const row = (n: number, kind: "assistant" | "step" | "user", text = ""): RowItem => ({ kind: "row", key: `m:${n}`, order: n, row: { id: n, kind, text: text ? { text, bytes: text.length, truncated: false } : undefined } });
   const items = [row(1, "user", "task"), row(2, "assistant", "a"), row(3, "step"), row(4, "step"), row(5, "assistant", "b"), row(6, "step")];

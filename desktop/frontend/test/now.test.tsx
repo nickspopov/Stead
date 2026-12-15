@@ -72,6 +72,7 @@ const reply = (data: unknown, profile = "default") => Promise.resolve({ generati
 const receipt = (rid: unknown, type: string, status = "settled") => ({ request_id: rid, command_id: "cmd-" + String(rid), type, conversation_id: "c", status });
 
 beforeEach(() => {
+  vi.setSystemTime(new Date(2026, 0, 15, 12)); // Keep the hour-old finish on the same local day.
   generationNo += 1; // a fresh generation gives every test fresh profile stores
   handlers.length = 0;
   jobs = fixture("jobs").jobs as Job[];
