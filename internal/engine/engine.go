@@ -26,7 +26,7 @@ import (
 )
 
 type Config struct {
-	BoardHome string // agent home for board projects and shared data sources
+	BoardHome string // agent home for board projects, shared data sources and oversized host results (spill/)
 	// ArtifactDirectory is the transport-configured absolute staging directory, not an agent cwd.
 	ArtifactDirectory                                                         string
 	Python, KernelScript, Provider, Model, System, Thinking, WorkingDirectory string
@@ -904,7 +904,15 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		}
 		value, err = e.Memory.LogAt(ctx, revision, a.Path, intOr(a.Limit, 20))
 	case "kernel.checkpoint":
-		return e.Store.GetState(ctx, "kernel/"+id)
+		data, err := e.Store.GetState(ctx, "kernel/"+id)
+		if err != nil || len(data) <= spillThreshold {
+			return data, err
+		}
+		spilled, err := e.spill(data, fmt.Sprintf("The %d-byte checkpoint exceeds the %d-byte host bridge limit and was saved whole to result_file.path; load it with json.load.", len(data), spillThreshold))
+		if err != nil {
+			return nil, fmt.Errorf("kernel.checkpoint: the %d-byte checkpoint exceeds the host bridge limit and could not be saved: %w", len(data), err)
+		}
+		return json.Marshal(spilled)
 	case "context.inspect", "context.compact":
 		if e.Context == nil {
 			return nil, errors.New("context unavailable")

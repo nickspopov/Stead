@@ -5,7 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/nickspopov/stead/internal/kernel"
+	"fmt"
+
 	mcpclient "github.com/nickspopov/stead/internal/mcp"
 )
 
@@ -59,11 +60,19 @@ func (e *Engine) mcpCapability(ctx context.Context, method string, raw json.RawM
 		}
 		return nil, errors.New("MCP discovery result could not be encoded")
 	}
-	if len(data) > kernel.MaxHostBytes-1024 {
-		if method == "mcp.call_tool" {
-			return nil, errors.New("MCP tool executed; result too large for the host bridge; remote effects may have occurred, do not repeat the call or retry writes; use a server-supported narrower query or readback")
+	saved := ""
+	if len(data) > spillThreshold {
+		if method != "mcp.call_tool" {
+			return nil, errors.New("MCP discovery result exceeds the host bridge limit; no partial schemas returned; narrow search, lower catalog page size, or describe a specific tool")
 		}
-		return nil, errors.New("MCP discovery result exceeds the host bridge limit; no partial schemas returned; narrow search, lower catalog page size, or describe a specific tool")
+		spilled, err := e.spill(data, fmt.Sprintf("MCP tool already ran once; its %d-byte JSON result exceeds the %d-byte host bridge limit and was saved whole to result_file.path; load it with json.load. Do not repeat the call.", len(data), spillThreshold))
+		if err != nil {
+			return nil, fmt.Errorf("MCP tool already ran; its %d-byte result exceeds the host bridge limit and could not be saved: %v; remote effects may have occurred, do not repeat the call or retry writes", len(data), err)
+		}
+		saved = spilled.ResultFile.Path
+		if data, err = json.Marshal(spilled); err != nil {
+			return nil, err
+		}
 	}
 	if result, ok := value.(*mcpclient.CallResult); ok && len(result.Images) > 0 {
 		encoded := make([]map[string]string, 0, len(result.Images))
@@ -71,6 +80,9 @@ func (e *Engine) mcpCapability(ctx context.Context, method string, raw json.RawM
 			encoded = append(encoded, map[string]string{"mimeType": image.MIME, "data": base64.StdEncoding.EncodeToString(image.Data)})
 		}
 		if err := captureEncodedImages(ctx, encoded); err != nil {
+			if saved != "" {
+				return nil, fmt.Errorf("MCP remote tool already ran; result saved to %s but images could not be attached: %v; outcome unknown, do not retry writes", saved, err)
+			}
 			return nil, errors.New("MCP remote tool already ran; images could not be attached: " + err.Error() + "; outcome unknown, do not retry writes")
 		}
 	}
@@ -84,6 +96,6 @@ func init() {
 		Capability{"mcp.list_tools", "Get complete live tool inventory or visible discovery error.", map[string]string{"connection_id": "configured server ID"}},
 		Capability{"mcp.describe_tool", "Inspect one live MCP tool schema before calling.", map[string]string{"connection_id": "server ID", "tool": "tool name"}},
 		Capability{"mcp.search_tools", "Bounded live tool search; reports searched/unavailable/truncated scope.", map[string]string{"query": "string", "connection_id": "optional server ID", "limit": "integer"}},
-		Capability{"mcp.call_tool", "Call configured MCP tool with exact data. Do not replay uncertain remote writes.", map[string]string{"connection_id": "server ID", "tool": "tool name", "arguments": "object matching tool input schema"}},
+		Capability{"mcp.call_tool", "Call configured MCP tool with exact data. Do not replay uncertain remote writes. A result over the host bridge limit is saved whole to a private file and returned as {result_file: {path, bytes}, note}; images still attach.", map[string]string{"connection_id": "server ID", "tool": "tool name", "arguments": "object matching tool input schema"}},
 	)
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,8 +44,8 @@ func TestMCPHostResultLimitsFailExplicitlyWithoutPartialSchemas(t *testing.T) {
 	m, calls := oversizedMCPFixture(t)
 	e := &Engine{MCP: m}
 	_, err := e.mcpCapability(context.Background(), "mcp.call_tool", json.RawMessage(`{"connection_id":"fixture","tool":"large"}`))
-	if err == nil || !strings.Contains(err.Error(), "tool executed; result too large") || !strings.Contains(err.Error(), "do not repeat") {
-		t.Fatalf("missing executed/oversized warning %v", err)
+	if err == nil || !strings.Contains(err.Error(), "tool already ran") || !strings.Contains(err.Error(), "could not be saved") || !strings.Contains(err.Error(), "do not repeat") {
+		t.Fatalf("missing executed/unsaved warning %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Fatal("uncertain tool repeated")
@@ -54,22 +55,28 @@ func TestMCPHostResultLimitsFailExplicitlyWithoutPartialSchemas(t *testing.T) {
 		t.Fatalf("partial or generic discovery result %s %v", raw, err)
 	}
 }
-func TestMCPActualKernelOversizedResultIsActionableNotInvalidJSON(t *testing.T) {
+func TestMCPActualKernelOversizedResultIsSavedAndReadBack(t *testing.T) {
 	m, calls := oversizedMCPFixture(t)
 	step := 0
+	code := fmt.Sprintf(`import json, os
+r = await stead.a.mcp.call_tool(connection_id="fixture", tool="large")
+f = r["result_file"]
+full = json.load(open(f["path"], encoding="utf-8"))
+print(sorted(r), f["bytes"] == os.path.getsize(f["path"]), oct(os.stat(f["path"]).st_mode & 0o777), full == {"payload": "界" * %d})`, kernel.MaxHostBytes)
 	p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
 		step++
 		if step == 1 {
-			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("large-mcp", `await stead.a.mcp.call_tool(connection_id="fixture", tool="large")`)}}, nil
+			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("large-mcp", code)}}, nil
 		}
 		last := r.Messages[len(r.Messages)-1].Text
-		if !strings.Contains(last, "tool executed; result too large") || strings.Contains(last, "invalid JSON") || !strings.Contains(last, "do not repeat") {
-			t.Fatalf("unhelpful oversized error: %s", last)
+		if !strings.Contains(last, "['note', 'result_file'] True 0o600 True") {
+			t.Fatalf("oversized result not saved whole: %s", last)
 		}
-		return provider.Result{Text: "not retried"}, nil
+		return provider.Result{Text: "read back"}, nil
 	})
 	e, id := reviewEngine(t, p)
 	e.MCP = m
+	e.Config.BoardHome = t.TempDir()
 	if _, err := e.Respond(context.Background(), id, "run once"); err != nil {
 		t.Fatal(err)
 	}
