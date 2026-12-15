@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 var (
@@ -85,6 +86,12 @@ type Store struct {
 
 // Open opens a filesystem path, or :memory:. The parent directory must exist.
 func Open(path string) (*Store, error) {
+	return OpenWithConnector(path, sqlite.NewConnector)
+}
+
+// OpenWithConnector lets callers instrument SQLite connections without changing
+// the store DSN, connection limits or schema initialization.
+func OpenWithConnector(path string, connect func(string) (driver.Connector, error)) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("store: empty path")
 	}
@@ -102,10 +109,11 @@ func Open(path string) (*Store, error) {
 		dsn += "&"
 	}
 	dsn += "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
+	connector, err := connect(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db}

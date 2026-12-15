@@ -44,6 +44,7 @@ go test -race -count=1 ./...
 (cd desktop/frontend && npm ci --ignore-scripts && npm run build && npm test)   # committed dist/ must match the build
 (cd provider && npm ci --ignore-scripts && npm run check && npm test)
 "$STEAD_TEST_PYTHON" -m unittest discover -s python -v
+"$STEAD_TEST_PYTHON" -m unittest discover -s tests/resident -v
 "$STEAD_TEST_PYTHON" -m unittest discover -s scripts -p 'test_*.py' -v
 go build -o /tmp/stead-candidate ./cmd/stead
 "$STEAD_TEST_PYTHON" tests/acceptance/run.py --stead /tmp/stead-candidate --python "$STEAD_TEST_PYTHON" -v

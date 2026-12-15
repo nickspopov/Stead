@@ -150,7 +150,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         // `thread: {type: "create"}` (the id itself stays local; the bridge's one process per request never
         // continues a thread). Kimi ignores it under default retention.
         ...(sessionId !== undefined ? { sessionId } : {}),
-        // none, short (pi-ai default) or long: Anthropic cache_control ttl 1h, Codex long retention.
+        // Long requests a 1h Anthropic TTL. Codex sends the same request for short and long.
         ...(cacheRetention !== undefined ? { cacheRetention } : {}),
       })) {
         if (payloadError) throw payloadError;
