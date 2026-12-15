@@ -164,5 +164,19 @@
         "connected": false
       }
     }
+  },
+  {
+    "seq": 1301,
+    "cursor": "d1a5e7c0ffee4b2a:1301",
+    "profile_id": "default",
+    "conversation_id": "7e51de0000000000000000000000000a",
+    "kind": "resident.reply",
+    "payload": {
+      "run_id": "a11ce000000000000000000000000020",
+      "kind": "final",
+      "audience": "local",
+      "message_id": 205,
+      "target_message_id": 201
+    }
   }
 ]

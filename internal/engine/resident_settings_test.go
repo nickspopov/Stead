@@ -1,0 +1,305 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/store"
+)
+
+func settingsCall(e *Engine, id string, args map[string]any) (ResidentSettingsView, error) {
+	payload, _ := json.Marshal(args)
+	raw, err := e.capability(context.Background(), id, "resident.settings", payload)
+	var view ResidentSettingsView
+	if err == nil {
+		err = json.Unmarshal(raw, &view)
+	}
+	return view, err
+}
+
+func TestResidentSettingsCapability(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	e.Config.MemoryPrompt = "# Memory and continuity\nMemory body."
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := e.Tasks.Spawn(ctx, id, "helper", "wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read ResidentSettingsView
+	if err = json.Unmarshal(describedCall(t, e, id, "resident.settings", map[string]any{}), &read); err != nil {
+		t.Fatal(err)
+	}
+	describedCall(t, e, id, "resident.settings", map[string]any{"preview": true, "prompt": "p", "budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 8, "instructions": map[string]bool{"recall": false}, "revision": read.Revision})
+	defaults := store.DefaultResidentSettings()
+	if read.Prewarm != "unsupported" || read.Mode != store.ResidentOn || read.Epoch != 1 || read.Revision == "" || read.Settings.MergeFanIn != 4 || read.Units["foldTokens"] != "UTF-8 bytes at most per fold text" ||
+		read.Instructions != residentInstructions(e.Config.MemoryPrompt, defaults, false, "") || !strings.Contains(read.Applies, "next run") {
+		t.Fatalf("read %+v", read)
+	}
+	for _, caller := range []string{other, child.ID} {
+		if _, err = settingsCall(e, caller, map[string]any{}); err == nil || !strings.Contains(err.Error(), "only the Resident") {
+			t.Fatalf("caller %s: %v", caller, err)
+		}
+	}
+	for _, args := range []map[string]any{
+		{"agreement": true, "revision": read.Revision},
+		{"mode": "off", "revision": read.Revision},
+		{"model": "x", "revision": read.Revision},
+		{"conversation": other, "revision": read.Revision},
+		{"instructions": map[string]bool{"weather": true}, "revision": read.Revision},
+		{"tailTokens": defaults.BudgetTokens, "revision": read.Revision},
+		{"mergeFanIn": 1, "revision": read.Revision},
+		{"tailTokens": 9000},
+		{"revision": read.Revision},
+	} {
+		if _, err = settingsCall(e, id, args); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+	}
+	preview, err := settingsCall(e, id, map[string]any{"preview": true, "instructions": map[string]bool{"recall": false, "folding": false}})
+	if err != nil || strings.Contains(preview.Instructions, "## Recall") || strings.Contains(preview.Instructions, "## Folding") || !strings.Contains(preview.Instructions, "## Communication") {
+		t.Fatalf("preview %v %q", err, preview.Instructions)
+	}
+	if again, _ := settingsCall(e, id, map[string]any{}); again.Revision != read.Revision || again.Settings != read.Settings {
+		t.Fatal("preview wrote")
+	}
+	none := map[string]bool{"communication": false, "folding": false, "recall": false, "memory": false, "heartbeat": false, "selfManagement": false}
+	cleared, err := settingsCall(e, id, map[string]any{"instructions": none, "tailTokens": 9000, "revision": read.Revision})
+	if err != nil || cleared.Instructions != "" || cleared.Settings.TailTokens != 9000 || cleared.Revision == read.Revision || cleared.Settings.Prompt != "" {
+		t.Fatalf("all notes off: %v %+v", err, cleared)
+	}
+	// A retry with the stale revision fails every time and changes nothing.
+	for range 2 {
+		if _, err = settingsCall(e, id, map[string]any{"tailTokens": 8000, "revision": read.Revision}); !errors.Is(err, store.ErrInvalidState) {
+			t.Fatalf("stale retry: %v", err)
+		}
+	}
+	if state, _ := e.Store.Resident(ctx, id); state.Settings.TailTokens != 9000 || state.Settings.Instructions != (store.ResidentInstructions{}) {
+		t.Fatalf("stored %+v", state.Settings)
+	}
+	recall := true
+	owner, err := e.UpdateResidentSettings(ctx, cleared.Revision, ResidentSettingsPatch{Instructions: &ResidentInstructionsPatch{Recall: &recall}}, false)
+	if err != nil || !strings.Contains(owner.Instructions, "## Recall") || strings.Contains(owner.Instructions, "## Memory") {
+		t.Fatalf("owner write: %v %q", err, owner.Instructions)
+	}
+	if messages, _ := e.Store.Messages(ctx, id); len(messages) != 0 {
+		t.Fatalf("a settings change wrote history: %v", messages)
+	}
+	// Concurrent owner writes from one revision: exactly one lands.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fold := 1000 + i
+			_, err := e.UpdateResidentSettings(ctx, owner.Revision, ResidentSettingsPatch{FoldTokens: &fold}, false)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	landed := 0
+	for err := range errs {
+		if err == nil {
+			landed++
+		} else if !errors.Is(err, store.ErrInvalidState) {
+			t.Fatal(err)
+		}
+	}
+	if landed != 1 {
+		t.Fatalf("%d concurrent writes landed", landed)
+	}
+	current, err := e.ResidentSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.BeginResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = settingsCall(e, id, map[string]any{}); !errors.Is(err, ErrResidentOff) {
+		t.Fatalf("stopping Resident read: %v", err)
+	}
+	stopped, err := e.ResidentSettings(ctx)
+	if err != nil || stopped.Mode != store.ResidentStopping || stopped.Revision == current.Revision {
+		t.Fatalf("owner read while stopping: %v %+v", err, stopped)
+	}
+	fold := 1500
+	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{FoldTokens: &fold}, false); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatalf("owner write while stopping: %v", err)
+	}
+	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{FoldTokens: &fold}, true); err != nil {
+		t.Fatalf("owner preview while stopping: %v", err)
+	}
+	if after, _ := e.ResidentSettings(ctx); after.Settings != current.Settings {
+		t.Fatal("settings changed while stopping")
+	}
+}
+
+// A Python cell changes the settings mid-run: the run keeps its admitted
+// prompt, the next run and its retry after a provider failure use the new one.
+func TestResidentSettingsFromPythonApplyFromNextRun(t *testing.T) {
+	ctx := context.Background()
+	var requests []provider.Request
+	var reply func(int) (provider.Result, error)
+	p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		requests = append(requests, r)
+		return reply(len(requests))
+	})
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, p, nil)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := `import json
+v = stead.resident.settings()
+w = stead.resident.settings(tailTokens=3001, autoReply=False, instructions={"recall": False}, revision=v["revision"])
+print(json.dumps({"before": v["settings"]["tailTokens"], "after": w["settings"]["tailTokens"], "recall": "## Recall" in w["instructions"]}))`
+	reply = func(n int) (provider.Result, error) {
+		if n == 1 {
+			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("c1", cell)}}, nil
+		}
+		return provider.Result{Text: "done"}, nil
+	}
+	if _, err = e.Respond(ctx, id, "tune yourself"); err != nil || len(requests) != 2 {
+		t.Fatalf("run: %v after %d requests", err, len(requests))
+	}
+	var out struct {
+		Before, After int
+		Recall        bool
+	}
+	decodeCell(t, requests[1], "c1", &out)
+	if out.Before != 24000 || out.After != 3001 || out.Recall {
+		t.Fatalf("cell saw %+v", out)
+	}
+	if run := latestResidentRun(t, e, id); run.Reply != "auto" {
+		t.Fatalf("the run in progress lost its admitted autoReply: %+v", run)
+	}
+	if requests[1].System != requests[0].System || !strings.Contains(requests[0].System, "verbatim tail 24000 units") || !strings.Contains(requests[0].System, "## Recall") {
+		t.Fatal("the admitted prompt changed within the run")
+	}
+	reply = func(n int) (provider.Result, error) {
+		if n == 3 {
+			return provider.Result{}, errors.New("provider unavailable")
+		}
+		return provider.Result{Text: "again"}, nil
+	}
+	if _, err = e.Respond(ctx, id, "next"); err == nil {
+		t.Fatal("provider failure not reported")
+	}
+	if _, err = e.Respond(ctx, id, "retry"); err != nil || len(requests) != 4 {
+		t.Fatalf("retry: %v after %d requests", err, len(requests))
+	}
+	for _, r := range requests[2:] {
+		if !strings.Contains(r.System, "verbatim tail 3001 units") || strings.Contains(r.System, "## Recall") {
+			t.Fatalf("next run prompt lacks the new settings: %.300q", r.System)
+		}
+	}
+	if requests[3].System != requests[2].System {
+		t.Fatal("retry after a provider failure changed the prompt")
+	}
+	if run := latestResidentRun(t, e, id); run.Reply != "manual" {
+		t.Fatalf("the next run ignored autoReply false: %+v", run)
+	}
+}
+
+func latestResidentRun(t *testing.T, e *Engine, id string) store.ResidentRunView {
+	t.Helper()
+	run, _, err := e.Store.LatestRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := e.Store.ResidentRun(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func TestResidentSettingsAutoReplyAndSlack(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	e.Config.MemoryPrompt = "# Memory and continuity\nMemory body."
+	e.Config.SlackConfigured = true
+	e.Config.BoardHome = t.TempDir()
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := settingsCall(e, id, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		slack map[string]any
+		want  store.ResidentSlack
+	}{
+		{map[string]any{"mentions": true}, store.ResidentSlack{Mentions: true}},
+		{map[string]any{"dm": true}, store.ResidentSlack{DM: true, Mentions: true}},
+		{map[string]any{"dm": false}, store.ResidentSlack{Mentions: true}},
+	} {
+		if view, err = settingsCall(e, id, map[string]any{"slack": step.slack, "revision": view.Revision}); err != nil || view.Settings.Slack != step.want || !view.Settings.AutoReply {
+			t.Fatalf("slack %v: %v %+v", step.slack, err, view.Settings)
+		}
+	}
+	for _, bad := range []map[string]any{{"slack": map[string]any{"channel": "C1"}}, {"slack": map[string]any{"dm": "yes"}}, {"autoReply": "no"}} {
+		bad["revision"] = view.Revision
+		if _, err = settingsCall(e, id, bad); err == nil {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+	blocks := map[[2]bool]string{}
+	for _, communication := range []bool{true, false} {
+		for _, autoReply := range []bool{true, false} {
+			preview, err := settingsCall(e, id, map[string]any{"preview": true, "autoReply": autoReply, "instructions": map[string]bool{"communication": communication}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view, err = settingsCall(e, id, map[string]any{"autoReply": autoReply, "instructions": map[string]bool{"communication": communication}, "revision": view.Revision}); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := e.Store.Resident(ctx, id)
+			if err != nil || stored.Settings.AutoReply != autoReply || stored.Settings.Instructions.Communication != communication {
+				t.Fatalf("stored %+v %v", stored.Settings, err)
+			}
+			want := residentInstructions(e.Config.MemoryPrompt, stored.Settings, true, "")
+			if view.Instructions != want || preview.Instructions != want || strings.Contains(want, "## Communication") != communication {
+				t.Fatalf("communication %v autoReply %v: block %q", communication, autoReply, view.Instructions)
+			}
+			blocks[[2]bool{communication, autoReply}] = want
+		}
+	}
+	if !strings.Contains(blocks[[2]bool{true, true}], "Auto:") || !strings.Contains(blocks[[2]bool{true, false}], "Manual:") {
+		t.Fatal("communication note does not reflect the selected delivery mode")
+	}
+	if blocks[[2]bool{false, true}] != blocks[[2]bool{false, false}] {
+		t.Fatal("autoReply changed the block while the communication note is off")
+	}
+	if err = e.BeginResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := e.ResidentSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{AutoReply: &on, Slack: &ResidentSlackPatch{DM: &on}}, false); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatalf("write while stopping: %v", err)
+	}
+	if after, _ := e.ResidentSettings(ctx); after.Settings != stopped.Settings {
+		t.Fatal("settings changed while stopping")
+	}
+}

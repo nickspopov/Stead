@@ -33,6 +33,20 @@ type Event struct {
 
 	// JobID and OccurrenceID are set on job.occurred.
 	JobID, OccurrenceID string
+
+	// Reply is set on resident.reply.
+	Reply *ResidentReply
+}
+
+// ResidentReply is a committed Resident reply decision: a final selected for
+// input TargetMessageID (Kind final, MessageID the final row) or an explicit
+// action (Kind message or reaction, ActionSeq and ActionID).
+type ResidentReply struct {
+	Kind, Audience  string
+	MessageID       int64
+	ActionSeq       int64
+	ActionID        string
+	TargetMessageID int64
 }
 
 // Event kinds emitted by Engine.
@@ -47,6 +61,7 @@ const (
 	// EventMemoryCommitted covers agent memory.write/memory.delete only, not
 	// compaction commits.
 	EventMemoryCommitted = "memory.committed"
+	EventResidentReply   = "resident.reply"
 )
 
 // Observer (Engine.Observer, optional) receives events after the corresponding store commit. Implementations
@@ -67,12 +82,39 @@ func (e *Engine) observeRun(ctx context.Context, kind, id, run, status string) {
 		return
 	}
 	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status})
+	if kind == EventRunFinished && status == "completed" {
+		e.observeResidentFinal(context.WithoutCancel(ctx), id, run)
+	}
 	if e.Tasks == nil {
 		return
 	}
 	if parent, isChild, err := e.Tasks.Parent(context.WithoutCancel(ctx), id); err == nil && isChild {
 		e.observe(Event{Kind: EventChildChanged, ConversationID: parent, ChildID: id, RunID: run, Status: status})
 	}
+}
+
+// observeResidentFinal reports a final the finished run selected for one of
+// its inputs; ordinary runs and runs without a selected final report nothing.
+func (e *Engine) observeResidentFinal(ctx context.Context, id, run string) {
+	view, err := e.Store.ResidentRun(ctx, run)
+	if err != nil || view.FinalTargetID == 0 {
+		return
+	}
+	for _, in := range view.Inputs {
+		if in.MessageID == view.FinalTargetID {
+			e.observe(Event{Kind: EventResidentReply, ConversationID: id, RunID: run,
+				Reply: &ResidentReply{Kind: "final", Audience: in.Audience, MessageID: view.FinalMessageID, TargetMessageID: in.MessageID}})
+		}
+	}
+}
+
+// observeResidentAction reports a newly recorded explicit Resident action.
+func (e *Engine) observeResidentAction(a store.ResidentAction) {
+	if e.Observer == nil {
+		return
+	}
+	e.observe(Event{Kind: EventResidentReply, ConversationID: a.ConversationID, RunID: a.RunID,
+		Reply: &ResidentReply{Kind: a.Kind, Audience: a.Audience, ActionSeq: a.Seq, ActionID: a.ID, TargetMessageID: a.TargetMessageID}})
 }
 
 // observeMessages reports committed history rows; each message carries its row ID.

@@ -236,6 +236,8 @@ type Conversation struct {
 	// Queued counts pending inputs of all modes (Host.QueueCounts); filled
 	// by GET /v1/conversations only, absent when zero.
 	Queued int `json:"queued,omitempty"`
+	// Resident is set on the profile's Resident only.
+	Resident *ConversationResident `json:"resident,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.
@@ -421,6 +423,10 @@ type InputPayload struct {
 	// Source.Via is voice and the turn gets the host's voice instruction.
 	// follow_up in a local root only.
 	Voice *VoiceInput `json:"voice,omitempty"`
+	// ResidentEpoch, when set, admits the input only while the conversation
+	// is the Resident On at this epoch; otherwise 403 read_only and nothing
+	// is admitted.
+	ResidentEpoch int64 `json:"resident_epoch,omitempty"`
 }
 
 // VoiceInput is InputPayload.Voice. Context is the earlier voice dialogue, at

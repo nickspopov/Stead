@@ -172,6 +172,82 @@ export interface Conversation {
   last_activity_at?: string;
   /** Pending inputs (all modes) not yet started; absent when zero or from older daemons. */
   queued?: number;
+  /** Present only on the profile's Resident. */
+  resident?: ConversationResident;
+}
+
+/** Durable local-reply watermark: the Resident is unread when either part exceeds the seen one. */
+export interface ReplyMark {
+  message_id: number;
+  action_seq: number;
+}
+
+export interface ConversationResident {
+  mode: "on" | "stopping" | "off";
+  epoch: number;
+  local_reply: ReplyMark;
+}
+
+/** Row provenance (internal/localapi Source). */
+export interface Source {
+  kind: string;
+  via?: string;
+  id?: string;
+  name?: string;
+  relation?: string;
+  event?: string;
+  job_kind?: string;
+  status?: string;
+  update?: boolean;
+  work_id?: string;
+  request_id?: string;
+  origin_request_id?: string;
+}
+
+export type ChatKind = "input" | "final" | "message" | "reaction";
+export type ChatAudience = "local" | "slack";
+
+/** One communication item of the Resident chat; key is the stable merge key. */
+export interface ChatItem {
+  key: string;
+  kind: ChatKind;
+  audience: ChatAudience;
+  run_id: string;
+  message_id?: number;
+  action_seq?: number;
+  action_id?: string;
+  target_message_id?: number;
+  text?: BoundedText;
+  /** Inputs only. */
+  source?: Source;
+  /** Inputs only: running | failed | cancelled | interrupted | replied | silent | unsent. */
+  outcome?: string;
+  /** Slack actions only; recorded is not delivered. */
+  delivery?: string;
+  created_at?: string;
+}
+
+/** GET …/conversations/{id}/chat (capability "resident.chat"); items oldest first. */
+export interface ChatPage {
+  conversation_id: string;
+  items: ChatItem[];
+  has_more: boolean;
+  /** The before cursor of the next older page; present when has_more. */
+  next_before?: string;
+  local_reply: ReplyMark;
+}
+
+/** Payload of the "resident.reply" event. */
+export interface ResidentReplyPayload {
+  run_id: string;
+  kind: Exclude<ChatKind, "input">;
+  audience: ChatAudience;
+  /** Finals only. */
+  message_id?: number;
+  /** Actions only. */
+  action_seq?: number;
+  action_id?: string;
+  target_message_id?: number;
 }
 
 export interface ConversationList {
@@ -442,6 +518,7 @@ export type EventKind =
   | "memory.committed"
   | "snapshot.invalidate"
   | "profile.changed"
+  | "resident.reply"
   | "resync";
 
 export interface ApiEvent {

@@ -120,7 +120,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -281,6 +281,11 @@ func (s *server) project(ctx context.Context, view store.ConversationView, origi
 	}
 	if provider, model, thinking, err := s.Engine.ConversationModel(ctx, view.ID); err == nil {
 		c.Model = localapi.ModelSelection{Provider: provider, Model: model, Thinking: thinking}
+	}
+	if state, err := s.Engine.Store.Resident(ctx, view.ID); err == nil {
+		if final, seq, err := s.Engine.Store.ResidentLocalReply(ctx, view.ID); err == nil {
+			c.Resident = &localapi.ConversationResident{Mode: state.Mode, Epoch: state.Epoch, LocalReply: localapi.ReplyMark{MessageID: final, ActionSeq: seq}}
+		}
 	}
 	if view.RunID != "" {
 		c.LastRun = &localapi.RunState{ID: view.RunID, Status: view.RunStatus, StartedAt: nsTime(view.RunStartedNS), FinishedAt: nsTime(view.RunFinishedNS)}
@@ -673,6 +678,78 @@ func (s *server) history(w http.ResponseWriter, r *http.Request) error {
 	}
 	if page.Rows, page.Runs, err = s.transcript(r.Context(), id, messages); err != nil {
 		return err
+	}
+	return writeJSON(w, http.StatusOK, page)
+}
+
+// chat pages the Resident Chat (localapi.ChatPage); other conversations are
+// not_found with reason not_resident.
+func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	limit, err := intParam(r, "limit", limits.MaxPageRows, 1, limits.MaxPageRows)
+	if err != nil {
+		return err
+	}
+	var before store.ResidentChatCursor
+	if cursor := r.URL.Query().Get("before"); cursor != "" {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(cursor)
+		parts := strings.Split(string(raw), ":")
+		var parseErr error
+		if decodeErr == nil && len(parts) == 3 {
+			if before.NS, parseErr = strconv.ParseInt(parts[0], 10, 64); parseErr == nil {
+				if before.Source, parseErr = strconv.Atoi(parts[1]); parseErr == nil {
+					before.ID, parseErr = strconv.ParseInt(parts[2], 10, 64)
+				}
+			}
+		}
+		if decodeErr != nil || len(parts) != 3 || parseErr != nil || before == (store.ResidentChatCursor{}) {
+			return invalid("invalid cursor")
+		}
+	}
+	if _, err = s.conversationView(ctx, id); err != nil {
+		return err
+	}
+	if _, err = s.Engine.Store.Resident(ctx, id); errors.Is(err, store.ErrNotFound) {
+		e := notFound("Resident conversation")
+		e.Body.Details = map[string]string{"reason": localapi.ReasonNotResident}
+		return e
+	} else if err != nil {
+		return err
+	}
+	// The mark is read first: a reply committed between the two reads is in
+	// the items but not yet in the mark, so it cannot be marked seen unshown.
+	page := localapi.ChatPage{ConversationID: id, Items: []localapi.ChatItem{}}
+	if page.LocalReply.MessageID, page.LocalReply.ActionSeq, err = s.Engine.Store.ResidentLocalReply(ctx, id); err != nil {
+		return err
+	}
+	entries, next, more, err := s.Engine.Store.ResidentChat(ctx, id, before, limit)
+	if err != nil {
+		return err
+	}
+	page.HasMore = more
+	if more {
+		page.NextBefore = base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%d:%d", next.NS, next.Source, next.ID))
+	}
+	for _, e := range entries {
+		text := bounded(e.Text, len(e.Text), limits.MaxTextBytes)
+		item := localapi.ChatItem{Kind: e.Kind, Audience: e.Audience, RunID: e.RunID, MessageID: e.MessageID, ActionSeq: e.ActionSeq, ActionID: e.ActionID,
+			TargetMessageID: e.TargetMessageID, Text: &text, Outcome: e.Outcome, CreatedAt: nsTime(e.CreatedNS), InputKey: e.InputKey}
+		switch e.Kind {
+		case localapi.ChatInput:
+			item.Key = "m:" + strconv.FormatInt(e.MessageID, 10)
+			item.Source = row(store.MessageView{Source: e.Source}, "", nil, nil).Source
+		case localapi.ChatFinal:
+			item.Key = "f:" + strconv.FormatInt(e.MessageID, 10)
+		default:
+			item.Key = "a:" + strconv.FormatInt(e.ActionSeq, 10)
+		}
+		page.Items = append(page.Items, item)
+	}
+	if s.ChatReceipts != nil {
+		if err = s.ChatReceipts(ctx, &page); err != nil {
+			return err
+		}
 	}
 	return writeJSON(w, http.StatusOK, page)
 }

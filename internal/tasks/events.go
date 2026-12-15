@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -46,6 +47,9 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 	epoch, fenceErr := s.epoch(ctx, conversation, 0)
 	if fenceErr != nil && !errors.Is(fenceErr, ErrFenced) {
 		return Admission{}, fenceErr
+	}
+	if want := input.ResidentEpoch(ctx); want != 0 && fenceErr == nil && epoch != want {
+		fenceErr = ErrFenced
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

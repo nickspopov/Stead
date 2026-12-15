@@ -31,6 +31,7 @@ var fixtureTypes = map[string]func() any{
 	"snapshot":                func() any { return new(Snapshot) },
 	"history":                 func() any { return new(HistoryPage) },
 	"history_after":           func() any { return new(HistoryPage) },
+	"chat":                    func() any { return new(ChatPage) },
 	"work":                    func() any { return new(WorkTree) },
 	"jobs":                    func() any { return new(JobList) },
 	"shells":                  func() any { return new(ShellList) },
@@ -74,6 +75,7 @@ var eventPayloads = map[string]func() any{
 	EventMemoryCommitted:    func() any { return new(MemoryPayload) },
 	EventSnapshotInvalidate: func() any { return new(InvalidatePayload) },
 	EventResync:             func() any { return new(ResyncPayload) },
+	EventResidentReply:      func() any { return new(ResidentReplyPayload) },
 	EventProfileChanged:     func() any { return new(Profile) },
 }
 

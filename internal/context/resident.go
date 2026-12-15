@@ -782,6 +782,9 @@ func withEventTimes(history []store.Message, before carry) []store.Message {
 			if before.turn != 0 {
 				line += "; " + since(at.Sub(time.Unix(0, before.turn))) + " after your previous turn"
 			}
+			if msg.ID > 0 {
+				line += fmt.Sprintf("; [m%d]", msg.ID)
+			}
 			shown[i].Text += line
 		}
 		before.see(msg)

@@ -118,7 +118,11 @@ func residentInstructions(memoryPrompt string, settings store.ResidentSettings, 
 		if slack {
 			reach = "The owner reaches you in the local Stead chat and, when Slack routes a message here, in Slack."
 		}
-		notes = append(notes, "## Communication\n"+reach+" Source and audience belong to each message (its labels and [Slack: ...] line), not to this conversation: answer each where it came from, and never carry a private summary into a group channel. When a message needs no answer, end the turn with an empty answer; silence is a normal outcome.")
+		mode := "Manual: final text is not sent, even locally."
+		if settings.AutoReply {
+			mode = "Auto: a nonempty final answers the current direct input where it came from, unless you explicitly answered or reacted to it. Host events have no automatic reply."
+		}
+		notes = append(notes, "## Communication\n"+reach+" "+mode+" Use stead.resident.reply(text) or stead.resident.react(emoji) for an explicit action. To answer an earlier direct input, pass its numeric message ID as to. Without a direct input, an untargeted explicit message goes only to the local chat. Never carry a private summary into a group. Silence is normal; leave the final empty when nothing needs saying.")
 	}
 	if selected.Folding {
 		notes = append(notes, fmt.Sprintf("## Folding\nWhen your visible context passes about %d tokens, Stead folds the closed part older than the newest %d estimated units, in segments of about %d units, into folds of at most %d UTF-8 bytes that your model writes in the first person. Text counts one unit per UTF-8 byte in the tail and segment estimates. Folds appear under Folded history with their message ranges; stead.recall.summaries() lists folds, including prepared ones, and stead.recall.read returns the originals. stead.session.notes are shown whole in every request.", settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens))
@@ -134,7 +138,7 @@ func residentInstructions(memoryPrompt string, settings store.ResidentSettings, 
 		notes = append(notes, "## Heartbeat\nA [heartbeat NAME] turn is a real turn: do what is due, and when nothing is, end it with an empty answer. It is not a request to report.")
 	}
 	if selected.SelfManagement {
-		notes = append(notes, fmt.Sprintf("## Settings\nThis prompt was built from your Resident settings: context budget %d tokens, verbatim tail %d units, segment %d units, fold %d UTF-8 bytes. A change applies from the next run, not the one in progress.", settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens))
+		notes = append(notes, fmt.Sprintf("## Settings\nRead, preview or change settings with stead.resident.settings. This prompt was built from your Resident settings: context budget %d tokens, verbatim tail %d units, segment %d units, fold %d UTF-8 bytes. A change applies from the next run, not the one in progress.", settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens))
 	}
 	if scoped != "" {
 		notes = append(notes, scoped)

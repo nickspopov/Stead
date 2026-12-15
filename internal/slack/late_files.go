@@ -13,7 +13,8 @@ import (
 func attachLate(ctx context.Context, tx *sql.Tx, physical string, incoming []Attachment) error {
 	var seq int64
 	var body, state, routeID string
-	err := tx.QueryRowContext(ctx, `SELECT seq,body,state,route_id FROM inbox WHERE physical=? AND kind IN ('message','mention')`, physical).Scan(&seq, &body, &state, &routeID)
+	var epoch int64
+	err := tx.QueryRowContext(ctx, `SELECT seq,body,state,route_id,resident_epoch FROM inbox WHERE physical=? AND kind IN ('message','mention')`, physical).Scan(&seq, &body, &state, &routeID, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -62,7 +63,7 @@ func attachLate(ctx context.Context, tx *sql.Tx, physical string, incoming []Att
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO inbox(physical,body,kind,channel,thread,route_id,source_seq) VALUES(?,?,'attachment_update',?,?,?,?)`, amendment.EventID, string(amendmentBody), amendment.Channel, amendment.Thread, routeID, seq)
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO inbox(physical,body,kind,channel,thread,route_id,source_seq,resident_epoch) VALUES(?,?,'attachment_update',?,?,?,?,?)`, amendment.EventID, string(amendmentBody), amendment.Channel, amendment.Thread, routeID, seq, epoch)
 		if err != nil {
 			return err
 		}

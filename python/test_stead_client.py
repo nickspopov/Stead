@@ -196,6 +196,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         module.audio.attach(path="/tmp/voice.wav")
         await module.a.video.view(source_ref="sediment://file_test", start=3)
         module.reflection.settings()
+        module.resident.settings(tailTokens=9000, revision="r1")
+        module.resident.turn_off()
         module.runtime.info()
         module.agents.progress("halfway")
         self.assertEqual(calls, [
@@ -204,7 +206,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             ("recall.read", dict(message_id=42, before=1)), ("recall.summaries", {}),
             ("audio.attach", dict(path="/tmp/voice.wav")),
             ("video.view", dict(source_ref="sediment://file_test", start=3)),
-            ("reflection.settings", {}), ("runtime.info", {}), ("agents.progress", dict(text="halfway"))])
+            ("reflection.settings", {}), ("resident.settings", dict(tailTokens=9000, revision="r1")),
+            ("resident.turn_off", {}), ("runtime.info", {}), ("agents.progress", dict(text="halfway"))])
         calls.clear()
         with self.assertRaises(TypeError):
             module.memory.delete("a.md", path="b.md")

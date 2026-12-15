@@ -107,6 +107,8 @@ func TestInputCorrelationMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	execTestSQL(t, s, "DROP INDEX runs_input_key")
+	execTestSQL(t, s, "DROP INDEX runs_resident_final")
+	execTestSQL(t, s, "DROP INDEX runs_resident_local")
 	execTestSQL(t, s, "ALTER TABLE runs DROP COLUMN final_message_id")
 	execTestSQL(t, s, "ALTER TABLE runs DROP COLUMN input_key")
 	if err := s.Close(); err != nil {

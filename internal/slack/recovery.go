@@ -24,7 +24,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	rows, err := s.ledger.db.QueryContext(ctx, `SELECT seq,body,recover FROM inbox WHERE state='interrupted' AND (steer_root=0 OR steer_root=seq) AND kind IN ('message','mention','attachment_update') ORDER BY seq`)
+	rows, err := s.ledger.db.QueryContext(ctx, `SELECT seq,body,recover,resident_epoch,route_id FROM inbox WHERE state='interrupted' AND (steer_root=0 OR steer_root=seq) AND kind IN ('message','mention','attachment_update') ORDER BY seq`)
 	if err != nil {
 		return err
 	}
@@ -33,7 +33,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 	for rows.Next() {
 		var q queued
 		var marked bool
-		if err = rows.Scan(&q.Seq, &q.Body, &marked); err != nil {
+		if err = rows.Scan(&q.Seq, &q.Body, &marked, &q.ResidentEpoch, &q.RouteID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -50,6 +50,12 @@ func (s *Service) reconcile(ctx context.Context) error {
 		return err
 	}
 	for _, q := range pending {
+		if q.ResidentEpoch > 0 {
+			if err = s.reconcileResident(ctx, q, eligible[q.Seq]); err != nil {
+				return err
+			}
+			continue
+		}
 		text, completed, err := h.CompletedResponse(ctx, s.ledger.inputID(q.Seq))
 		if err != nil {
 			return fmt.Errorf("Slack engine delivery reconciliation: %w", err)
@@ -84,6 +90,16 @@ func (s *Service) replayUnstarted(ctx context.Context, q queued, eligible bool) 
 	if status != "unknown" {
 		_, err = s.ledger.db.ExecContext(ctx, `UPDATE inbox SET recover=0 WHERE seq=?`, q.Seq)
 		return err
+	}
+	if q.ResidentEpoch > 0 {
+		_, live, err := s.residentRoute(ctx, q)
+		if err != nil {
+			return err
+		}
+		if !live {
+			_, err = s.ledger.db.ExecContext(ctx, `UPDATE inbox SET state='ignored',recover=0,error=? WHERE seq=? AND state='interrupted'`, residentFencedNote, q.Seq)
+			return err
+		}
 	}
 	_, err = s.ledger.db.ExecContext(ctx, `UPDATE inbox SET state='pending',steer_root=0,recover=0,error='' WHERE seq=? AND state='interrupted'`, q.Seq)
 	return err

@@ -108,6 +108,9 @@ export const History = (p: string, conversationID: string, beforeMessageID: numb
   scoped<api.HistoryPage>("History", p, conversationID, beforeMessageID, limit);
 export const HistoryAfter = (p: string, conversationID: string, afterMessageID: number, limit: number) =>
   scoped<api.HistoryPage>("HistoryAfter", p, conversationID, afterMessageID, limit);
+/** Chat reads the Resident's chat; before "" is the newest page, else a page's next_before. */
+export const Chat = (p: string, conversationID: string, before: string, limit: number) =>
+  scoped<api.ChatPage>("Chat", p, conversationID, before, limit);
 export const Work = (p: string, rootID: string) => scoped<api.WorkTree>("Work", p, rootID);
 export const Jobs = (p: string) => scoped<api.JobList>("Jobs", p);
 export const Shells = (p: string, conversationID: string) => scoped<api.ShellList>("Shells", p, conversationID);

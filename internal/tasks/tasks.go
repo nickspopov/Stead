@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -367,6 +368,11 @@ func (s *Service) Start(parent context.Context) error {
 		return err
 	}
 	if _, err = tx.ExecContext(parent, `UPDATE work SET delivery_status='pending' WHERE delivery_status='delivering'`); err != nil {
+		return err
+	}
+	// A Resident heartbeat still queued from an earlier process never runs; one
+	// already absorbed has left pending in reconcileSteering above.
+	if err = s.expireHeartbeats(parent, tx, math.MaxInt64); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

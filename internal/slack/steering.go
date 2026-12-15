@@ -54,7 +54,7 @@ func (l *ledger) claimSteering(ctx context.Context, root queued, r route) ([]que
 		return nil, tx.Commit()
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT i.seq,i.body,i.kind FROM inbox i
- WHERE i.seq>? AND i.channel=? AND i.state='pending' AND i.kind IN ('message','mention') AND i.source_seq=0
+ WHERE i.seq>? AND i.channel=? AND i.state='pending' AND i.kind IN ('message','mention') AND i.source_seq=0 AND i.resident_epoch=0
  AND coalesce((SELECT a.route_id FROM aliases a WHERE a.key=? || i.thread),
  CASE WHEN json_extract(i.body,'$.direct')=1 THEN (SELECT a.route_id FROM aliases a WHERE a.key=?) END)=?
  AND NOT EXISTS (SELECT 1 FROM inbox c WHERE c.seq>? AND c.seq<i.seq AND c.channel=i.channel AND c.kind='command'

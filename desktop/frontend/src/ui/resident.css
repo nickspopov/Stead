@@ -1,0 +1,3 @@
+.chat-mode{display:flex;justify-content:flex-end;align-items:center;gap:var(--s2);padding-top:var(--s4)}
+.chat-note{margin:0 0 var(--s1);font:var(--t-caption);color:var(--text-3)}
+.chat-reaction .badge{flex:none}

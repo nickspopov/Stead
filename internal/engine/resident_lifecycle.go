@@ -68,8 +68,27 @@ func (e *Engine) AdmitHostStop(ctx context.Context, id string) (func(), error) {
 
 // BeginResidentStop closes intake before waiting for a turn. In particular a
 // tool can request this transition without waiting on its own conversation gate.
+// Slack routing is cleared in the same transition; when it was set, its
+// backup is written first and a failure leaves the Resident On. Stop attempts
+// are serialized from the read to the commit, so a losing attempt cannot
+// replace the winner's backup of the same epoch; the drain is not covered.
 func (e *Engine) BeginResidentStop(ctx context.Context, id string, epoch int64) error {
-	return e.Store.TransitionResident(ctx, id, epoch, store.ResidentOn, store.ResidentStopping)
+	residentStopMu.Lock()
+	defer residentStopMu.Unlock()
+	state, err := e.Store.Resident(ctx, id)
+	if err != nil {
+		return err
+	}
+	residentStopRead()
+	var backup *store.ResidentRoutingBackup
+	if state.Mode == store.ResidentOn && state.Epoch == epoch && state.Settings.Slack != (store.ResidentSlack{}) {
+		path, err := e.writeResidentRoutingBackup(id, epoch, state.Settings.Slack)
+		if err != nil {
+			return fmt.Errorf("resident stop: Slack routing backup failed; the Resident stays on: %w", err)
+		}
+		backup = &store.ResidentRoutingBackup{Conversation: id, Epoch: epoch, Path: path}
+	}
+	return e.Store.BeginResidentStop(ctx, id, epoch, state.Settings.Slack, backup)
 }
 
 // FinishResidentStop runs outside the turn. Errors leave the durable fence in

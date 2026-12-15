@@ -14,7 +14,9 @@ import (
 // absorbing the input (a parent's message makes a child's final notify the
 // parent); route is updated for later rows and goal cues of the run.
 func (e *Engine) taskSteering(ctx context.Context, conversation, run, primaryInputKey string, facts routeFacts, route *string) (bool, error) {
-	if e.Tasks == nil {
+	// A Slack input to the Resident owns a single thread. Even when both
+	// tasks have an empty delivery destination, local input cannot join it.
+	if e.Tasks == nil || input.ResidentEpoch(ctx) != 0 {
 		return false, nil
 	}
 	return e.Tasks.SteerExcept(ctx, conversation, primaryInputKey, func(key, text string, source store.Source, primary *tasks.FinalDelivery) error {

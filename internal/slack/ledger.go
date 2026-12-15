@@ -38,6 +38,8 @@ type route struct {
 	// ReplyOnly routes (from slack.post) only route owner replies; they never make the
 	// conversation Slack-origin nor serve as its canonical delivery anchor.
 	ReplyOnly bool
+	// ResidentEpoch is the Resident epoch the route was bound in; 0 is an ordinary route.
+	ResidentEpoch int64
 }
 type queued struct {
 	Seq       int64
@@ -45,6 +47,11 @@ type queued struct {
 	Event     inbound
 	Failed    bool
 	Recovered bool
+	// ResidentEpoch is the admission decision stored at receipt: the Resident
+	// epoch the input was addressed to, 0 for ordinary input. RouteID is set at
+	// receipt for Resident input.
+	ResidentEpoch int64
+	RouteID       string
 }
 type delivery struct {
 	ID, Channel, Thread, Text, User, FilePath, Operation, StreamTS string
@@ -185,7 +192,11 @@ func openLedger(path string) (*ledger, error) {
 			return nil, err
 		}
 	}
-	for _, column := range [][2]string{{"aliases", "seen_ts TEXT NOT NULL DEFAULT ''"}, {"routes", "reply_only INTEGER NOT NULL DEFAULT 0"}, {"inbox", "recover INTEGER NOT NULL DEFAULT 0"}} {
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS inbox_steer_root ON inbox(steer_root)`); err != nil {
+		l.close()
+		return nil, err
+	}
+	for _, column := range [][2]string{{"aliases", "seen_ts TEXT NOT NULL DEFAULT ''"}, {"routes", "reply_only INTEGER NOT NULL DEFAULT 0"}, {"inbox", "recover INTEGER NOT NULL DEFAULT 0"}, {"routes", "resident_epoch INTEGER NOT NULL DEFAULT 0"}, {"inbox", "resident_epoch INTEGER NOT NULL DEFAULT 0"}} {
 		var found int
 		if err = db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, column[0], strings.Fields(column[1])[0]).Scan(&found); err != nil {
 			l.close()
@@ -251,7 +262,7 @@ func threadKey(e inbound) string {
 	}
 	return aliasKey(e)
 }
-func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
+func (l *ledger) accept(ctx context.Context, e inbound, resident residentState) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -262,7 +273,7 @@ func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
 	if e.EventID == "" {
 		return false, errors.New("missing event identity")
 	}
-	if e.Kind == "command" || e.Kind == "stop" {
+	if (e.Kind == "command" || e.Kind == "stop") && !residentMessage(e) {
 		// Controls already use Fields; persist that same grammar for steering fences.
 		e.Text = strings.Join(strings.Fields(e.Text), " ")
 	}
@@ -283,8 +294,11 @@ func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
 			return false, err
 		}
 	}
-	var previous string
-	if scanErr := tx.QueryRowContext(ctx, `SELECT body FROM inbox WHERE physical=?`, physical).Scan(&previous); scanErr == nil {
+	mention := e.Kind == "mention"
+	var previous, previousState, previousKind string
+	var previousEpoch int64
+	scanErr := tx.QueryRowContext(ctx, `SELECT body,state,kind,resident_epoch FROM inbox WHERE physical=?`, physical).Scan(&previous, &previousState, &previousKind, &previousEpoch)
+	if scanErr == nil {
 		var prior inbound
 		if json.Unmarshal([]byte(previous), &prior) == nil {
 			if prior.Kind == "mention" {
@@ -303,14 +317,28 @@ func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
 	} else if !errors.Is(scanErr, sql.ErrNoRows) {
 		return false, scanErr
 	}
+	// The audience is decided once, when the input is first admitted, so Off/On or a
+	// replay cannot switch it. Only a real app_mention upgrades its plain message twin,
+	// and only while that message is unaddressed: ignored, or pending without a Resident
+	// stamp outside a DM. A stamped or mention row is never revived or decided again.
+	var epoch int64
+	var routeID string
+	upgrade := scanErr == nil && mention && previousKind == "message" && previousEpoch == 0 && (previousState == "ignored" || (previousState == "pending" && !e.Direct))
+	if scanErr != nil || upgrade {
+		if epoch, routeID, err = residentAdmitTx(ctx, tx, e, resident); err != nil {
+			return false, err
+		}
+	}
 	body, err := json.Marshal(e)
 	if err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO inbox(physical,body,kind,channel,thread) VALUES(?,?,?,?,?)
- ON CONFLICT(physical) DO UPDATE SET body=CASE WHEN inbox.state='pending' OR (excluded.kind='mention' AND inbox.state='ignored') THEN excluded.body ELSE inbox.body END,
- kind=CASE WHEN excluded.kind='mention' AND inbox.state IN ('pending','ignored') THEN excluded.kind ELSE inbox.kind END,
- state=CASE WHEN excluded.kind='mention' AND inbox.state='ignored' THEN 'pending' ELSE inbox.state END`, physical, string(body), e.Kind, e.Channel, e.Thread)
+	_, err = tx.ExecContext(ctx, `INSERT INTO inbox(physical,body,kind,channel,thread,resident_epoch,route_id) VALUES(?1,?2,?3,?4,?5,?6,?7)
+ ON CONFLICT(physical) DO UPDATE SET body=CASE WHEN inbox.state='pending' OR ?8 THEN excluded.body ELSE inbox.body END,
+ resident_epoch=CASE WHEN ?8 THEN excluded.resident_epoch ELSE inbox.resident_epoch END,
+ route_id=CASE WHEN ?8 THEN excluded.route_id ELSE inbox.route_id END,
+ kind=CASE WHEN ?8 OR (?9 AND inbox.state='pending') THEN 'mention' ELSE inbox.kind END,
+ state=CASE WHEN ?8 THEN 'pending' ELSE inbox.state END`, physical, string(body), e.Kind, e.Channel, e.Thread, epoch, routeID, upgrade, mention)
 	if err != nil {
 		return false, err
 	}
@@ -319,13 +347,13 @@ func (l *ledger) accept(ctx context.Context, e inbound) (bool, error) {
 		var lookupErr error
 		args := strings.Fields(e.Text)
 		if e.Text == "" {
-			lookupErr = tx.QueryRowContext(ctx, `SELECT r.id,r.conversation,r.channel,r.thread FROM aliases a JOIN routes r ON r.id=a.route_id WHERE a.key=?`, aliasKey(e)).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread)
+			lookupErr = tx.QueryRowContext(ctx, `SELECT r.id,r.conversation,r.channel,r.thread,r.resident_epoch FROM aliases a JOIN routes r ON r.id=a.route_id WHERE a.key=?`, aliasKey(e)).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread, &r.ResidentEpoch)
 		} else if len(args) == 2 && args[0] == "stop" {
-			lookupErr = tx.QueryRowContext(ctx, `SELECT id,conversation,channel,thread FROM routes WHERE id=?`, args[1]).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread)
+			lookupErr = tx.QueryRowContext(ctx, `SELECT id,conversation,channel,thread,resident_epoch FROM routes WHERE id=?`, args[1]).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread, &r.ResidentEpoch)
 		} else {
 			lookupErr = sql.ErrNoRows
 		}
-		if lookupErr == nil {
+		if lookupErr == nil && !resident.stale(r) {
 			var seq int64
 			if err = tx.QueryRowContext(ctx, `SELECT seq FROM inbox WHERE physical=?`, physical).Scan(&seq); err != nil {
 				return false, err
@@ -346,7 +374,7 @@ func (l *ledger) next(ctx context.Context, controls bool) (queued, error) {
 	if controls {
 		op = "IN"
 	}
-	err := l.db.QueryRowContext(ctx, `SELECT seq,body FROM inbox WHERE state='pending' AND (source_seq=0 OR EXISTS(SELECT 1 FROM inbox source WHERE source.seq=inbox.source_seq AND source.state NOT IN ('pending','running'))) AND kind `+op+` ('command','stop') ORDER BY seq LIMIT 1`).Scan(&q.Seq, &body)
+	err := l.db.QueryRowContext(ctx, `SELECT seq,body,resident_epoch,route_id FROM inbox WHERE state='pending' AND (source_seq=0 OR EXISTS(SELECT 1 FROM inbox source WHERE source.seq=inbox.source_seq AND source.state NOT IN ('pending','running'))) AND kind `+op+` ('command','stop') ORDER BY seq LIMIT 1`).Scan(&q.Seq, &body, &q.ResidentEpoch, &q.RouteID)
 	if err == nil {
 		q.Body = body
 		err = json.Unmarshal([]byte(body), &q.Event)
@@ -355,12 +383,12 @@ func (l *ledger) next(ctx context.Context, controls bool) (queued, error) {
 }
 func (l *ledger) byAlias(ctx context.Context, key string) (route, error) {
 	var r route
-	err := l.db.QueryRowContext(ctx, `SELECT r.id,r.conversation,r.channel,r.thread FROM aliases a JOIN routes r ON r.id=a.route_id WHERE a.key=?`, key).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread)
+	err := l.db.QueryRowContext(ctx, `SELECT r.id,r.conversation,r.channel,r.thread,r.reply_only,r.resident_epoch FROM aliases a JOIN routes r ON r.id=a.route_id WHERE a.key=?`, key).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread, &r.ReplyOnly, &r.ResidentEpoch)
 	return r, err
 }
 func (l *ledger) byID(ctx context.Context, id string) (route, error) {
 	var r route
-	err := l.db.QueryRowContext(ctx, `SELECT id,conversation,channel,thread FROM routes WHERE id=?`, id).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread)
+	err := l.db.QueryRowContext(ctx, `SELECT id,conversation,channel,thread,reply_only,resident_epoch FROM routes WHERE id=?`, id).Scan(&r.ID, &r.Conversation, &r.Channel, &r.Thread, &r.ReplyOnly, &r.ResidentEpoch)
 	return r, err
 }
 func (l *ledger) bind(ctx context.Context, key string, r route) error {
@@ -371,7 +399,7 @@ func (l *ledger) bind(ctx context.Context, key string, r route) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO routes(id,conversation,channel,thread,reply_only) VALUES(?,?,?,?,?)`, r.ID, r.Conversation, r.Channel, r.Thread, r.ReplyOnly)
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO routes(id,conversation,channel,thread,reply_only,resident_epoch) VALUES(?,?,?,?,?,?)`, r.ID, r.Conversation, r.Channel, r.Thread, r.ReplyOnly, r.ResidentEpoch)
 	if err != nil {
 		return err
 	}
@@ -400,6 +428,16 @@ func splitText(s string) []string {
 	return []string{"(No text returned.)"}
 }
 func (l *ledger) finish(ctx context.Context, q queued, text string, running bool) error {
+	terminal := "done"
+	if q.Failed {
+		terminal = "failed"
+	}
+	return l.finishParts(ctx, q, terminal, splitText(text), running)
+}
+
+// finishParts moves the input and its steered inputs to terminal and queues parts.
+// A done input without parts is answered silently, so it is marked seen at once.
+func (l *ledger) finishParts(ctx context.Context, q queued, terminal string, parts []string, running bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -413,10 +451,6 @@ func (l *ledger) finish(ctx context.Context, q queued, text string, running bool
 	}
 	if q.Recovered {
 		expected = "interrupted"
-	}
-	terminal := "done"
-	if q.Failed {
-		terminal = "failed"
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE inbox SET state=? WHERE seq=? AND state=?`, terminal, q.Seq, expected)
 	if err != nil {
@@ -442,7 +476,18 @@ func (l *ledger) finish(ctx context.Context, q queued, text string, running bool
 	if strings.HasPrefix(q.Event.EventID, "slash/") && q.Event.NewConversation == "" {
 		user = q.Event.User
 	}
-	for part, text := range splitText(text) {
+	if terminal == "done" && len(parts) == 0 {
+		inputs, err := inputsOf(ctx, tx, runInputsSQL, q.Seq)
+		if err != nil {
+			return err
+		}
+		for _, e := range inputs {
+			if _, err = tx.ExecContext(ctx, markSeenSQL, e.TS, threadKey(e)); err != nil {
+				return err
+			}
+		}
+	}
+	for part, text := range parts {
 		// Model answers use markdown_text; control replies keep plain text.
 		_, err = tx.ExecContext(ctx, `INSERT INTO outbox(id,inbox_seq,part,channel,thread,text,user_id,new_conversation,new_route_id,new_alias,operation,markdown) VALUES(?,?,?,?,?,?,?,?,?,?,'post',?)`, newID(), q.Seq, part, q.Event.Channel, thread, text, user, q.Event.NewConversation, q.Event.NewRouteID, q.Event.NewAlias, running)
 		if err != nil {
@@ -451,8 +496,13 @@ func (l *ledger) finish(ctx context.Context, q queued, text string, running bool
 	}
 	return tx.Commit()
 }
+
+// runInputsSQL selects the done inputs of the run rooted at ?1 by key: the root and
+// every input steered into it (claim sets steer_root=seq on the root too).
+const runInputsSQL = `SELECT body FROM inbox WHERE seq=?1 AND state='done' UNION ALL SELECT body FROM inbox WHERE steer_root=?1 AND seq!=?1 AND state='done'`
+
 func cancelRouteTx(ctx context.Context, tx *sql.Tx, r route, workspace string, through int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE inbox SET state='cancelled' WHERE seq<=? AND (state IN ('pending','running') OR (state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.inbox_seq=inbox.seq AND o.state IN ('pending','claimed','sending') AND o.operation!='stream_start'))) AND kind IN ('message','mention','attachment_update') AND (route_id=? OR (channel=? AND (EXISTS (SELECT 1 FROM aliases a WHERE a.route_id=? AND a.key=? || inbox.thread) OR (json_extract(inbox.body,'$.direct')=1 AND NOT EXISTS(SELECT 1 FROM aliases a WHERE a.key=? || inbox.thread) AND EXISTS(SELECT 1 FROM aliases a WHERE a.route_id=? AND a.key=?)))))`, through, r.ID, r.Channel, r.ID, workspace+"/"+r.Channel+"/", workspace+"/"+r.Channel+"/", r.ID, workspace+"/"+r.Channel+"/")
+	_, err := tx.ExecContext(ctx, `UPDATE inbox SET state='cancelled' WHERE seq<=? AND (state IN ('pending','running') OR (state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.inbox_seq=inbox.seq AND o.state IN ('pending','claimed','sending') AND o.operation!='stream_start'))) AND kind IN ('message','mention','attachment_update') AND (route_id=? OR (resident_epoch=0 AND channel=? AND (EXISTS (SELECT 1 FROM aliases a WHERE a.route_id=? AND a.key=? || inbox.thread) OR (json_extract(inbox.body,'$.direct')=1 AND NOT EXISTS(SELECT 1 FROM aliases a WHERE a.key=? || inbox.thread) AND EXISTS(SELECT 1 FROM aliases a WHERE a.route_id=? AND a.key=?)))))`, through, r.ID, r.Channel, r.ID, workspace+"/"+r.Channel+"/", workspace+"/"+r.Channel+"/", r.ID, workspace+"/"+r.Channel+"/")
 	if err != nil {
 		return err
 	}
@@ -507,7 +557,13 @@ func (l *ledger) delivered(ctx context.Context, id, state, ts, why string, after
 		if err = tx.QueryRowContext(ctx, `SELECT new_conversation,new_route_id,new_alias,channel FROM outbox WHERE id=?`, id).Scan(&conv, &routeID, &key, &channel); err != nil {
 			return err
 		}
+		resident := false
 		if conv != "" {
+			if resident, err = residentAnchored(ctx, tx, id, conv, routeID, channel, ts); err != nil {
+				return err
+			}
+		}
+		if conv != "" && !resident {
 			_, err = tx.ExecContext(ctx, `INSERT INTO routes(id,conversation,channel,thread) VALUES(?,?,?,?)`, routeID, conv, channel, ts)
 			if err != nil {
 				return err

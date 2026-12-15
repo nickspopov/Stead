@@ -38,13 +38,21 @@ type ResidentInstructions struct {
 	SelfManagement bool `json:"selfManagement"`
 }
 
+// ResidentSlack controls only incoming owner messages, not permission to send.
+type ResidentSlack struct {
+	DM       bool `json:"dm"`
+	Mentions bool `json:"mentions"`
+}
+
 type ResidentSettings struct {
-	Prompt        string `json:"prompt"`
-	Agreement     bool   `json:"agreement"`
-	BudgetTokens  int    `json:"budgetTokens"`
-	TailTokens    int    `json:"tailTokens"`
-	SegmentTokens int    `json:"segmentTokens"`
-	FoldTokens    int    `json:"foldTokens"`
+	Slack         ResidentSlack `json:"slack"`
+	AutoReply     bool          `json:"autoReply"`
+	Prompt        string        `json:"prompt"`
+	Agreement     bool          `json:"agreement"`
+	BudgetTokens  int           `json:"budgetTokens"`
+	TailTokens    int           `json:"tailTokens"`
+	SegmentTokens int           `json:"segmentTokens"`
+	FoldTokens    int           `json:"foldTokens"`
 	// MergeFanIn is how many records of one level merge into one of the next;
 	// 0 means the default 4.
 	MergeFanIn   int                  `json:"mergeFanIn,omitempty"`
@@ -60,7 +68,7 @@ type ResidentState struct {
 }
 
 func DefaultResidentSettings() ResidentSettings {
-	return ResidentSettings{BudgetTokens: 120000, TailTokens: 24000, SegmentTokens: 16000, FoldTokens: 2000,
+	return ResidentSettings{AutoReply: true, BudgetTokens: 120000, TailTokens: 24000, SegmentTokens: 16000, FoldTokens: 2000,
 		Instructions: ResidentInstructions{Communication: true, Folding: true, Recall: true, Memory: true, Heartbeat: true, SelfManagement: true}}
 }
 

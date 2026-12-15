@@ -65,6 +65,10 @@ type Engine struct {
 	Models        []provider.Model
 	SendFile      func(context.Context, string, string, string) error
 	Slack         func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
+	// ResidentSend hands a newly recorded Slack action of the Resident at epoch
+	// to the transport and returns its state: queued, rejected, not_queued or
+	// unknown. It is never called for a repeated action ID.
+	ResidentSend func(ctx context.Context, action store.ResidentAction, epoch int64) (string, error)
 	// SlackThread reports whether stored routing binds conversation to a Slack
 	// thread, so host deliveries go there; nil means never.
 	SlackThread func(ctx context.Context, conversation string) (bool, error)
@@ -87,6 +91,8 @@ type Engine struct {
 	boardActed map[string][]time.Time // accepted board actions per board in the last minute, board.go
 	closed     bool
 	sessions   map[string]*session
+	// residentControl drains a requested Resident stop; resident_control.go.
+	residentControl residentControl
 	// stopping fences new run admission during StopConversation; see local_input.go.
 	stopping map[string]int
 }
@@ -231,12 +237,19 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		e.mu.Unlock()
 	}()
+	incomingEpoch := input.ResidentEpoch(ctx)
 	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
+		if incomingEpoch != 0 && errors.Is(admissionErr, ErrResidentOff) {
+			return "", started, input.ErrResidentFenced
+		}
 		return "", started, admissionErr
 	}
 	// resident is the admitted Resident state, nil for every other conversation.
 	var resident *store.ResidentState
 	if state, residentErr := e.Store.Resident(ctx, id); residentErr == nil {
+		if incomingEpoch != 0 && (state.Mode != store.ResidentOn || incomingEpoch != state.Epoch) {
+			return "", started, input.ErrResidentFenced
+		}
 		if state.Mode != store.ResidentOn {
 			return "", started, ErrResidentOff
 		}
@@ -246,6 +259,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		resident = &state
 	} else if !errors.Is(residentErr, store.ErrNotFound) {
 		return "", started, residentErr
+	} else if incomingEpoch != 0 {
+		return "", started, input.ErrResidentFenced
 	}
 	if err = e.reconcileTools(ctx, id); err != nil {
 		return "", started, err
@@ -270,6 +285,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if err != nil {
 		return "", started, err
 	}
+	facts.resident = resident != nil
 	route, err := e.runRoute(ctx, id, inputKey, facts)
 	if err != nil {
 		return "", started, err
@@ -277,7 +293,20 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if text, err = e.withEventNote(ctx, text, route, source); err != nil {
 		return "", started, err
 	}
-	run, inputID, err := e.Store.StartRunMessage(ctx, id, store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}, inputKey)
+	message := store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}
+	var run string
+	var inputID int64
+	if resident != nil {
+		run, inputID, err = e.Store.StartResidentRunMessage(ctx, id, message, inputKey, resident.Epoch, resident.Settings.AutoReply)
+		if errors.Is(err, store.ErrResidentNotOn) {
+			if incomingEpoch != 0 {
+				return "", started, input.ErrResidentFenced
+			}
+			return "", started, ErrResidentOff
+		}
+	} else {
+		run, inputID, err = e.Store.StartRunMessage(ctx, id, message, inputKey)
+	}
 	if err != nil {
 		return "", started, err
 	}
@@ -370,6 +399,17 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		system := runSystem
+		var routingAccept map[string]json.RawMessage
+		if resident != nil {
+			var note string
+			note, routingAccept, err = e.ResidentRoutingNote(ctx, id, resident.Epoch)
+			if err != nil {
+				return "", started, err
+			}
+			if note != "" {
+				system += "\n\n# Slack routing backup\n" + note
+			}
+		}
 		e.recordRunEvent(ctx, run, id, "host", "prompt", hostStarted, "ok")
 		if resident == nil {
 			compactStarted := time.Now()
@@ -405,6 +445,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			system = assembly.System
 			memoryRevision = assembly.Manifest.MemorySHA
 			notice = assembly
+			for k, v := range routingAccept {
+				notice.Accept[k] = v
+			}
 		} else if e.Memory != nil {
 			snapshot, snapshotErr := (memorySource{e}).Snapshot(ctx)
 			if snapshotErr != nil {
@@ -769,6 +812,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	return final.Text, started, nil
 }
 func (e *Engine) Close() error {
+	e.closeResidentControl()
 	e.closeBoardData()
 	e.mu.Lock()
 	e.closed = true
@@ -877,6 +921,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if _, ok := capabilityCatalog[method]; !ok {
 			return nil, fmt.Errorf("unknown capability %q", method)
 		}
+		if method == "slack.reply" {
+			if err := e.refuseResidentSlackReply(ctx, id); err != nil {
+				return nil, err
+			}
+		}
 		if e.Slack == nil {
 			return nil, errors.New("Slack transport not configured")
 		}
@@ -899,6 +948,19 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	}
 	if strings.HasPrefix(method, "reflection.") {
 		return e.reflectionCapability(ctx, id, method, args)
+	}
+	if method == "resident.reply" || method == "resident.react" || method == "resident.restore_routing" {
+		return e.residentActionCall(ctx, id, method, args)
+	}
+	if method == "resident.turn_off" {
+		return e.residentTurnOffCall(ctx, id, args)
+	}
+	if method == "resident.settings" {
+		value, err := e.residentSettingsCall(ctx, id, args)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(value)
 	}
 	if strings.HasPrefix(method, "memory.") {
 		if value, handled, err := e.reflectorMemoryCapability(ctx, id, method, args); handled || err != nil {

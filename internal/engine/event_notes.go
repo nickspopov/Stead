@@ -23,7 +23,7 @@ const (
 
 // routeFacts are the conversation facts a route needs besides the run's
 // delivery. They are read before a run: steering must not reenter the task service.
-type routeFacts struct{ child, slackThread bool }
+type routeFacts struct{ child, slackThread, resident bool }
 
 func (e *Engine) routeFacts(ctx context.Context, id string) (routeFacts, error) {
 	var f routeFacts
@@ -44,6 +44,9 @@ func (e *Engine) routeFacts(ctx context.Context, id string) (routeFacts, error) 
 // also a reply-only thread of a local conversation.
 func (e *Engine) runRoute(ctx context.Context, id, inputKey string, f routeFacts) (string, error) {
 	if strings.HasPrefix(inputKey, "slack:") {
+		if f.resident {
+			return "reply: source Slack thread", nil
+		}
 		return routeSlackPosted, nil
 	}
 	d, err := e.runDelivery(ctx, id, inputKey)
@@ -68,6 +71,9 @@ func (e *Engine) runDelivery(ctx context.Context, id, inputKey string) (tasks.Fi
 // Slack when stored routing binds the conversation there; other work's final
 // is not delivered, and slack.reply targets that binding.
 func replyRoute(d tasks.FinalDelivery, f routeFacts) string {
+	if f.resident {
+		return "reply: none - this event has no automatic audience"
+	}
 	switch {
 	case f.child && d.ParentEvenEmpty:
 		return routeParent

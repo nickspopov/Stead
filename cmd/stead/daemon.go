@@ -301,6 +301,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		taskConfig.JobOccurred = h.JobOccurred
 		runtime.SendFile = h.SendFile
 		runtime.Slack = h.Slack
+		runtime.ResidentSend = d.sendResidentAction
 		runtime.SlackThread = h.SlackThread
 		runtime.Config.ArtifactDirectory = artifactDir
 	}
@@ -428,7 +429,7 @@ func (d *daemonRuntime) apiConfig(state func() string) (apiserver.Config, error)
 		root, profile = d.home, localapi.DefaultProfile
 	}
 	return apiserver.Config{
-		Host: d.host, Hub: d.hub, Instance: hex.EncodeToString(instance[:]),
+		Host: d.host, Hub: d.hub, ChatReceipts: d.host.ChatReceipts, Instance: hex.EncodeToString(instance[:]),
 		SlackEnabled: d.slack != nil || d.slackSlot != nil, State: state, ProfileID: profile,
 		VoiceRoot: root, VoiceName: profileName(profile, d.config.Name),
 	}, nil
@@ -538,5 +539,26 @@ func chat(ctx context.Context, runtime *engine.Engine, conversation, text string
 			continue
 		}
 		fmt.Println(answer)
+	}
+}
+
+// sendResidentAction targets the admitted inbox row, never a conversation's
+// canonical route. Hosted profiles may reconnect with a new transport.
+func (d *daemonRuntime) sendResidentAction(ctx context.Context, action store.ResidentAction, epoch int64) (string, error) {
+	svc := d.slack
+	if d.slackSlot != nil {
+		svc = d.slackSlot.current()
+	}
+	if svc == nil {
+		return "not_queued", host.ErrTransportDisabled
+	}
+	target := slack.ResidentTarget{InputKey: action.InputKey, Conversation: action.ConversationID, Epoch: epoch}
+	switch action.Kind {
+	case "message":
+		return svc.ResidentReply(ctx, action.ID, target, action.Text)
+	case "reaction":
+		return svc.ResidentReact(ctx, action.ID, target, action.Text)
+	default:
+		return "not_queued", errors.New("unsupported Resident action")
 	}
 }

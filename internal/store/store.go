@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"modernc.org/sqlite"
 )
@@ -161,6 +162,9 @@ CREATE TABLE IF NOT EXISTS runs (
 INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs WHERE input_key IS NOT NULL;`)
 		}
 		if err == nil {
+			err = ensureRunInputs(tx)
+		}
+		if err == nil {
 			_, err = tx.Exec(runEventsSchema)
 		}
 		if err == nil {
@@ -186,6 +190,12 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 		}
 		if err == nil {
 			err = ensureResident(tx)
+		}
+		if err == nil {
+			_, err = tx.Exec(residentActionsSchema)
+		}
+		if err == nil {
+			err = ensureResidentChat(tx)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -239,14 +249,40 @@ func ensureRunColumns(tx *sql.Tx) error {
 			return err
 		}
 	}
-	for _, column := range []string{"started_ns", "finished_ns"} {
-		if !columns[column] {
-			if _, err := tx.Exec("ALTER TABLE runs ADD COLUMN " + column + " INTEGER"); err != nil {
+	// reply is the Resident delivery mode admitted with the run ('' for
+	// ordinary runs); final_target_id is the input row its final answers, set
+	// once when the run finishes. Message references carry no foreign key so
+	// conversation purge keeps its delete order.
+	for _, column := range []struct{ name, definition string }{
+		{"started_ns", "INTEGER"},
+		{"finished_ns", "INTEGER"},
+		{"reply", "TEXT NOT NULL DEFAULT '' CHECK(reply IN ('','auto','manual'))"},
+		{"input_message_id", "INTEGER"},
+		{"final_target_id", "INTEGER"},
+	} {
+		if !columns[column.name] {
+			if _, err := tx.Exec("ALTER TABLE runs ADD COLUMN " + column.name + " " + column.definition); err != nil {
 				return err
 			}
 		}
 	}
 	_, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS runs_input_key ON runs(input_key)")
+	return err
+}
+
+// run_inputs.message_id is the history row of each keyed input.
+func ensureRunInputs(tx *sql.Tx) error {
+	columns, err := tableColumns(tx, "run_inputs")
+	if err != nil {
+		return err
+	}
+	if !columns["message_id"] {
+		if _, err = tx.Exec("ALTER TABLE run_inputs ADD COLUMN message_id INTEGER"); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(`CREATE INDEX IF NOT EXISTS run_inputs_run ON run_inputs(run_id);
+CREATE INDEX IF NOT EXISTS run_inputs_message ON run_inputs(message_id);`)
 	return err
 }
 
@@ -447,6 +483,21 @@ func (s *Store) StartRunWithInput(ctx context.Context, conversationID, input str
 // StartRunMessage is StartRunWithInput for a user row that carries a source.
 // The row's RunID is set to the new run; messageID is the committed row.
 func (s *Store) StartRunMessage(ctx context.Context, conversationID string, message Message, inputKey string) (run string, messageID int64, err error) {
+	return s.startRun(ctx, conversationID, message, inputKey, 0, "")
+}
+
+// StartResidentRunMessage is StartRunMessage for the Resident: in the same
+// transaction it requires the Resident to be On at epoch (else
+// ErrResidentNotOn) and records the admitted delivery mode for the run.
+func (s *Store) StartResidentRunMessage(ctx context.Context, conversationID string, message Message, inputKey string, epoch int64, autoReply bool) (run string, messageID int64, err error) {
+	reply := "manual"
+	if autoReply {
+		reply = "auto"
+	}
+	return s.startRun(ctx, conversationID, message, inputKey, epoch, reply)
+}
+
+func (s *Store) startRun(ctx context.Context, conversationID string, message Message, inputKey string, epoch int64, reply string) (run string, messageID int64, err error) {
 	if message.Role != "user" {
 		return "", 0, errors.New("store: run input must be a user message")
 	}
@@ -480,12 +531,21 @@ func (s *Store) StartRunMessage(ctx context.Context, conversationID string, mess
 			return "", 0, fmt.Errorf("lookup input: %w", lookupErr)
 		}
 	}
+	if reply != "" {
+		var on bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=? AND mode=? AND epoch=?)", conversationID, ResidentOn, epoch).Scan(&on); err != nil {
+			return "", 0, fmt.Errorf("start run: %w", err)
+		}
+		if !on {
+			return "", 0, fmt.Errorf("start run at epoch %d: %w", epoch, ErrResidentNotOn)
+		}
+	}
 	messageID, err = insertMessage(ctx, tx, conversationID, message)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "INSERT INTO runs(id,conversation_id,status,input_key,started_ns) VALUES (?,?,'running',?,?)", id, conversationID, key, time.Now().UnixNano())
+		_, err = tx.ExecContext(ctx, "INSERT INTO runs(id,conversation_id,status,input_key,started_ns,reply,input_message_id) VALUES (?,?,'running',?,?,?,?)", id, conversationID, key, time.Now().UnixNano(), reply, messageID)
 	}
 	if err == nil && inputKey != "" {
-		_, err = tx.ExecContext(ctx, "INSERT INTO run_inputs(input_key,run_id) VALUES (?,?)", inputKey, id)
+		_, err = tx.ExecContext(ctx, "INSERT INTO run_inputs(input_key,run_id,message_id) VALUES (?,?,?)", inputKey, id, messageID)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -544,7 +604,7 @@ func (s *Store) AppendRunMessage(ctx context.Context, runID, inputKey string, me
 	}
 	id, err := insertMessage(ctx, tx, conversationID, message)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "INSERT INTO run_inputs(input_key,run_id) VALUES (?,?)", inputKey, runID)
+		_, err = tx.ExecContext(ctx, "INSERT INTO run_inputs(input_key,run_id,message_id) VALUES (?,?,?)", inputKey, runID, id)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -603,8 +663,8 @@ func (s *Store) finishRun(ctx context.Context, runID, status string, final *Mess
 		return 0, fmt.Errorf("finish run: %w", err)
 	}
 	defer tx.Rollback()
-	var conversationID, current string
-	err = tx.QueryRowContext(ctx, "SELECT conversation_id,status FROM runs WHERE id = ?", runID).Scan(&conversationID, &current)
+	var conversationID, current, reply string
+	err = tx.QueryRowContext(ctx, "SELECT conversation_id,status,reply FROM runs WHERE id = ?", runID).Scan(&conversationID, &current, &reply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("run %q: %w", runID, ErrNotFound)
 	}
@@ -624,8 +684,13 @@ func (s *Store) finishRun(ctx context.Context, runID, status string, final *Mess
 	if err == nil && failure != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO run_events(run_id,conversation_id,kind,status,started_ns,finished_ns,detail) VALUES (?,?,'host','ok',?,?,?)`, runID, conversationID, now, now, FailurePrefix+failure)
 	}
+	var target ResidentInput
+	if err == nil && reply == "auto" && status == "completed" && final != nil && strings.TrimSpace(final.Text) != "" {
+		target, err = finalTarget(ctx, tx, runID)
+	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, now, runID)
+		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ?,final_target_id = ?,final_audience = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, now,
+			sql.Null[int64]{V: target.MessageID, Valid: target.MessageID != 0}, target.Audience, runID)
 	}
 	if err == nil {
 		err = putStatesTx(ctx, tx, states)
@@ -787,4 +852,397 @@ func (s *Store) InputReceipt(ctx context.Context, key string) (status, result st
 		return "unknown", "", nil
 	}
 	return status, result, err
+}
+
+// resident_actions records explicit Resident replies and reactions: the
+// decision to publish, keyed by the caller's idempotent ID. Transport state
+// stays with the transport. Only Resident runs write rows, so there are no
+// foreign keys to order against conversation purge.
+const residentActionsSchema = `CREATE TABLE IF NOT EXISTS resident_actions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('message','reaction')),
+    text TEXT NOT NULL,
+    target_message_id INTEGER,
+    input_key TEXT NOT NULL,
+    audience TEXT NOT NULL CHECK(audience IN ('local','slack')),
+    created_ns INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS resident_actions_run ON resident_actions(run_id);
+CREATE INDEX IF NOT EXISTS resident_actions_target ON resident_actions(target_message_id);
+CREATE INDEX IF NOT EXISTS resident_actions_conversation ON resident_actions(conversation_id,seq);`
+
+// ResidentAction is an explicit Resident reply (Kind message) or reaction
+// (Kind reaction, Text the emoji name). TargetMessageID 0 with Audience local
+// is a local message that answers no input.
+type ResidentAction struct {
+	Seq             int64  `json:"seq"`
+	ID              string `json:"id"`
+	ConversationID  string `json:"conversationId"`
+	RunID           string `json:"runId"`
+	Kind            string `json:"kind"`
+	Text            string `json:"text"`
+	TargetMessageID int64  `json:"targetMessageId,omitempty"`
+	InputKey        string `json:"inputKey,omitempty"`
+	Audience        string `json:"audience"`
+	CreatedNS       int64  `json:"createdNs"`
+}
+
+// ResidentInput is a direct input row of a Resident run. Outcome is the run
+// status while the run is not completed; for a completed run it is replied
+// (the final or an explicit action was selected for it), silent (blank final)
+// or unsent (final text not selected for it). Selected is not delivered.
+type ResidentInput struct {
+	MessageID int64  `json:"messageId"`
+	InputKey  string `json:"inputKey,omitempty"`
+	Audience  string `json:"audience"`
+	Outcome   string `json:"outcome"`
+}
+
+// ResidentRunView is the durable delivery decision of one Resident run.
+// FinalTargetID is the input its final was selected for at finish, 0 for none.
+// Actions are those this run recorded; Answers are those of any run whose
+// target is an input of this run.
+type ResidentRunView struct {
+	RunID          string           `json:"runId"`
+	ConversationID string           `json:"conversationId"`
+	Status         string           `json:"status"`
+	Reply          string           `json:"reply"`
+	FinalMessageID int64            `json:"finalMessageId,omitempty"`
+	FinalTargetID  int64            `json:"finalTargetId,omitempty"`
+	Inputs         []ResidentInput  `json:"inputs"`
+	Actions        []ResidentAction `json:"actions"`
+	Answers        []ResidentAction `json:"answers"`
+}
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// directAudience reports the audience of an input row when it is a direct
+// input: an owner message, or an allowed Slack peer message, carrying no host
+// event, whose key agrees with its channel.
+func directAudience(raw, inputKey string) (string, bool) {
+	var source Source
+	if raw == "" || json.Unmarshal([]byte(raw), &source) != nil || source.Event != "" {
+		return "", false
+	}
+	slack := strings.HasPrefix(inputKey, "slack:")
+	switch {
+	case source.Kind == "owner" && source.Via == "slack" && source.Relation == "owner" && slack,
+		source.Kind == "channel" && source.Via == "slack" && source.Relation == "peer" && slack:
+		return "slack", true
+	case source.Kind == "owner" && source.Via != "slack" && !slack:
+		return "local", true
+	}
+	return "", false
+}
+
+// runInputs returns the direct inputs of run in history order.
+func runInputs(ctx context.Context, q queryer, runID string) ([]ResidentInput, error) {
+	rows, err := q.QueryContext(ctx, `SELECT m.id,m.source,COALESCE(i.input_key,'') FROM messages m LEFT JOIN run_inputs i ON i.message_id=m.id
+WHERE m.role='user' AND m.id IN (SELECT input_message_id FROM runs WHERE id=?1 UNION SELECT message_id FROM run_inputs WHERE run_id=?1) ORDER BY m.id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var inputs []ResidentInput
+	for rows.Next() {
+		var in ResidentInput
+		var source string
+		if err = rows.Scan(&in.MessageID, &source, &in.InputKey); err != nil {
+			return nil, err
+		}
+		if audience, ok := directAudience(source, in.InputKey); ok {
+			in.Audience = audience
+			inputs = append(inputs, in)
+		}
+	}
+	return inputs, rows.Err()
+}
+
+var errAmbiguousTarget = fmt.Errorf("resident run has more than one audience: %w", ErrInvalidState)
+
+// runTarget is the newest direct input. A Slack input must be the only direct
+// input of its run; anything else is ambiguous.
+func runTarget(inputs []ResidentInput) (ResidentInput, error) {
+	if len(inputs) == 0 {
+		return ResidentInput{}, nil
+	}
+	for _, in := range inputs {
+		if in.Audience == "slack" && len(inputs) > 1 {
+			return ResidentInput{}, errAmbiguousTarget
+		}
+	}
+	return inputs[len(inputs)-1], nil
+}
+
+// finalTarget selects the input an auto final answers: the run's unambiguous
+// target, unless an explicit action already answered it.
+func finalTarget(ctx context.Context, tx *sql.Tx, runID string) (ResidentInput, error) {
+	inputs, err := runInputs(ctx, tx, runID)
+	if err != nil {
+		return ResidentInput{}, err
+	}
+	target, err := runTarget(inputs)
+	if errors.Is(err, errAmbiguousTarget) || target.MessageID == 0 {
+		return ResidentInput{}, nil
+	}
+	if err != nil {
+		return ResidentInput{}, err
+	}
+	var answered bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident_actions WHERE target_message_id=?)", target.MessageID).Scan(&answered); err != nil || answered {
+		return ResidentInput{}, err
+	}
+	return target, nil
+}
+
+// ResidentFinalPost is CompletedResponse for a transport that must also know
+// whether to publish: ordinary runs post every completed final; a Resident run
+// posts only when its final was selected at finish for exactly this Slack
+// input. text is empty when post is false for a Resident run.
+func (s *Store) ResidentFinalPost(ctx context.Context, inputKey string) (text string, post bool, completed bool, err error) {
+	if inputKey == "" {
+		return "", false, false, nil
+	}
+	var status, reply, final string
+	var hasFinal bool
+	var target, input sql.Null[int64]
+	err = s.db.QueryRowContext(ctx, `SELECT r.status,r.reply,COALESCE(m.text,''),m.id IS NOT NULL,r.final_target_id,i.message_id FROM run_inputs i JOIN runs r ON r.id=i.run_id LEFT JOIN messages m ON m.id=r.final_message_id WHERE i.input_key=?`, inputKey).
+		Scan(&status, &reply, &final, &hasFinal, &target, &input)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, fmt.Errorf("final post: %w", err)
+	}
+	completed = status == "completed" && hasFinal
+	if reply == "" {
+		return final, completed, completed, nil
+	}
+	if completed && target.Valid && input.Valid && target.V == input.V && strings.HasPrefix(inputKey, "slack:") {
+		return final, true, true, nil
+	}
+	return "", false, completed, nil
+}
+
+// ResidentFailureNotice reports whether the Resident run admitted for the Slack
+// input inputKey owes it the host failure notice: the run was admitted auto,
+// failed, has that input as its only direct target and recorded no action for
+// it. Manual, cancelled, interrupted and unadmitted inputs owe nothing.
+func (s *Store) ResidentFailureNotice(ctx context.Context, inputKey string) (bool, error) {
+	if !strings.HasPrefix(inputKey, "slack:") {
+		return false, nil
+	}
+	var runID, status, reply string
+	var input sql.Null[int64]
+	err := s.db.QueryRowContext(ctx, `SELECT r.id,r.status,r.reply,i.message_id FROM run_inputs i JOIN runs r ON r.id=i.run_id WHERE i.input_key=?`, inputKey).Scan(&runID, &status, &reply, &input)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (status != "failed" || reply != "auto" || !input.Valid) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failure notice: %w", err)
+	}
+	inputs, err := runInputs(ctx, s.db, runID)
+	if err != nil {
+		return false, fmt.Errorf("failure notice: %w", err)
+	}
+	target, err := runTarget(inputs)
+	if errors.Is(err, errAmbiguousTarget) || target.MessageID != input.V {
+		return false, nil
+	}
+	var acted bool
+	if err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident_actions WHERE run_id=? OR target_message_id=?)", runID, input.V).Scan(&acted); err != nil {
+		return false, fmt.Errorf("failure notice: %w", err)
+	}
+	return !acted, nil
+}
+
+// RecordResidentAction durably decides an explicit action of the running
+// Resident run a.RunID while the Resident is On. Target 0 means the run's
+// target; a run without one may only send a local message. Otherwise the
+// target must be a direct input row of the same conversation. Repeating an
+// ID with the same run, kind, text and (when given) target returns the
+// stored action with created false; any other repeat is refused.
+func (s *Store) RecordResidentAction(ctx context.Context, a ResidentAction) (ResidentAction, bool, error) {
+	switch {
+	case a.ID == "" || a.RunID == "":
+		return ResidentAction{}, false, fmt.Errorf("resident action: ID and run required: %w", ErrInvalidState)
+	case a.Kind == "message" && strings.TrimSpace(a.Text) == "":
+		return ResidentAction{}, false, fmt.Errorf("resident action: empty message: %w", ErrInvalidState)
+	case a.Kind == "reaction" && (a.Text == "" || strings.ContainsFunc(a.Text, unicode.IsSpace)):
+		return ResidentAction{}, false, fmt.Errorf("resident action: invalid reaction: %w", ErrInvalidState)
+	case a.Kind != "message" && a.Kind != "reaction":
+		return ResidentAction{}, false, fmt.Errorf("resident action: kind %q: %w", a.Kind, ErrInvalidState)
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+	}
+	defer tx.Rollback()
+	stored, err := scanActions(tx.QueryContext(ctx, residentActionColumns+" WHERE id=?", a.ID))
+	if err != nil {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+	}
+	if len(stored) == 1 {
+		old := stored[0]
+		if old.RunID != a.RunID || old.Kind != a.Kind || old.Text != a.Text || a.TargetMessageID != 0 && a.TargetMessageID != old.TargetMessageID {
+			return ResidentAction{}, false, fmt.Errorf("resident action %q already recorded differently: %w", a.ID, ErrInvalidState)
+		}
+		return old, false, nil
+	}
+	var status, reply string
+	err = tx.QueryRowContext(ctx, "SELECT conversation_id,status,reply FROM runs WHERE id=?", a.RunID).Scan(&a.ConversationID, &status, &reply)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ResidentAction{}, false, fmt.Errorf("resident action run %q: %w", a.RunID, ErrNotFound)
+	}
+	if err != nil {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+	}
+	if reply == "" || status != "running" {
+		return ResidentAction{}, false, fmt.Errorf("resident action: run is not a running Resident run: %w", ErrInvalidState)
+	}
+	var on bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=? AND mode=?)", a.ConversationID, ResidentOn).Scan(&on); err != nil {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+	}
+	if !on {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", ErrResidentNotOn)
+	}
+	var target ResidentInput
+	if a.TargetMessageID == 0 {
+		inputs, err := runInputs(ctx, tx, a.RunID)
+		if err == nil {
+			target, err = runTarget(inputs)
+		}
+		if err != nil {
+			return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+		}
+		if target.MessageID == 0 {
+			if a.Kind == "reaction" {
+				return ResidentAction{}, false, fmt.Errorf("resident action: a reaction needs an input to react to: %w", ErrInvalidState)
+			}
+			target.Audience = "local"
+		}
+	} else if target, err = targetInput(ctx, tx, a.ConversationID, a.TargetMessageID); err != nil {
+		return ResidentAction{}, false, err
+	}
+	a.TargetMessageID, a.InputKey, a.Audience, a.CreatedNS = target.MessageID, target.InputKey, target.Audience, time.Now().UnixNano()
+	result, err := tx.ExecContext(ctx, "INSERT INTO resident_actions(id,conversation_id,run_id,kind,text,target_message_id,input_key,audience,created_ns) VALUES (?,?,?,?,?,?,?,?,?)",
+		a.ID, a.ConversationID, a.RunID, a.Kind, a.Text, sql.Null[int64]{V: a.TargetMessageID, Valid: a.TargetMessageID != 0}, a.InputKey, a.Audience, a.CreatedNS)
+	if err == nil {
+		a.Seq, err = result.LastInsertId()
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+	}
+	return a, true, nil
+}
+
+// targetInput resolves an explicit target: a direct input row of conversation
+// linked to a run, as its run admitted it.
+func targetInput(ctx context.Context, tx *sql.Tx, conversationID string, messageID int64) (ResidentInput, error) {
+	var source, key string
+	var linked bool
+	err := tx.QueryRowContext(ctx, `SELECT m.source,COALESCE(i.input_key,''),i.message_id IS NOT NULL OR EXISTS(SELECT 1 FROM runs r WHERE r.id=m.run_id AND r.input_message_id=m.id)
+FROM messages m LEFT JOIN run_inputs i ON i.message_id=m.id WHERE m.id=? AND m.conversation_id=? AND m.role='user'`, messageID, conversationID).Scan(&source, &key, &linked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ResidentInput{}, fmt.Errorf("resident action: message %d is not an input of this conversation: %w", messageID, ErrInvalidState)
+	}
+	if err != nil {
+		return ResidentInput{}, fmt.Errorf("resident action: %w", err)
+	}
+	audience, direct := directAudience(source, key)
+	if !linked || !direct {
+		return ResidentInput{}, fmt.Errorf("resident action: message %d is not a direct input: %w", messageID, ErrInvalidState)
+	}
+	return ResidentInput{MessageID: messageID, InputKey: key, Audience: audience}, nil
+}
+
+const residentActionColumns = "SELECT seq,id,conversation_id,run_id,kind,text,COALESCE(target_message_id,0),input_key,audience,created_ns FROM resident_actions"
+
+func scanActions(rows *sql.Rows, err error) ([]ResidentAction, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	actions := []ResidentAction{}
+	for rows.Next() {
+		var a ResidentAction
+		if err = rows.Scan(&a.Seq, &a.ID, &a.ConversationID, &a.RunID, &a.Kind, &a.Text, &a.TargetMessageID, &a.InputKey, &a.Audience, &a.CreatedNS); err != nil {
+			return nil, err
+		}
+		actions = append(actions, a)
+	}
+	return actions, rows.Err()
+}
+
+// ResidentActions pages the actions of a conversation after seq, oldest first.
+func (s *Store) ResidentActions(ctx context.Context, conversationID string, afterSeq int64, limit int) ([]ResidentAction, error) {
+	if limit < 1 || limit > 100 {
+		return nil, errors.New("store: action limit must be 1..100")
+	}
+	actions, err := scanActions(s.db.QueryContext(ctx, residentActionColumns+" WHERE conversation_id=? AND seq>? ORDER BY seq LIMIT ?", conversationID, afterSeq, limit))
+	if err != nil {
+		return nil, fmt.Errorf("resident actions: %w", err)
+	}
+	return actions, nil
+}
+
+// ResidentRun reads the delivery decision of Resident run runID; ErrNotFound
+// for a missing or ordinary run.
+func (s *Store) ResidentRun(ctx context.Context, runID string) (ResidentRunView, error) {
+	v := ResidentRunView{RunID: runID}
+	var final, target sql.Null[int64]
+	var finalText string
+	err := s.db.QueryRowContext(ctx, "SELECT r.conversation_id,r.status,r.reply,r.final_message_id,r.final_target_id,COALESCE(m.text,'') FROM runs r LEFT JOIN messages m ON m.id=r.final_message_id WHERE r.id=? AND r.reply<>''", runID).
+		Scan(&v.ConversationID, &v.Status, &v.Reply, &final, &target, &finalText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ResidentRunView{}, fmt.Errorf("resident run %q: %w", runID, ErrNotFound)
+	}
+	if err != nil {
+		return ResidentRunView{}, fmt.Errorf("resident run: %w", err)
+	}
+	v.FinalMessageID, v.FinalTargetID = final.V, target.V
+	if v.Inputs, err = runInputs(ctx, s.db, runID); err == nil {
+		v.Actions, err = scanActions(s.db.QueryContext(ctx, residentActionColumns+" WHERE run_id=? ORDER BY seq", runID))
+	}
+	if err == nil {
+		v.Answers, err = scanActions(s.db.QueryContext(ctx, residentActionColumns+" WHERE target_message_id IN (SELECT input_message_id FROM runs WHERE id=?1 UNION SELECT message_id FROM run_inputs WHERE run_id=?1) ORDER BY seq", runID))
+	}
+	if err != nil {
+		return ResidentRunView{}, fmt.Errorf("resident run: %w", err)
+	}
+	// One final answers all inputs of its run: a Slack target is its run's
+	// only direct input, and local inputs share the local chat.
+	answered := map[int64]bool{}
+	for _, in := range v.Inputs {
+		answered[in.MessageID] = v.FinalTargetID != 0
+	}
+	for _, a := range v.Answers {
+		answered[a.TargetMessageID] = true
+	}
+	for i := range v.Inputs {
+		in := &v.Inputs[i]
+		switch {
+		case v.Status != "completed":
+			in.Outcome = v.Status
+		case answered[in.MessageID]:
+			in.Outcome = "replied"
+		case strings.TrimSpace(finalText) == "":
+			in.Outcome = "silent"
+		default:
+			in.Outcome = "unsent"
+		}
+	}
+	return v, nil
 }

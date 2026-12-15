@@ -22,6 +22,7 @@ import { info } from "./shell/data";
 import { running } from "./shell/state";
 import { slots, type ConversationProps } from "./shell/slots";
 import { prefs } from "./state/prefs";
+import { ResidentChat } from "./transcript/resident";
 import { Transcript } from "./transcript/rows";
 import { installWork } from "./work";
 import { WorkSheets } from "./work/sheets";
@@ -78,7 +79,7 @@ function ComposerSlot({ store, conversation }: ConversationProps) {
 /** boot fills the slots, registers the commands and mounts the shell; returns the disposer. */
 export function boot(root: HTMLElement): () => void {
   slots.composer = ComposerSlot;
-  slots.transcript = Transcript;
+  slots.transcript = (props) => (props.conversation.resident ? <ResidentChat {...props} /> : <Transcript {...props} />);
   slots.panel = SidePanel;
   slots.resources = HostResources;
   slots.sections.now = () => <NowPage />;

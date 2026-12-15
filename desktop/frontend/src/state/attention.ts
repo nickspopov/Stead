@@ -1,6 +1,8 @@
 // Attention (spec §3.5): client state, no daemon store. Each (profile,
 // conversation) keeps a last-seen watermark {messageId, runId} in localStorage
 // next to what the client last learned about it; attention is the difference.
+// A Resident conversation is quiet by design: only its local-audience replies
+// raise unread, failures stay separate, and nothing else lights it.
 
 import { signal } from "@preact/signals";
 import type { ApiEvent, Conversation, RunStatus } from "../bridge/types";
@@ -14,6 +16,16 @@ interface Entry {
   quiet: string;
   /** Unseen child results and job failures, one key each. */
   marks: string[];
+  /** Set from the conversation list; absent for ordinary conversations. */
+  resident?: boolean;
+  /** Local-audience Resident replies: what is known and what the chat rendered. */
+  reply?: { known: ReplyMark; seen: ReplyMark };
+}
+
+/** A Resident reply position; each component is its own watermark. */
+export interface ReplyMark {
+  message_id: number;
+  action_seq: number;
 }
 
 type State = Record<string, Record<string, Entry>>;
@@ -41,6 +53,13 @@ export const attentionState = signal<State>(load());
 
 function blank(): Entry {
   return { seen: { messageId: 0, runId: "" }, known: { messageId: 0, runId: "", status: "" }, quiet: "", marks: [] };
+}
+
+const zero = (): ReplyMark => ({ message_id: 0, action_seq: 0 });
+
+function raise(to: ReplyMark, mark: Partial<ReplyMark>): void {
+  to.message_id = Math.max(to.message_id, Number(mark.message_id ?? 0));
+  to.action_seq = Math.max(to.action_seq, Number(mark.action_seq ?? 0));
 }
 
 function update(profileId: string, conversationId: string, change: (e: Entry) => void, init: () => Entry = blank): void {
@@ -71,6 +90,20 @@ export function observe(profileId: string, conversations: Conversation[]): void 
           e.known.runId = run.id;
           e.known.status = run.status;
         }
+        const resident = c.resident;
+        if (!resident) {
+          delete e.resident;
+          return;
+        }
+        const listed = resident.local_reply;
+        const reply = (e.reply ??= { known: zero(), seen: zero() });
+        if (!e.resident) {
+          // First sight as a Resident: listed replies are history, except what events already raised.
+          if (reply.known.message_id === 0) reply.seen.message_id = listed.message_id;
+          if (reply.known.action_seq === 0) reply.seen.action_seq = listed.action_seq;
+          e.resident = true;
+        }
+        raise(reply.known, listed);
       },
       () => ({ ...blank(), quiet: run?.id ?? "", seen: { messageId: 0, runId: run?.id ?? "" } }),
     );
@@ -118,6 +151,13 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
         mark(profileId, conversationId, `child:${payload.child_id}:${payload.status}`);
       }
       break;
+    case "resident.reply":
+      if (payload.audience === "local") {
+        update(profileId, conversationId, (e) => {
+          raise((e.reply ??= { known: zero(), seen: zero() }).known, payload as Partial<ReplyMark>);
+        });
+      }
+      break;
     case "job.occurred":
       if (!front && payload.status === "failed") {
         mark(profileId, conversationId, `job:${payload.occurrence_id ?? payload.job_id}`);
@@ -150,6 +190,18 @@ export function seen(profileId: string, conversationId: string, messageId: numbe
   });
 }
 
+/**
+ * seenResident advances the Resident reply watermark to the newest local reply
+ * the chat view rendered. Raw activity never clears it.
+ */
+export function seenResident(profileId: string, conversationId: string, mark: ReplyMark): void {
+  update(profileId, conversationId, (e) => {
+    const reply = (e.reply ??= { known: zero(), seen: zero() });
+    raise(reply.known, mark);
+    raise(reply.seen, mark);
+  });
+}
+
 /** attention returns the strongest kind for one conversation, or null. */
 export function attention(profileId: string, conversationId: string): AttentionKind | null {
   const e = attentionState.value[profileId]?.[conversationId];
@@ -159,6 +211,13 @@ export function attention(profileId: string, conversationId: string): AttentionK
   const fresh = e.known.runId !== "" && e.known.runId !== e.quiet;
   if (fresh && failedStatuses.has(e.known.status)) {
     return "failed";
+  }
+  if (e.resident) {
+    if (e.marks.some((m) => m.startsWith("job:"))) {
+      return "failed";
+    }
+    const r = e.reply;
+    return r && (r.known.message_id > r.seen.message_id || r.known.action_seq > r.seen.action_seq) ? "unread" : null;
   }
   if (fresh && finishedStatuses.has(e.known.status) && e.known.runId !== e.seen.runId) {
     return "finished";

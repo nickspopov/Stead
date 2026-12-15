@@ -119,7 +119,34 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 				return nil, err
 			}
 		}
-		if a.Destination == "" {
+		missed := "run_once"
+		if a.Kind == "heartbeat" {
+			resident, residentErr := e.Store.IsResident(ctx, conversation)
+			if residentErr != nil {
+				return nil, residentErr
+			}
+			// A Resident heartbeat is a turn that may stay silent: it never runs as
+			// catch-up after sleep or restart and the host posts nothing for it.
+			if resident {
+				if a.Destination != "" {
+					return nil, errors.New(method + ": a Resident heartbeat has no destination; send what must be seen explicitly")
+				}
+				missed = "skip"
+			}
+			// UpdateJob keeps a stored destination when the spec has none.
+			if resident && method == "jobs.update" {
+				jobs, jobsErr := e.Tasks.AgentJobs(ctx, conversation)
+				if jobsErr != nil {
+					return nil, jobsErr
+				}
+				for _, j := range jobs {
+					if j.ID == a.JobID && j.Destination != "" {
+						return nil, errors.New("jobs.update: this job has a destination; cancel it and schedule the Resident heartbeat")
+					}
+				}
+			}
+		}
+		if a.Destination == "" && missed == "run_once" {
 			// A subagent has no transport; its job results stay in its own conversation.
 			_, isChild, parentErr := e.Tasks.Parent(ctx, conversation)
 			if parentErr != nil {
@@ -136,7 +163,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		if a.Timezone == "" {
 			a.Timezone = "UTC"
 		}
-		spec := tasks.JobSpec{Name: a.Name, Prompt: a.Prompt, ConversationID: conversation, Destination: a.Destination, Timezone: a.Timezone, At: at, Interval: time.Duration(a.IntervalSeconds * float64(time.Second)), Kind: a.Kind, Cron: a.Cron, Watch: a.Watch, DeliveryMode: a.DeliveryMode, MissedPolicy: "run_once", OverlapPolicy: "skip", DSTPolicy: "cron_standard"}
+		spec := tasks.JobSpec{Name: a.Name, Prompt: a.Prompt, ConversationID: conversation, Destination: a.Destination, Timezone: a.Timezone, At: at, Interval: time.Duration(a.IntervalSeconds * float64(time.Second)), Kind: a.Kind, Cron: a.Cron, Watch: a.Watch, DeliveryMode: a.DeliveryMode, MissedPolicy: missed, OverlapPolicy: "skip", DSTPolicy: "cron_standard"}
 		if method == "jobs.update" {
 			value, err = e.Tasks.UpdateJob(ctx, a.JobID, spec)
 		} else {

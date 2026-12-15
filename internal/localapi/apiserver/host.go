@@ -10,6 +10,7 @@ import (
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/sessions"
 	"github.com/nickspopov/stead/internal/store"
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
 // hostError maps host facade errors to contract error codes (contract §9).
@@ -24,7 +25,7 @@ func hostError(err error) error {
 		return e
 	case errors.Is(err, host.ErrInvalid):
 		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
-	case errors.Is(err, host.ErrReadOnly), errors.Is(err, engine.ErrResidentOff), errors.Is(err, store.ErrResidentNotOn), errors.Is(err, sessions.ErrResident):
+	case errors.Is(err, host.ErrReadOnly), errors.Is(err, engine.ErrResidentOff), errors.Is(err, store.ErrResidentNotOn), errors.Is(err, sessions.ErrResident), errors.Is(err, tasks.ErrFenced):
 		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
 	case errors.Is(err, host.ErrNotFound):
 		return apiError(http.StatusNotFound, localapi.CodeNotFound, err.Error())
@@ -74,7 +75,7 @@ func (s *server) create(ctx context.Context, requestID string, p localapi.Create
 }
 
 func (s *server) submit(ctx context.Context, requestID, conversation string, p localapi.InputPayload) (localapi.Receipt, error) {
-	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs}
+	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs, ResidentEpoch: p.ResidentEpoch}
 	if p.Voice != nil {
 		req.Voice, req.VoiceContext = true, p.Voice.Context
 	}

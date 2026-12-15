@@ -60,6 +60,9 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 		return false, err
 	}
 	defer tx.Rollback()
+	if err = s.expireHeartbeats(ctx, tx, time.Now().Add(-2*s.cfg.PollInterval).UnixNano()); err != nil {
+		return false, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,prompt,source FROM work WHERE conversation_id=? AND delivery_mode='steer' AND destination=? AND epoch=? AND (status='pending' OR (? AND status='running')) AND ('task:' || id)<>? ORDER BY created_ns,id LIMIT 32`, conversation, active, epoch, includeClaimed, primaryInputKey)
 	if err != nil {
 		return false, err

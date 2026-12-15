@@ -63,7 +63,11 @@ func event(id, ts, thread, text string) inbound {
 }
 func accept(t *testing.T, s *Service, e inbound) {
 	t.Helper()
-	if _, err := s.ledger.accept(context.Background(), e); err != nil {
+	resident, err := s.resident(context.Background())
+	if err == nil {
+		_, err = s.ledger.accept(context.Background(), e, resident)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -143,7 +147,7 @@ func TestLedgerRecoveryAndExclusiveOwnership(t *testing.T) {
 		t.Fatal("allowed simultaneous ledger owner")
 	}
 	e := event("e1", "100", "", "one")
-	if _, err = l.accept(context.Background(), e); err != nil {
+	if _, err = l.accept(context.Background(), e, residentState{}); err != nil {
 		t.Fatal(err)
 	}
 	q, _ := l.next(context.Background(), false)

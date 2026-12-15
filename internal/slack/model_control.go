@@ -34,6 +34,9 @@ func (s *Service) modelControl(ctx context.Context, e inbound, args []string) (s
 	if err != nil {
 		return "", err
 	}
+	if r.ResidentEpoch > 0 {
+		return "This thread is routed to the Resident; its model belongs to the Resident settings.", nil
+	}
 	if len(args) > 0 {
 		thinking := ""
 		if len(args) == 2 {

@@ -156,6 +156,7 @@ export function createWebHost(deps: WebDeps) {
     Snapshot: (p, c: string, limit: number) => get(`${C(p, c)}/snapshot`, { limit: opt(limit) }),
     History: (p, c: string, before: number, limit: number) => get(`${C(p, c)}/history`, { before, limit: opt(limit) }),
     HistoryAfter: (p, c: string, after: number, limit: number) => get(`${C(p, c)}/history`, { after, limit: opt(limit) }),
+    Chat: (p, c: string, before: string, limit: number) => get(`${C(p, c)}/chat`, { before, limit: opt(limit) }),
     Work: (p, root: string) => get(`${C(p, root)}/work`),
     Jobs: (p) => get(`${P(p)}/jobs`),
     Shells: (p, c: string) => get(`${C(p, c)}/shells`),

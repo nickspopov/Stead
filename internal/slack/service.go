@@ -218,10 +218,16 @@ func wait(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
+
+// resolve routes ordinary input; Resident input carries its route from receipt.
 func (s *Service) resolve(ctx context.Context, e inbound) (route, error) {
 	s.routeMu.Lock()
 	defer s.routeMu.Unlock()
-	r, err := s.ledger.byAlias(ctx, aliasKey(e))
+	resident, err := s.resident(ctx)
+	if err != nil {
+		return route{}, err
+	}
+	r, err := s.ordinaryAlias(ctx, aliasKey(e), resident)
 	if err == nil {
 		return r, nil
 	}
@@ -231,7 +237,7 @@ func (s *Service) resolve(ctx context.Context, e inbound) (route, error) {
 	if e.Direct && e.Thread != "" {
 		root := e
 		root.Thread = ""
-		r, err = s.ledger.byAlias(ctx, aliasKey(root))
+		r, err = s.ordinaryAlias(ctx, aliasKey(root), resident)
 		if err == nil {
 			return r, s.ledger.bind(ctx, aliasKey(e), r)
 		}
@@ -267,7 +273,8 @@ func (s *Service) resolve(ctx context.Context, e inbound) (route, error) {
 // BindPostedRoute binds the thread of a message posted by conversation (slack.post) as a
 // route of that conversation, unless the thread already has an alias, so owner replies there
 // wake it. The binding is reply-only: it does not change the conversation's origin or its
-// canonical delivery route. seen_ts starts at ts for a newly bound thread. ts is recorded as
+// canonical delivery route. A Resident post binds a route of the current epoch, and none
+// unless the Resident is On; a binding to an ended Resident epoch does not block. seen_ts starts at ts for a newly bound thread. ts is recorded as
 // posted by conversation, so other conversations see it in thread history. thread is the thread the message was posted into, or "" for a top-level post.
 func (s *Service) BindPostedRoute(ctx context.Context, conversation, channel, thread, ts string) error {
 	if thread == "" {
@@ -279,11 +286,28 @@ func (s *Service) BindPostedRoute(ctx context.Context, conversation, channel, th
 	if _, err := s.ledger.db.ExecContext(ctx, `INSERT OR IGNORE INTO posts(channel,ts,conversation) VALUES(?,?,?)`, channel, ts, conversation); err != nil {
 		return err
 	}
-	_, err := s.ledger.byAlias(ctx, key)
+	resident, err := s.resident(ctx)
+	if err != nil {
+		return err
+	}
+	r := route{ID: newID(), Conversation: conversation, Channel: channel, Thread: thread, ReplyOnly: true}
+	if conversation == resident.Conversation {
+		if resident.Epoch == 0 {
+			return nil
+		}
+		r.ResidentEpoch = resident.Epoch
+	}
+	existing, err := s.ledger.byAlias(ctx, key)
+	if err == nil && resident.stale(existing) {
+		if _, err = s.ledger.db.ExecContext(ctx, `DELETE FROM aliases WHERE key=? AND route_id=?`, key, existing.ID); err != nil {
+			return err
+		}
+		err = sql.ErrNoRows
+	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err = s.ledger.bind(ctx, key, route{ID: newID(), Conversation: conversation, Channel: channel, Thread: thread, ReplyOnly: true}); err != nil {
+	if err = s.ledger.bind(ctx, key, r); err != nil {
 		return err
 	}
 	return s.ledger.markSeen(ctx, key, ts)
@@ -321,6 +345,8 @@ func (s *Service) foreground(ctx context.Context) error {
 				continue
 			}
 			r, err = s.ledger.byID(ctx, routeID)
+		} else if q.ResidentEpoch > 0 {
+			r, err = s.ledger.byID(ctx, q.RouteID)
 		} else {
 			r, err = s.resolve(ctx, q.Event)
 		}
@@ -332,6 +358,18 @@ func (s *Service) foreground(ctx context.Context) error {
 		}
 		if err != nil {
 			return fmt.Errorf("Slack route: %w", err)
+		}
+		if q.ResidentEpoch > 0 {
+			_, live, err := s.residentRoute(ctx, q)
+			if err != nil {
+				return err
+			}
+			if !live {
+				if err = s.ledger.markEvent(ctx, q, "ignored", residentFencedNote); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		// Persist top-level reply thread aliases before dispatch; future /new does not steal them.
 		if q.Event.Thread == "" {
@@ -357,14 +395,18 @@ func (s *Service) foreground(ctx context.Context) error {
 		s.activeCancel = turnCancel
 		s.activeEvent = q.Event
 		s.mu.Unlock()
-		s.setStatus(ctx, q.Event, StatusProcessing, q.Seq)
-		turnCtx = input.WithAttachmentUpdate(input.WithPeer(turnCtx, s.peer(q.Event)), q.Event.Kind == "attachment_update")
+		steering := noSteering
+		if q.ResidentEpoch == 0 {
+			s.setStatus(ctx, q.Event, StatusProcessing, q.Seq)
+			steering = s.steering(q, r)
+		}
+		turnCtx = residentInput(input.WithAttachmentUpdate(input.WithPeer(turnCtx, s.peer(q.Event)), q.Event.Kind == "attachment_update"), q)
 		input := s.inputContext(turnCtx, q.Event, r.Conversation) + q.Event.Text
 		attachments := s.attachments(turnCtx, q.Event.Files)
 		var text string
 		var respondErr error
 		if h, ok := s.handler.(SteeringHandler); ok {
-			text, respondErr = h.RespondSteered(turnCtx, r.Conversation, s.ledger.inputID(q.Seq), input, attachments, s.steering(q, r))
+			text, respondErr = h.RespondSteered(turnCtx, r.Conversation, s.ledger.inputID(q.Seq), input, attachments, steering)
 		} else if h, ok := s.handler.(RecoverableHandler); ok {
 			if len(attachments) > 0 {
 				text, respondErr = h.RespondInputWithAttachments(turnCtx, r.Conversation, s.ledger.inputID(q.Seq), input, attachments)
@@ -385,6 +427,15 @@ func (s *Service) foreground(ctx context.Context) error {
 		s.activeSeq = 0
 		s.activeCancel = nil
 		s.mu.Unlock()
+		if q.ResidentEpoch > 0 {
+			if respondErr != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err = s.finishResident(ctx, q, respondErr); err != nil {
+				return err
+			}
+			continue
+		}
 		if respondErr != nil {
 			if ctx.Err() != nil {
 				closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -451,7 +502,7 @@ func (s *Service) controls(ctx context.Context) error {
 	}
 }
 
-const helpText = "Stead owner controls: /stead help; /stead status; /stead stop ROUTE_ID; /stead new ROUTE_ID (or new dm in a DM); /stead model [provider/model [thinking]] for this DM route. status lists immutable route IDs. Stop cancels work and queued input received before the command; it cannot undo external side effects. New preserves historical thread bindings."
+const helpText = "Stead owner controls: /stead help; /stead status; /stead stop ROUTE_ID; /stead new ROUTE_ID (or new dm in a DM); /stead model [provider/model [thinking]] for this DM route; /stead resident message TEXT in your DM with the app starts a Resident request thread. status lists immutable route IDs. Stop cancels work and queued input received before the command; it cannot undo external side effects. New preserves historical thread bindings."
 
 func (s *Service) control(ctx context.Context, qp *queued) (string, error) {
 	q := *qp
@@ -463,6 +514,9 @@ func (s *Service) control(ctx context.Context, qp *queued) (string, error) {
 		}
 		if err != nil {
 			return "", err
+		}
+		if stale, err := s.staleResident(ctx, r); stale || err != nil {
+			return staleResidentText, err
 		}
 		return s.cancelRoute(ctx, q, r)
 	}
@@ -513,6 +567,9 @@ func (s *Service) control(ctx context.Context, qp *queued) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if stale, err := s.staleResident(ctx, r); stale || err != nil {
+			return staleResidentText, err
+		}
 		if args[0] == "stop" {
 			return s.cancelRoute(ctx, q, r)
 		}
@@ -533,6 +590,8 @@ func (s *Service) control(ctx context.Context, qp *queued) (string, error) {
 		return "New conversation. Route " + qp.Event.NewRouteID + ". Earlier threads keep their conversations.", nil
 	case "model":
 		return s.modelControl(ctx, e, args[1:])
+	case "resident":
+		return s.residentCommand(ctx, qp)
 	default:
 		return helpText, nil
 	}

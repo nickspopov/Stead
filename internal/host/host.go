@@ -18,12 +18,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/engine"
+	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/processes"
 	"github.com/nickspopov/stead/internal/sessions"
@@ -233,6 +235,13 @@ func (h *Host) Deliver(ctx context.Context, d tasks.Delivery) error {
 
 // slackRouted reads slack.sqlite read-only, also when the transport is off.
 func (h *Host) slackRouted(ctx context.Context, conversation string) (bool, error) {
+	// A Resident one-shot may have a pending anchor, but that thread is
+	// never the conversation's default delivery destination.
+	if h.Store != nil {
+		if resident, err := h.Store.IsResident(ctx, conversation); err != nil || resident {
+			return false, err
+		}
+	}
 	db, err := h.slackLedger()
 	if err != nil || db == nil {
 		return false, err
@@ -522,6 +531,9 @@ type InputRequest struct {
 	// VoiceContext is the earlier voice dialogue the model sees as context.
 	Voice        bool
 	VoiceContext string
+	// ResidentEpoch, when set, admits the input only while ConversationID is
+	// the Resident On at this epoch.
+	ResidentEpoch int64
 }
 
 func inputKey(requestID string) string { return "local:" + requestID }
@@ -570,8 +582,11 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 		parts = append(parts, "voice", req.VoiceContext)
 		source.Via, source.VoiceContext = "voice", req.VoiceContext
 	}
+	if req.ResidentEpoch != 0 {
+		parts = append(parts, "epoch", strconv.FormatInt(req.ResidentEpoch, 10))
+	}
 	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode, Digest: digest(parts...)}
-	return h.admit(ctx, r, req.Text, req.AttachmentIDs, source)
+	return h.admit(ctx, r, req.Text, req.AttachmentIDs, source, req.ResidentEpoch)
 }
 
 // ChannelRequest is a message an external program delivers over a named
@@ -596,14 +611,15 @@ func (h *Host) SendChannel(ctx context.Context, req ChannelRequest) (Receipt, er
 	r := Receipt{RequestID: req.RequestID, Type: CommandChannel, ConversationID: req.ConversationID, Mode: ModeFollowUp,
 		Digest: digest(CommandChannel, req.Channel, req.ID)}
 	source := store.Source{Kind: "channel", Via: req.Channel, ID: req.ID, Name: sender, Relation: req.Trust, RequestID: req.RequestID}
-	return h.admit(ctx, r, engine.ChannelMessage(req.Channel, sender, req.Trust, req.Text), nil, source)
+	return h.admit(ctx, r, engine.ChannelMessage(req.Channel, sender, req.Trust, req.Text), nil, source, 0)
 }
 
 // admit binds the request ID to the command in a pending receipt before the
 // task row is written; admission and receipt commits ignore caller
 // cancellation, so a disconnect never leaves work without a resolvable
-// receipt, and a retry never admits twice.
-func (h *Host) admit(ctx context.Context, first Receipt, text string, attachments []string, source store.Source) (Receipt, error) {
+// receipt, and a retry never admits twice. A nonzero residentEpoch admits
+// only while the conversation is the Resident On at that epoch.
+func (h *Host) admit(ctx context.Context, first Receipt, text string, attachments []string, source store.Source, residentEpoch int64) (Receipt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r, err := h.prior(ctx, first.RequestID, first.Type, first.Digest)
@@ -631,6 +647,11 @@ func (h *Host) admit(ctx context.Context, first Receipt, text string, attachment
 	origin, err := h.requireRoot(ctx, first.ConversationID)
 	if err == nil && source.Kind == "owner" && source.Via == "voice" && origin != OriginLocal {
 		err = fmt.Errorf("%w: voice input needs a local root conversation", ErrUnsupported)
+	}
+	if err == nil && residentEpoch != 0 {
+		if epoch, epochErr := h.Engine.ResidentEpoch(ctx, first.ConversationID); epochErr != nil || epoch != residentEpoch {
+			err = engine.ErrResidentOff
+		}
 	}
 	if err != nil {
 		if r != nil {
@@ -661,7 +682,7 @@ func (h *Host) admit(ctx context.Context, first Receipt, text string, attachment
 	if err = h.writeReceipt(durable, *r); err != nil {
 		return Receipt{}, err
 	}
-	a, err := h.Tasks.EnqueueWithMode(durable, r.ConversationID, key, text, first.Mode, source)
+	a, err := h.Tasks.EnqueueWithMode(input.WithResidentEpoch(durable, residentEpoch), r.ConversationID, key, text, first.Mode, source)
 	if err != nil {
 		// Whether the task row committed is decided only by reading it back.
 		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, r.ConversationID, key)

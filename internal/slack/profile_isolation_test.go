@@ -150,12 +150,12 @@ func TestCombinedTwoHomeProfileIsolation(t *testing.T) {
 		// proves local ledger scope, NOT protection from duplicate installations.
 		e := event("same-event", "100.1", "", "synthetic inbound")
 		for _, p := range profiles {
-			accepted, err := p.slack.ledger.accept(ctx, e)
+			accepted, err := p.slack.ledger.accept(ctx, e, residentState{})
 			profileOK(t, err)
 			if !accepted {
 				t.Fatal("other home's receipt suppressed new event")
 			}
-			accepted, err = p.slack.ledger.accept(ctx, e)
+			accepted, err = p.slack.ledger.accept(ctx, e, residentState{})
 			profileOK(t, err)
 			if accepted {
 				t.Fatal("local duplicate accepted")
@@ -213,7 +213,7 @@ func TestCombinedTwoHomeProfileIsolation(t *testing.T) {
 		if a.slack.ledger.id != id || got != a.route || countState(t, a.slack.ledger, "outbox", "pending") != 1 {
 			t.Fatal("A ledger state did not survive reopen")
 		}
-		accepted, err := a.slack.ledger.accept(ctx, e)
+		accepted, err := a.slack.ledger.accept(ctx, e, residentState{})
 		profileOK(t, err)
 		if accepted {
 			t.Fatal("receipt lost on reopen")

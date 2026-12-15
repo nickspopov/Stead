@@ -177,6 +177,8 @@ func (s *Service) deliver(ctx context.Context) error {
 		var fileID string
 		if d.FilePath != "" {
 			fileID, sendErr = s.upload(ctx, d)
+		} else if d.Operation == "react" {
+			result, sendErr = s.residentReaction(ctx, d)
 		} else if d.Operation != "post" && d.User == "" {
 			result, sendErr = s.stream(ctx, d)
 		} else {
@@ -295,11 +297,16 @@ func (s *Service) readSocket(ctx context.Context, conn *websocket.Conn) error {
 			event = nil
 		}
 		if event != nil {
-			if _, err = s.ledger.accept(ctx, *event); err != nil {
+			resident, err := s.resident(ctx)
+			if err == nil {
+				_, err = s.ledger.accept(ctx, *event, resident)
+			}
+			if err != nil {
 				return &durabilityError{err: err}
 			}
 		}
-		// Only ledger I/O precedes acknowledgement. No model, HTTP enrichment or handler calls.
+		// Only ledger I/O and the local Resident state read precede acknowledgement.
+		// No model, HTTP enrichment or other handler calls.
 		ack, _ := json.Marshal(map[string]string{"envelope_id": env.ID})
 		ackCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err = conn.Write(ackCtx, websocket.MessageText, ack)

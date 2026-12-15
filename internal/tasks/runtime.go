@@ -84,6 +84,20 @@ func (s *Service) scheduler(ctx context.Context) {
 	}
 }
 
+// residentHeartbeats is queued Resident heartbeat work. A Resident heartbeat is
+// best effort: one not dispatched within two scheduler ticks of admission, for
+// example behind a busy turn or across host sleep, is skipped, never run late.
+const residentHeartbeats = `status='pending' AND epoch>0 AND job_id<>'' AND CASE WHEN source='' THEN '' ELSE json_extract(source,'$.job_kind') END='heartbeat'`
+
+const heartbeatExpired = "heartbeat not dispatched in time; skipped"
+
+// expireHeartbeats is the first statement of its transaction, so the write
+// lock it takes keeps a concurrent claim or steer from taking the same row.
+func (s *Service) expireHeartbeats(ctx context.Context, tx *sql.Tx, admittedBefore int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE work SET status='skipped',error=?,finished_ns=? WHERE `+residentHeartbeats+` AND created_ns<?`, heartbeatExpired, time.Now().UnixNano(), admittedBefore)
+	return err
+}
+
 // Admission and advancement of the next due time are one SQLite transaction.
 func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -91,6 +105,9 @@ func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = s.expireHeartbeats(ctx, tx, now.Add(-2*s.cfg.PollInterval).UnixNano()); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,name,prompt,conversation_id,destination,timezone,missed_policy,interval_ns,next_ns,kind,cron,watch_spec,delivery_mode FROM jobs WHERE enabled=1 AND cancelled=0 AND next_ns<=? ORDER BY next_ns LIMIT 256`, now.UnixNano())
 	if err != nil {
 		return err
@@ -140,8 +157,21 @@ func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET next_ns=?,enabled=? WHERE id=?`, next.UnixNano(), enabled, j.id); err != nil {
 			return err
 		}
+		// An occurrence due while its Resident is fenced, or due before it last
+		// turned On, is skipped, never kept for later: turning On starts no backlog.
+		epoch, err := s.epoch(ctx, j.conv, j.next)
+		fenced := errors.Is(err, ErrFenced)
+		if err != nil && !fenced {
+			return err
+		}
 		status, reason := "pending", ""
-		if j.missed == "skip" && now.Sub(time.Unix(0, j.next)) > s.cfg.MisfireGrace {
+		grace := s.cfg.MisfireGrace
+		if epoch > 0 && j.kind == "heartbeat" {
+			// A Resident heartbeat admitted later than two scheduler ticks after
+			// its earliest outstanding deadline (host sleep, restart) is missed.
+			grace = 2 * s.cfg.PollInterval
+		}
+		if j.missed == "skip" && now.Sub(time.Unix(0, j.next)) > grace {
 			status, reason = "skipped", "missed occurrence skipped"
 		}
 		var active int
@@ -151,13 +181,8 @@ func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 		if active > 0 {
 			status, reason = "skipped", "overlap skipped"
 		}
-		// An occurrence due while its Resident is fenced, or due before it last
-		// turned On, is skipped, never kept for later: turning On starts no backlog.
-		epoch, err := s.epoch(ctx, j.conv, j.next)
-		if errors.Is(err, ErrFenced) {
+		if fenced {
 			status, reason = "skipped", fencedError
-		} else if err != nil {
-			return err
 		}
 		// The label is added to the admitted occurrence, never to the stored job
 		// spec, so jobs.update cannot label a prompt twice.
@@ -228,10 +253,18 @@ func (s *Service) claimLane(ctx context.Context, coordination bool) (work, error
 		return work{}, err
 	}
 	defer tx.Rollback()
+	if err = s.expireHeartbeats(ctx, tx, time.Now().Add(-2*s.cfg.PollInterval).UnixNano()); err != nil {
+		return work{}, err
+	}
 	var w work
 	// A busy retry rejoins at its availability time, behind already-ready work
 	// but ahead of later arrivals. Fresh work keeps its creation-time priority.
 	err = tx.QueryRowContext(ctx, `SELECT p.id,p.conversation_id,p.prompt,p.job_id,p.kind,p.watch_spec,p.epoch FROM work p WHERE p.status='pending' AND p.available_ns<=? AND NOT EXISTS (SELECT 1 FROM work r WHERE r.status IN ('running','cancelling','receipt_unknown') AND ((p.conversation_id<>'' AND r.conversation_id=p.conversation_id) OR (p.job_id<>'' AND r.job_id=p.job_id)))`+lane+` ORDER BY `+priority+`MAX(p.created_ns,p.available_ns),p.created_ns,p.id LIMIT 1`, time.Now().UnixNano()).Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec, &w.epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		if commitErr := tx.Commit(); commitErr != nil {
+			return w, commitErr
+		}
+	}
 	if err != nil {
 		return w, err
 	}

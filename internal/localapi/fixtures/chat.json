@@ -1,0 +1,87 @@
+{
+  "conversation_id": "7e51de0000000000000000000000000a",
+  "items": [
+    {
+      "key": "m:201",
+      "kind": "input",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000020",
+      "message_id": 201,
+      "text": {
+        "text": "What is on my calendar today?",
+        "bytes": 29
+      },
+      "source": {
+        "kind": "owner",
+        "via": "local"
+      },
+      "outcome": "replied",
+      "created_at": "2026-12-15T09:00:00Z"
+    },
+    {
+      "key": "f:205",
+      "kind": "final",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000020",
+      "message_id": 205,
+      "target_message_id": 201,
+      "text": {
+        "text": "Two meetings: 10:00 and 15:30.",
+        "bytes": 30
+      },
+      "created_at": "2026-12-15T09:00:06Z"
+    },
+    {
+      "key": "m:230",
+      "kind": "input",
+      "audience": "slack",
+      "run_id": "a11ce000000000000000000000000021",
+      "message_id": 230,
+      "text": {
+        "text": "Please come back with the build result.",
+        "bytes": 39
+      },
+      "source": {
+        "kind": "owner",
+        "via": "slack",
+        "relation": "owner"
+      },
+      "outcome": "replied",
+      "created_at": "2026-12-15T10:00:00Z"
+    },
+    {
+      "key": "a:7",
+      "kind": "message",
+      "audience": "slack",
+      "run_id": "a11ce000000000000000000000000023",
+      "action_seq": 7,
+      "action_id": "resident/a11ce000000000000000000000000023/call_9/0123abcd4567ef89",
+      "target_message_id": 230,
+      "text": {
+        "text": "The build passed.",
+        "bytes": 17
+      },
+      "delivery": "queued",
+      "created_at": "2026-12-15T11:30:00Z"
+    },
+    {
+      "key": "a:8",
+      "kind": "reaction",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000024",
+      "action_seq": 8,
+      "target_message_id": 240,
+      "text": {
+        "text": "thumbsup",
+        "bytes": 8
+      },
+      "created_at": "2026-12-15T12:00:00Z"
+    }
+  ],
+  "has_more": true,
+  "next_before": "MTc2NTc4OTIwMDAwMDAwMDAwMDowOjIwMQ",
+  "local_reply": {
+    "message_id": 205,
+    "action_seq": 8
+  }
+}

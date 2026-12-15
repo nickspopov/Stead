@@ -49,6 +49,9 @@ type Config struct {
 	// VoiceRoot is shared by the host's profiles, or the standalone agent home.
 	VoiceRoot string
 	VoiceName string
+	// ChatReceipts, when set, fills the transport state of a Chat page's
+	// Slack items before it is written.
+	ChatReceipts func(context.Context, *localapi.ChatPage) error
 }
 
 type server struct {
@@ -112,6 +115,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations":                           s.conversations,
 		"GET /conversations/{id}/snapshot":             s.snapshot,
 		"GET /conversations/{id}/history":              s.history,
+		"GET /conversations/{id}/chat":                 s.chat,
 		"GET /conversations/{id}/work":                 s.work,
 		"GET /conversations/{id}/settled":              s.settled,
 		"GET /conversations/{id}/shells":               s.shells,
@@ -126,6 +130,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /memory/stats":                            s.memoryStats,
 		"POST /commands":                               s.command,
 		"GET /commands/{request}":                      s.receipt,
+		"GET /resident":                                s.resident,
 
 		"GET /conversations/{id}/messages/{mid}/content": s.content,
 		"GET /conversations/{id}/runtime":                s.runtime,
