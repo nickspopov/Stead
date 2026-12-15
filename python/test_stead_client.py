@@ -193,6 +193,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         module.recall.search("Kira", scope="here")
         module.recall.read(42, before=1)
         await module.a.recall.summaries()
+        module.audio.attach(path="/tmp/voice.wav")
+        await module.a.video.view(source_ref="sediment://file_test", start=3)
         module.reflection.settings()
         module.runtime.info()
         module.agents.progress("halfway")
@@ -200,6 +202,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             ("memory.list", dict(dir="notes/2026/")), ("memory.log", dict(path="MEMORY.md", limit=5)),
             ("memory.read", dict(path="MEMORY.md")), ("recall.search", dict(query="Kira", scope="here")),
             ("recall.read", dict(message_id=42, before=1)), ("recall.summaries", {}),
+            ("audio.attach", dict(path="/tmp/voice.wav")),
+            ("video.view", dict(source_ref="sediment://file_test", start=3)),
             ("reflection.settings", {}), ("runtime.info", {}), ("agents.progress", dict(text="halfway"))])
         calls.clear()
         with self.assertRaises(TypeError):

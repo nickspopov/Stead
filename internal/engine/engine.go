@@ -353,10 +353,14 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if fitErr != nil {
 				return "", started, fitErr
 			}
+			text, images, audio, mediaErr := projectMedia(config, m.Role, text, images, m.Audio)
+			if mediaErr != nil {
+				return "", started, mediaErr
+			}
 			if m.Role == "user" {
 				text += contextmanager.VoiceNote(m.Source)
 			}
-			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images}
+			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
 		}
 		goal, goalErr := e.GoalPrompt(ctx, id)
 		if goalErr != nil {
@@ -605,24 +609,26 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				skillReport = nil
 			}
 			notice := takeRestoreNotice(s, skillSnapshot)
+			images, imageErr := capturedImages.snapshot()
+			if imageErr != nil {
+				return "", started, imageErr
+			}
+			audio, media := capturedImages.taken()
 			var toolResult any = output
-			if skillReport != nil || notice != "" {
+			if skillReport != nil || notice != "" || media != nil {
 				toolResult = struct {
 					kernel.Result
 					Skills     *kernel.SkillRefresh `json:"skills,omitempty"`
 					HostNotice string               `json:"host_notice,omitempty"`
-				}{output, skillReport, notice}
+					Media      any                  `json:"media,omitempty"`
+				}{output, skillReport, notice, media}
 			}
 			data, marshalErr := json.Marshal(toolResult)
 			if marshalErr != nil {
 				return "", started, marshalErr
 			}
-			images, imageErr := capturedImages.snapshot()
-			if imageErr != nil {
-				return "", started, imageErr
-			}
 			var resultIDs []int64
-			if resultIDs, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(data), ToolCallID: call.ID, ToolName: call.Name, Images: images, Source: toolSource, RunID: run}}); err != nil {
+			if resultIDs, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(data), ToolCallID: call.ID, ToolName: call.Name, Images: images, Audio: audio, Source: toolSource, RunID: run}}); err != nil {
 				return "", started, err
 			}
 			checkpoint, saveErr := s.kernel.Save(ctx)
@@ -746,6 +752,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	}
 	if strings.HasPrefix(method, "skills.") {
 		return e.skillCapability(ctx, id, method, args)
+	}
+	if method == "video.view" || method == "audio.attach" {
+		return e.mediaCapability(ctx, id, method, args)
 	}
 	if method == "artifacts.publish" {
 		return e.publishArtifact(ctx, id, args)

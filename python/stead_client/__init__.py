@@ -53,7 +53,7 @@ slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search
 recall.search(query), recall.read(message_id), skills.read(name), files.read(path),
 agents.progress(text). Namespaces: agents, memory, recall, reflection, runtime, skills, models,
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
-cache, kernel, board, slack, files, mcp.
+cache, kernel, board, slack, files, mcp, audio, video.
 
 await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
 forms: run independent calls together with asyncio.gather, never dependent mutations.
@@ -85,6 +85,8 @@ def install(module):
         "context": ("inspect", "compact", "status", "dump"),
         "jobs": ("schedule", "update", "list", "pause", "resume", "cancel", "occurrences", "cancel_occurrence"),
         "artifacts": ("publish",),
+        "audio": ("attach",),
+        "video": ("view",),
         "cache": ("retention",),
         "kernel": ("checkpoint",),
         "board": ("write", "read", "clear", "templates", "list", "publish"),

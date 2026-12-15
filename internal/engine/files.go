@@ -25,6 +25,10 @@ type cellImages struct {
 	bytes  int
 	vision bool
 	sealed bool
+	// media allows video and audio; mediaBusy holds the cell's one media slot.
+	media, mediaBusy bool
+	audio            json.RawMessage
+	note             any
 }
 
 func (c *cellImages) snapshot() (json.RawMessage, error) {
@@ -84,6 +88,9 @@ func captureEncodedImages(ctx context.Context, images []map[string]string) error
 	if capture.sealed {
 		return errors.New("Python cell image capture is closed")
 	}
+	if capture.mediaBusy {
+		return errors.New("images cannot be mixed with video or audio in one Python cell")
+	}
 	if !capture.vision {
 		return errors.New("image attachment requires a selected model with image input in the model catalog")
 	}
@@ -142,7 +149,7 @@ func fitHistoryImages(text string, raw json.RawMessage) (string, json.RawMessage
 }
 
 func (e *Engine) newCellImages(config Config) *cellImages {
-	capture := &cellImages{}
+	capture := &cellImages{media: config.Provider == mediaProvider && config.Model == mediaModel}
 	for _, model := range e.Catalog() {
 		if model.Provider == config.Provider && model.ID == config.Model {
 			for _, input := range model.Input {
