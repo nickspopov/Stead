@@ -8,18 +8,40 @@ import (
 	"time"
 )
 
-// unsettledChildren: any descendant agent of conversation has active work,
-// finished work whose parent notice is not yet admitted, or is waiting. Such
-// work will wake the conversation later through the parent-notification path.
-const unsettledChildren = `WITH RECURSIVE descendants(id) AS (SELECT id FROM agents WHERE parent_id=? AND status NOT IN ('cancelled','deleted') UNION ALL SELECT a.id FROM agents a JOIN descendants d ON a.parent_id=d.id WHERE a.status NOT IN ('cancelled','deleted'))
- SELECT EXISTS (SELECT 1 FROM work w JOIN descendants d ON w.conversation_id=d.id WHERE w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted')))
- OR EXISTS (SELECT 1 FROM agents a JOIN descendants d ON a.id=d.id WHERE a.deferred_work<>'')`
+// unsettledDescendants lists each direct child of conversation whose subtree
+// has active work, finished work whose parent notice is not yet admitted, or
+// a waiting agent. Such work will wake the conversation later through the
+// parent-notification path.
+const unsettledDescendants = `WITH RECURSIVE descendants(child,id) AS (SELECT id,id FROM agents WHERE parent_id=? AND status NOT IN ('cancelled','deleted') UNION ALL SELECT d.child,a.id FROM agents a JOIN descendants d ON a.parent_id=d.id WHERE a.status NOT IN ('cancelled','deleted'))
+ SELECT DISTINCT d.child FROM descendants d WHERE EXISTS (SELECT 1 FROM work w WHERE w.conversation_id=d.id AND (w.status IN ('pending','running','cancelling','receipt_unknown','awaiting_response') OR (w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted'))))
+ OR EXISTS (SELECT 1 FROM agents a WHERE a.id=d.id AND a.deferred_work<>'')`
+
+// unsettledChildren: any direct child of conversation is in unsettledDescendants.
+const unsettledChildren = `SELECT EXISTS (` + unsettledDescendants + `)`
 
 // HasUnsettledChildren reports unsettledChildren of conversation.
 func (s *Service) HasUnsettledChildren(ctx context.Context, conversation string) (bool, error) {
 	var unsettled bool
 	err := s.db.QueryRowContext(ctx, unsettledChildren, conversation).Scan(&unsettled)
 	return unsettled, err
+}
+
+// UnsettledChildren lists the direct children in unsettledDescendants of conversation.
+func (s *Service) UnsettledChildren(ctx context.Context, conversation string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, unsettledDescendants, conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var children []string
+	for rows.Next() {
+		var child string
+		if err = rows.Scan(&child); err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	return children, rows.Err()
 }
 
 // HasPendingInput reports admitted input for conversation that has not been answered yet.

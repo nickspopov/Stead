@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/processes"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
@@ -59,6 +60,45 @@ func TestGoalLifecycleUnsettledChildEndsRunAfterOneText(t *testing.T) {
 	}
 	if yes, _, err := e.GoalContinuation(ctx, id); err != nil || !yes {
 		t.Fatal("waiting on a child must not suspend the goal", yes, err)
+	}
+}
+
+// A reflector child never wakes its parent, so it does not defer the goal.
+func TestGoalLifecycleReflectorChildDoesNotDeferGoal(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	e, id, _ := harnessTestEngine(t, harnessTestProvider(func(context.Context, provider.Request) (provider.Result, error) {
+		calls++
+		return goalText("Still working."), nil
+	}))
+	mem, err := memory.Open(filepath.Join(t.TempDir(), "memory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mem.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.Memory = mem
+	queue, err := tasks.Open(tasks.Config{Path: filepath.Join(t.TempDir(), "tasks.db"), Engine: e, Workers: 1, PollInterval: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { queue.Close() })
+	e.Tasks = queue
+	e.ValidateModel = func(context.Context, string, string, string) error { return nil }
+	child, err := queue.Spawn(ctx, id, "reflection-held", "Held reflection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.writeContinual(ctx, reflectionChildKey+child.ID, reflectionRun{ID: "held", Conversation: id, Child: child.ID, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	requestedGoal(t, e, id, 0)
+	if _, err = e.Respond(ctx, id, "Keep going with the goal"); err != nil || calls != 1+goalTextContinuationLimit {
+		t.Fatal(err, calls)
+	}
+	if cues := continuationCues(t, e, id); len(cues) != goalTextContinuationLimit {
+		t.Fatal(cues)
 	}
 }
 

@@ -274,16 +274,37 @@ func (e *Engine) GoalContinuation(ctx context.Context, id string) (bool, string,
 // within one run; a tool call resets the count.
 const goalTextContinuationLimit = 3
 
+// Keep the child list and its ownership markers consistent: settlement can
+// delete both before a goal decides whether to wait for a wake-up.
+func (e *Engine) goalAwaitsChild(ctx context.Context, id string) (bool, error) {
+	e.reflectMu.Lock()
+	defer e.reflectMu.Unlock()
+	children, err := e.Tasks.UnsettledChildren(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	for _, child := range children {
+		var run reflectionRun
+		if err := e.readContinual(ctx, reflectionChildKey+child, &run); err != nil {
+			return false, err
+		}
+		if run.ID == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // goalAwaitsWork reports queued input or host-tracked work that wakes this
 // conversation later, so a text-only reply ends the run instead of re-invoking.
-// Persistent processes may run indefinitely and do not defer continuation.
+// Persistent processes may run indefinitely and do not defer continuation, nor
+// do host children such as the reflector, which never wake their parent.
 func (e *Engine) goalAwaitsWork(ctx context.Context, id string) (bool, error) {
 	if e.Tasks != nil {
-		busy, err := e.Tasks.HasUnsettledChildren(ctx, id)
-		if err != nil || busy {
+		if busy, err := e.goalAwaitsChild(ctx, id); err != nil || busy {
 			return busy, err
 		}
-		if busy, err = e.Tasks.HasPendingInput(ctx, id); err != nil || busy {
+		if busy, err := e.Tasks.HasPendingInput(ctx, id); err != nil || busy {
 			return busy, err
 		}
 	}

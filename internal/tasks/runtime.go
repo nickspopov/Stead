@@ -24,6 +24,15 @@ type HostStopEngine interface {
 	HostStopNote(ctx context.Context, inputKey string) (string, error)
 }
 
+// HostChildEngine owns children the host starts for itself, such as the
+// background reflector. Their turns never notify the parent: notifyParents
+// consumes the notice and calls SettleHostChildren after commit. If interrupted
+// between the two, the engine reconciles at the next root turn or settings call.
+type HostChildEngine interface {
+	HostChild(ctx context.Context, child string) (bool, error)
+	SettleHostChildren(ctx context.Context) error
+}
+
 // FailureNoteEngine reports the store Failure label of a failed run, or "".
 type FailureNoteEngine interface {
 	FailureNote(ctx context.Context, inputKey string) (string, error)
@@ -600,15 +609,26 @@ func (s *Service) claimDelivery(ctx context.Context) (Delivery, error) {
 	return d, tx.Commit()
 }
 
+// pendingNotices selects the finished child turns whose notice is not yet admitted.
+const pendingNotices = `FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled'`
+
 // notifyParents is a transactional outbox into the same bounded execution queue.
 // It also handles interrupted executions discovered during restart recovery.
 func (s *Service) notifyParents(ctx context.Context) error {
+	hostEngine, _ := s.cfg.Engine.(HostChildEngine)
+	var hosts map[string]bool
+	if hostEngine != nil {
+		var err error
+		if hosts, err = s.hostChildren(ctx, hostEngine); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source,a.deferred_work<>'',a.parent_epoch FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source,a.deferred_work<>'',a.parent_epoch `+pendingNotices+` ORDER BY w.created_ns LIMIT 256`)
 	if err != nil {
 		return err
 	}
@@ -632,7 +652,20 @@ func (s *Service) notifyParents(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var settle bool
 	for _, n := range notices {
+		host, known := hosts[n.child]
+		if hostEngine != nil && !known {
+			// Finished after hostChildren ran: the next poll classifies it.
+			continue
+		}
+		if host {
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
+				return err
+			}
+			settle = true
+			continue
+		}
 		// A child of a fenced parent, or of an earlier epoch of it, wakes
 		// nobody; its result stays readable on the child.
 		epoch, err := s.epoch(ctx, n.parent, 0)
@@ -707,7 +740,45 @@ func (s *Service) notifyParents(ctx context.Context) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if settle {
+		if err = hostEngine.SettleHostChildren(ctx); err != nil {
+			s.report(fmt.Errorf("tasks host children: %w", err))
+		}
+	}
+	return nil
+}
+
+// hostChildren classifies the children with pending notices before the
+// notice transaction, since the engine may call back into Tasks.
+func (s *Service) hostChildren(ctx context.Context, engine HostChildEngine) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.id `+pendingNotices)
+	if err != nil {
+		return nil, err
+	}
+	var children []string
+	for rows.Next() {
+		var child string
+		if err = rows.Scan(&child); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	hosts := make(map[string]bool, len(children))
+	for _, child := range children {
+		if hosts[child], err = engine.HostChild(ctx, child); err != nil {
+			return nil, err
+		}
+	}
+	return hosts, nil
 }
 
 // WaitEnded opens the host event that wakes a waiting child whose commands and

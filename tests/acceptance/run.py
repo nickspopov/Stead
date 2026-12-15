@@ -260,10 +260,10 @@ class CLIAcceptance(unittest.TestCase):
 
     def test_reflection_run_auto_commits_and_advances_cursor(self):
         before = self.memory_git("rev-parse", "main")
-        code = "run = stead.call('reflection.run')\nchild = stead.call('agents.collect', timeout_ms=10000)[0]\njson.dumps({'run': run, 'child': child['status'], 'view': stead.call('reflection.settings')})"
+        # The host settles and deletes the reflector child; wait on the durable run record.
+        code = "import time\nrun = stead.call('reflection.run')\ndeadline = time.monotonic() + 10\nview = stead.call('reflection.settings')\nwhile view['active_run'] is not None and time.monotonic() < deadline:\n    time.sleep(0.02)\n    view = stead.call('reflection.settings')\njson.dumps({'run': run, 'view': view})"
         result, value = self.reflect(code)
         conversation = self.conversation(result)
-        self.assertEqual(value["child"], "completed")
         self.assertIsNone(value["view"]["active_run"])
         cursor = value["view"]["cursors"][conversation]
         self.assertEqual(cursor["last_status"], "committed")
