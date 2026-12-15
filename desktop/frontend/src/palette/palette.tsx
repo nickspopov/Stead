@@ -19,7 +19,7 @@ import { relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { activeProfileId, activeStore, profiles, type ProfileStore } from "../state/profile";
 import { loadAround, transcript } from "../state/transcript";
-import { reading, readingKey } from "../transcript/reading";
+import { reading, readingKey, sourceJump } from "../transcript/reading";
 import { Icon, type IconName } from "../ui/icons";
 import { splitPath } from "../ui/Path";
 import { trapTab } from "../ui/focus";
@@ -129,6 +129,7 @@ async function jump(conversationId: string, messageId: number, open: () => boole
   const page = reading(readingKey(store.profileId, conversationId));
   if (pendingJump && pendingJump.page !== page) pendingJump.page.cancelReveal();
   const jump = (pendingJump = { page });
+  sourceJump.value = page;
   page.revealId(messageId);
   try {
     if (!(await open()) || pendingJump !== jump) return;
@@ -140,6 +141,7 @@ async function jump(conversationId: string, messageId: number, open: () => boole
   } finally {
     if (pendingJump === jump) {
       pendingJump = undefined;
+      sourceJump.value = null;
       page.cancelReveal();
     }
   }

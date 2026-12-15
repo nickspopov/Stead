@@ -135,6 +135,24 @@ export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Re
 export const SetModel = (p: string, requestID: string, conversationID: string, provider: string, model: string, thinking: string) =>
   scoped<api.Receipt>("SetModel", p, requestID, conversationID, provider, model, thinking);
 
+/** Resident reads the profile's Resident; null when it has none. */
+export const Resident = (p: string) => scoped<api.Resident | null>("Resident", p);
+/** ResidentCreate runs resident.create; retry a lost reply with the same requestID. */
+export const ResidentCreate = (p: string, requestID: string, payload: api.ResidentCreatePayload) =>
+  scoped<api.Receipt>("ResidentCreate", p, requestID, payload);
+/** ResidentMode switches On or Off; after a lost reply read Resident again instead of repeating it. */
+export const ResidentMode = (p: string, payload: api.ResidentModeRequest) => scoped<api.Resident>("ResidentMode", p, payload);
+export const ResidentSettings = (p: string) => scoped<api.ResidentSettingsView>("ResidentSettings", p);
+export const ResidentSave = (p: string, payload: api.ResidentSettingsRequest) => scoped<api.ResidentSettingsView>("ResidentSave", p, payload);
+export const ResidentHeartbeat = (p: string, payload: api.ResidentHeartbeatRequest) =>
+  scoped<api.ResidentHeartbeatReply>("ResidentHeartbeat", p, payload);
+/** ResidentInspection reads the overview, or with runsBefore or foldsBefore (0 omits) one older page. */
+export const ResidentInspection = (p: string, runsBefore = 0, foldsBefore = 0) =>
+  scoped<api.ResidentInspection>("ResidentInspection", p, runsBefore, foldsBefore);
+/** SubmitResident queues a follow_up admitted only while the Resident is On at epoch. */
+export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, attachmentIDs: string[], epoch: number) =>
+  scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, attachmentIDs, epoch);
+
 /** requestID makes a client request id; retries of one command reuse it. */
 export function requestID(): string {
   const bytes = new Uint8Array(16);

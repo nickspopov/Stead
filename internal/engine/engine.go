@@ -92,7 +92,9 @@ type Engine struct {
 	closed     bool
 	sessions   map[string]*session
 	// residentControl drains a requested Resident stop; resident_control.go.
-	residentControl residentControl
+	residentControl   residentControl
+	residentStopMu    sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
+	residentChangedMu sync.Mutex // order the state read and publication of resident.changed
 	// stopping fences new run admission during StopConversation; see local_input.go.
 	stopping map[string]int
 }

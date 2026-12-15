@@ -17,6 +17,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
 import { conversationTitle, info, listKey, listsLoaded, loadArchives, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
+import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
 import { slots } from "./slots";
 import { agentOpen, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
@@ -43,6 +44,7 @@ export function AgentTile() {
   const items: MenuItem[] = [
     { id: "agent", label: "Agent details…", hint: phone.value ? undefined : "⌘,", onSelect: () => (agentOpen.value = true) },
     { id: "settings", label: "Settings", onSelect: () => (settingsOpen.value = true) },
+    ...((info.value?.capabilities ?? []).includes("resident.manage") ? [{ id: "resident", label: "Resident…", onSelect: () => void openResident() }] : []),
     // The switcher lists every profile, also a single one, with its state (spec §4.6).
     ...list.map((p) => ({
       id: `profile:${p.id}`,

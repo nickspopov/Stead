@@ -69,10 +69,14 @@ export function Composer(props: ComposerProps) {
   const { profileId, conversation, composer: c, capabilities } = props;
   const id = conversation.id;
   const running = runActive(profileId, conversation);
-  // Local input never steers a Slack conversation's run; it queues as the next turn.
-  const steers = running && conversation.origin !== "slack";
+  const resident = conversation.resident;
+  const epoch = resident?.epoch ?? 0;
+  // Local input never steers a Slack conversation's or the Resident's run; it queues as the next turn.
+  const steers = running && conversation.origin !== "slack" && !resident;
   const submit: receipts.SubmitFn =
-    props.submit ?? ((requestID, conversationID, text, mode) => bridge.Submit(profileId, requestID, conversationID, text, mode));
+    props.submit ??
+    ((requestID, conversationID, text, mode, attachments, epoch) =>
+      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, [...attachments], epoch) : bridge.Submit(profileId, requestID, conversationID, text, mode));
   const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
 
   const area = useRef<HTMLTextAreaElement>(null);
@@ -122,17 +126,24 @@ export function Composer(props: ComposerProps) {
     setLiteral(!!parsed && !recognised(text) && typed === null);
   };
 
+  // A Resident that is not On shows a read-only line; the textarea comes back when it is On again.
+  const closed = !!resident && resident.mode !== "on";
   useLayoutEffect(() => {
-    const el = area.current!;
-    for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
-      el.setAttribute(name, value);
-    }
-    el.value = receipts.draft(c, id);
     const left = receipts.pendingFor(c, id);
     if (left && !sentFor(key).some((s) => s.requestID === left.requestID)) {
       upsert(key, { ...left, state: "unknown", error: "a message from before may not have been admitted" });
     }
   }, []);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) {
+      return;
+    }
+    for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
+      el.setAttribute(name, value);
+    }
+    el.value = receipts.draft(c, id);
+  }, [closed]);
 
   useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
   useEffect(() => () => clearTimeout(fade.current), []);
@@ -171,7 +182,7 @@ export function Composer(props: ComposerProps) {
       }
       follow();
       if (s.state === "failed") {
-        const p = receipts.resend(c, id, s, submit);
+        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch }, submit);
         if (p) {
           drop(key, s.requestID);
           track(p, s);
@@ -229,7 +240,7 @@ export function Composer(props: ComposerProps) {
         return;
       case "queue":
         follow();
-        track(receipts.send(c, id, "follow_up", submit, args));
+        track(receipts.send(c, id, "follow_up", submit, args, false, epoch));
         return;
       case "cwd":
         if (conversation.cwd) {
@@ -254,7 +265,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     follow();
-    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty));
+    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty, epoch));
   };
 
   const choose = (item: SlashCommand) => {
@@ -337,6 +348,9 @@ export function Composer(props: ComposerProps) {
     updateSlash();
   };
 
+  if (closed) {
+    return <p class="composer-readonly">{resident.mode === "stopping" ? "Resident is stopping · read-only" : "Resident is off · read-only"}</p>;
+  }
   if (!conversation.writable) {
     const parent = conversation.parent_id ? profileStore(profileId).conversations.value.find((p) => p.id === conversation.parent_id)?.title : undefined;
     return (

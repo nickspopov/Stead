@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/service"
+)
+
+func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := service.SocketPath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists := false
+	var command localapi.Command
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /v1/profiles/default/resident", func(w http.ResponseWriter, r *http.Request) {
+		if !exists {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(localapi.Error{Code: localapi.CodeNotFound, Message: "no Resident", Details: map[string]string{"reason": localapi.ReasonNoResident}})
+			return
+		}
+		json.NewEncoder(w).Encode(localapi.Resident{ID: "r1", Mode: "off", Epoch: 2})
+	})
+	mux.HandleFunc("POST /v1/profiles/default/commands", func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&command)
+		json.NewEncoder(w).Encode(localapi.Receipt{RequestID: command.RequestID, Status: "accepted"})
+	})
+	server := &http.Server{Handler: mux}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		os.RemoveAll(filepath.Dir(socket))
+	})
+	app := newApp("", filepath.Join(t.TempDir(), "home"))
+	app.ctx = context.Background()
+	app.emit = func(Update) {}
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	if err = app.attach(home); err != nil {
+		t.Fatal(err)
+	}
+
+	none, err := app.Resident("default")
+	if data, _ := json.Marshal(none.Data); err != nil || string(data) != "null" {
+		t.Fatalf("Resident without one = %s, %v", data, err)
+	}
+	exists = true
+	if got, err := app.Resident("default"); err != nil || *got.Data != (localapi.Resident{ID: "r1", Mode: "off", Epoch: 2}) {
+		t.Fatalf("Resident = %+v, %v", got, err)
+	}
+	if _, err = app.SubmitResident("default", "q1", "r1", "hello", []string{"s1"}, 2); err != nil {
+		t.Fatal(err)
+	}
+	if command.Type != localapi.CommandInputSubmit || command.ConversationID != "r1" ||
+		string(command.Payload) != `{"text":"hello","mode":"follow_up","attachment_ids":["s1"],"resident_epoch":2}` {
+		t.Fatalf("SubmitResident sent %+v (%s)", command, command.Payload)
+	}
+}

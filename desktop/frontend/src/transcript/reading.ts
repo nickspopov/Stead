@@ -86,6 +86,9 @@ export function savedReading(key: string): Saved | undefined {
 const noneFresh: Fresh = { words: 0, work: false, first: "" };
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
+// Source links target raw transcript rows, including rows omitted from Resident Chat.
+export const sourceJump = signal<Reading | null>(null);
+
 export class Reading {
   readonly mode = signal<Mode>("following");
   readonly fresh = signal<Fresh>(noneFresh);

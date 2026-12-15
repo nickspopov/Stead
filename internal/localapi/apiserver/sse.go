@@ -133,6 +133,8 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 	case engine.EventResidentReply:
 		r := event.Reply
 		payload = localapi.ResidentReplyPayload{RunID: event.RunID, Kind: r.Kind, Audience: r.Audience, MessageID: r.MessageID, ActionSeq: r.ActionSeq, ActionID: r.ActionID, TargetMessageID: r.TargetMessageID}
+	case engine.EventResidentChanged:
+		payload = localapi.ResidentChangedPayload{Mode: event.Lifecycle.Mode, Epoch: event.Lifecycle.Epoch}
 	case engine.EventBoardChanged:
 		payload = localapi.BoardPayload{Scope: event.Status}
 	case localapi.EventSnapshotInvalidate:

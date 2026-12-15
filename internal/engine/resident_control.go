@@ -99,15 +99,19 @@ func (e *Engine) ResidentControlStatus(ctx context.Context) (ResidentControlStat
 	if err != nil {
 		return ResidentControlStatus{}, err
 	}
+	return e.residentStatus(id, state), nil
+}
+
+func (e *Engine) residentStatus(id string, state store.ResidentState) ResidentControlStatus {
 	status := ResidentControlStatus{ID: id, Mode: state.Mode, Epoch: state.Epoch}
 	c := &e.residentControl
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	status.Finishing = c.running
+	status.Finishing = state.Mode == store.ResidentStopping && c.running
 	if state.Mode == store.ResidentStopping && c.err != nil && c.errEpoch == state.Epoch {
 		status.Error = residentFinishFailed
 	}
-	return status, nil
+	return status
 }
 
 // residentTurnOffCall is resident.turn_off: the Resident's own Off from its
@@ -152,6 +156,7 @@ func (e *Engine) finishResidentStopAsync(id string, epoch int64) {
 		c.mu.Lock()
 		c.running, c.err, c.errEpoch = false, err, epoch
 		c.mu.Unlock()
+		e.ObserveResidentChanged(context.Background(), id)
 	}()
 }
 

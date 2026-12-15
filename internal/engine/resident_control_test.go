@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,8 @@ func TestResidentTurnOffFromOwnCell(t *testing.T) {
 	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, scriptProvider(&results, &requests), nil)
 	transport := &fakeTransport{}
 	transport.wire(e)
+	log := &eventLog{}
+	e.Observer = log
 	id, err := e.Store.CreateResident(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +221,7 @@ print(json.dumps(out))`)}}}
 	if out.Off.Mode != store.ResidentStopping || out.Off.Epoch != 1 || out.Again.Error == "" || out.Reply.Error == "" {
 		t.Fatalf("cell %+v", out)
 	}
-	waitControl(t, e, func(s ResidentControlStatus) bool { return s.Mode == store.ResidentOff && !s.Finishing })
+	awaitLifecycles(t, log, ResidentLifecycle{Mode: store.ResidentStopping, Epoch: 1}, ResidentLifecycle{Mode: store.ResidentOff, Epoch: 1})
 	if len(requests) != 1 || len(transport.sent) != 0 || len(transport.slack) != 0 || runStatus(t, e, id) != "cancelled" {
 		t.Fatalf("requests %d sent %v slack %v run %s", len(requests), transport.sent, transport.slack, runStatus(t, e, id))
 	}
@@ -258,5 +261,60 @@ func TestResidentTurnOffSurvivesCancelledTurn(t *testing.T) {
 	status := waitControl(t, e, func(s ResidentControlStatus) bool { return s.Mode == store.ResidentOff && !s.Finishing })
 	if status.Error != "" || len(requests) != 1 || !strings.Contains(runStatus(t, e, id), "cancel") {
 		t.Fatalf("status %+v requests %d run %s", status, len(requests), runStatus(t, e, id))
+	}
+}
+
+func lifecycles(events []Event) []ResidentLifecycle {
+	var out []ResidentLifecycle
+	for _, e := range events {
+		if e.Kind == EventResidentChanged {
+			out = append(out, *e.Lifecycle)
+		}
+	}
+	return out
+}
+
+func awaitLifecycles(t *testing.T, log *eventLog, want ...ResidentLifecycle) {
+	t.Helper()
+	var got []ResidentLifecycle
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		log.mu.Lock()
+		got = lifecycles(log.events)
+		log.mu.Unlock()
+		if len(got) >= len(want) {
+			break
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("resident.changed %+v, want %+v", got, want)
+	}
+	log.take()
+}
+
+// Every committed transition and the end of a drain publish resident.changed
+// with the state read after it; refused requests publish nothing.
+func TestResidentControlPublishesChanges(t *testing.T) {
+	e, id, _ := controlEngine(t)
+	log := &eventLog{}
+	e.Observer = log
+	ctx := t.Context()
+	if _, err := e.ResidentControl(ctx, ResidentControlRequest{ID: id, Epoch: 2, Mode: store.ResidentOff, Confirm: true}); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatal(err)
+	}
+	s := e.get(id)
+	s.gate <- struct{}{}
+	off := ResidentControlRequest{ID: id, Epoch: 1, Mode: store.ResidentOff, Confirm: true}
+	if _, err := e.ResidentControl(ctx, off); err != nil {
+		t.Fatal(err)
+	}
+	awaitLifecycles(t, log, ResidentLifecycle{Mode: store.ResidentStopping, Epoch: 1})
+	<-s.gate
+	awaitLifecycles(t, log, ResidentLifecycle{Mode: store.ResidentOff, Epoch: 1})
+	if _, err := e.ResidentControl(ctx, ResidentControlRequest{ID: id, Epoch: 1, Mode: store.ResidentOn}); err != nil {
+		t.Fatal(err)
+	}
+	awaitLifecycles(t, log, ResidentLifecycle{Mode: store.ResidentOn, Epoch: 2})
+	for _, event := range log.take() {
+		t.Fatalf("unexpected event %+v", event)
 	}
 }

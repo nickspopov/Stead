@@ -36,6 +36,16 @@ type Event struct {
 
 	// Reply is set on resident.reply.
 	Reply *ResidentReply
+
+	// Lifecycle is set on resident.changed.
+	Lifecycle *ResidentLifecycle
+}
+
+// ResidentLifecycle is the Resident's committed mode and epoch read when
+// resident.changed was published.
+type ResidentLifecycle struct {
+	Mode  string
+	Epoch int64
 }
 
 // ResidentReply is a committed Resident reply decision: a final selected for
@@ -62,6 +72,7 @@ const (
 	// compaction commits.
 	EventMemoryCommitted = "memory.committed"
 	EventResidentReply   = "resident.reply"
+	EventResidentChanged = "resident.changed"
 )
 
 // Observer (Engine.Observer, optional) receives events after the corresponding store commit. Implementations
@@ -115,6 +126,22 @@ func (e *Engine) observeResidentAction(a store.ResidentAction) {
 	}
 	e.observe(Event{Kind: EventResidentReply, ConversationID: a.ConversationID, RunID: a.RunID,
 		Reply: &ResidentReply{Kind: a.Kind, Audience: a.Audience, ActionSeq: a.Seq, ActionID: a.ID, TargetMessageID: a.TargetMessageID}})
+}
+
+// ObserveResidentChanged publishes resident.changed with the current state of
+// Resident id. Call it after a committed creation, mode transition, drain end
+// or settings write. It wakes nothing.
+func (e *Engine) ObserveResidentChanged(ctx context.Context, id string) {
+	if e.Observer == nil {
+		return
+	}
+	e.residentChangedMu.Lock()
+	defer e.residentChangedMu.Unlock()
+	state, err := e.Store.Resident(context.WithoutCancel(ctx), id)
+	if err != nil {
+		return
+	}
+	e.observe(Event{Kind: EventResidentChanged, ConversationID: id, Lifecycle: &ResidentLifecycle{Mode: state.Mode, Epoch: state.Epoch}})
 }
 
 // observeMessages reports committed history rows; each message carries its row ID.

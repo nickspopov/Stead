@@ -276,6 +276,15 @@ test("Stop and Cancel queued open the existing sheets without navigating", async
   expect(section.value).toBe("now");
 });
 
+test("the Now page keeps schedules read-only while the Resident is off", async () => {
+  const c = conversations()[0];
+  jobs = jobs.map((job) => job.id === morning ? { ...job, conversation_id: c.id } : job);
+  store().conversations.value = [{ ...c, writable: false, resident: { mode: "off", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } } }];
+  await mountNow();
+  expect(button("Pause", row(morning))?.disabled).toBe(true);
+  expect(button("Cancel", row(morning))?.disabled).toBe(true);
+});
+
 test("pause, resume and cancel go through job receipts with stable request ids", async () => {
   await mountNow();
   await click(button("Pause", row(morning)));

@@ -7,6 +7,8 @@ import time
 
 
 FIXTURE_MODEL = {"provider": "kimi-coding", "id": "fixture", "name": "Fixture", "contextWindow": 128000, "input": ["text"], "reasoning": False}
+# The Resident accepts only API providers; this entry lets it run on the fixture.
+RESIDENT_MODEL = {"provider": "anthropic", "id": "resident-fixture", "name": "Resident fixture", "contextWindow": 200000, "input": ["text"], "reasoning": False}
 
 
 def reflector(brief, recent):
@@ -21,11 +23,16 @@ def reflector(brief, recent):
 def main():
     request = json.loads(sys.stdin.readline())
     method = request.get("method")
+    # A test opts in to a log of every bridge call by creating this file.
+    calls = Path.home() / "provider-calls.jsonl"
+    if calls.exists():
+        with calls.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({key: request.get(key) for key in ("method", "provider", "model", "conversation")}) + "\n")
     if method == "models":
-        print(json.dumps({"id": request["id"], "ok": True, "result": [FIXTURE_MODEL]}), flush=True)
+        print(json.dumps({"id": request["id"], "ok": True, "result": [FIXTURE_MODEL, RESIDENT_MODEL]}), flush=True)
         return
     if method in ("validateModel", "validateAuthorization"):
-        known = (request.get("provider"), request.get("model")) == (FIXTURE_MODEL["provider"], FIXTURE_MODEL["id"])
+        known = (request.get("provider"), request.get("model")) in {(m["provider"], m["id"]) for m in (FIXTURE_MODEL, RESIDENT_MODEL)}
         response = {"ok": True, "result": {}} if known else {"ok": False, "error": {"code": "unknown_model", "message": "Model is not in the pinned provider catalog"}}
         print(json.dumps({"id": request["id"], **response}), flush=True)
         return

@@ -45,21 +45,25 @@ func (h *Host) ControlJob(ctx context.Context, req JobRequest) (Receipt, error) 
 	if err != nil {
 		return Receipt{}, err
 	}
-	switch req.Type {
-	case CommandJobPause, CommandJobResume:
-		if job.Cancelled {
-			return Receipt{}, fmt.Errorf("%w: job is cancelled", ErrConflict)
-		}
-		if req.Type == CommandJobPause {
-			err = h.Tasks.PauseJob(ctx, job.ID)
-		} else {
-			err = h.Tasks.ResumeJob(ctx, job.ID)
-		}
-	case CommandJobCancel:
-		err = h.Tasks.CancelJob(ctx, job.ID)
-	default:
+	if req.Type != CommandJobPause && req.Type != CommandJobResume && req.Type != CommandJobCancel {
 		return Receipt{}, fmt.Errorf("%w: unknown job command %q", ErrInvalid, req.Type)
 	}
+	if req.Type != CommandJobCancel && job.Cancelled {
+		return Receipt{}, fmt.Errorf("%w: job is cancelled", ErrConflict)
+	}
+	// A Resident's schedules change only while it is On, committed before any stop begins.
+	err = h.Engine.HoldResidentStop(func() error {
+		if _, err := h.Engine.ResidentEpoch(ctx, job.ConversationID); err != nil {
+			return err
+		}
+		switch req.Type {
+		case CommandJobPause:
+			return h.Tasks.PauseJob(ctx, job.ID)
+		case CommandJobResume:
+			return h.Tasks.ResumeJob(ctx, job.ID)
+		}
+		return h.Tasks.CancelJob(ctx, job.ID)
+	})
 	if err != nil {
 		return Receipt{}, err
 	}

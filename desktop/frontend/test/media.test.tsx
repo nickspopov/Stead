@@ -314,6 +314,23 @@ test("review B1: an attachment-only input sent as steer during a run survives a 
   ]);
 });
 
+test("a Resident input with attachments goes to SubmitResident with its epoch, also when retried after a reload", async () => {
+  localStorage.clear();
+  app.SubmitResident = vi.fn<Handler>((_p, rid, c) => reply({ request_id: rid, command_id: "x", type: "input.submit", conversation_id: c, status: "accepted" }));
+  app.SubmitResident.mockRejectedValueOnce(JSON.stringify({ code: "unavailable", message: "offline", retryable: true }));
+  render(<Attach />, root);
+  await act(() => root.querySelector<HTMLButtonElement>(".attach-button")!.click());
+  await flush();
+  const c = withTray(() => "req-r");
+  await receipts.send(c, conv, "steer", submitWithAttachments("default"), "see", false, 3);
+  await receipts.retry(reload(), conv, submitWithAttachments("default"));
+  expect(app.SubmitResident.mock.calls).toEqual([
+    ["default", "req-r", conv, "see", ["s-a"], 3],
+    ["default", "req-r", conv, "see", ["s-a"], 3],
+  ]);
+  expect(app.Submit).not.toHaveBeenCalled();
+});
+
 test("artifact cards render after a collapsed step", async () => {
   const step = { call_id: "call_9", tool_name: "python_repl", code: { text: "stead.artifacts.publish('/tmp/s.mp4')", bytes: 36 }, status: "ok", result_message_id: 9, artifacts: [video(7)] };
   await act(() => render(<StepRow callId={8} step={step as any} profileId="default" conversationId={conv} />, root));
@@ -326,7 +343,7 @@ test("whitespace-only text is sent only when the caller allows it", async () => 
   const submit = vi.fn<receipts.SubmitFn>((rid, cid) => Promise.resolve({ request_id: rid, command_id: "x", type: "input.submit", conversation_id: cid, status: "accepted" }));
   expect(receipts.send(c, conv, "follow_up", submit)).toBeNull();
   await receipts.send(c, conv, "follow_up", submit, undefined, true);
-  expect(submit).toHaveBeenCalledWith("req-e", conv, "", "follow_up", []);
+  expect(submit).toHaveBeenCalledWith("req-e", conv, "", "follow_up", [], 0);
 });
 
 test("non-image files get tiles in the tray, count toward eight but not toward the image bytes", async () => {

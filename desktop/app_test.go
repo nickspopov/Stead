@@ -27,9 +27,10 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"Content", "Context", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info",
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemorySearch", "MemoryStats", "MemoryTree",
 		"Model", "Models", "Occurrences", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
-		"Receipt", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
+		"Receipt", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
+		"ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
 		"Search", "SetBoardState", "SetModel", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
-		"StageClipboardFile", "StageDropped", "Stop", "Submit", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
+		"StageClipboardFile", "StageDropped", "Stop", "Submit", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}
 	var bound []string
 	typ := reflect.TypeOf(&App{})

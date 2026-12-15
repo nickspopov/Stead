@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.2.0-alpha (unreleased)
+
+### Changes by default
+
+No Resident is created on upgrade. Existing conversations, Slack routing and reflection settings stay in place. Stead updates its SQLite schemas on first open, including a one-time scan for unfinished tools. Subsequent turns read the active context rather than replaying the full archive.
+
+### Resident (opt-in)
+
+- Choose **Resident…** in the agent menu to create or reopen one long-running conversation per profile. It shares the agent’s memory and has its own model, prompt and optional instructions. Creating it starts no model turn. Background summaries can use provider quota once there is history to fold.
+- Chat shows communication. Activity keeps the full history, including unsent text. Turn off automatic replies to publish only explicit actions. The Resident board shows activity, context and usage on demand.
+- Route owner Slack DMs and mentions separately, or address an enabled Resident once with `stead resident message "…"` or `resident message …` under the configured Slack slash command in a DM.
+- Heartbeats require separate scheduling. Turning the Resident off keeps history readable, stops new work and clears its Slack routing. Turning it back on does not restore routes or replay missed heartbeats.
+- Automatic reflection skips the Resident. Optionally guard the profile’s `AGREEMENT.md` so only the active Resident can edit it through memory tools. This does not restrict direct filesystem or Git access.
+- Resident supports Anthropic and OpenAI Codex models. Live voice and generation-free cache prewarming are unavailable.
+
+### Recall
+
+- Search by source or message range, page through matches and opt into Unicode case folding. Browse summaries by source period and level, then read the original messages by ID.
+
 ## v0.1.37-alpha
 
 ### Changes by default

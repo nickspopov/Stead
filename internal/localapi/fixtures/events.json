@@ -178,5 +178,16 @@
       "message_id": 205,
       "target_message_id": 201
     }
+  },
+  {
+    "seq": 1302,
+    "cursor": "d1a5e7c0ffee4b2a:1302",
+    "profile_id": "default",
+    "conversation_id": "7e51de0000000000000000000000000a",
+    "kind": "resident.changed",
+    "payload": {
+      "mode": "stopping",
+      "epoch": 2
+    }
   }
 ]

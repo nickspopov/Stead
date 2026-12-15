@@ -131,6 +131,11 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"POST /commands":                               s.command,
 		"GET /commands/{request}":                      s.receipt,
 		"GET /resident":                                s.resident,
+		"POST /resident/mode":                          s.residentMode,
+		"GET /resident/settings":                       s.residentSettings,
+		"POST /resident/settings":                      s.updateResidentSettings,
+		"POST /resident/heartbeat":                     s.residentHeartbeat,
+		"GET /resident/inspection":                     s.residentInspection,
 
 		"GET /conversations/{id}/messages/{mid}/content": s.content,
 		"GET /conversations/{id}/runtime":                s.runtime,

@@ -76,6 +76,7 @@ var eventPayloads = map[string]func() any{
 	EventSnapshotInvalidate: func() any { return new(InvalidatePayload) },
 	EventResync:             func() any { return new(ResyncPayload) },
 	EventResidentReply:      func() any { return new(ResidentReplyPayload) },
+	EventResidentChanged:    func() any { return new(ResidentChangedPayload) },
 	EventProfileChanged:     func() any { return new(Profile) },
 }
 

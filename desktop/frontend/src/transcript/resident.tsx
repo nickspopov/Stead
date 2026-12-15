@@ -15,7 +15,7 @@ import { Badge, IconButton, Mark, Segmented, type Tone } from "../ui";
 import { firstLine, Markdown, Time } from "./body";
 import { DayDivider, hhmm, LoadEarlier } from "./markers";
 import { PendingMessages } from "./pending";
-import { reading, readingKey } from "./reading";
+import { reading, readingKey, sourceJump } from "./reading";
 import { chatStore, loadEarlierChat, refreshChat, type ChatStore } from "./resident-chat";
 import { Transcript } from "./rows";
 import "../ui/resident.css";
@@ -207,7 +207,12 @@ type Mode = "chat" | "activity";
 
 /** ResidentChat is the transcript slot of a Resident: Chat by default, the ordinary transcript under Activity. */
 export function ResidentChat(props: ConversationProps) {
-  const [mode, setMode] = useState<Mode>("chat");
+  const jumping = sourceJump.value === reading(readingKey(props.store.profileId, props.conversation.id));
+  const [selected, setMode] = useState<Mode>("chat");
+  const mode = jumping ? "activity" : selected;
+  useLayoutEffect(() => {
+    if (jumping) setMode("activity");
+  }, [jumping]);
   return (
     <>
       <div class="chat-mode">

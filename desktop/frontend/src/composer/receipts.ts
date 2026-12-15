@@ -15,7 +15,8 @@ const PENDING_DELAY_MS = 500;
 const STORAGE_PREFIX = "stead.composer.v1";
 
 export type Sleep = (ms: number) => Promise<void>;
-export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[]) => Promise<Receipt>;
+/** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation. */
+export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number) => Promise<Receipt>;
 /** AttachmentsFn returns the attachment ids ready to go with the next input. */
 export type AttachmentsFn = (conversationID: string) => string[];
 export type LookupFn = (requestID: string) => Promise<Receipt>;
@@ -27,6 +28,12 @@ export interface Pending {
   readonly text: string;
   readonly mode: InputMode;
   readonly attachments: readonly string[];
+  /** The Resident epoch the snapshot was sent in; a retry re-posts it unchanged, so it never lands in a later epoch. */
+  readonly epoch?: number;
+}
+
+function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number): Pending {
+  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}) });
 }
 
 export interface Composer {
@@ -178,7 +185,7 @@ function finish(c: Composer, conversationID: string, sent: Pending, typed: strin
 
 function post(c: Composer, conversationID: string, sent: Pending, typed: string | null, submit: SubmitFn): Promise<SendResult> {
   c.inFlight[conversationID] = true;
-  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments), c.sleep).then(
+  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0), c.sleep).then(
     (receipt): SendResult => {
       c.inFlight[conversationID] = false;
       if (receipt?.status === "pending") {
@@ -208,19 +215,20 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * stays for a retry of the same snapshot. An input with attachments is always
  * a follow_up (the daemon refuses steering images). On admission the draft is
  * cleared if it was not edited meanwhile. allowEmpty admits whitespace-only
- * text (the caller has ready attachments).
+ * text (the caller has ready attachments). A nonzero epoch fences the input to
+ * that Resident epoch; a Resident input never steers.
  */
-export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false): Promise<SendResult> | null {
+export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0): Promise<SendResult> | null {
   const typed = draft(c, conversationID);
   const body = text ?? typed;
   if ((!allowEmpty && !body.trim()) || c.inFlight[conversationID]) {
     return null;
   }
   const attachments = c.attachments(conversationID);
-  const effective: InputMode = attachments.length ? "follow_up" : mode;
+  const effective: InputMode = attachments.length || epoch ? "follow_up" : mode;
   let p = c.pending[conversationID];
-  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n")) {
-    p = Object.freeze({ requestID: c.newID(), text: body, mode: effective, attachments: Object.freeze([...attachments]) });
+  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch) {
+    p = snapshot(c.newID(), body, effective, attachments, epoch);
     c.pending[conversationID] = p;
     save(c, conversationID);
   }
@@ -236,13 +244,13 @@ export function retry(c: Composer, conversationID: string, submit: SubmitFn): Pr
   return post(c, conversationID, p, p.text, submit);
 }
 
-/** resend posts a copy of a failed snapshot under a fresh request id; the draft is never touched. */
+/** resend posts a copy of a failed snapshot under a fresh request id, in failed.epoch (the current one); the draft is never touched. */
 export function resend(c: Composer, conversationID: string, failed: Omit<Pending, "requestID">, submit: SubmitFn): Promise<SendResult> | null {
   if (c.inFlight[conversationID]) {
     return null;
   }
   load(c, conversationID);
-  const p: Pending = Object.freeze({ requestID: c.newID(), text: failed.text, mode: failed.mode, attachments: Object.freeze([...failed.attachments]) });
+  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0);
   c.pending[conversationID] = p;
   save(c, conversationID);
   return post(c, conversationID, p, null, submit);

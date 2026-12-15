@@ -4,7 +4,7 @@
 // Query: scenario, theme=dark|light, inspector=0|1, stream=<ms> (0 = off),
 // appends=<n>, section=<id>, panel=<kind>[:<id>], select=<id>|none,
 // resources=<phase>, keep=1 (keep localStorage), memory=<path> (open a memory file),
-// open=palette|host|agent[,…] (named surfaces, after panel=).
+// open=palette|host|agent|resident|resident-off|resident-board[,…] (named surfaces, after panel=; none = no scenario default).
 // window.__preview holds the helpers probes drive.
 
 import { prefsStorageKey } from "./storage";
@@ -22,6 +22,7 @@ import { openPanel as showPanel, type PanelTarget } from "../src/panel/state";
 import { openPalette } from "../src/palette/state";
 import { openAgent } from "../src/agent";
 import { trays } from "../src/media/attachments";
+import { openResidentBoard, openResidentSettings } from "../src/resident/open";
 import { profileId } from "./fixture";
 import type { Phase } from "./host";
 
@@ -87,6 +88,16 @@ const surfaces: Record<string, () => void> = {
   agent: () => openAgent("identity"),
   switcher: () => document.querySelector<HTMLButtonElement>("button.tile")!.click(),
   "new-agent": () => (newAgentOpen.value = true),
+  resident: openResidentSettings,
+  /** resident-off presses "Turn off…" in the open Resident sheet: the confirmation, before any call. */
+  "resident-off": () => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>(".resident-sheet button")].find((b) => b.textContent?.trim() === "Turn off…");
+    if (!button) {
+      throw new Error("preview: no Turn off… button; open=resident first");
+    }
+    button.click();
+  },
+  "resident-board": () => openResidentBoard(profileId),
   host: () => {
     const button = document.querySelector<HTMLButtonElement>("button.res");
     if (!button) {
@@ -266,7 +277,7 @@ async function run() {
     await openMemoryFile(profileStore(profileId), file);
     await quiet();
   }
-  for (const name of (params.get("open") ?? "").split(",").filter(Boolean)) {
+  for (const name of (params.get("open") ?? scenario.open ?? "").split(",").filter((n) => n && n !== "none")) {
     await open(name);
   }
   scenario.after?.();

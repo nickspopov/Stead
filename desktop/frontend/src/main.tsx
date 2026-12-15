@@ -22,6 +22,7 @@ import { info } from "./shell/data";
 import { running } from "./shell/state";
 import { slots, type ConversationProps } from "./shell/slots";
 import { prefs } from "./state/prefs";
+import { installResident } from "./resident";
 import { ResidentChat } from "./transcript/resident";
 import { Transcript } from "./transcript/rows";
 import { installWork } from "./work";
@@ -62,7 +63,7 @@ function ComposerSlot({ store, conversation }: ConversationProps) {
       composer={composerFor(store.profileId)}
       capabilities={capabilities}
       showHints={prefs.value.keyHints}
-      actions={slots.voice && <slots.voice.controls store={store} conversation={conversation} />}
+      actions={!conversation.resident && slots.voice && <slots.voice.controls store={store} conversation={conversation} />}
       submit={submitterFor(store.profileId)}
       allowEmpty={hasReady(store.profileId, conversation.id)}
       attachments={<AttachTray profileId={store.profileId} conversationId={conversation.id} />}
@@ -109,9 +110,11 @@ export function boot(root: HTMLElement): () => void {
   const uninstallMermaid = installMermaid(root);
   const uninstallMedia = installMedia();
   const uninstallBoard = installBoard();
+  const uninstallResident = installResident();
   const dispose = start(root);
   return () => {
     dispose();
+    uninstallResident();
     uninstallBoard();
     uninstallMedia();
     uninstallMermaid();

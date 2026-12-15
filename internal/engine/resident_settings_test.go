@@ -83,17 +83,22 @@ func TestResidentSettingsCapability(t *testing.T) {
 	}
 	// A retry with the stale revision fails every time and changes nothing.
 	for range 2 {
-		if _, err = settingsCall(e, id, map[string]any{"tailTokens": 8000, "revision": read.Revision}); !errors.Is(err, store.ErrInvalidState) {
+		if _, err = settingsCall(e, id, map[string]any{"tailTokens": 8000, "revision": read.Revision}); !errors.Is(err, ErrStaleResidentSettings) {
 			t.Fatalf("stale retry: %v", err)
 		}
 	}
 	if state, _ := e.Store.Resident(ctx, id); state.Settings.TailTokens != 9000 || state.Settings.Instructions != (store.ResidentInstructions{}) {
 		t.Fatalf("stored %+v", state.Settings)
 	}
-	recall := true
-	owner, err := e.UpdateResidentSettings(ctx, cleared.Revision, ResidentSettingsPatch{Instructions: &ResidentInstructionsPatch{Recall: &recall}}, false)
-	if err != nil || !strings.Contains(owner.Instructions, "## Recall") || strings.Contains(owner.Instructions, "## Memory") {
+	// The owner replaces all settings, agreement included, which the Resident cannot.
+	full := cleared.Settings
+	full.Instructions.Recall, full.Agreement = true, true
+	owner, err := e.UpdateResidentSettings(ctx, cleared.Revision, full, false)
+	if err != nil || !strings.Contains(owner.Instructions, "## Recall") || strings.Contains(owner.Instructions, "## Memory") || owner.Settings != full {
 		t.Fatalf("owner write: %v %q", err, owner.Instructions)
+	}
+	if state, _ := e.Store.Resident(ctx, id); state.Settings != full {
+		t.Fatalf("owner write stored %+v", state.Settings)
 	}
 	if messages, _ := e.Store.Messages(ctx, id); len(messages) != 0 {
 		t.Fatalf("a settings change wrote history: %v", messages)
@@ -105,8 +110,9 @@ func TestResidentSettingsCapability(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fold := 1000 + i
-			_, err := e.UpdateResidentSettings(ctx, owner.Revision, ResidentSettingsPatch{FoldTokens: &fold}, false)
+			next := owner.Settings
+			next.FoldTokens = 1000 + i
+			_, err := e.UpdateResidentSettings(ctx, owner.Revision, next, false)
 			errs <- err
 		}()
 	}
@@ -116,7 +122,7 @@ func TestResidentSettingsCapability(t *testing.T) {
 	for err := range errs {
 		if err == nil {
 			landed++
-		} else if !errors.Is(err, store.ErrInvalidState) {
+		} else if !errors.Is(err, ErrStaleResidentSettings) {
 			t.Fatal(err)
 		}
 	}
@@ -137,12 +143,13 @@ func TestResidentSettingsCapability(t *testing.T) {
 	if err != nil || stopped.Mode != store.ResidentStopping || stopped.Revision == current.Revision {
 		t.Fatalf("owner read while stopping: %v %+v", err, stopped)
 	}
-	fold := 1500
-	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{FoldTokens: &fold}, false); !errors.Is(err, store.ErrInvalidState) {
+	next := stopped.Settings
+	next.FoldTokens = 1500
+	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, next, false); !errors.Is(err, ErrResidentOff) {
 		t.Fatalf("owner write while stopping: %v", err)
 	}
-	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{FoldTokens: &fold}, true); err != nil {
-		t.Fatalf("owner preview while stopping: %v", err)
+	if preview, err := e.UpdateResidentSettings(ctx, stopped.Revision, next, true); err != nil || preview.Settings.FoldTokens != 1500 {
+		t.Fatalf("owner preview while stopping: %v %+v", err, preview)
 	}
 	if after, _ := e.ResidentSettings(ctx); after.Settings != current.Settings {
 		t.Fatal("settings changed while stopping")
@@ -295,11 +302,44 @@ func TestResidentSettingsAutoReplyAndSlack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	on := true
-	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, ResidentSettingsPatch{AutoReply: &on, Slack: &ResidentSlackPatch{DM: &on}}, false); !errors.Is(err, store.ErrInvalidState) {
+	next := stopped.Settings
+	next.AutoReply, next.Slack.DM = true, true
+	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, next, false); !errors.Is(err, ErrResidentOff) {
 		t.Fatalf("write while stopping: %v", err)
 	}
 	if after, _ := e.ResidentSettings(ctx); after.Settings != stopped.Settings {
 		t.Fatal("settings changed while stopping")
+	}
+}
+
+func TestResidentSettingsWithoutResident(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	e.Config.MemoryPrompt = "# Memory and continuity\nMemory body."
+	defaults := store.DefaultResidentSettings()
+	read, err := e.ResidentSettings(ctx)
+	if err != nil || read.Mode != ResidentAbsent || read.Epoch != 0 || read.Revision != "" || read.Settings.MergeFanIn != 4 ||
+		read.Instructions != residentInstructions(e.Config.MemoryPrompt, defaults, false, "") {
+		t.Fatalf("absent read: %v %+v", err, read)
+	}
+	next := defaults
+	next.Instructions = store.ResidentInstructions{Recall: true}
+	next.Agreement, next.MergeFanIn = true, 8
+	preview, err := e.UpdateResidentSettings(ctx, "", next, true)
+	if err != nil || preview.Mode != ResidentAbsent || preview.Revision != "" || preview.Settings != next || !strings.Contains(preview.Instructions, "## Recall") || strings.Contains(preview.Instructions, "## Memory") {
+		t.Fatalf("absent preview: %v %+v", err, preview)
+	}
+	if _, err = e.UpdateResidentSettings(ctx, "r", next, true); !errors.Is(err, ErrStaleResidentSettings) {
+		t.Fatalf("absent preview with a revision: %v", err)
+	}
+	next.TailTokens = next.BudgetTokens
+	if _, err = e.UpdateResidentSettings(ctx, "", next, true); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatalf("absent preview of invalid settings: %v", err)
+	}
+	if _, err = e.UpdateResidentSettings(ctx, "r", defaults, false); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("absent write: %v", err)
+	}
+	if _, err = e.Store.ResidentID(ctx); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a settings call created a Resident: %v", err)
 	}
 }

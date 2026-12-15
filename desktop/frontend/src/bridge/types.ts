@@ -1,6 +1,8 @@
 // DTOs of the local API (internal/localapi/types.go) and the desktop
 // envelopes (desktop/app.go). Field names are the JSON names.
 
+import type { RunUsage } from "./capabilities";
+
 export interface ApiError {
   code: string;
   message: string;
@@ -248,6 +250,211 @@ export interface ResidentReplyPayload {
   action_seq?: number;
   action_id?: string;
   target_message_id?: number;
+}
+
+export type ResidentMode = "on" | "stopping" | "off";
+
+/** GET …/resident; the bindings answer null for a profile without a Resident. */
+export interface Resident {
+  id: string;
+  mode: ResidentMode;
+  epoch: number;
+  /** Stopping waits for the current run to end. */
+  finishing?: boolean;
+  error?: string;
+}
+
+/** Payload of the "resident.changed" event; its conversation_id is the Resident. */
+export interface ResidentChangedPayload {
+  mode: ResidentMode;
+  epoch: number;
+}
+
+export interface ResidentInstructions {
+  communication: boolean;
+  folding: boolean;
+  recall: boolean;
+  memory: boolean;
+  heartbeat: boolean;
+  selfManagement: boolean;
+}
+
+/** Resident settings (internal/store ResidentSettings); writes send all of them. */
+export interface ResidentSettings {
+  slack: { dm: boolean; mentions: boolean };
+  autoReply: boolean;
+  prompt: string;
+  agreement: boolean;
+  budgetTokens: number;
+  tailTokens: number;
+  segmentTokens: number;
+  foldTokens: number;
+  mergeFanIn: number;
+  instructions: ResidentInstructions;
+}
+
+/** GET/POST …/resident/settings; mode "absent" with defaults before creation. */
+export interface ResidentSettingsView {
+  mode: ResidentMode | "absent";
+  epoch: number;
+  /** Names mode, epoch and settings; a write sends the revision it read. */
+  revision: string;
+  settings: ResidentSettings;
+  units: Record<string, string>;
+  applies: string;
+  /** The exact Instructions block the next run would show; "" for none. */
+  instructions: string;
+  slackEnabled: boolean;
+  prewarm: string;
+}
+
+/** POST …/resident/settings; preview renders without writing. */
+export interface ResidentSettingsRequest {
+  revision: string;
+  settings: ResidentSettings;
+  preview: boolean;
+}
+
+/** POST …/resident/mode; id and epoch are the ones the owner saw. */
+export interface ResidentModeRequest {
+  id: string;
+  epoch: number;
+  mode: "on" | "off";
+  confirm: boolean;
+}
+
+/** Payload of the resident.create command; the Resident starts On. */
+export interface ResidentCreatePayload {
+  name: string;
+  provider: string;
+  model: string;
+  thinking?: string;
+  confirm_on: true;
+  settings: ResidentSettings;
+}
+
+/** POST …/resident/heartbeat schedules a heartbeat job; request_id makes it idempotent. */
+export interface ResidentHeartbeatRequest {
+  id: string;
+  epoch: number;
+  request_id: string;
+  name: string;
+  prompt: string;
+  interval_seconds: number;
+  confirm: true;
+}
+
+export interface ResidentHeartbeatReply {
+  job_id: string;
+}
+
+/** A message link with its time; open message_id in the Resident's conversation. */
+export interface ResidentMessageMark {
+  message_id: number;
+  at: string | null;
+}
+
+export interface ResidentInspectionRun {
+  run_id: string;
+  status: RunStatus;
+  reply: "auto" | "manual" | "";
+  started_at: string | null;
+  finished_at: string | null;
+  /** Source class only: no IDs, names or text. audience and outcome on direct inputs only. */
+  inputs: {
+    message_id: number;
+    at: string | null;
+    kind?: string;
+    via?: string;
+    event?: string;
+    job_kind?: string;
+    audience?: ChatAudience;
+    outcome?: string;
+  }[];
+  /** empty is a silent final; target_message_id is the input it was selected for. */
+  final: { message_id: number; empty: boolean; target_message_id?: number; audience?: ChatAudience } | null;
+  actions: { kind: string; audience: ChatAudience; target_message_id?: number; at: string | null }[];
+  model_calls: number;
+  tool_calls: number;
+  failed_calls: number;
+  model_ns: number;
+  tool_ns: number;
+  failure?: string;
+  usage: RunUsage;
+}
+
+export interface ResidentInspectionFold {
+  id: number;
+  level: number;
+  from: ResidentMessageMark;
+  through: ResidentMessageMark;
+  text_bytes: number;
+  model: string;
+  created_at: string | null;
+  /** In the last accepted layout; false is prepared but not shown. */
+  accepted: boolean;
+}
+
+/** One page, newest first; pass next_before back unchanged for older rows. */
+export interface ResidentInspectionPage<T> {
+  items: T[];
+  has_more: boolean;
+  next_before?: number;
+}
+
+export interface ResidentFoldUsage {
+  phase: "inline" | "background";
+  model: string;
+  calls: number;
+  errors: number;
+  cancelled: number;
+  unknown_usage: number;
+  duration_ns: number;
+  reported_calls: number;
+  /** null when no call reported usage; sums cover reported_calls only. */
+  tokens: { input: number; output: number; total: number; cache_read: number; cache_write: number } | null;
+}
+
+/**
+ * GET …/resident/inspection (capability "resident.inspection"). The overview
+ * has every section; a runs_before or folds_before page has only resident_id
+ * and that section. Times are RFC3339 or null when unknown.
+ */
+export interface ResidentInspection {
+  resident_id: string;
+  lifecycle?: { mode: ResidentMode; epoch: number; on_since: string | null; finishing: boolean; error?: string };
+  activity?: {
+    last_run: { run_id: string; status: RunStatus; started_at: string | null; finished_at: string | null } | null;
+    last_input: { message_id: number; audience: ChatAudience; at: string | null } | null;
+    last_action: { kind: "message" | "reaction"; audience: ChatAudience; target_message_id?: number; at: string | null } | null;
+  };
+  /** The last accepted layout; null before the first accepted request. */
+  context?: {
+    built_at: string | null;
+    memory_sha: string;
+    prompt_version: string;
+    history_count: number;
+    history_first_id: number;
+    history_last_id: number;
+    folded_through: ResidentMessageMark | null;
+    folds: { level: number; count: number }[];
+    owner_at: string | null;
+    turn_at: string | null;
+    /** Estimates. */
+    budget: {
+      context_tokens: number;
+      reserved_output_tokens: number;
+      safety_tokens: number;
+      input_limit: number;
+      estimated_input_tokens: number;
+      estimate_basis: "usage" | "bytes";
+      byte_input_tokens: number;
+      media_tokens: number;
+    };
+  } | null;
+  maintenance?: { prewarm: string; fold_usage: ResidentFoldUsage[] };
+  runs?: ResidentInspectionPage<ResidentInspectionRun>;
+  folds?: ResidentInspectionPage<ResidentInspectionFold>;
 }
 
 export interface ConversationList {
@@ -519,6 +726,7 @@ export type EventKind =
   | "snapshot.invalidate"
   | "profile.changed"
   | "resident.reply"
+  | "resident.changed"
   | "resync";
 
 export interface ApiEvent {

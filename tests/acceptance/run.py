@@ -540,17 +540,168 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         self.assertNotIn(marker, diagnostics)
 
 
-    def start_coder_host(self):
-        """A stead host with agents default and coder; returns ask/events runners for --agent coder."""
+    def test_resident_owner_journey_through_profile_api(self):
+        """R4: an empty profile creates its Resident, talks, pauses read-only across a restart and returns."""
+        root = self.root / "stead-root"
+        result = subprocess.run([self.binary, "init", "--home", str(root / "agents/default"), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+        calls = self.root / "provider-calls.jsonl"
+        calls.touch()
+        process, socket_path = self.launch_host(root, 1)
+
+        def call(method, route, body=None):
+            return self.host_request(socket_path, method, "/v1/profiles/default" + route, body)
+
+        def ok(method, route, body=None, expected=200):
+            status, data = call(method, route, body)
+            self.assertEqual(status, expected, data)
+            return data
+
+        def refused(method, route, body, status, code):
+            answer = call(method, route, body)
+            self.assertEqual((answer[0], answer[1].get("code")), (status, code), answer)
+            return answer[1]
+
+        def completions():
+            return [c for c in map(json.loads, calls.read_text().splitlines()) if c["method"] == "complete"]
+
+        def submit(request, conversation, payload, epoch=None):
+            body = {"text": json.dumps(payload), "mode": "follow_up"}
+            if epoch is not None:
+                body["resident_epoch"] = epoch
+            return {"request_id": request, "type": "input.submit", "conversation_id": conversation, "payload": body}
+
+        def settle(request, conversation, payload, epoch=None):
+            receipt = ok("POST", "/commands", submit(request, conversation, payload, epoch), 202)
+            deadline = time.monotonic() + 20
+            while receipt.get("work_status") != "completed" and time.monotonic() < deadline:
+                time.sleep(0.05)
+                receipt = ok("GET", "/commands/" + request)
+            self.assertEqual(receipt.get("work_status"), "completed", receipt)
+
+        def messages(conversation):
+            with contextlib.closing(sqlite3.connect(root / "agents/default/state.sqlite")) as db:
+                return db.execute("SELECT id, role, text FROM messages WHERE conversation_id=? ORDER BY id", (conversation,)).fetchall()
+
+        def runs(conversation):
+            with contextlib.closing(sqlite3.connect(root / "agents/default/state.sqlite")) as db:
+                return db.execute("SELECT id, status FROM runs WHERE conversation_id=? ORDER BY rowid", (conversation,)).fetchall()
+
+        def listed(conversation):
+            return next(c for c in ok("GET", "/conversations")["conversations"] if c["id"] == conversation)
+
+        def mode(resident_id, epoch, target, confirm=True):
+            return call("POST", "/resident/mode", {"id": resident_id, "epoch": epoch, "mode": target, "confirm": confirm})
+
+        def wait_mode(target):
+            deadline = time.monotonic() + 20
+            while (state := ok("GET", "/resident"))["mode"] != target and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(state["mode"], target, state)
+            return state
+
+        # An empty profile: no Resident, only reads, and defaults to start from.
+        self.assertTrue({"resident.manage", "resident.inspection"} <= set(self.host_request(socket_path, "GET", "/v1/info")[1]["capabilities"]))
+        self.assertEqual(refused("GET", "/resident", None, 404, "not_found")["details"]["reason"], "no_resident")
+        self.assertEqual(refused("GET", "/resident/inspection", None, 404, "not_found")["details"]["reason"], "no_resident")
+        absent = ok("GET", "/resident/settings")
+        self.assertEqual((absent["mode"], absent["epoch"], absent["revision"]), ("absent", 0, ""))
+        self.assertIn("mergeFanIn", absent["settings"])
+        self.assertTrue(absent["instructions"])
+        ordinary = ok("POST", "/commands", {"request_id": "ordinary", "type": "conversation.create", "payload": {"name": "Ordinary"}})["conversation_id"]
+        settle("ordinary-1", ordinary, {"mode": "echo"})
+        ordinary_history = messages(ordinary)
+
+        # Explicit create: exactly one Resident, On at epoch 1, and no model call.
+        before_create = len(completions())
+        settings = dict(absent["settings"], prompt="Speak plainly. RESIDENT-VOICE-MARKER")
+        create = {"request_id": "resident", "type": "resident.create", "payload": {"name": "Resident", "provider": "anthropic", "model": "resident-fixture", "confirm_on": True, "settings": settings}}
+        refused("POST", "/commands", {**create, "request_id": "unconfirmed", "payload": {**create["payload"], "confirm_on": False}}, 400, "invalid_request")
+        created = ok("POST", "/commands", create)
+        resident_id = created["conversation_id"]
+        self.assertEqual((created["type"], created["status"], created.get("duplicate", False)), ("resident.create", "settled", False))
+        again = ok("POST", "/commands", create)
+        self.assertEqual((again["conversation_id"], again["duplicate"]), (resident_id, True))
+        exists = refused("POST", "/commands", {**create, "request_id": "second"}, 409, "conflict")
+        self.assertEqual(exists["details"], {"reason": "resident_exists", "resident_id": resident_id})
+        self.assertEqual(len(completions()), before_create, "creating the Resident called a model")
+        self.assertEqual((runs(resident_id), messages(resident_id)), ([], []))
+        self.assertEqual(ok("GET", "/resident"), {"id": resident_id, "mode": "on", "epoch": 1})
+        view = ok("GET", "/resident/settings")
+        self.assertEqual((view["mode"], view["epoch"], view["settings"]), ("on", 1, settings))
+        self.assertTrue(view["revision"])
+        self.assertEqual((listed(resident_id)["writable"], listed(resident_id)["resident"]["mode"]), (True, "on"))
+
+        # One local message stamped with the epoch; its reply is the selected Chat answer.
+        settle("hello", resident_id, {"mode": "echo"}, epoch=1)
+        chat = ok("GET", f"/conversations/{resident_id}/chat")
+        inputs = [i for i in chat["items"] if i["kind"] == "input"]
+        finals = [i for i in chat["items"] if i["kind"] == "final"]
+        self.assertEqual([(i["audience"], i["outcome"]) for i in inputs], [("local", "replied")])
+        self.assertEqual([i["audience"] for i in finals], ["local"])
+        self.assertEqual(chat["local_reply"]["message_id"], finals[0]["message_id"])
+        answer = json.loads(dict((m[0], m[2]) for m in messages(resident_id))[finals[0]["message_id"]])
+        self.assertEqual(answer["userCount"], 1)
+        self.assertIn("RESIDENT-VOICE-MARKER", answer["system"])
+        self.assertEqual([(c["provider"], c["model"], c["conversation"]) for c in completions()[before_create:]], [("anthropic", "resident-fixture", resident_id)])
+        inspection = ok("GET", "/resident/inspection")
+        self.assertEqual((inspection["resident_id"], inspection["lifecycle"]["mode"], inspection["lifecycle"]["epoch"]), (resident_id, "on", 1))
+        self.assertEqual([(r["status"], [(i["audience"], i["outcome"]) for i in r["inputs"]]) for r in inspection["runs"]["items"]], [("completed", [("local", "replied")])])
+        history, resident_runs, model_calls = messages(resident_id), runs(resident_id), len(completions())
+
+        # Off needs confirmation and the current epoch; then the Resident is strictly read-only.
+        refused("POST", "/resident/mode", {"id": resident_id, "epoch": 1, "mode": "off", "confirm": False}, 400, "invalid_request")
+        stale = mode(resident_id, 2, "off")
+        self.assertEqual((stale[0], stale[1]["code"], stale[1]["details"]), (409, "stale_target", {"mode": "on", "epoch": "1"}))
+        status, turned = mode(resident_id, 1, "off")
+        self.assertEqual((status, turned["mode"] in ("stopping", "off")), (200, True), turned)
+        self.assertEqual(wait_mode("off"), {"id": resident_id, "mode": "off", "epoch": 1})
+
+        def strictly_read_only(epoch):
+            refused("POST", "/commands", submit(f"off-stamped-{epoch}", resident_id, {"mode": "echo"}, epoch=epoch), 403, "read_only")
+            refused("POST", "/commands", submit(f"off-plain-{epoch}", resident_id, {"mode": "echo"}), 403, "read_only")
+            refused("POST", "/commands", {"request_id": f"off-model-{epoch}", "type": "model.set", "conversation_id": resident_id, "payload": {"provider": "anthropic", "model": "resident-fixture"}}, 403, "read_only")
+            current = ok("GET", "/resident/settings")
+            self.assertEqual((current["mode"], current["settings"]), ("off", settings))
+            changed = dict(settings, autoReply=not settings["autoReply"])
+            refused("POST", "/resident/settings", {"revision": current["revision"], "settings": changed, "preview": False}, 403, "read_only")
+            self.assertEqual(ok("POST", "/resident/settings", {"revision": current["revision"], "settings": changed, "preview": True})["settings"], changed)
+            self.assertEqual(ok("GET", "/resident/settings")["settings"], settings)
+            self.assertEqual(listed(resident_id)["writable"], False)
+            self.assertEqual(ok("GET", "/resident/inspection")["lifecycle"]["mode"], "off")
+            self.assertEqual((messages(resident_id), runs(resident_id), len(completions())), (history, resident_runs, model_calls))
+
+        strictly_read_only(1)
+        settle("ordinary-2", ordinary, {"mode": "echo"})
+        model_calls += 1
+
+        # A service restart keeps Off; nothing catches up. `stead stop` would mark the host intentionally stopped.
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=20)
+        self.assertIn("service restart requested", (self.root / "host.log").read_text())
+        process, socket_path = self.launch_host(root, 1)
+        self.assertEqual(ok("GET", "/resident"), {"id": resident_id, "mode": "off", "epoch": 1})
+        strictly_read_only(1)
+
+        # On is an owner action at the read epoch, not a model call; the same history continues.
+        status, turned = mode(resident_id, 1, "on")
+        self.assertEqual((status, turned), (200, {"id": resident_id, "mode": "on", "epoch": 2}))
+        self.assertEqual((messages(resident_id), runs(resident_id), len(completions())), (history, resident_runs, model_calls))
+        refused("POST", "/commands", submit("stale-epoch", resident_id, {"mode": "echo"}, epoch=1), 403, "read_only")
+        settle("welcome-back", resident_id, {"mode": "echo"}, epoch=2)
+        self.assertEqual(messages(resident_id)[:len(history)], history)
+        self.assertEqual(json.loads(messages(resident_id)[-1][2])["userCount"], 2)
+        self.assertEqual(messages(ordinary)[:len(ordinary_history)], ordinary_history)
+        self.assertEqual(len(messages(ordinary)), len(ordinary_history) + 2)
+        self.assertEqual(ok("GET", "/resident/settings")["settings"], settings)
+
+    def launch_host(self, root, profiles):
+        """Starts `stead host --root root`; returns (process, socket path) once every profile runs."""
         import hashlib
 
-        root = self.root / "stead-root"
-        for profile in ("default", "coder"):
-            result = subprocess.run([self.binary, "init", "--home", str(root / "agents" / profile), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
-        self.env["STEAD_ROOT"] = str(root)
-        host_log = (self.root / "host.log").open("w")
+        log_path = self.root / "host.log"
+        host_log = log_path.open("a")
         self.addCleanup(host_log.close)
         process = subprocess.Popen([self.binary, "host", "--root", str(root)], stdout=host_log, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
 
@@ -564,12 +715,23 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         socket_path = f"/tmp/stead-{os.getuid()}/{hashlib.sha256(str(root.resolve()).encode()).hexdigest()}/control.sock"
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            self.assertIsNone(process.poll(), "host exited")
+            self.assertIsNone(process.poll(), "host exited: " + log_path.read_text()[-3000:])
             if os.path.exists(socket_path):
                 status, body = self.host_request(socket_path, "GET", "/v1/profiles")
-                if status == 200 and [p.get("state") for p in body["profiles"]] == ["running", "running"]:
+                if status == 200 and [p.get("state") for p in body["profiles"]] == ["running"] * profiles:
                     break
             time.sleep(0.05)
+        return process, socket_path
+
+    def start_coder_host(self):
+        """A stead host with agents default and coder; returns ask/events runners for --agent coder."""
+        root = self.root / "stead-root"
+        for profile in ("default", "coder"):
+            result = subprocess.run([self.binary, "init", "--home", str(root / "agents" / profile), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+        self.env["STEAD_ROOT"] = str(root)
+        self.launch_host(root, 2)
         return lambda *args, input=None: subprocess.run([self.binary, "--agent", "coder", *args], input=input, text=True, capture_output=True, env=self.env, timeout=30)
 
     def test_ask_follow_amend_and_events_after(self):

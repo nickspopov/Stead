@@ -9,6 +9,7 @@ import type { QueueItem } from "../src/work/api";
 import type { Board, BoardData } from "../src/board/api";
 import { boardScenarios } from "./boards";
 import { readmeScenarios } from "./readme";
+import { residentScenarios, type ResidentFixture } from "./resident";
 
 export interface Scenario {
   daemon: Daemon;
@@ -34,6 +35,12 @@ export interface Scenario {
   profiles?: Profile[];
   /** No home attached yet: the launcher lists these roots and homes (KnownHomes). */
   known?: KnownHome[];
+  /** Default for ?open=. */
+  open?: string;
+  /** Capabilities added to the ordinary list. */
+  capabilities?: string[];
+  /** The Resident behind the Resident bindings; absent = the bindings are not installed. */
+  resident?: ResidentFixture;
   /** after runs once the preview is ready (e.g. drop the connection). */
   after?(): void;
 }
@@ -383,6 +390,7 @@ export const scenarios: Record<string, () => Scenario> = {
   "report-card": reportCardScenario,
   ...boardScenarios,
   ...readmeScenarios,
+  ...residentScenarios(sidebar),
 };
 
 export const jobs: Job[] = [

@@ -36,7 +36,7 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 	if len(command.Payload) == 0 {
 		return invalid("payload is required")
 	}
-	if command.Type != localapi.CommandConversationCreate && command.Type != localapi.CommandModelSetDefault && !jobCommand(command.Type) {
+	if command.Type != localapi.CommandConversationCreate && command.Type != localapi.CommandResidentCreate && command.Type != localapi.CommandModelSetDefault && !jobCommand(command.Type) {
 		if command.ConversationID == "" {
 			return invalid("conversation_id is required")
 		}
@@ -59,6 +59,28 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 			return invalid("name must be 1..200 bytes of text")
 		}
 		receipt, err = s.create(ctx, command.RequestID, p)
+	case localapi.CommandResidentCreate:
+		if command.ConversationID != "" {
+			return invalid("resident.create takes no conversation_id")
+		}
+		var p localapi.ResidentCreatePayload
+		if err = decodeStrict(payload, &p); err != nil {
+			return err
+		}
+		if strings.TrimSpace(p.Name) == "" || len(p.Name) > 200 || !utf8.ValidString(p.Name) {
+			return invalid("name must be 1..200 bytes of text")
+		}
+		if p.Provider == "" || p.Model == "" {
+			return invalid("provider and model are required")
+		}
+		if !p.ConfirmOn {
+			return invalid("confirm_on must be true: the Resident starts On")
+		}
+		settings, settingsErr := residentStoreSettings(p.Settings)
+		if settingsErr != nil {
+			return settingsErr
+		}
+		receipt, err = s.createResident(ctx, command.RequestID, p, settings)
 	case localapi.CommandInputSubmit:
 		var p localapi.InputPayload
 		if err = decodeStrict(payload, &p); err != nil {

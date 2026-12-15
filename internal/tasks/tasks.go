@@ -942,8 +942,14 @@ func (s *Service) Schedule(ctx context.Context, spec JobSpec) (Job, error) {
 		b, _ := json.Marshal(spec.Watch)
 		watch = string(b)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO jobs(id,name,prompt,conversation_id,destination,timezone,missed_policy,interval_ns,next_ns,enabled,kind,cron,overlap_policy,dst_policy,watch_spec,delivery_mode,source) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)`, j.ID, j.Name, spec.Prompt, j.ConversationID, j.Destination, j.Timezone, j.MissedPolicy, int64(j.Interval), j.Next.UnixNano(), j.Kind, j.Cron, j.OverlapPolicy, j.DSTPolicy, watch, j.DeliveryMode, j.Source)
-	return j, err
+	return j, insertJob(ctx, s.db, j, spec.Prompt, watch)
+}
+
+func insertJob(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, j Job, prompt, watch string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO jobs(id,name,prompt,conversation_id,destination,timezone,missed_policy,interval_ns,next_ns,enabled,kind,cron,overlap_policy,dst_policy,watch_spec,delivery_mode,source) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)`, j.ID, j.Name, prompt, j.ConversationID, j.Destination, j.Timezone, j.MissedPolicy, int64(j.Interval), j.Next.UnixNano(), j.Kind, j.Cron, j.OverlapPolicy, j.DSTPolicy, watch, j.DeliveryMode, j.Source)
+	return err
 }
 
 // UpdateJob edits future occurrences only; in-flight work keeps its admitted snapshot.

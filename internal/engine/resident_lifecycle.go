@@ -11,6 +11,10 @@ import (
 
 var ErrResidentOff = fmt.Errorf("resident is off or stopping; history is read-only: %w", tasks.ErrFenced)
 
+// ErrResidentRoutingBackup is a failed Slack routing backup at Off; the
+// Resident stays On.
+var ErrResidentRoutingBackup = errors.New("resident stop: Slack routing backup failed; the Resident stays on")
+
 var errBeforeResidentOn = fmt.Errorf("job occurrence scheduled before the resident turned on: %w", tasks.ErrFenced)
 
 func (e *Engine) ResidentEpoch(ctx context.Context, id string) (int64, error) {
@@ -73,8 +77,8 @@ func (e *Engine) AdmitHostStop(ctx context.Context, id string) (func(), error) {
 // are serialized from the read to the commit, so a losing attempt cannot
 // replace the winner's backup of the same epoch; the drain is not covered.
 func (e *Engine) BeginResidentStop(ctx context.Context, id string, epoch int64) error {
-	residentStopMu.Lock()
-	defer residentStopMu.Unlock()
+	e.residentStopMu.Lock()
+	defer e.residentStopMu.Unlock()
 	state, err := e.Store.Resident(ctx, id)
 	if err != nil {
 		return err
@@ -84,11 +88,15 @@ func (e *Engine) BeginResidentStop(ctx context.Context, id string, epoch int64) 
 	if state.Mode == store.ResidentOn && state.Epoch == epoch && state.Settings.Slack != (store.ResidentSlack{}) {
 		path, err := e.writeResidentRoutingBackup(id, epoch, state.Settings.Slack)
 		if err != nil {
-			return fmt.Errorf("resident stop: Slack routing backup failed; the Resident stays on: %w", err)
+			return fmt.Errorf("%w: %w", ErrResidentRoutingBackup, err)
 		}
 		backup = &store.ResidentRoutingBackup{Conversation: id, Epoch: epoch, Path: path}
 	}
-	return e.Store.BeginResidentStop(ctx, id, epoch, state.Settings.Slack, backup)
+	if err = e.Store.BeginResidentStop(ctx, id, epoch, state.Settings.Slack, backup); err != nil {
+		return err
+	}
+	e.ObserveResidentChanged(ctx, id)
+	return nil
 }
 
 // FinishResidentStop runs outside the turn. Errors leave the durable fence in
@@ -164,5 +172,9 @@ func (e *Engine) StartResident(ctx context.Context, id string, epoch int64) erro
 			return err
 		}
 	}
-	return e.Store.TransitionResident(ctx, id, epoch, store.ResidentOff, store.ResidentOn)
+	if err = e.Store.TransitionResident(ctx, id, epoch, store.ResidentOff, store.ResidentOn); err != nil {
+		return err
+	}
+	e.ObserveResidentChanged(ctx, id)
+	return nil
 }

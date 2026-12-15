@@ -8,6 +8,7 @@ import { memoryState } from "../memory/state";
 import { closePalette, palette } from "../palette/state";
 import { backPanel, closePanel, panelStack } from "../panel/state";
 import { pickerQuery } from "../picker/state";
+import { residentSheet } from "../resident/open";
 import { activeStore } from "../state/profile";
 import { IconButton } from "../ui/Button";
 import { newAgentOpen } from "./agents";
@@ -23,6 +24,7 @@ const overlays: { open: () => boolean; close: () => void }[] = [
   { open: () => settingsOpen.value, close: () => (settingsOpen.value = false) },
   { open: () => agentOpen.value, close: () => (agentOpen.value = false) },
   { open: () => createOpen.value, close: () => (createOpen.value = false) },
+  { open: () => !!residentSheet.value, close: () => (residentSheet.value = null) },
   { open: () => !!renameTarget.value, close: () => (renameTarget.value = null) },
 ];
 

@@ -18,6 +18,7 @@ import { available, dispatch } from "../commands/dispatcher";
 import type { Conversation } from "../bridge/types";
 import { boardUnseen, openBoardPanel } from "../board/state";
 import { closePanel, panelStack, openPanel } from "../panel/state";
+import { openResidentBoard, openResidentSettings } from "../resident/open";
 import { conversationTitle, info } from "../shell/data";
 import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../shell/keys";
 import { fullDate } from "../shell/time";
@@ -140,6 +141,8 @@ function ConversationMenu({ store, conversation, onClose, anchor }: { store: Pro
     ...renameItems(store, conversation),
     { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
     { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },
+    ...(conversation.resident && caps.includes("resident.manage") ? [{ id: "resident-settings", label: "Resident settings…", onSelect: openResidentSettings }] : []),
+    ...(conversation.resident && caps.includes("resident.inspection") ? [{ id: "resident-board", label: "Resident board", onSelect: () => openResidentBoard(store.profileId) }] : []),
     ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
     ...(conversation.writable && available("compact", caps) ? [{ id: "compact", label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
     { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
@@ -209,6 +212,7 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
             <span ref={more}>
               <IconButton icon="more" label="Conversation" on={menu} onClick={() => setMenu(!menu)} />
             </span>
+            {conversation.resident && (info.value?.capabilities ?? []).includes("resident.manage") && <IconButton icon="sliders" label="Resident settings" onClick={openResidentSettings} />}
             <BoardButton store={store} conversation={conversation} />
             <IconButton icon="panelRight" label="Side panel" shortcut="⌘I" on={panelOpen} onClick={togglePanel} />
             {menu && <ConversationMenu store={store} conversation={conversation} anchor={more.current} onClose={() => setMenu(false)} />}
@@ -226,7 +230,7 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
         <div class="measure composer-slot">
           {archived ? (
             <p class="readonly">Imported history · Read-only</p>
-          ) : conversation.writable ? (
+          ) : conversation.writable || conversation.resident ? (
             Composer && <Composer store={store} conversation={conversation} />
           ) : (
             <ReadOnly store={store} />

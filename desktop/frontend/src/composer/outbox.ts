@@ -16,6 +16,7 @@ export interface Sent {
   readonly text: string;
   readonly mode: InputMode;
   readonly attachments: readonly string[];
+  readonly epoch?: number;
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;

@@ -11,9 +11,9 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// ResidentSettingsPatch names the Resident settings an owner or the Resident
-// may change; an omitted field keeps its value. Agreement, mode and model are
-// not part of it.
+// ResidentSettingsPatch names the Resident settings the Resident may change
+// with resident.settings; an omitted field keeps its value. Agreement, mode
+// and model are not part of it.
 type ResidentSettingsPatch struct {
 	Slack         *ResidentSlackPatch        `json:"slack,omitempty"`
 	AutoReply     *bool                      `json:"autoReply,omitempty"`
@@ -135,13 +135,31 @@ func (e *Engine) residentSettingsView(ctx context.Context, id string, state stor
 	settings := state.Settings
 	settings.MergeFanIn = settings.FanIn()
 	return ResidentSettingsView{Mode: state.Mode, Epoch: state.Epoch, Revision: revision, Settings: settings,
-		Prewarm: "unsupported", Units: residentSettingUnits, Applies: residentSettingsApply, Instructions: block}, nil
+		Prewarm: residentPrewarm, Units: residentSettingUnits, Applies: residentSettingsApply, Instructions: block}, nil
+}
+
+// ResidentAbsent is ResidentSettingsView.Mode in a profile without a Resident.
+const ResidentAbsent = "absent"
+
+// residentPreviewSession stands in for the conversation of a Resident not yet
+// created: no conversation has this ID, so its snapshot holds only the
+// agent-shared instructions, exactly what a new Resident starts with.
+const residentPreviewSession = "resident-preview"
+
+func (e *Engine) absentResidentSettingsView(ctx context.Context, settings store.ResidentSettings) (ResidentSettingsView, error) {
+	view, err := e.residentSettingsView(ctx, residentPreviewSession, store.ResidentState{Mode: ResidentAbsent, Settings: settings})
+	view.Revision = ""
+	return view, err
 }
 
 // ResidentSettings returns the owner's view of the Resident settings, also
-// while it is stopping or Off.
+// while it is stopping or Off. Without a Resident it shows the defaults a new
+// one would start with, with mode ResidentAbsent and no revision.
 func (e *Engine) ResidentSettings(ctx context.Context) (ResidentSettingsView, error) {
 	id, err := e.Store.ResidentID(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return e.absentResidentSettingsView(ctx, store.DefaultResidentSettings())
+	}
 	if err != nil {
 		return ResidentSettingsView{}, err
 	}
@@ -152,21 +170,38 @@ func (e *Engine) ResidentSettings(ctx context.Context) (ResidentSettingsView, er
 	return e.residentSettingsView(ctx, id, state)
 }
 
-// UpdateResidentSettings applies patch for the owner; see updateResidentSettings.
-func (e *Engine) UpdateResidentSettings(ctx context.Context, revision string, patch ResidentSettingsPatch, preview bool) (ResidentSettingsView, error) {
+// UpdateResidentSettings replaces all Resident settings for the owner,
+// agreement included. A preview also works without a Resident, at revision "";
+// a write without one is store.ErrNotFound. See updateResidentSettings.
+func (e *Engine) UpdateResidentSettings(ctx context.Context, revision string, settings store.ResidentSettings, preview bool) (ResidentSettingsView, error) {
+	replace := func(store.ResidentSettings) store.ResidentSettings { return settings }
 	id, err := e.Store.ResidentID(ctx)
+	if errors.Is(err, store.ErrNotFound) && preview {
+		if revision != "" {
+			return ResidentSettingsView{}, fmt.Errorf("resident settings: revision %s is stale, there is no Resident: %w", revision, ErrStaleResidentSettings)
+		}
+		if err = settings.Validate(); err != nil {
+			return ResidentSettingsView{}, err
+		}
+		return e.absentResidentSettingsView(ctx, settings)
+	}
 	if err != nil {
 		return ResidentSettingsView{}, err
 	}
-	return e.updateResidentSettings(ctx, id, revision, patch, preview)
+	return e.updateResidentSettings(ctx, id, revision, replace, preview)
 }
 
-// updateResidentSettings applies patch to the settings of Resident id at
+// ErrStaleResidentSettings reports a write or preview based on a revision that
+// is no longer current; read the settings again.
+var ErrStaleResidentSettings = errors.New("stale resident settings revision")
+
+// updateResidentSettings applies change to the settings of Resident id at
 // revision. A preview validates and renders the result without writing; a
-// write needs revision and an On Resident and wakes nothing.
-func (e *Engine) updateResidentSettings(ctx context.Context, id, revision string, patch ResidentSettingsPatch, preview bool) (ResidentSettingsView, error) {
-	if !preview && (revision == "" || patch.empty()) {
-		return ResidentSettingsView{}, errors.New("resident settings: a write needs revision from the latest read and at least one setting")
+// write needs revision and an On Resident (else ErrResidentOff) and wakes
+// nothing.
+func (e *Engine) updateResidentSettings(ctx context.Context, id, revision string, change func(store.ResidentSettings) store.ResidentSettings, preview bool) (ResidentSettingsView, error) {
+	if !preview && revision == "" {
+		return ResidentSettingsView{}, errors.New("resident settings: a write needs revision from the latest read")
 	}
 	state, err := e.Store.Resident(ctx, id)
 	if err != nil {
@@ -178,20 +213,23 @@ func (e *Engine) updateResidentSettings(ctx context.Context, id, revision string
 			return ResidentSettingsView{}, err
 		}
 		if current != revision {
-			return ResidentSettingsView{}, fmt.Errorf("resident settings: revision %s is stale, the current one is %s; read the settings again: %w", revision, current, store.ErrInvalidState)
+			return ResidentSettingsView{}, fmt.Errorf("resident settings: revision %s is stale, the current one is %s; read the settings again: %w", revision, current, ErrStaleResidentSettings)
 		}
 	}
-	next := patch.apply(state.Settings)
+	next := change(state.Settings)
 	if err = next.Validate(); err != nil {
 		return ResidentSettingsView{}, err
 	}
 	if !preview {
 		if state.Mode != store.ResidentOn {
-			return ResidentSettingsView{}, fmt.Errorf("resident settings: the Resident is %s; settings change only while it is On: %w", state.Mode, store.ErrInvalidState)
+			return ResidentSettingsView{}, fmt.Errorf("resident settings: the Resident is %s; settings change only while it is On: %w", state.Mode, ErrResidentOff)
 		}
-		if err = e.Store.UpdateResidentSettings(ctx, id, state.Epoch, state.Settings, next); err != nil {
+		if err = e.Store.UpdateResidentSettings(ctx, id, state.Epoch, state.Settings, next); errors.Is(err, store.ErrInvalidState) {
+			return ResidentSettingsView{}, fmt.Errorf("%w: %w", ErrStaleResidentSettings, err)
+		} else if err != nil {
 			return ResidentSettingsView{}, err
 		}
+		e.ObserveResidentChanged(ctx, id)
 	}
 	state.Settings = next
 	return e.residentSettingsView(ctx, id, state)
@@ -221,5 +259,8 @@ func (e *Engine) residentSettingsCall(ctx context.Context, caller string, args j
 	if a.ResidentSettingsPatch.empty() && a.Revision == "" && !a.Preview {
 		return e.residentSettingsView(ctx, caller, state)
 	}
-	return e.updateResidentSettings(ctx, caller, a.Revision, a.ResidentSettingsPatch, a.Preview)
+	if !a.Preview && a.ResidentSettingsPatch.empty() {
+		return nil, errors.New("resident settings: a write needs revision from the latest read and at least one setting")
+	}
+	return e.updateResidentSettings(ctx, caller, a.Revision, a.ResidentSettingsPatch.apply, a.Preview)
 }

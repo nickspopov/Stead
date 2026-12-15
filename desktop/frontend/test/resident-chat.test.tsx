@@ -11,6 +11,7 @@ import { attention, attentionState, ingest, observe } from "../src/state/attenti
 import { profiles, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI } from "../src/state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/completeness";
+import { reading, readingKey, sourceJump } from "../src/transcript/reading";
 import { ResidentChat } from "../src/transcript/resident";
 import { catchUpPages, chatStore, refreshChat } from "../src/transcript/resident-chat";
 
@@ -152,6 +153,23 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
   await flush();
   expect(text(root)).toContain("Count the files in ~/projects");
   expect(root.querySelector('[data-key="a:1"]')).toBeNull();
+});
+
+test("a source link opens Activity without marking local Chat replies read", async () => {
+  const mark = { message_id: 2, action_seq: 0 };
+  all = [input(1, "Hi", "replied"), final(2, 1, "Hello.")];
+  observe("default", [conv()]);
+  observe("default", [conv(mark)]);
+  expect(attention("default", id)).toBe("unread");
+  sourceJump.value = reading(readingKey("default", id));
+  try {
+    await mount(conv(mark));
+  } finally {
+    await act(() => { sourceJump.value = null; });
+  }
+  expect(text(root)).toContain("Count the files in ~/projects");
+  expect(chatCalls).toHaveLength(0);
+  expect(attention("default", id)).not.toBeNull();
 });
 
 test("quiet events add nothing and mark nothing; a local reply event refreshes, renders and is then seen", async () => {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
@@ -27,11 +26,6 @@ type residentRoutingFile struct {
 }
 
 const maxResidentRoutingFileBytes = 4096
-
-// residentStopMu serializes BeginResidentStop. A store holds one Resident, and
-// a stop attempt holds it only for a read, a small file write and one
-// transaction.
-var residentStopMu sync.Mutex
 
 // residentStopRead runs between the state read and the backup write of a
 // stop attempt; tests replace it to interleave attempts.
@@ -167,6 +161,7 @@ func (e *Engine) RestoreResidentRouting(ctx context.Context, id string, epoch in
 	if err = e.Store.UpdateResidentSettings(ctx, id, epoch, state.Settings, next); err != nil {
 		return store.ResidentSlack{}, err
 	}
+	e.ObserveResidentChanged(ctx, id)
 	return saved.Slack, nil
 }
 

@@ -106,7 +106,8 @@ function openAgent(rootId: string, childId: string) {
 function JobActions({ store, job }: { store: ProfileStore; job: Job }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const block = mutationBlock.value;
+  const resident = store.conversations.value.find((c) => c.id === job.conversation_id)?.resident;
+  const block = mutationBlock.value || (resident && resident.mode !== "on" ? "Turn on the Resident to edit this schedule." : "");
   const run = async (action: JobAction) => {
     setBusy(true);
     setConfirming(false);

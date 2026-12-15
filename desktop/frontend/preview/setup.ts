@@ -4,6 +4,7 @@ import type { BoundedText, CatalogModel, Profile } from "../src/bridge/types";
 import { repo } from "./content";
 import { bt, generation, install, profileId } from "./fixture";
 import { hostResources, phases, type Phase } from "./host";
+import { residentBindings } from "./resident";
 import { jobs, scenarios } from "./scenarios";
 
 export const params = new URLSearchParams(location.search);
@@ -26,6 +27,7 @@ const capabilities = [
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
   "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  ...(scenario.capabilities ?? []),
 ];
 
 const models: CatalogModel[] = [
@@ -47,7 +49,7 @@ const search = (query: string) =>
     .flatMap((c) => c.rows.filter((r) => r.text?.text.toLowerCase().includes(query.toLowerCase())).map((r) => ({ conversation_id: c.meta.id, message_id: r.id, role: r.kind === "assistant" ? "assistant" : "user", snippet: bt(r.text!.text.slice(0, 160)) })))
     .reverse();
 const now = Date.now() * 1e6;
-const receipt = (requestID: string, conversationID: string, type: string) => ({ request_id: requestID, command_id: "cmd-" + requestID.slice(-6), type, conversation_id: conversationID, status: "accepted" });
+const receipt = (requestID: string, conversationID: string, type: string) => ({ request_id: requestID, command_id: "cmd-" + requestID.slice(-6), type, conversation_id: conversationID, status: "accepted" as const });
 
 /** agents is the profile list: a host root's (scenario.profiles) or the single home's default. */
 const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead" }];
@@ -224,4 +226,5 @@ install(daemon, {
     daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });
     return { ...receipt(requestID, id, "conversation.create"), status: "settled" };
   },
+  ...(scenario.resident ? residentBindings({ daemon, fixture: scenario.resident, jobs: scenario.jobs ?? jobs, receipt }) : {}),
 });

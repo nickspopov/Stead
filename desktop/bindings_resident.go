@@ -1,0 +1,68 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/localclient"
+)
+
+// Resident reads the profile's Resident; the data is null when it has none.
+func (a *App) Resident(profile string) (Reply[*localapi.Resident], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (*localapi.Resident, error) {
+		resident, ok, err := c.Resident(ctx)
+		if !ok {
+			return nil, err
+		}
+		return &resident, nil
+	})
+}
+
+func (a *App) ResidentCreate(profile, requestID string, payload localapi.ResidentCreatePayload) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.ResidentCreate(ctx, requestID, payload)
+	})
+}
+
+func (a *App) ResidentMode(profile string, request localapi.ResidentModeRequest) (Reply[localapi.Resident], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Resident, error) {
+		return c.ResidentMode(ctx, request)
+	})
+}
+
+func (a *App) ResidentSettings(profile string) (Reply[localapi.ResidentSettingsView], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentSettingsView, error) {
+		return c.ResidentSettings(ctx)
+	})
+}
+
+func (a *App) ResidentSave(profile string, request localapi.ResidentSettingsRequest) (Reply[localapi.ResidentSettingsView], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentSettingsView, error) {
+		return c.ResidentSave(ctx, request)
+	})
+}
+
+func (a *App) ResidentHeartbeat(profile string, request localapi.ResidentHeartbeatRequest) (Reply[localapi.ResidentHeartbeatReply], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentHeartbeatReply, error) {
+		return c.ResidentHeartbeat(ctx, request)
+	})
+}
+
+func (a *App) ResidentInspection(profile string, runsBefore, foldsBefore int64) (Reply[localapi.ResidentInspection], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentInspection, error) {
+		return c.ResidentInspection(ctx, runsBefore, foldsBefore)
+	})
+}
+
+// SubmitResident queues a follow_up the daemon admits only while the Resident
+// is On at epoch; attachmentIDs are staged as for Submit.
+func (a *App) SubmitResident(profile, requestID, conversationID, text string, attachmentIDs []string, epoch int64) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: localapi.ModeFollowUp, AttachmentIDs: attachmentIDs, ResidentEpoch: epoch})
+		if err != nil {
+			return localapi.Receipt{}, err
+		}
+		return c.Command(ctx, localapi.Command{RequestID: requestID, Type: localapi.CommandInputSubmit, ConversationID: conversationID, Payload: payload})
+	})
+}

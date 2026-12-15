@@ -198,6 +198,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			err = ensureResidentChat(tx)
 		}
 		if err == nil {
+			_, err = tx.Exec(residentInspectionSchema)
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			_ = tx.Rollback()

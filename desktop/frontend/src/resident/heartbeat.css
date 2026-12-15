@@ -1,0 +1,8 @@
+/* Resident heartbeat controls (src/resident/heartbeat.tsx). */
+.rh-job{display:flex;align-items:center;gap:var(--s2);padding:var(--s1) 0;border-bottom:1px solid var(--line);min-width:0}
+.rh-job-text{display:flex;flex-direction:column;flex:1 1 0;min-width:0}
+.rh-job-text .as-note{margin:0}
+.rh-acts{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-end}
+.rh-form{display:flex;flex-direction:column;gap:var(--s1);margin-top:var(--s2)}
+.rh-form textarea{width:100%;font:var(--t-body)}
+.rh-consent{align-items:flex-start;margin:var(--s2) 0}

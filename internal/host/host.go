@@ -382,7 +382,7 @@ func (h *Host) resolvePending(ctx context.Context, r Receipt) (Receipt, error) {
 			return r, err
 		}
 		return h.accept(ctx, r, a), nil
-	case CommandCreate:
+	case CommandCreate, CommandResidentCreate:
 		if _, err := h.Engine.Sessions.Get(ctx, r.ConversationID); errors.Is(err, sessions.ErrNotFound) {
 			return r, nil
 		} else if err != nil {
@@ -519,6 +519,9 @@ func createDigest(req CreateRequest) string {
 func (h *Host) settleCreate(ctx context.Context, r Receipt) Receipt {
 	r.Status, r.Detail = ReceiptSettled, ""
 	_ = h.writeReceipt(ctx, r)
+	if r.Type == CommandResidentCreate {
+		h.Engine.ObserveResidentChanged(ctx, r.ConversationID)
+	}
 	h.emit(r.ConversationID, "conversations", "snapshot")
 	return r
 }
@@ -964,7 +967,8 @@ func (h *Host) SetModel(ctx context.Context, req ModelRequest) (Receipt, error) 
 		err = h.Engine.SetConversationModel(ctx, req.ConversationID, req.Provider, req.Model, req.Thinking)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
+		// An Off between requireRoot and the catalog write is read-only, not invalid.
+		if ctx.Err() != nil || errors.Is(err, store.ErrResidentNotOn) || errors.Is(err, engine.ErrResidentOff) {
 			return Receipt{}, err
 		}
 		return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)

@@ -346,6 +346,7 @@ function listChanged(envelope: Envelope): boolean {
   switch (event?.kind) {
     case "run.started":
     case "run.finished":
+    case "resident.changed":
     case "resync":
       return true;
     case "snapshot.invalidate": {
