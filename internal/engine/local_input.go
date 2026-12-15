@@ -116,7 +116,8 @@ func (e *Engine) stopFenced(ctx context.Context, id, expectedRun string, stop fu
 // KernelState is a nonblocking observation. It never starts a kernel or waits
 // for a conversation gate or kernel lifecycle work.
 type KernelState struct {
-	// State is absent (no live kernel; a checkpoint may exist), idle, busy (a run
+	// State is absent (no live kernel; a checkpoint may exist), idle (including
+	// during background preparation, which never uses the kernel), busy (a run
 	// holds the conversation), or unknown (kernel start/eviction in progress).
 	State    string    `json:"state"`
 	LastUsed time.Time `json:"last_used,omitempty"`
@@ -134,7 +135,7 @@ func (e *Engine) KernelState(id string) KernelState {
 		return KernelState{State: "absent"}
 	}
 	state := KernelState{State: "idle", LastUsed: s.lastUsed}
-	if len(s.gate) > 0 {
+	if len(s.gate) > 0 && !s.prep {
 		state.State = "busy"
 	}
 	return state

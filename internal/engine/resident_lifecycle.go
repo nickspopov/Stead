@@ -76,10 +76,8 @@ func (e *Engine) BeginResidentStop(ctx context.Context, id string, epoch int64) 
 // place; restart completes the drain before workers or traffic are admitted.
 func (e *Engine) FinishResidentStop(ctx context.Context, id string, epoch int64) error {
 	s := e.get(id)
-	select {
-	case s.gate <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := e.awaitGate(ctx, s); err != nil {
+		return err
 	}
 	defer func() { <-s.gate }()
 	s.stopMu.Lock()

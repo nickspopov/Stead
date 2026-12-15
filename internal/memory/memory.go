@@ -1048,13 +1048,8 @@ func (m *Memory) validateRepository() error {
 }
 
 func (m *Memory) validateRevision(ctx context.Context, revision string) error {
-	if len(revision) != 40 && len(revision) != 64 {
-		return errors.New("memory read requires an immutable commit SHA")
-	}
-	for _, r := range revision {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
-			return errors.New("invalid commit SHA")
-		}
+	if err := revisionSyntax(revision); err != nil {
+		return err
 	}
 	kind, err := m.command(ctx, nil, nil, "cat-file", "-t", revision)
 	if err != nil {
@@ -1062,6 +1057,18 @@ func (m *Memory) validateRevision(ctx context.Context, revision string) error {
 	}
 	if strings.TrimSpace(kind) != "commit" {
 		return errors.New("memory revision must identify a commit")
+	}
+	return nil
+}
+
+func revisionSyntax(revision string) error {
+	if len(revision) != 40 && len(revision) != 64 {
+		return errors.New("memory read requires an immutable commit SHA")
+	}
+	for _, r := range revision {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return errors.New("invalid commit SHA")
+		}
 	}
 	return nil
 }

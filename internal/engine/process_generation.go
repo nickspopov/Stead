@@ -53,6 +53,7 @@ func (e *Engine) NotifyProcess(ctx context.Context, event processes.Event) error
 		return err
 	}
 	s := e.get(event.OwnerID)
+	e.preemptPreparation(s)
 	select {
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()

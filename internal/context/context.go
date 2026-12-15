@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 type Source interface {
 	Snapshot(context.Context) (memory.Snapshot, error)
+	ChangesAt(context.Context, string, string) (memory.Changes, error)
 }
 
 type State interface {
@@ -35,8 +37,12 @@ type State interface {
 	LatestModelUsage(context.Context, string) (store.ModelUsage, error)
 	AddSummary(context.Context, store.SummaryRecord, func(int64) (map[string]json.RawMessage, error)) (int64, error)
 	Summary(context.Context, int64) (store.SummaryRecord, error)
-	// Fold returns the Resident's L1 record starting at message from, or ErrNotFound.
-	Fold(ctx context.Context, conversation string, from int64) (store.SummaryRecord, error)
+	// FoldAt returns the Resident's record of level starting at message from, or ErrNotFound.
+	FoldAt(ctx context.Context, conversation string, level int, from int64) (store.SummaryRecord, error)
+	// AddFold prepares a Resident record while it is On at epoch; the first
+	// record at a level and start is kept and returned.
+	AddFold(ctx context.Context, r store.SummaryRecord, epoch int64) (store.SummaryRecord, error)
+	Resident(ctx context.Context, id string) (store.ResidentState, error)
 	// TimedMessagesFrom is MessagesFrom with each row's CreatedNS.
 	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
 	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
@@ -131,19 +137,23 @@ type Budget struct {
 	// "bytes" when it is the pure byte estimate ByteInputTokens.
 	EstimateBasis   string `json:"estimateBasis"`
 	ByteInputTokens int    `json:"byteInputTokens"`
-	ImageTokens     int    `json:"imageTokensPerImage"`
-	ImageBytes      int    `json:"imageBytes"` // decoded images and audio
-	ImageBytesLimit int    `json:"imageBytesLimit"`
+	// MediaTokens is the part of a byte estimate that allows for images and
+	// audio, in tokens; set for the Resident only.
+	MediaTokens     int `json:"mediaTokens,omitempty"`
+	ImageTokens     int `json:"imageTokensPerImage"`
+	ImageBytes      int `json:"imageBytes"` // decoded images and audio
+	ImageBytesLimit int `json:"imageBytesLimit"`
 	// Unbounded: the provider keeps the context itself (Config.NoCompaction),
 	// so InputLimit is not enforced.
 	Unbounded bool `json:"unbounded,omitempty"`
 }
 
 // Level is the estimate the 75% and 80% thresholds use: the provider-anchored
-// estimate, or a third of the byte estimate, which overstates tokens.
+// estimate, or a third of the byte estimate's text, which overstates tokens,
+// plus its media allowances.
 func (b Budget) Level() int {
 	if b.EstimateBasis == "bytes" {
-		return b.EstimatedInputTokens / 3
+		return textTokens(b.EstimatedInputTokens-b.MediaTokens) + b.MediaTokens
 	}
 	return b.EstimatedInputTokens
 }
@@ -154,8 +164,8 @@ type Manifest struct {
 	HistoryIDs     []int64 `json:"historyIDs"`
 	SummaryID      int64   `json:"summaryId,omitempty"`
 	SummaryThrough int64   `json:"summaryThrough"`
-	// Folds are the Resident's accepted L1 records, oldest first; the last
-	// one ends at SummaryThrough. Other conversations have none.
+	// Folds are the Resident's accepted fold records of any level, oldest
+	// first; the last one ends at SummaryThrough. Other conversations have none.
 	Folds []int64 `json:"folds,omitempty"`
 	// OwnerNS and TurnNS are the times of the newest owner message and
 	// assistant turn at or before the Resident's fold boundary.
@@ -448,11 +458,11 @@ func historyMediaBytes(messages []store.Message) (int, error) {
 // size. Usage belongs to the last persisted projection when its call started
 // after that build; otherwise a usage-based last estimate is carried forward
 // (call in flight or failed). The anchor holds only while the last projection's
-// history is a prefix of the active one under the same summary and model.
-func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summary, active []store.Message, bytes int) (int, string) {
+// history is a prefix of the active one under the same summary, folds and model.
+func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summary, folds []int64, active []store.Message, bytes int) (int, string) {
 	anchor := 0
 	switch {
-	case usage.PromptTokens == 0 || usage.Model != model || last.BuiltNS == 0 || last.SummaryThrough != s.Through || len(last.HistoryIDs) > len(active):
+	case usage.PromptTokens == 0 || usage.Model != model || last.BuiltNS == 0 || last.SummaryThrough != s.Through || !slices.Equal(last.Folds, folds) || len(last.HistoryIDs) > len(active):
 	case usage.StartedNS > last.BuiltNS:
 		anchor = usage.PromptTokens
 	case last.Budget.EstimateBasis == "usage":
@@ -1059,7 +1069,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 			return Assembly{}, err
 		}
 		byteEstimate := EstimateTokens(system) + historySize
-		estimated, basis := inputEstimate(p.Manifest, usage, cfg.Model, s, active, byteEstimate)
+		estimated, basis := inputEstimate(p.Manifest, usage, cfg.Model, s, nil, active, byteEstimate)
 		// The hard limit uses the whole estimate, the thresholds Budget.Level.
 		level := Budget{EstimatedInputTokens: estimated, EstimateBasis: basis}.Level()
 		imageBytes, err := historyMediaBytes(active)

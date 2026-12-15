@@ -214,3 +214,7 @@ func TestFailureLabelsUsePhaseAndTypes(t *testing.T) {
 		}
 	}
 }
+
+func (failingMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	return memory.Changes{From: from, To: to}, ctx.Err()
+}

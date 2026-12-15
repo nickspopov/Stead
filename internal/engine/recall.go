@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -71,7 +72,10 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		}
 	case "recall.summaries":
 		var page struct {
-			From int64 `json:"from"`
+			From  int64  `json:"from"`
+			Since string `json:"since"`
+			Until string `json:"until"`
+			Level *int   `json:"level"`
 		}
 		if err := json.Unmarshal(args, &page); err != nil {
 			return nil, argumentError{err}
@@ -83,7 +87,15 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		if own && conversation != id {
 			return nil, errors.New("recall.summaries: this subagent runs with memory none and reads only its own conversation")
 		}
-		value, err = e.Store.Summaries(ctx, conversation, page.From, a.Offset, intOr(a.MaxBytes, store.MaxRecallBytes))
+		if page.Since == "" && page.Until == "" && page.Level == nil {
+			value, err = e.Store.Summaries(ctx, conversation, page.From, a.Offset, intOr(a.MaxBytes, store.MaxRecallBytes))
+			break
+		}
+		var period store.SummaryPeriod
+		if period, err = summaryPeriod(page.Since, page.Until, page.Level); err != nil {
+			return nil, err
+		}
+		value, err = e.Store.FoldPeriod(ctx, conversation, period, page.From, a.Offset, intOr(a.MaxBytes, store.MaxRecallBytes))
 	default:
 		return nil, fmt.Errorf("unknown capability %q", method)
 	}
@@ -91,6 +103,34 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+// summaryPeriod decodes recall.summaries' optional RFC3339 bounds and level.
+func summaryPeriod(since, until string, level *int) (store.SummaryPeriod, error) {
+	var p store.SummaryPeriod
+	for _, bound := range []struct {
+		name, text string
+		ns         *int64
+	}{{"since", since, &p.SinceNS}, {"until", until, &p.UntilNS}} {
+		if bound.text == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, bound.text)
+		if err != nil || t.UnixNano() <= 0 {
+			return p, fmt.Errorf("recall.summaries: %s must be an RFC3339 time after 1970, like 2026-03-01T00:00:00Z", bound.name)
+		}
+		*bound.ns = t.UnixNano()
+	}
+	if p.UntilNS != 0 && p.UntilNS <= p.SinceNS {
+		return p, errors.New("recall.summaries: until must be later than since")
+	}
+	if level != nil {
+		if *level < 1 {
+			return p, errors.New("recall.summaries: level must be a positive integer; omit it for every level")
+		}
+		p.Level = *level
+	}
+	return p, nil
 }
 
 // recallSourceFilter decodes a supplied recall.search source: an object of

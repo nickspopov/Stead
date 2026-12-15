@@ -143,10 +143,8 @@ func (e *Engine) CompactPending(ctx context.Context, id string) error {
 		return err
 	}
 	s := e.get(id)
-	select {
-	case s.gate <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := e.awaitGate(ctx, s); err != nil {
+		return err
 	}
 	defer func() { <-s.gate }()
 	ctx = context.WithValue(ctx, memoryConversationKey{}, id)

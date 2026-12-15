@@ -39,13 +39,16 @@ type ResidentInstructions struct {
 }
 
 type ResidentSettings struct {
-	Prompt        string               `json:"prompt"`
-	Agreement     bool                 `json:"agreement"`
-	BudgetTokens  int                  `json:"budgetTokens"`
-	TailTokens    int                  `json:"tailTokens"`
-	SegmentTokens int                  `json:"segmentTokens"`
-	FoldTokens    int                  `json:"foldTokens"`
-	Instructions  ResidentInstructions `json:"instructions"`
+	Prompt        string `json:"prompt"`
+	Agreement     bool   `json:"agreement"`
+	BudgetTokens  int    `json:"budgetTokens"`
+	TailTokens    int    `json:"tailTokens"`
+	SegmentTokens int    `json:"segmentTokens"`
+	FoldTokens    int    `json:"foldTokens"`
+	// MergeFanIn is how many records of one level merge into one of the next;
+	// 0 means the default 4.
+	MergeFanIn   int                  `json:"mergeFanIn,omitempty"`
+	Instructions ResidentInstructions `json:"instructions"`
 }
 
 type ResidentState struct {
@@ -71,8 +74,18 @@ func (r ResidentSettings) Validate() error {
 		return fmt.Errorf("resident settings: tail and segment must be smaller than the budget: %w", ErrInvalidState)
 	case r.FoldTokens >= r.SegmentTokens:
 		return fmt.Errorf("resident settings: fold must be smaller than the segment: %w", ErrInvalidState)
+	case r.MergeFanIn != 0 && (r.MergeFanIn < 2 || r.MergeFanIn > maxFanIn):
+		return fmt.Errorf("resident settings: merge fan-in must be 2 to %d: %w", maxFanIn, ErrInvalidState)
 	}
 	return nil
+}
+
+// FanIn is the effective MergeFanIn.
+func (r ResidentSettings) FanIn() int {
+	if r.MergeFanIn == 0 {
+		return 4
+	}
+	return r.MergeFanIn
 }
 
 // ensureResident also upgrades the identity-only table of earlier development

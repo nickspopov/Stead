@@ -99,6 +99,10 @@ type session struct {
 	// restored is the checkpoint loaded into the current kernel until the next tool result reports it.
 	restored *kernel.Checkpoint
 	cancel   context.CancelFunc
+	// prep marks background fold preparation as the gate holder; waiting
+	// counts foreground callers blocked on the gate. Both are guarded by e.mu.
+	prep    bool
+	waiting int
 }
 
 func (e *Engine) get(id string) *session {
@@ -169,6 +173,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	s := e.get(id)
 	if try {
+		e.preemptPreparation(s)
 		select {
 		case s.gate <- struct{}{}:
 			started = true
@@ -176,14 +181,21 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", false, nil
 		}
 	} else {
-		select {
-		case s.gate <- struct{}{}:
-			started = true
-		case <-ctx.Done():
-			return "", false, ctx.Err()
+		if err := e.awaitGate(ctx, s); err != nil {
+			return "", false, err
 		}
+		started = true
 	}
-	defer func() { e.TouchKernel(id); <-s.gate }()
+	// prepare starts background preparation that took over the gate.
+	var prepare func()
+	defer func() {
+		e.TouchKernel(id)
+		if prepare == nil {
+			<-s.gate
+		} else {
+			prepare()
+		}
+	}()
 	ctx = e.pinDefault(ctx, id)
 	config, err := e.modelConfig(ctx, id)
 	if err != nil {
@@ -208,7 +220,17 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	s.cancel = cancel
 	e.mu.Unlock()
-	defer func() { e.mu.Lock(); s.cancel = nil; e.mu.Unlock() }()
+	// prepared is the state of a completed Resident run. The run's cancellation
+	// stays registered until the hand-off decision, so a Stop is never missed.
+	var prepared *store.ResidentState
+	defer func() {
+		e.mu.Lock()
+		s.cancel = nil
+		if prepared != nil {
+			prepare = e.handOffLocked(ctx, id, s, prepared.Epoch, config)
+		}
+		e.mu.Unlock()
+	}()
 	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
 		return "", started, admissionErr
 	}
@@ -416,7 +438,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		var budget *contextmanager.Budget
 		if e.Context != nil && !notice.Manifest.Budget.Unbounded {
-			budget = &notice.Manifest.Budget
+			b := notice.Manifest.Budget
+			if resident != nil {
+				b.EstimatedInputTokens = b.Level()
+			}
+			budget = &b
 		}
 		noticeSent, notesErr := notes.add(history, messages, goal, notice.Warning, budget)
 		if notesErr != nil {
@@ -582,6 +608,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			finished = true
 			e.observeMessages(id, run, []store.Message{assistant})
 			e.observeRun(ctx, EventRunFinished, id, run, "completed")
+			prepared = resident
 			e.maybeReflect(context.WithoutCancel(ctx), id)
 			return assistant.Text, started, nil
 		}
@@ -737,6 +764,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	finished = true
 	e.observeMessages(id, run, []store.Message{final})
 	e.observeRun(ctx, EventRunFinished, id, run, "completed")
+	prepared = resident
 	e.maybeReflect(context.WithoutCancel(ctx), id)
 	return final.Text, started, nil
 }

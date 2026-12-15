@@ -898,3 +898,11 @@ func TestNoCompactionReturnsWholeHistoryAndRefusesCompact(t *testing.T) {
 		t.Fatalf("compact err = %v", err)
 	}
 }
+
+func (*fixedMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	return memory.Changes{From: from, To: to}, ctx.Err()
+}
+
+func (staticMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	return memory.Changes{From: from, To: to}, ctx.Err()
+}

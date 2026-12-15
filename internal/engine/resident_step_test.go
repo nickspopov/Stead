@@ -315,7 +315,7 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	if raw, _ := accepted(t, e, id); raw != nil {
 		t.Fatalf("failed retry accepted a layout: %s", raw)
 	}
-	fold, err := e.Store.Fold(ctx, id, first)
+	fold, err := e.Store.FoldAt(ctx, id, 1, first)
 	if err != nil || len(prompts) != 1 {
 		t.Fatalf("prepared fold %+v %v after %d summaries", fold, err, len(prompts))
 	}
@@ -404,7 +404,7 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 	foreground := 0
 	reply = func(r provider.Request) (provider.Result, error) {
 		if r.Purpose == "summary" {
-			return provider.Result{Text: "I talked about the seeds."}, nil
+			return provider.Result{Text: "I talked about the seeds.", ServedModel: "served-a"}, nil
 		}
 		foreground++
 		if foreground == 1 {
@@ -445,8 +445,8 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 	if len(manifest.Folds) == 0 || manifest.Budget.ContextTokens != 40000 || lastID(manifest.HistoryIDs) != inputID(t, e, id, "first") {
 		t.Fatalf("steered retry accepted no fold: %+v", manifest)
 	}
-	fold, err := e.Store.Fold(ctx, id, inputID(t, e, id, "seed-a"))
-	if err != nil || fold.Model != "anthropic/model-a" {
+	fold, err := e.Store.FoldAt(ctx, id, 1, inputID(t, e, id, "seed-a"))
+	if err != nil || fold.Model != "anthropic/model-a→served-a" {
 		t.Fatalf("fold %+v %v", fold, err)
 	}
 
@@ -457,4 +457,8 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 	if len(requests) != 1 || requests[0].Model != "model-b" {
 		t.Fatalf("next run requests %+v", requests)
 	}
+}
+
+func (*stepMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	return memory.Changes{From: from, To: to}, ctx.Err()
 }

@@ -13,21 +13,36 @@ const noMemoryNotice = "# Agent memory\nThis subagent runs with memory \"none\":
 // memorySource serves the committed snapshot, or the notice for a memory "none" conversation.
 type memorySource struct{ engine *Engine }
 
+func (s memorySource) none(ctx context.Context) (bool, error) {
+	id, _ := ctx.Value(memoryConversationKey{}).(string)
+	if id == "" {
+		return false, nil
+	}
+	return s.engine.memoryNone(ctx, id)
+}
+
 func (s memorySource) Snapshot(ctx context.Context) (memory.Snapshot, error) {
-	e := s.engine
-	snapshot, err := e.Memory.Snapshot(ctx)
+	snapshot, err := s.engine.Memory.Snapshot(ctx)
 	if err != nil {
 		return memory.Snapshot{}, err
 	}
-	if id, _ := ctx.Value(memoryConversationKey{}).(string); id != "" {
-		none, noneErr := e.memoryNone(ctx, id)
-		if noneErr != nil {
-			return memory.Snapshot{}, noneErr
-		}
-		if none {
-			// The revision still pins the context manifest; the text replaces the snapshot.
-			return memory.Snapshot{Revision: snapshot.Revision, Text: noMemoryNotice}, nil
-		}
+	none, err := s.none(ctx)
+	if err != nil {
+		return memory.Snapshot{}, err
+	}
+	if none {
+		// The revision still pins the context manifest; the text replaces the snapshot.
+		return memory.Snapshot{Revision: snapshot.Revision, Text: noMemoryNotice}, nil
 	}
 	return snapshot, nil
+}
+
+// ChangesAt lists committed files changed between two revisions; a memory
+// "none" conversation learns nothing about them.
+func (s memorySource) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	none, err := s.none(ctx)
+	if err != nil || none {
+		return memory.Changes{From: from, To: to}, err
+	}
+	return s.engine.Memory.ChangesAt(ctx, from, to)
 }

@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"unicode/utf8"
 )
 
 // SummaryRecord is one summary of a conversation's history FromID..ThroughID.
 // Records are append-only. Level 0 is a cumulative compaction summary that
 // covers the conversation from its start and updates PreviousID. Level 1 is a
-// Resident fold of one closed segment; a segment start has at most one fold.
+// Resident fold of one closed segment; level n > 1 merges consecutive level
+// n-1 records. A start has at most one record per level.
 type SummaryRecord struct {
 	ID             int64  `json:"id"`
 	ConversationID string `json:"conversation_id"`
@@ -37,8 +37,9 @@ const summariesSchema = `CREATE TABLE IF NOT EXISTS summaries (
 );
 CREATE INDEX IF NOT EXISTS summaries_conversation ON summaries(conversation_id, id);`
 
-// ensureSummaries creates the table and adds level to stores created before
-// folds; their records read as level 0.
+// ensureSummaries creates the table, adds level to stores created before
+// folds (their records read as level 0) and replaces the level 1 start index
+// of earlier builds with one per level.
 func ensureSummaries(tx *sql.Tx) error {
 	if _, err := tx.Exec(summariesSchema); err != nil {
 		return err
@@ -52,16 +53,16 @@ func ensureSummaries(tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS summaries_fold ON summaries(conversation_id, from_id) WHERE level=1")
+	_, err = tx.Exec(`DROP INDEX IF EXISTS summaries_fold;
+CREATE UNIQUE INDEX IF NOT EXISTS summaries_tier ON summaries(conversation_id, level, from_id) WHERE level>=1;`)
 	return err
 }
 
-// AddSummary inserts r and, in the same transaction, the state values that
-// states builds from the new record ID (the projection pointing to it). With
-// nil states the record is prepared but referenced by nothing. Level 1 is
-// accepted only for the Resident.
+// AddSummary inserts a level 0 record r and, in the same transaction, the
+// state values that states builds from the new record ID (the projection
+// pointing to it). Resident records go through AddFold.
 func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id int64) (map[string]json.RawMessage, error)) (int64, error) {
-	if r.ConversationID == "" || r.FromID <= 0 || r.ThroughID < r.FromID || r.Text == "" || r.CreatedNS <= 0 || (r.Level != 0 && r.Level != 1) {
+	if r.ConversationID == "" || r.FromID <= 0 || r.ThroughID < r.FromID || r.Text == "" || r.CreatedNS <= 0 || r.Level != 0 {
 		return 0, errors.New("store: invalid summary record")
 	}
 	s.writer.Lock()
@@ -71,20 +72,11 @@ func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id 
 		return 0, fmt.Errorf("add summary: %w", err)
 	}
 	defer tx.Rollback()
-	if r.Level == 1 {
-		var resident bool
-		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=?)", r.ConversationID).Scan(&resident); err != nil {
-			return 0, fmt.Errorf("add summary: %w", err)
-		}
-		if !resident {
-			return 0, fmt.Errorf("add summary: level 1 outside the Resident: %w", ErrInvalidState)
-		}
-	}
 	var previous any
 	if r.PreviousID != 0 {
 		previous = r.PreviousID
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO summaries(conversation_id,from_id,through_id,previous_id,text,model,created_ns,level) VALUES(?,?,?,?,?,?,?,?)`, r.ConversationID, r.FromID, r.ThroughID, previous, r.Text, r.Model, r.CreatedNS, r.Level)
+	result, err := tx.ExecContext(ctx, `INSERT INTO summaries(conversation_id,from_id,through_id,previous_id,text,model,created_ns) VALUES(?,?,?,?,?,?,?)`, r.ConversationID, r.FromID, r.ThroughID, previous, r.Text, r.Model, r.CreatedNS)
 	if err != nil {
 		return 0, fmt.Errorf("add summary: %w", err)
 	}
@@ -127,26 +119,17 @@ func (s *Store) Summary(ctx context.Context, id int64) (SummaryRecord, error) {
 	return r, nil
 }
 
-// Fold returns the conversation's level 1 record that starts at message from;
-// a missing one is ErrNotFound.
-func (s *Store) Fold(ctx context.Context, conversation string, from int64) (SummaryRecord, error) {
-	r, err := scanSummary(s.db.QueryRowContext(ctx, `SELECT `+summaryColumns+` FROM summaries WHERE conversation_id=? AND from_id=? AND level=1`, conversation, from))
-	if errors.Is(err, sql.ErrNoRows) {
-		return SummaryRecord{}, fmt.Errorf("fold %s from %d: %w", conversation, from, ErrNotFound)
-	}
-	if err != nil {
-		return SummaryRecord{}, fmt.Errorf("read fold: %w", err)
-	}
-	return r, nil
-}
-
 // SummaryView is a record as listed; a text longer than one page is cut,
 // with TextOffset and Partial set, and continues on the next page.
 type SummaryView struct {
 	SummaryRecord
-	TextBytes  int  `json:"text_bytes"`
-	TextOffset int  `json:"text_offset,omitempty"`
-	Partial    bool `json:"partial,omitempty"`
+	// FromAt and ThroughAt are the source messages' times (UTC RFC3339),
+	// null when unknown.
+	FromAt     *string `json:"from_at"`
+	ThroughAt  *string `json:"through_at"`
+	TextBytes  int     `json:"text_bytes"`
+	TextOffset int     `json:"text_offset,omitempty"`
+	Partial    bool    `json:"partial,omitempty"`
 }
 
 // SummaryCursor continues a summaries page; pass its fields back unchanged.
@@ -175,53 +158,12 @@ func (s *Store) Summaries(ctx context.Context, conversationID string, from int64
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return SummaryPage{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+summaryColumns+` FROM summaries WHERE conversation_id=? AND id>=? ORDER BY id`, conversationID, from)
+	rows, err := s.db.QueryContext(ctx, summaryListing+` WHERE conversation_id=? AND id>=? ORDER BY id`, conversationID, from)
 	if err != nil {
 		return SummaryPage{}, fmt.Errorf("list summaries: %w", err)
 	}
 	defer rows.Close()
-	page := SummaryPage{Summaries: []SummaryView{}}
-	// The envelope and a cursor take at most this much.
-	used := 100
-	for rows.Next() {
-		r, err := scanSummary(rows)
-		if err != nil {
-			return SummaryPage{}, fmt.Errorf("list summaries: %w", err)
-		}
-		v := SummaryView{SummaryRecord: r, TextBytes: len(r.Text)}
-		if len(page.Summaries) == 0 {
-			v.TextOffset = min(offset, len(r.Text))
-			for v.TextOffset < len(r.Text) && !utf8.RuneStart(r.Text[v.TextOffset]) {
-				v.TextOffset++
-			}
-		}
-		text := r.Text[v.TextOffset:]
-		v.Text, v.Partial = "", true // reserves the fields' bytes in the metadata size
-		metadata, err := json.Marshal(v)
-		if err != nil {
-			return SummaryPage{}, err
-		}
-		v.Partial = false
-		room := maxBytes - used - len(metadata) - 1
-		if size := encodedLen(text); size <= room {
-			used += len(metadata) + size + 1
-		} else {
-			if len(page.Summaries) > 0 {
-				page.Next = &SummaryCursor{From: r.ID}
-				break
-			}
-			end := encodedPrefix(text, room)
-			if end == 0 {
-				return SummaryPage{}, fmt.Errorf("store: max_bytes %d cannot hold summary %d's metadata and one character", maxBytes, r.ID)
-			}
-			text, v.Partial = text[:end], true
-			page.Next = &SummaryCursor{From: r.ID, Offset: v.TextOffset + end}
-		}
-		v.Text = text
-		page.Summaries = append(page.Summaries, v)
-		if page.Next != nil {
-			break
-		}
-	}
-	return page, rows.Err()
+	page := SummaryPage{}
+	page.Summaries, page.Next, err = pageSummaries(rows, offset, maxBytes, summaryEnvelope)
+	return page, err
 }

@@ -366,10 +366,8 @@ func (e *Engine) cleanupSession(ctx context.Context, id string) error {
 
 func (e *Engine) closeSessionKernel(ctx context.Context, id string) error {
 	s := e.get(id)
-	select {
-	case s.gate <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := e.awaitGate(ctx, s); err != nil {
+		return err
 	}
 	defer func() { <-s.gate }()
 	return e.closeKernel(s)

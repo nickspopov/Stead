@@ -14,10 +14,16 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// An owner quote and a finished tool action folded into an accepted L1 leave
+// An owner quote and a finished tool action folded into an accepted L1 or L2 leave
 // the context after a restart, stay reachable through the Python recall
 // capabilities, and the action is not repeated.
 func TestResidentRecallsFoldedOwnerQuoteAfterRestart(t *testing.T) {
+	for _, tc := range []struct{ level, segment int }{{1, 7000}, {2, 3000}} {
+		t.Run(fmt.Sprintf("L%d", tc.level), func(t *testing.T) { checkFoldedQuote(t, tc.level, tc.segment) })
+	}
+}
+
+func checkFoldedQuote(t *testing.T, level, segment int) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.sqlite")
@@ -34,7 +40,7 @@ func TestResidentRecallsFoldedOwnerQuoteAfterRestart(t *testing.T) {
 	})
 	e := residentStepEngine(t, path, mem, p, summarize)
 	id := "resident-1"
-	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500}
+	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: segment, FoldTokens: 500}
 	if err := e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +70,12 @@ func TestResidentRecallsFoldedOwnerQuoteAfterRestart(t *testing.T) {
 	if actionID == 0 {
 		t.Fatal("missing tool result before folding")
 	}
-	for i := range 4 {
+	seeds := 4
+	if level == 2 {
+		// Cross the normal tier threshold, without depending on emergency merges.
+		seeds = 16
+	}
+	for i := range seeds {
 		for _, m := range []store.Message{{Role: "user", Text: fmt.Sprintf("seed-%d %s", i, strings.Repeat("q", 600)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
 			if err = e.Store.Append(ctx, id, m); err != nil {
 				t.Fatal(err)
@@ -83,7 +94,7 @@ func TestResidentRecallsFoldedOwnerQuoteAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, manifest := accepted(t, e, id)
-	fold, err := e.Store.Fold(ctx, id, quoteID)
+	fold, err := e.Store.FoldAt(ctx, id, level, quoteID)
 	if err != nil || len(manifest.Folds) == 0 || manifest.Folds[0] != fold.ID || fold.ThroughID < actionID {
 		t.Fatalf("fold %+v %v, manifest %+v, action [m%d]", fold, err, manifest, actionID)
 	}
@@ -149,13 +160,13 @@ print(json.dumps({
 		t.Fatalf("recall turn: %v after %d requests", err, len(requests))
 	}
 
-	var level1 *store.SummaryView
+	var record *store.SummaryView
 	for i, s := range found.Summaries.Summaries {
 		if s.ID == fold.ID {
-			level1 = &found.Summaries.Summaries[i]
+			record = &found.Summaries.Summaries[i]
 		}
 	}
-	if level1 == nil || level1.Level != 1 || level1.FromID != quoteID || level1.ThroughID != fold.ThroughID || level1.ThroughID < actionID {
+	if record == nil || record.Level != level || record.FromID != quoteID || record.ThroughID != fold.ThroughID || record.ThroughID < actionID {
 		t.Fatalf("summaries %+v, fold %+v", found.Summaries, fold)
 	}
 	for _, h := range found.Plain {

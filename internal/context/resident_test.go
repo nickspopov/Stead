@@ -15,13 +15,19 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-func (f *fakeState) Fold(ctx context.Context, conversation string, from int64) (store.SummaryRecord, error) {
+func (f *fakeState) FoldAt(ctx context.Context, conversation string, level int, from int64) (store.SummaryRecord, error) {
 	for _, r := range f.summaries {
-		if r.ConversationID == conversation && r.FromID == from && r.Level == 1 {
+		if r.ConversationID == conversation && r.FromID == from && r.Level == level {
 			return r, ctx.Err()
 		}
 	}
 	return store.SummaryRecord{}, store.ErrNotFound
+}
+func (f *fakeState) AddFold(context.Context, store.SummaryRecord, int64) (store.SummaryRecord, error) {
+	return store.SummaryRecord{}, errors.New("fakeState has no Resident")
+}
+func (f *fakeState) Resident(context.Context, string) (store.ResidentState, error) {
+	return store.ResidentState{}, store.ErrNotFound
 }
 
 func (f *fakeState) TimedMessagesFrom(ctx context.Context, id string, first int64) ([]store.Message, error) {
@@ -108,9 +114,17 @@ func residentStore(t *testing.T, exchanges int) (*meteredStore, string, []int64)
 	return &meteredStore{Store: db}, id, ids
 }
 
+// residentConfig has an input limit of 7700 tokens, so residentStore(t, 12)
+// does not fit without folds.
+func residentConfig() Config {
+	cfg := testConfig()
+	cfg.ContextTokens = 8000
+	return cfg
+}
+
 func residentManager(t *testing.T, state State, summarize SummarizeFunc) *Manager {
 	t.Helper()
-	m, err := New(&fixedMemory{snapshot: memory.Snapshot{Revision: "rev-A", Text: "root memory"}}, state, summarize, testConfig())
+	m, err := New(&fixedMemory{snapshot: memory.Snapshot{Revision: "rev-A", Text: "root memory"}}, state, summarize, residentConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +153,7 @@ func checkLayout(t *testing.T, s *meteredStore, manifest Manifest, ids []int64) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Level != 1 || f.FromID != ids[next] {
+		if f.Level < 1 || f.FromID != ids[next] {
 			t.Fatalf("fold %+v does not start at [m%d]", f, ids[next])
 		}
 		for ids[next] != f.ThroughID {
@@ -168,7 +182,7 @@ func TestBuildStepFoldsOnlyIntoPreparedRecordsAndReusesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := acceptedManifest(t, built, id)
-	if calls == 0 || len(manifest.Folds) != calls || manifest.MemorySHA != "rev-A" {
+	if calls == 0 || len(manifest.Folds) > calls || manifest.MemorySHA != "rev-A" {
 		t.Fatalf("calls=%d manifest=%+v", calls, manifest)
 	}
 	checkLayout(t, s, manifest, ids)
@@ -211,8 +225,9 @@ func TestBuildStepFoldsOnlyIntoPreparedRecordsAndReusesThem(t *testing.T) {
 	}
 
 	// The step was discarded: the next build reuses the prepared folds.
+	made := calls
 	again, err := m.BuildStep(ctx, id, "base", residentSettings())
-	if err != nil || calls != len(manifest.Folds) || !reflect.DeepEqual(again.Manifest.Folds, manifest.Folds) {
+	if err != nil || calls != made || !reflect.DeepEqual(again.Manifest.Folds, manifest.Folds) {
 		t.Fatalf("calls=%d folds=%v err=%v", calls, again.Manifest.Folds, err)
 	}
 	if again.System != built.System || !reflect.DeepEqual(again.History, built.History) {
@@ -228,7 +243,7 @@ func TestBuildStepFoldsOnlyIntoPreparedRecordsAndReusesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.full != 0 || !reflect.DeepEqual(s.froms, []int64{manifest.SummaryThrough}) || calls != len(manifest.Folds) {
+	if s.full != 0 || !reflect.DeepEqual(s.froms, []int64{manifest.SummaryThrough}) || calls != made {
 		t.Fatalf("full=%d froms=%v calls=%d", s.full, s.froms, calls)
 	}
 	checkLayout(t, s, acceptedManifest(t, third, id), ids)
@@ -261,7 +276,7 @@ func TestBuildStepFailureKeepsAcceptedProjection(t *testing.T) {
 			if data, _ := s.GetState(ctx, "context:projection:"+id); len(data) != 0 {
 				t.Fatal("failure wrote the projection")
 			}
-			_, err := s.Fold(ctx, id, ids[0])
+			_, err := s.FoldAt(ctx, id, 1, ids[0])
 			if kind == "later" {
 				if err != nil {
 					t.Fatalf("completed fold not kept: %v", err)
@@ -327,7 +342,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 func TestPreparedFoldIntoProtectedTailIsNotUsed(t *testing.T) {
 	ctx := context.Background()
 	s, id, ids := residentStore(t, 4)
-	if _, err := s.AddSummary(ctx, store.SummaryRecord{ConversationID: id, FromID: ids[0], ThroughID: ids[len(ids)-1], Text: "I did everything.", CreatedNS: 1, Level: 1}, nil); err != nil {
+	if _, err := s.AddFold(ctx, store.SummaryRecord{ConversationID: id, FromID: ids[0], ThroughID: ids[len(ids)-1], Text: "I did everything.", CreatedNS: 1, Level: 1}, 1); err != nil {
 		t.Fatal(err)
 	}
 	m := residentManager(t, s, func(context.Context, string) (string, error) { t.Fatal("start already prepared"); return "", nil })
@@ -382,11 +397,17 @@ func TestBuildStepRejectsBrokenLayoutAndSettings(t *testing.T) {
 		t.Fatal("invalid settings accepted")
 	}
 	add := func(level int, from, through int64) int64 {
-		r, err := s.AddSummary(ctx, store.SummaryRecord{ConversationID: id, FromID: from, ThroughID: through, Text: "x", CreatedNS: 1, Level: level}, nil)
+		r := store.SummaryRecord{ConversationID: id, FromID: from, ThroughID: through, Text: "x", CreatedNS: 1, Level: level}
+		var err error
+		if level == 0 {
+			r.ID, err = s.AddSummary(ctx, r, nil)
+		} else {
+			r, err = s.AddFold(ctx, r, 1)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return r
+		return r.ID
 	}
 	a, b, c, cumulative := add(1, ids[0], ids[1]), add(1, ids[2], ids[3]), add(1, ids[5], ids[6]), add(0, ids[0], ids[1])
 	for name, manifest := range map[string]Manifest{
@@ -467,9 +488,12 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 		return fmt.Sprintf("I worked, part %d.", folds), nil
 	}
 	m := residentManager(t, db, summarize)
-	cfg := testConfig()
+	cfg := residentConfig()
 	step := func(want int64) Assembly {
 		t.Helper()
+		if _, err := m.Prepare(ctx, id, settings, 1, 100); err != nil {
+			t.Fatal(err)
+		}
 		built, err := m.BuildStep(ctx, id, "base", settings)
 		if err != nil {
 			t.Fatal(err)
@@ -491,8 +515,8 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 		}
 		checkLayout(t, &meteredStore{Store: db}, built.Manifest, ids)
 		end, err := foldable(rows, settings.TailTokens, cfg)
-		if err != nil || rows[end].ID != built.Manifest.HistoryIDs[0] {
-			t.Fatalf("verbatim starts at [m%d], the configured tail at [m%d] (%v)", built.Manifest.HistoryIDs[0], rows[end].ID, err)
+		if err != nil || rows[end].ID < built.Manifest.HistoryIDs[0] {
+			t.Fatalf("verbatim starts at [m%d], after the configured tail at [m%d] (%v)", built.Manifest.HistoryIDs[0], rows[end].ID, err)
 		}
 		parts, _ := groups(rows)
 		ends := map[int64]bool{}
@@ -564,7 +588,7 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 func TestBuildStepKeepsRequestWithoutBody(t *testing.T) {
 	ctx := context.Background()
 	s, id, _ := residentStore(t, 0)
-	request, err := s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "no header " + strings.Repeat("q", 9000), Source: store.Source{Kind: "owner", Via: "slack", Relation: "owner"}}})
+	request, err := s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "no header " + strings.Repeat("q", 20000), Source: store.Source{Kind: "owner", Via: "slack", Relation: "owner"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +601,7 @@ func TestBuildStepKeepsRequestWithoutBody(t *testing.T) {
 	if _, err = m.BuildStep(ctx, id, "base", residentSettings()); !errors.Is(err, ErrBudget) {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := s.Fold(ctx, id, request[0]); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.FoldAt(ctx, id, 1, request[0]); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("request without a body folded: %v", err)
 	}
 }
@@ -602,7 +626,7 @@ func TestFoldCapCountsUTF8Bytes(t *testing.T) {
 		if !tc.ok && !strings.Contains(err.Error(), fmt.Sprintf("has %d UTF-8 bytes, over the %d allowed", len(tc.text), settings.FoldTokens)) {
 			t.Fatalf("got %v", err)
 		}
-		if _, err := s.Fold(ctx, id, ids[0]); tc.ok == errors.Is(err, store.ErrNotFound) {
+		if _, err := s.FoldAt(ctx, id, 1, ids[0]); tc.ok == errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("fold stored=%v for %d bytes", !tc.ok, len(tc.text))
 		}
 	}

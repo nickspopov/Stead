@@ -157,3 +157,7 @@ func TestPendingCompactionOverBudgetDoesNotRetryThroughAutomaticBuild(t *testing
 		t.Fatalf("failure receipt not durable: %#v %v", status, err)
 	}
 }
+
+func (diagnosticMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
+	return memory.Changes{From: from, To: to}, ctx.Err()
+}

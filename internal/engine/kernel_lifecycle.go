@@ -97,13 +97,15 @@ func (e *Engine) ensureKernel(ctx context.Context, id string, s *session, config
 		limit = DefaultMaxKernels
 	}
 	for e.liveKernelsLocked() >= limit {
-		victimID, victim := e.idleKernelLocked(time.Time{}, nil)
+		victimID, victim, gated := e.idleKernelLocked(time.Time{}, nil)
 		if victim == nil {
 			return fmt.Errorf("%w (limit %d)", ErrKernelBusy, limit)
 		}
-		err := e.evictKernelLocked(ctx, victimID, victim, "capacity")
-		<-victim.gate
-		if err != nil {
+		err := e.evictKernelLocked(ctx, victimID, victim, "capacity", gated)
+		if gated {
+			<-victim.gate
+		}
+		if err != nil && !errors.Is(err, errPreparationEnded) {
 			return err
 		}
 	}
@@ -165,23 +167,28 @@ func (e *Engine) EvictIdleKernels(ctx context.Context) (int, error) {
 		timeout = DefaultKernelIdleTimeout
 	}
 	cutoff := time.Now().Add(-timeout)
-	failed := make(map[string]bool)
+	skipped := make(map[string]bool)
 	count := 0
 	var result error
 	for {
 		if err := ctx.Err(); err != nil {
 			return count, errors.Join(result, err)
 		}
-		id, s := e.idleKernelLocked(cutoff, failed)
+		id, s, gated := e.idleKernelLocked(cutoff, skipped)
 		if s == nil {
 			return count, result
 		}
-		err := e.evictKernelLocked(ctx, id, s, "idle")
-		<-s.gate
-		if err != nil {
-			failed[id] = true
+		err := e.evictKernelLocked(ctx, id, s, "idle", gated)
+		if gated {
+			<-s.gate
+		}
+		switch {
+		case errors.Is(err, errPreparationEnded):
+			skipped[id] = true
+		case err != nil:
+			skipped[id] = true
 			result = errors.Join(result, err)
-		} else {
+		default:
 			count++
 		}
 	}
@@ -199,39 +206,55 @@ func (e *Engine) liveKernelsLocked() int {
 	return count
 }
 
-// idleKernelLocked returns the least-recently-used eligible kernel with its gate
-// acquired. A zero cutoff allows capacity eviction before the idle timeout.
+// idleKernelLocked returns the least-recently-used eligible kernel. A zero
+// cutoff allows capacity eviction before the idle timeout. gated reports that
+// the conversation gate was acquired for the caller; otherwise background
+// preparation holds it, which never touches the kernel, so the kernel is idle.
 // Caller holds kernelMu; e.mu protects the session map and last-used timestamps.
-func (e *Engine) idleKernelLocked(cutoff time.Time, skipped map[string]bool) (string, *session) {
+func (e *Engine) idleKernelLocked(cutoff time.Time, skipped map[string]bool) (string, *session, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var chosen *session
 	var chosenID string
+	chosenGated := false
 	for id, s := range e.sessions {
 		if s.kernel == nil || skipped[id] || (!cutoff.IsZero() && s.lastUsed.After(cutoff)) {
 			continue
 		}
-		select {
-		case s.gate <- struct{}{}:
-			if chosen == nil || s.lastUsed.Before(chosen.lastUsed) || (s.lastUsed.Equal(chosen.lastUsed) && id < chosenID) {
-				if chosen != nil {
-					<-chosen.gate
-				}
-				chosenID, chosen = id, s
-			} else {
-				<-s.gate
+		gated := false
+		if !s.prep {
+			select {
+			case s.gate <- struct{}{}:
+				gated = true
+			default:
+				continue
 			}
-		default:
+		}
+		if chosen == nil || s.lastUsed.Before(chosen.lastUsed) || (s.lastUsed.Equal(chosen.lastUsed) && id < chosenID) {
+			if chosenGated {
+				<-chosen.gate
+			}
+			chosenID, chosen, chosenGated = id, s, gated
+		} else if gated {
+			<-s.gate
 		}
 	}
-	return chosenID, chosen
+	return chosenID, chosen, chosenGated
 }
 
-// evictKernelLocked requires kernelMu and the victim's conversation gate.
+// errPreparationEnded aborts an eviction without the gate whose preparation
+// released it before the kernel was detached; the kernel stays resident.
+var errPreparationEnded = errors.New("preparation ended before eviction")
+
+// evictKernelLocked requires kernelMu and either the victim's conversation gate
+// (gated) or that background preparation holds it. Without the gate, any later
+// gate holder needs kernelMu to use the kernel, so Save sees an idle kernel;
+// the kernel is detached under e.mu only while preparation still holds the gate.
 // A successful Save is not durable until PutState succeeds. Never discard live
 // state merely because a checkpoint attempt failed.
-func (e *Engine) evictKernelLocked(ctx context.Context, id string, s *session, reason string) error {
-	checkpoint, err := s.kernel.Save(ctx)
+func (e *Engine) evictKernelLocked(ctx context.Context, id string, s *session, reason string, gated bool) error {
+	worker := s.kernel
+	checkpoint, err := worker.Save(ctx)
 	var data []byte
 	if err == nil {
 		data, err = kernel.EncodeCheckpoint(checkpoint)
@@ -248,12 +271,20 @@ func (e *Engine) evictKernelLocked(ctx context.Context, id string, s *session, r
 		slog.Error("kernel eviction checkpoint failed", "conversation", id, "reason", reason, "error", err)
 		return err
 	}
-	if err = s.kernel.Close(); err != nil {
+	e.mu.Lock()
+	detached := gated || s.prep
+	if detached {
+		s.kernel, s.restored = nil, nil
+	}
+	e.mu.Unlock()
+	if !detached {
+		return errPreparationEnded
+	}
+	if err = worker.Close(); err != nil {
 		err = fmt.Errorf("close evicted kernel %s: %w", id, err)
 		slog.Error("kernel eviction close failed", "conversation", id, "error", err)
 		return err
 	}
-	s.kernel, s.restored = nil, nil
 	slog.Info("kernel evicted", "conversation", id, "reason", reason, "omitted", checkpoint.Omitted)
 	return nil
 }

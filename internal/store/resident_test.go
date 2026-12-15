@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -296,5 +297,46 @@ func TestPutSessionStateRefusesResidentUnlessOn(t *testing.T) {
 		if err := s.PutSessionState(ctx, ordinary, "other", json.RawMessage(`"ordinary"`)); err != nil {
 			t.Fatalf("ordinary root while resident %s: %v", step.to, err)
 		}
+	}
+}
+
+func TestResidentMergeFanInDefaultsWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	if got := (ResidentSettings{}).FanIn(); got != 4 {
+		t.Fatalf("zero settings fan-in %d", got)
+	}
+	defaults := DefaultResidentSettings()
+	if data, _ := json.Marshal(defaults); bytes.Contains(data, []byte("mergeFanIn")) || defaults.FanIn() != 4 {
+		t.Fatalf("defaults %s", data)
+	}
+	for fanIn, valid := range map[int]bool{-1: false, 1: false, 2: true, 16: true, 17: false} {
+		settings := DefaultResidentSettings()
+		settings.MergeFanIn = fanIn
+		if err := settings.Validate(); (err == nil) != valid || (valid && settings.FanIn() != fanIn) {
+			t.Errorf("fan-in %d: %v", fanIn, err)
+		}
+	}
+	s, path := openTestStore(t)
+	settings := DefaultResidentSettings()
+	settings.MergeFanIn = 8
+	if err := s.CreateResidentWithState(ctx, "fan-in", "catalog", json.RawMessage(`{}`), settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if state, err := reopened.Resident(ctx, "fan-in"); err != nil || state.Settings.FanIn() != 8 {
+		t.Fatalf("reopened %+v %v", state, err)
+	}
+	if _, err = reopened.db.Exec(`UPDATE resident SET settings='{"prompt":"","agreement":false,"budgetTokens":9000,"tailTokens":1000,"segmentTokens":2000,"foldTokens":500,"instructions":{}}'`); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := reopened.Resident(ctx, "fan-in"); err != nil || state.Settings.MergeFanIn != 0 || state.Settings.FanIn() != 4 {
+		t.Fatalf("stored settings without fan-in %+v %v", state, err)
 	}
 }
