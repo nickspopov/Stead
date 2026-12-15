@@ -36,6 +36,10 @@ def main():
         Path(dump).write_text(json.dumps({"provider": request["provider"], "model": request["model"], "api": "fixture", "capturedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "payload": body}), encoding="utf-8")
     messages = request.get("messages", [])
     last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
+    # A child's completion steered into the running turn lands after its tool
+    # results; that turn's input still decides the answer.
+    if last_user > 0 and messages[last_user - 1]["role"] == "tool" and messages[last_user]["text"].startswith("[subagent-done "):
+        last_user = max(i for i in range(last_user) if messages[i]["role"] == "user")
     if request.get("toolsDisabled"):
         result_text = "Synthetic summary of supplied conversation continuity."
         print(json.dumps({"id": request["id"], "ok": True, "result": {"text": result_text, "toolCalls": []}}), flush=True)
