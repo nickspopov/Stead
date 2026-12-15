@@ -580,6 +580,14 @@ func TestResidentManualReflectionDoesNotAutoContinue(t *testing.T) {
 	}
 	f.settled("no-op")
 	f.childrenDeleted()
+	// Clearing the active run and starting the next slice share reflectMu.
+	// Wait for that entire decision, not just the transient empty slot.
+	f.e.reflectMu.Lock()
+	_, active := f.run()
+	f.e.reflectMu.Unlock()
+	if active {
+		t.Fatal("automatic continuation started a second slice")
+	}
 	if got := f.cursor().ThroughID; got != run.ThroughID {
 		t.Fatalf("automatic continuation advanced %d to %d", run.ThroughID, got)
 	}
