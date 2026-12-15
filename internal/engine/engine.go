@@ -540,7 +540,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, err
 		}
 		e.observeMessages(id, run, withIDs(batch, ids))
-		for _, call := range result.ToolCalls {
+		for i, call := range result.ToolCalls {
 			if call.Name != "python_repl" || call.ID == "" {
 				return "", started, errors.New("invalid model tool call")
 			}
@@ -557,6 +557,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			if err = e.ensureKernel(ctx, id, s, config); err != nil {
 				failure = store.FailureKernelStart
+				if ctx.Err() == nil {
+					err = errors.Join(err, e.recordKernelUnavailable(ctx, id, run, result.ToolCalls[i:], err))
+				}
 				return "", started, err
 			}
 

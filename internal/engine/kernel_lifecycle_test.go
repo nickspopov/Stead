@@ -348,3 +348,52 @@ func TestRealKernelCloseWaitsForActiveCellGate(t *testing.T) {
 		t.Fatal("Close did not finish after active gate released")
 	}
 }
+
+func TestKernelRestoreFailureIsNotExecutedNotInterrupted(t *testing.T) {
+	for stage, checkpoint := range map[string]string{
+		kernelStageCheckpointDecode: `{"variables":[]}`,
+		kernelStageRestore:          `{"version":1,"variables":{"__builtins__":"secret-value"},"omitted":[]}`,
+	} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := context.Background()
+			var seen []provider.Message
+			p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+				if len(seen) == 0 && r.Messages[len(r.Messages)-1].Text == "first" {
+					return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("a", `print(1)`), reviewCell("b", `print(2)`)}}, nil
+				}
+				seen = r.Messages
+				return provider.Result{Text: "done"}, nil
+			})
+			e, id := reviewEngine(t, p)
+			if err := e.Store.PutState(ctx, "kernel/"+id, json.RawMessage(checkpoint)); err != nil {
+				t.Fatal(err)
+			}
+			var failure *RunFailure
+			if _, err := e.Respond(ctx, id, "first"); !errors.As(err, &failure) || failure.RunFailure() != store.FailureKernelStart {
+				t.Fatalf("first run error = %v", err)
+			}
+			if _, err := e.Respond(ctx, id, "second"); err != nil {
+				t.Fatal(err)
+			}
+			results := map[string]string{}
+			for _, m := range seen {
+				if m.Role == "tool" {
+					results[m.ToolCallID] = m.Text
+				}
+			}
+			for _, call := range []string{"a", "b"} {
+				var result struct{ Error, Stage string }
+				if err := json.Unmarshal([]byte(results[call]), &result); err != nil {
+					t.Fatalf("call %s result %q: %v", call, results[call], err)
+				}
+				if result.Stage != stage || !strings.HasPrefix(result.Error, "Python cell was NOT executed: ") ||
+					strings.Contains(results[call], "interrupted") || strings.Contains(results[call], "secret-value") || strings.Contains(results[call], id) {
+					t.Fatalf("call %s result = %s", call, results[call])
+				}
+			}
+			if data, err := e.Store.GetState(ctx, "kernel/"+id); err != nil || string(data) != checkpoint {
+				t.Fatalf("checkpoint = %s, %v", data, err)
+			}
+		})
+	}
+}

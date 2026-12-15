@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nickspopov/stead/internal/kernel"
+	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/store"
 )
 
 const (
@@ -19,6 +21,59 @@ const (
 // ErrKernelBusy is retryable: all kernel slots currently belong to active runs.
 // Admission never waits for a slot while holding a conversation's gate.
 var ErrKernelBusy = errors.New("kernel capacity reached; all kernels are active, retry when a run finishes")
+
+const (
+	kernelStageStart            = "start"
+	kernelStageCheckpointRead   = "checkpoint-read"
+	kernelStageCheckpointDecode = "checkpoint-decode"
+	kernelStageRestore          = "restore"
+)
+
+// kernelStartError names the stage where a kernel could not be provided. Only
+// the stage reaches the model; the wrapped error stays host-side.
+type kernelStartError struct {
+	stage string
+	err   error
+}
+
+func (e *kernelStartError) Error() string { return e.err.Error() }
+func (e *kernelStartError) Unwrap() error { return e.err }
+
+// kernelStageCauses are the model-visible causes; they never carry error text.
+var kernelStageCauses = map[string]string{
+	kernelStageStart:            "the Python worker failed to start",
+	kernelStageCheckpointRead:   "the saved data checkpoint could not be read from the store",
+	kernelStageCheckpointDecode: "the saved data checkpoint is corrupt and was kept unchanged",
+	kernelStageRestore:          "the saved data checkpoint could not be restored and was kept unchanged",
+}
+
+// recordKernelUnavailable answers calls that never reached a kernel, so the
+// next run does not repair them as interrupted cells with possible effects.
+func (e *Engine) recordKernelUnavailable(ctx context.Context, id, run string, calls []provider.ToolCall, cause error) error {
+	stage, text := "kernel", "no Python kernel was available"
+	var startErr *kernelStartError
+	if errors.As(cause, &startErr) {
+		stage, text = startErr.stage, kernelStageCauses[startErr.stage]
+	} else if errors.Is(cause, ErrKernelBusy) {
+		stage, text = "capacity", "all Python kernel slots are busy; retry when a run finishes"
+	}
+	data, err := json.Marshal(map[string]string{"error": "Python cell was NOT executed: " + text + ". No code ran.", "stage": stage})
+	if err != nil {
+		return err
+	}
+	messages := make([]store.Message, len(calls))
+	for i, call := range calls {
+		messages[i] = store.Message{Role: "tool", Text: string(data), ToolCallID: call.ID, ToolName: call.Name, Source: toolSource, RunID: run}
+	}
+	ids, err := e.Store.AppendBatch(ctx, id, messages)
+	if err != nil {
+		return err
+	}
+	for i, m := range messages {
+		e.observeToolResult(id, run, ids[i], m.ToolCallID, m.ToolName, "error", time.Time{})
+	}
+	return nil
+}
 
 // ensureKernel requires the conversation gate. kernelMu serializes admission,
 // creation and removal, but is never held while executing a Python cell.
@@ -54,19 +109,22 @@ func (e *Engine) ensureKernel(ctx context.Context, id string, s *session, config
 	}
 	worker, err := kernel.StartInDirectory(ctx, config.Python, config.KernelScript, config.WorkingDirectory, config.KernelEnv...)
 	if err != nil {
-		return err
+		return &kernelStartError{stage: kernelStageStart, err: err}
 	}
+	stage := kernelStageCheckpointRead
 	saved, err := e.Store.GetState(ctx, "kernel/"+id)
 	var restored *kernel.Checkpoint
 	if err == nil && len(saved) > 0 {
+		stage = kernelStageCheckpointDecode
 		restored = &kernel.Checkpoint{}
 		err = json.Unmarshal(saved, restored)
 		if err == nil {
+			stage = kernelStageRestore
 			err = worker.Restore(ctx, *restored)
 		}
 	}
 	if err != nil {
-		return errors.Join(fmt.Errorf("restore kernel %s: %w", id, err), worker.Close())
+		return errors.Join(&kernelStartError{stage: stage, err: fmt.Errorf("restore kernel %s: %w", id, err)}, worker.Close())
 	}
 	s.kernel, s.restored = worker, restored
 	e.TouchKernel(id)
