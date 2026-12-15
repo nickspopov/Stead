@@ -63,7 +63,7 @@ func (e *Engine) createSource(raw json.RawMessage) (json.RawMessage, error) {
 		sourceDefinition
 	}
 	if err := strictHarnessJSON(raw, &args); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	dir, err := e.sourceDirectory(args.Name)
 	if err != nil {

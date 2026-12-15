@@ -25,7 +25,7 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		Lines        *int              `json:"lines"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	var value any
 	var err error

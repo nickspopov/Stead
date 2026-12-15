@@ -12,7 +12,7 @@ func (e *Engine) memoryListCapability(ctx context.Context, args json.RawMessage)
 	// otherwise accept "Dir" as an alias of the documented "dir" argument.
 	var fields map[string]json.RawMessage
 	if err := strictHarnessJSON(args, &fields); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	dir := ""
 	for name, raw := range fields {
@@ -21,7 +21,7 @@ func (e *Engine) memoryListCapability(ctx context.Context, args json.RawMessage)
 		}
 		var value *string
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return nil, err
+			return nil, argumentError{err}
 		}
 		if value == nil {
 			return nil, errors.New("memory.list dir must be a string")

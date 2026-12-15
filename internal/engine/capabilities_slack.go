@@ -49,7 +49,7 @@ func slackReplyArgs(ctx context.Context, raw json.RawMessage) (json.RawMessage, 
 		Text string `json:"text"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if strings.TrimSpace(a.Text) == "" {
 		return nil, errors.New("slack.reply requires text")

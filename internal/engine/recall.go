@@ -25,7 +25,7 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		Conversation string `json:"conversation"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	own, err := e.memoryNone(ctx, id)
 	if err != nil {
@@ -60,7 +60,7 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 			From int64 `json:"from"`
 		}
 		if err := json.Unmarshal(args, &page); err != nil {
-			return nil, err
+			return nil, argumentError{err}
 		}
 		conversation := a.Conversation
 		if conversation == "" {

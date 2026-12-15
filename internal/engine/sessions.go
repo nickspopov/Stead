@@ -203,7 +203,7 @@ func (e *Engine) sessionCapability(ctx context.Context, caller, method string, r
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("sessions: trailing arguments")

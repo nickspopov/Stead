@@ -13,7 +13,7 @@ func (e *Engine) findModels(raw json.RawMessage) (json.RawMessage, error) {
 		Limit int    `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if a.Limit == 0 {
 		a.Limit = 8

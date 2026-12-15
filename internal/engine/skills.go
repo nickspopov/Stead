@@ -30,7 +30,7 @@ func (e *Engine) skillCapability(ctx context.Context, id, method string, raw jso
 		Python      bool   `json:"python"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	var value any
 	switch method {

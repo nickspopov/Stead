@@ -79,7 +79,7 @@ func (e *Engine) boardDataCall(ctx context.Context, id, method string, raw json.
 		Data     json.RawMessage `json:"data"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if len(a.Data) == 0 || len(a.Data) > boardsource.MaxOutput {
 		return nil, errors.New("board.publish requires data up to 256 KiB")

@@ -37,7 +37,7 @@ func (e *Engine) cacheRetentionCall(ctx context.Context, id string, raw json.Raw
 		Retention *string `json:"retention"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if a.Retention != nil {
 		if *a.Retention != "" && !ValidCacheRetention(*a.Retention) {

@@ -9,9 +9,9 @@ POSITIONAL = {"slack.reply": "text", "memory.read": "path", "memory.list": "dir"
 def _arguments(method, args, arguments):
     if args:
         if len(args) != 1 or method not in POSITIONAL:
-            raise TypeError(method + " takes keyword arguments only")
+            raise TypeError(method + " takes keyword arguments only; see stead.describe(" + repr(method) + ")")
         if POSITIONAL[method] in arguments:
-            raise TypeError(method + " got " + POSITIONAL[method] + " both positionally and by keyword")
+            raise TypeError(method + " got " + POSITIONAL[method] + " both positionally and by keyword; see stead.describe(" + repr(method) + ")")
         arguments[POSITIONAL[method]] = args[0]
     return arguments
 

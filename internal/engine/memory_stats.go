@@ -54,7 +54,7 @@ func (e *Engine) memoryStatsCapability(ctx context.Context, raw json.RawMessage)
 	}
 	args.Limit = 100
 	if err := strictHarnessJSON(raw, &args); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if args.Offset < 0 || args.Limit < 1 || args.Limit > 100 {
 		return nil, errors.New("memory.stats: offset must be nonnegative and limit must be 1..100")

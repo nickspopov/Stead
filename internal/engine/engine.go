@@ -689,7 +689,8 @@ func (e *Engine) Close() error {
 	return err
 }
 
-func (e *Engine) capability(ctx context.Context, id, method string, args json.RawMessage) (json.RawMessage, error) {
+func (e *Engine) capability(ctx context.Context, id, method string, args json.RawMessage) (_ json.RawMessage, callErr error) {
+	defer func() { callErr = withContract(method, args, callErr) }()
 	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
 	if strings.HasPrefix(method, "recall.") {
 		return e.recallCapability(ctx, id, method, args)
@@ -758,7 +759,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			Query  string `json:"query"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
-			return nil, err
+			return nil, argumentError{err}
 		}
 		if method == "capabilities.search" {
 			return json.Marshal(capabilitiesMatching(a.Query))
@@ -816,14 +817,14 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		Limit        *int   `json:"limit"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	var value any
 	var err error
 	switch method {
 	case "runtime.info":
 		if err := strictHarnessJSON(args, &struct{}{}); err != nil {
-			return nil, err
+			return nil, argumentError{err}
 		}
 		config, loadErr := e.modelConfig(ctx, id)
 		if loadErr != nil {

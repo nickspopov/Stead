@@ -209,7 +209,7 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             module.memory("x")
         with self.assertRaises(TypeError):
             module.recall("x")
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(TypeError, r"keyword arguments only; see stead.describe\('memory.write'\)"):
             module.memory.write("MEMORY.md", "text")
 
 

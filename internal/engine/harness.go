@@ -82,7 +82,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 		Achieved        bool          `json:"achieved"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	// Goal mutations never target the shared scope.
 	if strings.HasPrefix(method, "goals.") && a.Global {

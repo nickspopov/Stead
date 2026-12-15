@@ -47,7 +47,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	switch method {
 	case "agents.send", "agents.broadcast":

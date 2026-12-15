@@ -25,7 +25,7 @@ func (e *Engine) mcpCapability(ctx context.Context, method string, raw json.RawM
 		Arguments        map[string]any `json:"arguments"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	if a.ConnectionID == "" {
 		a.ConnectionID = a.Server

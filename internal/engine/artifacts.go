@@ -31,7 +31,7 @@ func (e *Engine) publishArtifact(ctx context.Context, conversation string, raw j
 		Caption string `json:"caption"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	cell, ok := ctx.Value(artifactCellKey{}).(artifactCell)
 	if !ok {

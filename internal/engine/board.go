@@ -313,7 +313,7 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 	}
 	if len(raw) > 0 {
 		if err := strictHarnessJSON(raw, &a); err != nil {
-			return nil, fmt.Errorf("%s: %w", method, err)
+			return nil, fmt.Errorf("%s: %w", method, argumentError{err})
 		}
 	}
 	root, isChild, err := e.boardRoot(ctx, id)

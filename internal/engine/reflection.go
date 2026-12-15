@@ -673,7 +673,7 @@ func (e *Engine) reflectionSettingsCall(ctx context.Context, raw json.RawMessage
 		Thinking  *string `json:"thinking"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	settings, err := e.reflectionSettings(ctx)
 	if err != nil {
@@ -761,7 +761,7 @@ func (e *Engine) validateReflectionSettings(ctx context.Context, s ReflectionSet
 
 func (e *Engine) reflectionRunCall(ctx context.Context, id string, raw json.RawMessage) (any, error) {
 	if err := strictHarnessJSON(raw, &struct{}{}); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	settings, err := e.reflectionSettings(ctx)
 	if err != nil {

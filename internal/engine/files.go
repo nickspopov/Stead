@@ -172,7 +172,7 @@ func (e *Engine) fileCapability(ctx context.Context, method string, raw json.Raw
 		IgnoreCase bool     `json:"ignore_case"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return nil, err
+		return nil, argumentError{err}
 	}
 	var value any
 	var err error
