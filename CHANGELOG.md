@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0-alpha (unreleased)
+## v0.2.0-alpha
 
 ### Changes by default
 
