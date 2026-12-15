@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -33,6 +34,63 @@ func (s *Service) CancelConversation(ctx context.Context, conversation string) e
 	}
 	s.cancelActive(conversation)
 	return nil
+}
+
+// ErrFenced refuses work for a Resident that is not On, or work admitted in an
+// earlier epoch of it. Refused work ends cancelled, without delivery or notice.
+var ErrFenced = errors.New("tasks: conversation fenced")
+
+const fencedError = "conversation fenced"
+
+// epoch is the current epoch of conversation's work; see Config.ResidentEpoch.
+func (s *Service) epoch(ctx context.Context, conversation string, scheduledNS int64) (int64, error) {
+	if s.cfg.ResidentEpoch == nil {
+		return 0, nil
+	}
+	return s.cfg.ResidentEpoch(ctx, conversation, scheduledNS)
+}
+
+type runEpochKey struct{}
+
+type runEpoch struct {
+	conversation string
+	epoch        int64
+}
+
+// RequireCurrentFence reports ErrFenced when the task run in ctx belongs to
+// conversation and was admitted in another epoch than the current one, or the
+// conversation is fenced. The engine calls it under the conversation's gate,
+// before the run's first write. Runs that are not task work pass.
+func (s *Service) RequireCurrentFence(ctx context.Context, conversation string) error {
+	run, ok := ctx.Value(runEpochKey{}).(runEpoch)
+	if !ok || run.conversation != conversation {
+		return nil
+	}
+	current, err := s.epoch(ctx, conversation, 0)
+	if err != nil {
+		return err
+	}
+	if current != run.epoch {
+		return fmt.Errorf("work of epoch %d, current %d: %w", run.epoch, current, ErrFenced)
+	}
+	return nil
+}
+
+// FenceConversation cancels the conversation's queued work without delivery or
+// parent notice. Claimed work is left to its run. The engine calls it before a
+// Resident turns Off and again before it turns On.
+func (s *Service) FenceConversation(ctx context.Context, conversation string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE work SET status='cancelled',error=?,finished_ns=? WHERE conversation_id=? AND status='pending'`, fencedError, time.Now().UnixNano(), conversation)
+	return err
+}
+
+// finishFenced ends claimed work the engine refused with ErrFenced.
+func (s *Service) finishFenced(ctx context.Context, w work) {
+	_, err := s.db.ExecContext(ctx, `UPDATE work SET status='cancelled',error=?,finished_ns=? WHERE id=? AND status IN ('running','cancelling')`, fencedError, time.Now().UnixNano(), w.id)
+	s.report(err)
+	if err == nil && w.jobID != "" {
+		s.occurred(ctx, w.id)
+	}
 }
 
 // Outcomes of CancelPending per work id.

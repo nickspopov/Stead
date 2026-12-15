@@ -37,6 +37,9 @@ type Config struct {
 	CacheRetention string
 	// ChildSystem replaces System for subagent conversations.
 	ChildSystem string
+	// ResidentSystem replaces System for the Resident root.
+	ResidentSystem  string
+	SlackConfigured bool
 	// MemoryPrompt is the memory-rules section of System and ChildSystem, omitted for memory "none" children.
 	MemoryPrompt string
 	// KernelEnv (KEY=value) is added to every kernel's environment and so to its shells.
@@ -90,6 +93,7 @@ type Engine struct {
 type session struct {
 	lastUsed time.Time
 	eventMu  sync.Mutex
+	stopMu   sync.Mutex // host stop including its receipt, before eventMu
 	gate     chan struct{}
 	kernel   *kernel.Kernel
 	// restored is the checkpoint loaded into the current kernel until the next tool result reports it.
@@ -124,6 +128,11 @@ func (e *Engine) Cancel(id string) error {
 	defer s.eventMu.Unlock()
 	var cancelErr error
 	if e.Store != nil {
+		// FinishResidentStop publishes Off under eventMu, so this check cannot
+		// be overtaken by a Stop queued behind it.
+		if err := e.refuseResidentOff(context.Background(), id); err != nil {
+			return err
+		}
 		cancelErr = e.advanceProcessGeneration(context.Background(), id)
 	}
 	if e.Tasks != nil {
@@ -158,11 +167,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if closed {
 		return "", false, errors.New("engine is closed")
 	}
-	ctx = e.pinDefault(ctx, id)
-	config, configErr := e.modelConfig(ctx, id)
-	if configErr != nil {
-		return "", started, configErr
-	}
 	s := e.get(id)
 	if try {
 		select {
@@ -180,6 +184,12 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 	}
 	defer func() { e.TouchKernel(id); <-s.gate }()
+	ctx = e.pinDefault(ctx, id)
+	config, err := e.modelConfig(ctx, id)
+	if err != nil {
+		return "", started, err
+	}
+	ctx = context.WithValue(ctx, runConfigKey{}, runConfig{id, config})
 	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
 	ctx = pinProjectInstructions(ctx, config.WorkingDirectory)
 	ctx, cancel := context.WithCancel(ctx)
@@ -201,6 +211,19 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	defer func() { e.mu.Lock(); s.cancel = nil; e.mu.Unlock() }()
 	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
 		return "", started, admissionErr
+	}
+	// resident is the admitted Resident state, nil for every other conversation.
+	var resident *store.ResidentState
+	if state, residentErr := e.Store.Resident(ctx, id); residentErr == nil {
+		if state.Mode != store.ResidentOn {
+			return "", started, ErrResidentOff
+		}
+		if e.Context == nil {
+			return "", started, errors.New("the Resident needs Stead's context manager")
+		}
+		resident = &state
+	} else if !errors.Is(residentErr, store.ErrNotFound) {
+		return "", started, residentErr
 	}
 	if err = e.reconcileTools(ctx, id); err != nil {
 		return "", started, err
@@ -244,7 +267,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	defer func() {
 		if !finished {
 			status := "failed"
-			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, ErrResidentOff) {
 				status = "cancelled"
 			}
 			var finishErr error
@@ -276,18 +299,29 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 	}()
 	// The base prompt is pinned for the run so its requests share one cacheable prefix.
-	runSystem, err := e.basePrompt(ctx, id, config)
+	var runSystem string
+	if resident != nil {
+		runSystem, err = e.residentPrompt(ctx, id, config, resident.Settings)
+	} else {
+		runSystem, err = e.basePrompt(ctx, id, config)
+	}
 	if err != nil {
 		return "", started, err
 	}
 	notes := stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
 	// A provider context overflow is retried once per run after compaction;
-	// overflowErr keeps it until the retry answers, for the retry's error.
+	// overflowErr keeps it until a step built after it commits, so a Resident
+	// steered off the retry's answer folds again and a failure reports it.
 	var overflowErr error
 	overflowRetried := false
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
+		}
+		if resident != nil {
+			if err = e.requireResidentEpoch(ctx, id, resident.Epoch); err != nil {
+				return "", started, err
+			}
 		}
 		if _, err = e.taskSteering(ctx, id, run, inputKey, facts, &route); err != nil {
 			return "", started, err
@@ -315,24 +349,35 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		system := runSystem
 		e.recordRunEvent(ctx, run, id, "host", "prompt", hostStarted, "ok")
-		compactStarted := time.Now()
-		compactNotice, compactErr := e.applyPendingCompaction(ctx, id, system)
-		if compactErr != nil {
-			failure = contextFailure(compactErr, store.FailureContextCompaction)
-			return "", started, compactErr
+		if resident == nil {
+			compactStarted := time.Now()
+			compactNotice, compactErr := e.applyPendingCompaction(ctx, id, system)
+			if compactErr != nil {
+				failure = contextFailure(compactErr, store.FailureContextCompaction)
+				return "", started, compactErr
+			}
+			e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
+			system += compactNotice
 		}
-		e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
-		system += compactNotice
 		memoryRevision := ""
 		baseSystem := system
 		var notice contextmanager.Assembly
 		if e.Context != nil {
 			buildStarted := time.Now()
-			assembly, buildErr := e.Context.Build(ctx, id, system)
+			var assembly contextmanager.Assembly
+			var buildErr error
+			switch {
+			case resident == nil:
+				assembly, buildErr = e.Context.Build(ctx, id, system)
+			case overflowErr != nil:
+				assembly, buildErr = e.Context.BuildOverflowStep(ctx, id, system, resident.Settings)
+			default:
+				assembly, buildErr = e.Context.BuildStep(ctx, id, system, resident.Settings)
+			}
 			e.recordRunEvent(ctx, run, id, "host", "context-build", buildStarted, runEventStatus(buildErr))
 			if buildErr != nil {
 				failure = contextFailure(buildErr, store.FailureHostInternal)
-				return "", started, buildErr
+				return "", started, errors.Join(overflowErr, buildErr)
 			}
 			history = assembly.History
 			system = assembly.System
@@ -405,6 +450,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			// The provider counted more than the estimate: compact once and send
 			// the request again in the same step.
 			overflowErr, overflowRetried = callErr, true
+			if resident != nil {
+				// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
+				step--
+				continue
+			}
 			compactStarted := time.Now()
 			_, compactErr := e.Context.CompactOverflow(ctx, id, baseSystem)
 			e.recordRunEvent(ctx, run, id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
@@ -422,11 +472,10 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			failure = store.FailureModelProvider
 			return "", started, callErr
 		}
-		overflowErr = nil
 		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
 			return "", started, accountErr
 		}
-		if e.Context != nil {
+		if e.Context != nil && resident == nil {
 			if err = e.Context.Delivered(context.WithoutCancel(ctx), id, notice); err != nil {
 				return "", started, err
 			}
@@ -434,17 +483,29 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
-		taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
-		if steerErr != nil {
-			return "", started, steerErr
+		// A stopping Resident keeps this completion, takes no steering or goal
+		// continuation, and ends at the next step top.
+		stopping := false
+		if resident != nil {
+			if err = e.requireResidentEpoch(ctx, id, resident.Epoch); errors.Is(err, ErrResidentOff) {
+				stopping = true
+			} else if err != nil {
+				return "", started, err
+			}
 		}
-		if taskSteered {
-			continue
+		if !stopping {
+			taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
+			if steerErr != nil {
+				return "", started, steerErr
+			}
+			if taskSteered {
+				continue
+			}
 		}
 		continueGoal := false
 		finalNote := ""
 		stepLimit := false
-		if len(result.ToolCalls) == 0 {
+		if len(result.ToolCalls) == 0 && !stopping {
 			var goalErr error
 			continueGoal, _, goalErr = e.GoalContinuation(ctx, id)
 			if goalErr != nil {
@@ -467,7 +528,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				}
 			}
 		}
-		if next != nil {
+		if next != nil && !stopping {
 			var steered bool
 			steered, err = next(ctx, run, len(result.ToolCalls) == 0 && !continueGoal)
 			if err != nil {
@@ -499,9 +560,10 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				}
 				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: cueSource, RunID: run}}
 				var ids []int64
-				if ids, err = e.Store.AppendBatch(ctx, id, continuation); err != nil {
+				if ids, err = e.Store.AppendBatchStates(ctx, id, continuation, notice.Accept); err != nil {
 					return "", started, err
 				}
+				overflowErr = nil
 				e.observeMessages(id, run, withIDs(continuation, ids))
 				continue
 			}
@@ -514,7 +576,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 					return "", started, err
 				}
 			}
-			if assistant.ID, err = e.Store.FinishRunMessage(ctx, run, "completed", &assistant); err != nil {
+			if assistant.ID, err = e.Store.FinishRunMessageStates(ctx, run, "completed", &assistant, notice.Accept); err != nil {
 				return "", started, err
 			}
 			finished = true
@@ -543,9 +605,10 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			batch = append(batch, store.Message{Role: "assistant", ToolCallID: call.ID, ToolName: call.Name, Arguments: string(call.Arguments), Source: assistantSource, RunID: run})
 		}
 		var ids []int64
-		if ids, err = e.Store.AppendBatch(ctx, id, batch); err != nil {
+		if ids, err = e.Store.AppendBatchStates(ctx, id, batch, notice.Accept); err != nil {
 			return "", started, err
 		}
+		overflowErr = nil
 		e.observeMessages(id, run, withIDs(batch, ids))
 		for i, call := range result.ToolCalls {
 			if call.Name != "python_repl" || call.ID == "" {
@@ -873,6 +936,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if a.Message == "" {
 			a.Message = "Update agent memory"
 		}
+		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {
+			return nil, err
+		}
 		var revision string
 		revision, err = e.Memory.WriteAt(ctx, "", a.Path, a.Content, a.Message)
 		if err == nil {
@@ -899,6 +965,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		}
 		if a.Message == "" {
 			a.Message = "Delete agent memory file"
+		}
+		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {
+			return nil, err
 		}
 		err = e.Memory.Delete(ctx, a.Path, a.Message)
 		if err == nil {
@@ -933,28 +1002,10 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Context == nil {
 			return nil, errors.New("context unavailable")
 		}
-		config, loadErr := e.modelConfig(ctx, id)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		var skillSnapshot skills.Catalog
-		requestCtx := ctx
-		if e.Skills != nil {
-			var skillErr error
-			skillSnapshot, skillErr = e.projectSkills(config).Discover()
-			if skillErr != nil {
-				return nil, skillErr
-			}
-			requestCtx = context.WithValue(ctx, skillCatalogKey{}, skillSnapshot)
-		}
-		system, promptErr := e.basePrompt(requestCtx, id, config)
-		if promptErr != nil {
-			return nil, promptErr
-		}
 		if method == "context.compact" {
 			value, err = e.requestCompaction(ctx, id, a.Instructions)
 		} else {
-			value, err = e.Context.Inspect(ctx, id, system)
+			value, err = e.ContextInspection(ctx, id)
 		}
 	case "session.notes.read":
 		if e.Context != nil {

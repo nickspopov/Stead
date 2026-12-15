@@ -8,6 +8,7 @@ import (
 
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
+	"github.com/nickspopov/stead/internal/sessions"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -23,7 +24,7 @@ func hostError(err error) error {
 		return e
 	case errors.Is(err, host.ErrInvalid):
 		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
-	case errors.Is(err, host.ErrReadOnly):
+	case errors.Is(err, host.ErrReadOnly), errors.Is(err, engine.ErrResidentOff), errors.Is(err, store.ErrResidentNotOn), errors.Is(err, sessions.ErrResident):
 		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
 	case errors.Is(err, host.ErrNotFound):
 		return apiError(http.StatusNotFound, localapi.CodeNotFound, err.Error())

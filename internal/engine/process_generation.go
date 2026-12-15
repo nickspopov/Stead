@@ -47,7 +47,7 @@ func (e *Engine) NotifyProcess(ctx context.Context, event processes.Event) error
 		return nil
 	}
 	if err := e.RequireSessionAdmission(ctx, event.OwnerID); err != nil {
-		if errors.Is(err, sessions.ErrDeleted) || errors.Is(err, sessions.ErrDeleting) {
+		if errors.Is(err, ErrResidentOff) || errors.Is(err, sessions.ErrDeleted) || errors.Is(err, sessions.ErrDeleting) {
 			return nil
 		}
 		return err
@@ -89,7 +89,7 @@ func (e *Engine) NotifyProcess(ctx context.Context, event processes.Event) error
 		enqueueCtx = tasks.WithRunDestination(ctx, event.OwnerID, *event.Destination)
 	}
 	_, err = e.Tasks.Enqueue(enqueueCtx, event.OwnerID, event.ID, "[bash-done]\n"+string(data), store.Source{Kind: "host", Event: "bash-done", ID: event.Handle.ID, OriginRequestID: event.OriginRequestID})
-	if errors.Is(err, tasks.ErrRecipientCancelled) {
+	if errors.Is(err, tasks.ErrRecipientCancelled) || errors.Is(err, tasks.ErrFenced) {
 		return nil
 	}
 	return err

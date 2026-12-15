@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/skills"
+	"github.com/nickspopov/stead/internal/store"
 )
 
 type skillCatalogKey struct{}
@@ -31,25 +33,114 @@ func (e *Engine) basePrompt(ctx context.Context, id string, config Config) (stri
 		}
 	}
 	system += "\n\n" + runtimePrompt(config) + pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt
-	if e.Skills != nil {
-		catalog, pinned := ctx.Value(skillCatalogKey{}).(skills.Catalog)
-		if !pinned {
-			var err error
-			catalog, err = e.projectSkills(config).Discover()
-			if err != nil {
-				return "", fmt.Errorf("skill discovery: %w", err)
-			}
-		}
-		system += "\n\n" + catalog.Prompt()
+	catalog, err := e.skillsPrompt(ctx, config)
+	if err != nil {
+		return "", err
 	}
-	if e.Harness != nil {
-		snapshot, err := e.Harness.PromptSnapshot(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		if snapshot.Text != "" {
-			system += "\n\nScoped operational instructions (revision " + snapshot.Revision + "):\n" + snapshot.Text
-		}
+	system += catalog
+	scoped, err := e.scopedInstructions(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if scoped != "" {
+		system += "\n\n" + scoped
 	}
 	return system, nil
+}
+
+// residentPrompt is the Resident root's run prompt: its house text, the
+// Resident prompt from settings, runtime facts without the clock (the event
+// carries the time), project instructions, skills, and one Instructions block.
+func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
+	system := config.ResidentSystem
+	if settings.Prompt != "" {
+		system += "\n\n# Resident prompt\n" + settings.Prompt
+	}
+	system += runtimeFacts(config, "") + pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt
+	catalog, err := e.skillsPrompt(ctx, config)
+	if err != nil {
+		return "", err
+	}
+	system += catalog
+	scoped, err := e.scopedInstructions(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if block := residentInstructions(config.MemoryPrompt, settings, config.SlackConfigured, scoped); block != "" {
+		system += "\n\n" + block
+	}
+	return system, nil
+}
+
+// skillsPrompt is the run's skill catalog section, empty without skills.
+func (e *Engine) skillsPrompt(ctx context.Context, config Config) (string, error) {
+	if e.Skills == nil {
+		return "", nil
+	}
+	catalog, pinned := ctx.Value(skillCatalogKey{}).(skills.Catalog)
+	if !pinned {
+		var err error
+		catalog, err = e.projectSkills(config).Discover()
+		if err != nil {
+			return "", fmt.Errorf("skill discovery: %w", err)
+		}
+	}
+	return "\n\n" + catalog.Prompt(), nil
+}
+
+// scopedInstructions renders the harness prompt entries of conversation id,
+// empty when there are none.
+func (e *Engine) scopedInstructions(ctx context.Context, id string) (string, error) {
+	if e.Harness == nil {
+		return "", nil
+	}
+	snapshot, err := e.Harness.PromptSnapshot(ctx, id)
+	if err != nil || snapshot.Text == "" {
+		return "", err
+	}
+	return scopedText(snapshot), nil
+}
+
+func scopedText(snapshot harness.InstructionSnapshot) string {
+	return "Scoped operational instructions (revision " + snapshot.Revision + "):\n" + snapshot.Text
+}
+
+// residentInstructions renders the Resident's Instructions block from its
+// settings alone, so a preview shows the exact text: the selected generated
+// notes, then the rendered scoped instructions. With neither it is empty.
+// memoryPrompt is the house memory section; slack reports a configured Slack
+// transport.
+func residentInstructions(memoryPrompt string, settings store.ResidentSettings, slack bool, scoped string) string {
+	var notes []string
+	selected := settings.Instructions
+	if selected.Communication {
+		reach := "The owner reaches you in the local Stead chat; Slack is not configured in this profile."
+		if slack {
+			reach = "The owner reaches you in the local Stead chat and, when Slack routes a message here, in Slack."
+		}
+		notes = append(notes, "## Communication\n"+reach+" Source and audience belong to each message (its labels and [Slack: ...] line), not to this conversation: answer each where it came from, and never carry a private summary into a group channel. When a message needs no answer, end the turn with an empty answer; silence is a normal outcome.")
+	}
+	if selected.Folding {
+		notes = append(notes, fmt.Sprintf("## Folding\nWhen your visible context passes about %d tokens, Stead folds the closed part older than the newest %d estimated units, in segments of about %d units, into folds of at most %d UTF-8 bytes that your model writes in the first person. Text counts one unit per UTF-8 byte in the tail and segment estimates. Folds appear under Folded history with their message ranges; the originals stay whole and stead.recall.read returns them. stead.session.notes are shown whole in every request.", settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens))
+	}
+	if selected.Recall {
+		notes = append(notes, "## Recall\nstead.recall.search finds earlier messages here (scope=\"here\") or in every conversation; source={\"kind\": \"owner\"} selects owner rows, which may contain quoted words from others. Use casefold=True for Unicode case matching, page=True for a cursor, and from_id and through to bound a range. stead.recall.read(message_id) returns an original with its neighbours (before, after) or a range (through). Quote and attribute only what recall.read returned: the owner's words, your interpretation and a decision are different things.")
+	}
+	if selected.Memory && memoryPrompt != "" {
+		_, body, _ := strings.Cut(memoryPrompt, "\n")
+		notes = append(notes, "## Memory\n"+body+"\n\nAutomatic reflection never runs on this conversation: what is worth keeping, you write yourself. Other conversations of this profile commit to the same memory; the memory at the end of this prompt is the revision this request was built at.")
+	}
+	if selected.Heartbeat {
+		notes = append(notes, "## Heartbeat\nA [heartbeat NAME] turn is a real turn: do what is due, and when nothing is, end it with an empty answer. It is not a request to report.")
+	}
+	if selected.SelfManagement {
+		notes = append(notes, fmt.Sprintf("## Settings\nThis prompt was built from your Resident settings: context budget %d tokens, verbatim tail %d units, segment %d units, fold %d UTF-8 bytes. A change applies from the next run, not the one in progress.", settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens))
+	}
+	if scoped != "" {
+		notes = append(notes, scoped)
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "# Instructions\nNotes on how your environment works, selected in the Resident settings. A note left out is still true; leaving it out changes nothing else.\n\n" + strings.Join(notes, "\n\n")
 }

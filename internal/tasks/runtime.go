@@ -29,7 +29,10 @@ type FailureNoteEngine interface {
 	FailureNote(ctx context.Context, inputKey string) (string, error)
 }
 
-type work struct{ id, conv, prompt, jobID, kind, watchSpec string }
+type work struct {
+	id, conv, prompt, jobID, kind, watchSpec string
+	epoch                                    int64
+}
 
 // LastError reports the latest background persistence/delivery failure, also
 // retained on the occurrence for delivery failures. A failed poll is retried.
@@ -139,6 +142,14 @@ func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 		if active > 0 {
 			status, reason = "skipped", "overlap skipped"
 		}
+		// An occurrence due while its Resident is fenced, or due before it last
+		// turned On, is skipped, never kept for later: turning On starts no backlog.
+		epoch, err := s.epoch(ctx, j.conv, j.next)
+		if errors.Is(err, ErrFenced) {
+			status, reason = "skipped", fencedError
+		} else if err != nil {
+			return err
+		}
 		// The label is added to the admitted occurrence, never to the stored job
 		// spec, so jobs.update cannot label a prompt twice.
 		kind, prompt := "engine", "[job "+LabelName(j.name)+"]\n\n"+j.prompt
@@ -152,7 +163,7 @@ func (s *Service) admitDue(ctx context.Context, now time.Time) error {
 		occurrence := id()
 		admitted = append(admitted, occurrence)
 		// A child's own job results stay in the child conversation; they never wake the parent.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,job_id,prompt,status,error,scheduled_ns,created_ns,destination,kind,watch_spec,delivery_mode,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, occurrence, j.conv, j.id, prompt, status, reason, j.next, now.UnixNano(), j.destination, kind, j.watch, j.deliveryMode, encodeSource(source)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,job_id,prompt,status,error,scheduled_ns,created_ns,destination,kind,watch_spec,delivery_mode,source,epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, occurrence, j.conv, j.id, prompt, status, reason, j.next, now.UnixNano(), j.destination, kind, j.watch, j.deliveryMode, encodeSource(source), epoch); err != nil {
 			return err
 		}
 	}
@@ -211,7 +222,7 @@ func (s *Service) claimLane(ctx context.Context, coordination bool) (work, error
 	var w work
 	// A busy retry rejoins at its availability time, behind already-ready work
 	// but ahead of later arrivals. Fresh work keeps its creation-time priority.
-	err = tx.QueryRowContext(ctx, `SELECT p.id,p.conversation_id,p.prompt,p.job_id,p.kind,p.watch_spec FROM work p WHERE p.status='pending' AND p.available_ns<=? AND NOT EXISTS (SELECT 1 FROM work r WHERE r.status IN ('running','cancelling','receipt_unknown') AND ((p.conversation_id<>'' AND r.conversation_id=p.conversation_id) OR (p.job_id<>'' AND r.job_id=p.job_id)))`+lane+` ORDER BY `+priority+`MAX(p.created_ns,p.available_ns),p.created_ns,p.id LIMIT 1`, time.Now().UnixNano()).Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec)
+	err = tx.QueryRowContext(ctx, `SELECT p.id,p.conversation_id,p.prompt,p.job_id,p.kind,p.watch_spec,p.epoch FROM work p WHERE p.status='pending' AND p.available_ns<=? AND NOT EXISTS (SELECT 1 FROM work r WHERE r.status IN ('running','cancelling','receipt_unknown') AND ((p.conversation_id<>'' AND r.conversation_id=p.conversation_id) OR (p.job_id<>'' AND r.job_id=p.job_id)))`+lane+` ORDER BY `+priority+`MAX(p.created_ns,p.available_ns),p.created_ns,p.id LIMIT 1`, time.Now().UnixNano()).Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec, &w.epoch)
 	if err != nil {
 		return w, err
 	}
@@ -266,10 +277,14 @@ func (s *Service) execute(ctx context.Context, w work) {
 		return
 	}
 	runCtx = withRunOrigin(WithRunDestination(runCtx, w.conv, destination), w.conv, source)
+	runCtx = context.WithValue(runCtx, runEpochKey{}, runEpoch{w.conv, w.epoch})
 	var result string
 	if w.kind == "watch" {
 		var spec WatchSpec
-		err = json.Unmarshal([]byte(w.watchSpec), &spec)
+		// Watches run without entering the engine's conversation gate.
+		if err = s.RequireCurrentFence(runCtx, w.conv); err == nil {
+			err = json.Unmarshal([]byte(w.watchSpec), &spec)
+		}
 		if err == nil {
 			observer := s.cfg.Observe
 			if observer == nil {
@@ -296,6 +311,10 @@ func (s *Service) execute(ctx context.Context, w work) {
 		} else {
 			result, err = s.cfg.Engine.Respond(runCtx, w.conv, w.prompt)
 		}
+	}
+	if errors.Is(err, ErrFenced) {
+		s.finishFenced(context.WithoutCancel(ctx), w)
+		return
 	}
 	if err == nil && runCtx.Err() != nil {
 		err = runCtx.Err()
@@ -434,7 +453,7 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 			deliver = false
 			if w.conv != "" {
 				now := time.Now().UnixNano()
-				if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,source) VALUES(?,?,?,?,'pending',?,?,?,'follow_up',?)`, id(), w.conv, "watch:"+w.id, deliveryText, now, now, destination, encodeSource(store.Source{Kind: "host", Event: "watch", JobKind: "watch"})); err != nil {
+				if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,source,epoch) VALUES(?,?,?,?,'pending',?,?,?,'follow_up',?,?)`, id(), w.conv, "watch:"+w.id, deliveryText, now, now, destination, encodeSource(store.Source{Kind: "host", Event: "watch", JobKind: "watch"}), w.epoch); err != nil {
 					return err
 				}
 				if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, w.conv); err != nil {
@@ -589,7 +608,7 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source,a.deferred_work<>'' FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
+	rows, err := tx.QueryContext(ctx, `SELECT w.id,a.id,a.parent_id,a.name,w.status,CASE WHEN w.delivery_text<>'' THEN w.delivery_text ELSE w.result END,w.error,a.parent_destination,w.sender_id,w.notify_parent,w.source,a.deferred_work<>'',a.parent_epoch FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.notify_parent<>0 AND w.notified=0 AND w.status IN ('completed','failed','interrupted') AND a.status<>'cancelled' ORDER BY w.created_ns LIMIT 256`)
 	if err != nil {
 		return err
 	}
@@ -597,11 +616,12 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		id, child, parent, name, status, result, err, destination, sender, source string
 		notify                                                                    int
 		waiting                                                                   bool
+		epoch                                                                     int64
 	}
 	notices := []notice{}
 	for rows.Next() {
 		var n notice
-		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify, &n.source, &n.waiting); err != nil {
+		if err = rows.Scan(&n.id, &n.child, &n.parent, &n.name, &n.status, &n.result, &n.err, &n.destination, &n.sender, &n.notify, &n.source, &n.waiting, &n.epoch); err != nil {
 			rows.Close()
 			return err
 		}
@@ -613,6 +633,18 @@ func (s *Service) notifyParents(ctx context.Context) error {
 		return err
 	}
 	for _, n := range notices {
+		// A child of a fenced parent, or of an earlier epoch of it, wakes
+		// nobody; its result stays readable on the child.
+		epoch, err := s.epoch(ctx, n.parent, 0)
+		if err != nil && !errors.Is(err, ErrFenced) {
+			return err
+		}
+		if err != nil || epoch != n.epoch {
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET notified=1 WHERE id=?`, n.id); err != nil {
+				return err
+			}
+			continue
+		}
 		update := noticeIsUpdate(n.sender, n.parent, n.notify)
 		// A host-event turn of the child that ended without text wakes nobody;
 		// the kickoff completion always notifies, even when empty.
@@ -664,7 +696,7 @@ func (s *Service) notifyParents(ctx context.Context) error {
 			if nested != 0 {
 				destination = ""
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,source,delivery_mode) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,'steer')`, id(), n.child, n.parent, "completion:"+n.id, prompt, time.Now().UnixNano(), time.Now().UnixNano(), destination, nested != 0, encodeSource(source)); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,source,delivery_mode,epoch) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,'steer',?)`, id(), n.child, n.parent, "completion:"+n.id, prompt, time.Now().UnixNano(), time.Now().UnixNano(), destination, nested != 0, encodeSource(source), epoch); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, n.parent); err != nil {

@@ -417,7 +417,12 @@ func TestReflectionNeverTriggersForResident(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if _, err = f.e.Respond(ctx, resident, "synthetic "+trigger); err != nil {
+			for _, m := range []store.Message{{Role: "user", Text: "synthetic " + trigger}, {Role: "assistant", Text: "ok"}} {
+				if err = f.e.Store.Append(ctx, resident, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = f.e.reflectAtTurnEnd(ctx, resident); err != nil {
 				t.Fatal(err)
 			}
 			compactionClock++

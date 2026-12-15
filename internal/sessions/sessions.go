@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 const CatalogKey = "sessions/v1/catalog"
@@ -32,7 +34,12 @@ var (
 	ErrDeleted   = errors.New("sessions: deleted")
 	// ErrInvalidName: empty, padded, control characters or over 100 runes.
 	ErrInvalidName = errors.New("sessions: invalid name")
+	// ErrResident: the Resident root is never deleted and runs only on
+	// residentProviders. Rename and model changes also need it On (store.ErrResidentNotOn).
+	ErrResident = errors.New("sessions: not allowed for the resident")
 )
+
+var residentProviders = map[string]bool{"anthropic": true, "openai-codex": true}
 
 // Store mutations must atomically publish state and create or purge the existing
 // conversation. Delete must purge history and session-owned operational state;
@@ -42,6 +49,12 @@ type Store interface {
 	PutState(context.Context, string, json.RawMessage) error
 	CreateConversationWithState(context.Context, string, string, json.RawMessage) error
 	DeleteConversationWithState(context.Context, string, string, json.RawMessage) error
+	CreateResidentWithState(context.Context, string, string, json.RawMessage, store.ResidentSettings) error
+	// PutSessionState writes the catalog for a change to one root and refuses
+	// with store.ErrResidentNotOn while that root is a Resident not On.
+	PutSessionState(context.Context, string, string, json.RawMessage) error
+	// Resident returns store.ErrNotFound for every conversation but the Resident.
+	Resident(context.Context, string) (store.ResidentState, error)
 }
 
 type Selection struct {
@@ -254,6 +267,17 @@ func directory(path string) (string, error) {
 }
 
 func (s *Service) Create(ctx context.Context, options CreateOptions) (Session, error) {
+	return s.create(ctx, options, nil)
+}
+
+// CreateResident creates the singleton Resident root, On at epoch 1, with its
+// catalog entry and settings in one store transaction. A second Resident is
+// refused with an error wrapping store.ErrInvalidState.
+func (s *Service) CreateResident(ctx context.Context, options CreateOptions, settings store.ResidentSettings) (Session, error) {
+	return s.create(ctx, options, &settings)
+}
+
+func (s *Service) create(ctx context.Context, options CreateOptions, resident *store.ResidentSettings) (Session, error) {
 	if !validName(options.Name) {
 		return Session{}, errors.New("sessions: nonempty name of at most 100 characters required")
 	}
@@ -273,6 +297,9 @@ func (s *Service) Create(ctx context.Context, options CreateOptions) (Session, e
 	}
 	if !validSelection(selection) {
 		return Session{}, errors.New("sessions: resolver returned invalid selection")
+	}
+	if resident != nil && !residentProviders[selection.Provider] {
+		return Session{}, fmt.Errorf("provider %q: %w", selection.Provider, ErrResident)
 	}
 	id := options.ID
 	if id == "" {
@@ -307,7 +334,12 @@ func (s *Service) Create(ctx context.Context, options CreateOptions) (Session, e
 	if err != nil {
 		return Session{}, err
 	}
-	if err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw); err != nil {
+	if resident != nil {
+		err = s.config.Store.CreateResidentWithState(ctx, item.ID, CatalogKey, raw, *resident)
+	} else {
+		err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw)
+	}
+	if err != nil {
 		return Session{}, err
 	}
 	return item, nil
@@ -394,7 +426,7 @@ func (s *Service) Rename(ctx context.Context, id, name string) (Session, error) 
 	if err != nil {
 		return Session{}, err
 	}
-	if err = s.config.Store.PutState(ctx, CatalogKey, raw); err != nil {
+	if err = s.config.Store.PutSessionState(ctx, id, CatalogKey, raw); err != nil {
 		return Session{}, err
 	}
 	return c.Sessions[i], nil
@@ -450,6 +482,11 @@ func (s *Service) beginDelete(ctx context.Context, id string) (Session, error) {
 	if item.Status != "active" {
 		return item, nil
 	}
+	if resident, err := s.isResident(ctx, id); err != nil {
+		return Session{}, err
+	} else if resident {
+		return Session{}, ErrResident
+	}
 	item.Status, item.UpdatedAt = "deleting", time.Now().UTC()
 	c.Sessions[i] = item
 	raw, err := encode(c)
@@ -460,4 +497,12 @@ func (s *Service) beginDelete(ctx context.Context, id string) (Session, error) {
 		return Session{}, err
 	}
 	return item, nil
+}
+
+func (s *Service) isResident(ctx context.Context, id string) (bool, error) {
+	_, err := s.config.Store.Resident(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }

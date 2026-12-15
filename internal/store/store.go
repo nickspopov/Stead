@@ -170,7 +170,7 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			err = ensureArtifactsTable(tx)
 		}
 		if err == nil {
-			_, err = tx.Exec(summariesSchema)
+			err = ensureSummaries(tx)
 		}
 		if err == nil {
 			_, err = tx.Exec(cliSessionsSchema)
@@ -203,23 +203,7 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 // Stores created before image support or provenance keep their history;
 // legacy rows read as empty source and NULL time and run.
 func ensureMessageColumns(tx *sql.Tx) error {
-	rows, err := tx.Query("PRAGMA table_info(messages)")
-	if err != nil {
-		return err
-	}
-	columns := map[string]bool{}
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, kind string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	err = rows.Err()
-	rows.Close()
+	columns, err := tableColumns(tx, "messages")
 	if err != nil {
 		return err
 	}
@@ -241,23 +225,7 @@ func ensureMessageColumns(tx *sql.Tx) error {
 }
 
 func ensureRunColumns(tx *sql.Tx) error {
-	rows, err := tx.Query("PRAGMA table_info(runs)")
-	if err != nil {
-		return err
-	}
-	columns := map[string]bool{}
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, kind string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	err = rows.Err()
-	rows.Close()
+	columns, err := tableColumns(tx, "runs")
 	if err != nil {
 		return err
 	}
@@ -280,6 +248,25 @@ func ensureRunColumns(tx *sql.Tx) error {
 	}
 	_, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS runs_input_key ON runs(input_key)")
 	return err
+}
+
+func tableColumns(tx *sql.Tx, table string) (map[string]bool, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	columns := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, kind string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &pk); err != nil {
+			return nil, err
+		}
+		columns[name] = true
+	}
+	return columns, rows.Err()
 }
 
 // CompletedResponse reads the authoritative final history row. Missing inputs,
@@ -396,6 +383,12 @@ func (s *Store) Append(ctx context.Context, conversationID string, message Messa
 // AppendBatch commits a whole provider completion in order before tool
 // execution and returns the committed row IDs in input order.
 func (s *Store) AppendBatch(ctx context.Context, conversationID string, messages []Message) ([]int64, error) {
+	return s.AppendBatchStates(ctx, conversationID, messages, nil)
+}
+
+// AppendBatchStates is AppendBatch that also writes states in the same
+// transaction, so a step's rows and the state it accepts commit together.
+func (s *Store) AppendBatchStates(ctx context.Context, conversationID string, messages []Message, states map[string]json.RawMessage) ([]int64, error) {
 	for _, message := range messages {
 		if err := validMessage(message); err != nil {
 			return nil, err
@@ -418,6 +411,9 @@ func (s *Store) AppendBatch(ctx context.Context, conversationID string, messages
 			}
 			ids = append(ids, id)
 		}
+	}
+	if err == nil {
+		err = putStatesTx(ctx, tx, states)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -567,7 +563,13 @@ func (s *Store) FinishRun(ctx context.Context, runID, status string, final *Mess
 // FinishRunMessage is FinishRun that returns the committed row ID of the final
 // message (0 without one). The final message is stored with the run ID.
 func (s *Store) FinishRunMessage(ctx context.Context, runID, status string, final *Message) (int64, error) {
-	return s.finishRun(ctx, runID, status, final, "")
+	return s.finishRun(ctx, runID, status, final, "", nil)
+}
+
+// FinishRunMessageStates is FinishRunMessage that also writes states in the
+// same transaction; nothing is written when the run is not running.
+func (s *Store) FinishRunMessageStates(ctx context.Context, runID, status string, final *Message, states map[string]json.RawMessage) (int64, error) {
+	return s.finishRun(ctx, runID, status, final, "", states)
 }
 
 // FailRun marks a running run failed and, in the same transaction, records
@@ -576,11 +578,11 @@ func (s *Store) FailRun(ctx context.Context, runID, failure string) error {
 	if !KnownFailure(failure) {
 		return fmt.Errorf("fail run: unknown failure label: %w", ErrInvalidState)
 	}
-	_, err := s.finishRun(ctx, runID, "failed", nil, failure)
+	_, err := s.finishRun(ctx, runID, "failed", nil, failure, nil)
 	return err
 }
 
-func (s *Store) finishRun(ctx context.Context, runID, status string, final *Message, failure string) (int64, error) {
+func (s *Store) finishRun(ctx context.Context, runID, status string, final *Message, failure string, states map[string]json.RawMessage) (int64, error) {
 	switch status {
 	case "completed", "failed", "cancelled", "interrupted":
 	default:
@@ -624,6 +626,9 @@ func (s *Store) finishRun(ctx context.Context, runID, status string, final *Mess
 	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, now, runID)
+	}
+	if err == nil {
+		err = putStatesTx(ctx, tx, states)
 	}
 	if err == nil {
 		err = tx.Commit()

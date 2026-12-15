@@ -50,12 +50,13 @@ type daemonRuntime struct {
 	closers   []closer
 
 	// Host-mode composition (stead host); zero values keep the single-home layout.
-	root        string     // the host root; "" in single-home mode
-	profile     string     // profile id served by the local API; "" is DefaultProfile
-	system      string     // root system prompt; "" is the default profile's prompt
-	childSystem string     // subagent system prompt, set with system
-	authFile    string     // provider logins; "" is providerAuthFile(home)
-	slackSlot   *slackSlot // Slack callbacks that follow the host's Slack loop
+	root           string     // the host root; "" in single-home mode
+	profile        string     // profile id served by the local API; "" is DefaultProfile
+	system         string     // root system prompt; "" is the default profile's prompt
+	childSystem    string     // subagent system prompt, set with system
+	residentSystem string     // Resident house text, set with system
+	authFile       string     // provider logins; "" is providerAuthFile(home)
+	slackSlot      *slackSlot // Slack callbacks that follow the host's Slack loop
 }
 
 func (d *daemonRuntime) defer_(name string, f func()) {
@@ -179,11 +180,12 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if c.Mode != "" && c.Mode != localapi.ModeHarness {
 		return fmt.Errorf("config: mode %q is not supported; the only mode is %q", c.Mode, localapi.ModeHarness)
 	}
-	system, childSystem, authFile := d.system, d.childSystem, d.authFile
+	system, childSystem, residentSystem, authFile := d.system, d.childSystem, d.residentSystem, d.authFile
 	if system == "" {
 		name, command := profileName(localapi.DefaultProfile, c.Name), slackCommand(localapi.DefaultProfile, c)
 		system = systemPrompt(name, command, d.command == "slack", false)
 		childSystem = systemPrompt(name, command, d.command == "slack", true)
+		residentSystem = residentSystemPrompt(name, command, d.command == "slack")
 	}
 	if authFile == "" {
 		var err error
@@ -251,7 +253,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	artifactDir := filepath.Join(home, "artifacts")
-	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens}}
+	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, ResidentSystem: residentSystem, SlackConfigured: d.command == "slack" || d.slackSlot != nil, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens}}
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
@@ -289,7 +291,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	h := &host.Host{Home: home, ArtifactDir: artifactDir, Engine: runtime, Store: db, Memory: mem}
 	d.host = h
 	d.defer_("host", func() { h.Close() })
-	taskConfig := tasks.Config{Path: filepath.Join(home, "tasks.sqlite"), Workers: c.TaskWorkers, CoordinationWorkers: c.CoordinationWorkers, MaxDepth: c.MaxAgentDepth, MaxAgents: c.MaxAgents, MaxPendingMessages: c.MaxPendingMessages, MessageRateLimit: c.MessageRateLimit, Engine: runtime, RootPeers: runtime.RootSessionPeers, ListRootPeers: runtime.ListRootSessionPeers, DeleteConversation: runtime.DeleteAgentConversation}
+	taskConfig := tasks.Config{Path: filepath.Join(home, "tasks.sqlite"), Workers: c.TaskWorkers, CoordinationWorkers: c.CoordinationWorkers, MaxDepth: c.MaxAgentDepth, MaxAgents: c.MaxAgents, MaxPendingMessages: c.MaxPendingMessages, MessageRateLimit: c.MessageRateLimit, Engine: runtime, ResidentEpoch: runtime.ResidentEpochAt, RootPeers: runtime.RootSessionPeers, ListRootPeers: runtime.ListRootSessionPeers, DeleteConversation: runtime.DeleteAgentConversation}
 	if d.command == "chat" {
 		// The console is chat's transport: legacy destinations print here.
 		taskConfig.Deliver = consoleDelivery()
@@ -311,6 +313,9 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	h.Tasks = scheduler
 	d.defer_("task store", func() { scheduler.Close() })
 
+	if err = runtime.RecoverResident(ctx); err != nil {
+		return err
+	}
 	if err = runtime.RecoverContinual(ctx); err != nil {
 		return err
 	}

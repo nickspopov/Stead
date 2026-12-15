@@ -121,6 +121,13 @@ func (s *server) voiceSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Live voice uses a separate model and cannot participate in the
+	// Resident's stop protocol. Never send its history to that session.
+	if resident, err := s.Engine.Store.IsResident(ctx, conversation); err != nil {
+		return err
+	} else if resident {
+		return apiError(http.StatusForbidden, localapi.CodeReadOnly, "live voice is unavailable for Resident conversations")
+	}
 	var req localapi.VoiceSDP
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err

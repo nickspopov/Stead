@@ -127,6 +127,10 @@ func goalsCommandIO(ctx context.Context, args []string, out, diagnostic io.Write
 		if goal.Status != "active" {
 			return harness.ErrConflict
 		}
+		// The home lock excludes the daemon, so this check holds for the write.
+		if _, err = runtime.ResidentEpoch(ctx, *conversation); err != nil {
+			return err
+		}
 		switch args[0] {
 		case "pause":
 			err = runtime.SuspendGoal(ctx, *conversation, "paused by owner")

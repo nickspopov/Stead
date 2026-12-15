@@ -36,6 +36,9 @@ func (s *server) appendVoice(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err = s.Engine.RequireSessionAdmission(r.Context(), conversation); err != nil {
+		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
+	}
 	var req localapi.VoiceAppend
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err

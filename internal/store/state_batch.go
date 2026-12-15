@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,23 @@ import (
 // PutStates publishes related state values in one transaction, for example a
 // context projection and its successful compaction receipt.
 func (s *Store) PutStates(ctx context.Context, values map[string]json.RawMessage) error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("write states: %w", err)
+	}
+	defer tx.Rollback()
+	if err = putStatesTx(ctx, tx, values); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit states: %w", err)
+	}
+	return nil
+}
+
+func putStatesTx(ctx context.Context, tx *sql.Tx, values map[string]json.RawMessage) error {
 	for key, value := range values {
 		if key == "" {
 			return errors.New("store: empty state key")
@@ -18,20 +36,10 @@ func (s *Store) PutStates(ctx context.Context, values map[string]json.RawMessage
 			return errors.New("store: state value is not valid JSON")
 		}
 	}
-	s.writer.Lock()
-	defer s.writer.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("write states: %w", err)
-	}
-	defer tx.Rollback()
 	for key, value := range values {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
 			return fmt.Errorf("write states: %w", err)
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit states: %w", err)
 	}
 	return nil
 }

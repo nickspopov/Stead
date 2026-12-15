@@ -72,6 +72,13 @@ type Config struct {
 	// JobOccurred is an optional UI hook, called after a job occurrence is
 	// admitted (or skipped) and after it finishes, outside all transactions.
 	JobOccurred func(context.Context, Occurrence)
+	// ResidentEpoch reports the epoch a conversation's work belongs to: 0 for
+	// an ordinary conversation, the epoch of a Resident that is On, and an
+	// error wrapping ErrFenced otherwise. A job occurrence passes its scheduled
+	// time, other work 0; an occurrence scheduled before the Resident last
+	// turned On is fenced. It reads the store only and is called inside task
+	// transactions, so it must not call the task service.
+	ResidentEpoch func(ctx context.Context, conversation string, scheduledNS int64) (int64, error)
 }
 type Agent struct {
 	ID             string  `json:"id"`
@@ -461,6 +468,10 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if parentStatus == "cancelled" || parentStatus == "deleted" {
 		return Agent{}, errors.New("tasks: parent cancelled")
 	}
+	parentEpoch, err := s.epoch(ctx, parentID, 0)
+	if err != nil {
+		return Agent{}, err
+	}
 	parentName, err := s.senderName(ctx, parentID)
 	if err != nil {
 		return Agent{}, err
@@ -507,7 +518,7 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if parentCancelled != 0 {
 		return Agent{}, errors.New("tasks: parent cancelled")
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO agents(id,parent_id,name,status,parent_destination,model,thinking,memory) VALUES(?,?,?,'pending',?,?,?,?)`, conv, parentID, name, destination, model, options.Thinking, options.Memory); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO agents(id,parent_id,name,status,parent_destination,model,thinking,memory,parent_epoch) VALUES(?,?,?,'pending',?,?,?,?,?)`, conv, parentID, name, destination, model, options.Thinking, options.Memory, parentEpoch); err != nil {
 		return Agent{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,prompt,status,scheduled_ns,created_ns,notify_parent,source) VALUES(?,?,?,?,'pending',?,?,1,?)`, id(), parentID, conv, prompt, time.Now().UnixNano(), time.Now().UnixNano(), encodeSource(source)); err != nil {
@@ -530,12 +541,20 @@ func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, tex
 	// A child messaging its parent reports where its completion would: the
 	// destination of its latest assignment (spawn or parent message).
 	var destination string
-	err = s.db.QueryRowContext(ctx, `SELECT parent_destination FROM agents WHERE id=? AND parent_id=?`, senderID, recipientID).Scan(&destination)
+	senderEpoch := int64(-1)
+	err = s.db.QueryRowContext(ctx, `SELECT parent_destination,parent_epoch FROM agents WHERE id=? AND parent_id=?`, senderID, recipientID).Scan(&destination, &senderEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		destination, err = s.destination(ctx, recipientID)
 	}
 	if err != nil {
 		return Admission{}, err
+	}
+	epoch, fenceErr := s.epoch(ctx, recipientID, 0)
+	if fenceErr == nil && senderEpoch >= 0 && senderEpoch != epoch {
+		fenceErr = fmt.Errorf("child of epoch %d, parent at %d: %w", senderEpoch, epoch, ErrFenced)
+	}
+	if fenceErr != nil && !errors.Is(fenceErr, ErrFenced) {
+		return Admission{}, fenceErr
 	}
 	senderName, err := s.senderName(ctx, senderID)
 	if err != nil {
@@ -544,13 +563,27 @@ func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, tex
 	// A parent's message assigns new work: the child's next completion goes
 	// where the sending run answers, as at spawn.
 	var toChild int
-	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id=? AND parent_id=?`, recipientID, senderID).Scan(&toChild); err != nil {
+	var childEpoch int64
+	err = s.db.QueryRowContext(ctx, `SELECT 1,parent_epoch FROM agents WHERE id=? AND parent_id=?`, recipientID, senderID).Scan(&toChild, &childEpoch)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Admission{}, err
 	}
 	var assignment string
 	if toChild != 0 {
 		if assignment, err = s.notificationDestination(ctx, senderID); err != nil {
 			return Admission{}, err
+		}
+		// A child of an earlier epoch reports to nobody; new work for it
+		// would run with its answer dropped.
+		current, epochErr := s.epoch(ctx, senderID, 0)
+		switch {
+		case epochErr != nil && !errors.Is(epochErr, ErrFenced):
+			return Admission{}, epochErr
+		case fenceErr != nil:
+		case epochErr != nil:
+			fenceErr = epochErr
+		case current != childEpoch:
+			fenceErr = fmt.Errorf("tasks: child belongs to an earlier epoch of its parent (%d, now %d) and cannot take new work; spawn a new child: %w", childEpoch, current, ErrFenced)
 		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -579,6 +612,9 @@ func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, tex
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Admission{}, err
+	}
+	if fenceErr != nil {
+		return Admission{}, fenceErr
 	}
 	var pending, recent int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM work WHERE conversation_id=? AND kind='a2a' AND status IN ('pending','running','cancelling','receipt_unknown','awaiting_response')`, recipientID).Scan(&pending); err != nil {
@@ -647,7 +683,7 @@ func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, tex
 	// A parent's message continues its child: the child's final answer returns to
 	// the parent as a completion notice. Upward and sibling messages do not echo.
 	notifyParent := recipient.ParentID == senderID
-	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,kind,notify_parent,source) VALUES(?,?,?,?,?,'pending',?,?,?,'steer','a2a',?,?)`, a.ID, senderID, recipientID, dedupKey, text, time.Now().UnixNano(), time.Now().UnixNano(), destination, notifyParent, encodeSource(source)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,delivery_mode,kind,notify_parent,source,epoch) VALUES(?,?,?,?,?,'pending',?,?,?,'steer','a2a',?,?,?)`, a.ID, senderID, recipientID, dedupKey, text, time.Now().UnixNano(), time.Now().UnixNano(), destination, notifyParent, encodeSource(source), epoch); err != nil {
 		return Admission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, recipientID); err != nil {

@@ -101,16 +101,16 @@ func (e *Engine) reflectAtTurnEnd(ctx context.Context, id string) error {
 	if _, isChild, err := e.Tasks.Parent(ctx, id); err != nil || isChild {
 		return err
 	}
-	// Resident turns never trigger automatic reflection.
-	if resident, err := e.Store.IsResident(ctx, id); err != nil || resident {
-		return err
-	}
 	e.reflectMu.Lock()
 	defer e.reflectMu.Unlock()
 	if err := e.reconcileReflection(ctx); err != nil {
 		return err
 	}
 	if err := e.cleanupReflections(ctx, id); err != nil {
+		return err
+	}
+	// Resident turns never trigger automatic reflection.
+	if resident, err := e.Store.IsResident(ctx, id); err != nil || resident {
 		return err
 	}
 	settings, err := e.reflectionSettings(ctx)
@@ -420,6 +420,17 @@ func reflectionOutcome(result string) string {
 		return "no-op"
 	}
 	return ""
+}
+
+func (e *Engine) detachResidentReflection(ctx context.Context, id string) error {
+	e.reflectMu.Lock()
+	defer e.reflectMu.Unlock()
+	run, active, err := e.activeReflection(ctx)
+	if err != nil || !active || run.Conversation != id {
+		return err
+	}
+	// reflectorRun treats a recorded child without an active run as finished.
+	return e.clearReflection(ctx)
 }
 
 // reconcileReflection settles a finished reflector child. The caller holds reflectMu.
@@ -764,6 +775,9 @@ func (e *Engine) validateReflectionSettings(ctx context.Context, s ReflectionSet
 }
 
 func (e *Engine) reflectionRunCall(ctx context.Context, id string, raw json.RawMessage) (any, error) {
+	if err := e.RequireSessionAdmission(ctx, id); err != nil {
+		return nil, err
+	}
 	if err := strictHarnessJSON(raw, &struct{}{}); err != nil {
 		return nil, argumentError{err}
 	}

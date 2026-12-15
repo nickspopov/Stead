@@ -1,55 +1,240 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"time"
+	"unicode/utf8"
 )
 
-// resident holds at most one row: the conversation of the store's Resident.
-// The default foreign key action refuses to delete that conversation.
+// resident holds at most one row: the store's Resident conversation, its
+// lifecycle mode and epoch, and its settings. The default foreign key action
+// refuses to delete that conversation.
 const residentSchema = `CREATE TABLE IF NOT EXISTS resident (
     singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),
     conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(id)
 );`
 
+const (
+	ResidentOn       = "on"
+	ResidentStopping = "stopping"
+	ResidentOff      = "off"
+)
+
+const maxResidentPromptBytes = 64 * 1024
+
+// ResidentInstructions selects the generated working notes shown to the Resident.
+type ResidentInstructions struct {
+	Communication  bool `json:"communication"`
+	Folding        bool `json:"folding"`
+	Recall         bool `json:"recall"`
+	Memory         bool `json:"memory"`
+	Heartbeat      bool `json:"heartbeat"`
+	SelfManagement bool `json:"selfManagement"`
+}
+
+type ResidentSettings struct {
+	Prompt        string               `json:"prompt"`
+	Agreement     bool                 `json:"agreement"`
+	BudgetTokens  int                  `json:"budgetTokens"`
+	TailTokens    int                  `json:"tailTokens"`
+	SegmentTokens int                  `json:"segmentTokens"`
+	FoldTokens    int                  `json:"foldTokens"`
+	Instructions  ResidentInstructions `json:"instructions"`
+}
+
+type ResidentState struct {
+	Mode  string
+	Epoch int64
+	// OnSinceNS is when the Resident last turned On; 0 for one On since creation.
+	OnSinceNS int64
+	Settings  ResidentSettings
+}
+
+func DefaultResidentSettings() ResidentSettings {
+	return ResidentSettings{BudgetTokens: 120000, TailTokens: 24000, SegmentTokens: 16000, FoldTokens: 2000,
+		Instructions: ResidentInstructions{Communication: true, Folding: true, Recall: true, Memory: true, Heartbeat: true, SelfManagement: true}}
+}
+
+func (r ResidentSettings) Validate() error {
+	switch {
+	case len(r.Prompt) > maxResidentPromptBytes || !utf8.ValidString(r.Prompt):
+		return fmt.Errorf("resident settings: prompt must be valid UTF-8 of at most %d bytes: %w", maxResidentPromptBytes, ErrInvalidState)
+	case r.BudgetTokens <= 0 || r.TailTokens <= 0 || r.SegmentTokens <= 0 || r.FoldTokens <= 0:
+		return fmt.Errorf("resident settings: token sizes must be positive: %w", ErrInvalidState)
+	case r.TailTokens >= r.BudgetTokens || r.SegmentTokens >= r.BudgetTokens:
+		return fmt.Errorf("resident settings: tail and segment must be smaller than the budget: %w", ErrInvalidState)
+	case r.FoldTokens >= r.SegmentTokens:
+		return fmt.Errorf("resident settings: fold must be smaller than the segment: %w", ErrInvalidState)
+	}
+	return nil
+}
+
+// ensureResident also upgrades the identity-only table of earlier development
+// builds; such a Resident starts Off with default settings.
 func ensureResident(tx *sql.Tx) error {
-	_, err := tx.Exec(residentSchema)
+	if _, err := tx.Exec(residentSchema); err != nil {
+		return err
+	}
+	columns, err := tableColumns(tx, "resident")
+	if err != nil {
+		return err
+	}
+	for _, column := range []struct{ name, definition string }{
+		{"mode", "TEXT NOT NULL DEFAULT 'off' CHECK(mode IN ('on','stopping','off'))"},
+		{"epoch", "INTEGER NOT NULL DEFAULT 1 CHECK(epoch>=1)"},
+		{"settings", "TEXT NOT NULL DEFAULT ''"},
+		{"on_since_ns", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if !columns[column.name] {
+			if _, err := tx.Exec("ALTER TABLE resident ADD COLUMN " + column.name + " " + column.definition); err != nil {
+				return err
+			}
+		}
+	}
+	defaults, err := json.Marshal(DefaultResidentSettings())
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE resident SET settings=? WHERE settings=''", string(defaults))
 	return err
 }
 
-// CreateResident creates the store's Resident conversation together with its
-// identity in one transaction. When a Resident already exists it creates
-// nothing and returns an error wrapping ErrInvalidState.
+// CreateResidentWithState creates the Resident conversation, its catalog state,
+// and its identity On at epoch 1 in one transaction. When a Resident already
+// exists it creates nothing and returns an error wrapping ErrInvalidState.
+func (s *Store) CreateResidentWithState(ctx context.Context, id, key string, value json.RawMessage, settings ResidentSettings) error {
+	if err := validConversationState(id, key, value); err != nil {
+		return err
+	}
+	return s.createResident(ctx, id, key, value, settings)
+}
+
+// CreateResident creates a Resident with default settings and no catalog entry.
 func (s *Store) CreateResident(ctx context.Context) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", fmt.Errorf("resident ID: %w", err)
 	}
+	if err = s.createResident(ctx, id, "", nil, DefaultResidentSettings()); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) createResident(ctx context.Context, id, key string, value json.RawMessage, settings ResidentSettings) error {
+	if err := settings.Validate(); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
 	s.writer.Lock()
 	defer s.writer.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", fmt.Errorf("create resident: %w", err)
+		return fmt.Errorf("create resident: %w", err)
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id) VALUES (?)", id); err != nil {
-		return "", fmt.Errorf("create resident: %w", err)
+		return fmt.Errorf("create resident: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, "INSERT INTO resident(singleton,conversation_id) VALUES (1,?) ON CONFLICT(singleton) DO NOTHING", id)
+	result, err := tx.ExecContext(ctx, "INSERT INTO resident(singleton,conversation_id,mode,epoch,settings) VALUES (1,?,?,1,?) ON CONFLICT(singleton) DO NOTHING",
+		id, ResidentOn, string(encoded))
 	if err != nil {
-		return "", fmt.Errorf("create resident: %w", err)
+		return fmt.Errorf("create resident: %w", err)
 	}
 	if n, err := result.RowsAffected(); err != nil {
-		return "", fmt.Errorf("create resident: %w", err)
+		return fmt.Errorf("create resident: %w", err)
 	} else if n == 0 {
-		return "", fmt.Errorf("create resident: resident already exists: %w", ErrInvalidState)
+		return fmt.Errorf("create resident: resident already exists: %w", ErrInvalidState)
+	}
+	if key != "" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
+			return fmt.Errorf("create resident: %w", err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
-		return "", fmt.Errorf("create resident: %w", err)
+		return fmt.Errorf("create resident: %w", err)
 	}
-	return id, nil
+	return nil
+}
+
+// Resident returns the lifecycle state of conversation id, or ErrNotFound when
+// id is not the Resident.
+func (s *Store) Resident(ctx context.Context, id string) (ResidentState, error) {
+	var state ResidentState
+	var settings string
+	err := s.db.QueryRowContext(ctx, "SELECT mode,epoch,on_since_ns,settings FROM resident WHERE conversation_id=?", id).Scan(&state.Mode, &state.Epoch, &state.OnSinceNS, &settings)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ResidentState{}, ErrNotFound
+	}
+	if err != nil {
+		return ResidentState{}, fmt.Errorf("resident: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader([]byte(settings)))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&state.Settings); err != nil {
+		return ResidentState{}, fmt.Errorf("resident settings: %w", err)
+	}
+	if err = decoder.Decode(new(any)); err != io.EOF {
+		return ResidentState{}, errors.New("resident settings: trailing data")
+	}
+	return state, nil
+}
+
+var residentTransitions = map[[2]string]bool{
+	{ResidentOn, ResidentStopping}:  true,
+	{ResidentStopping, ResidentOff}: true,
+	{ResidentOff, ResidentOn}:       true,
+}
+
+// TransitionResident moves the Resident from mode from at epoch to mode to,
+// only along on -> stopping -> off -> on; off -> on starts epoch+1 and records
+// the time as OnSinceNS. A Resident that is no
+// longer in (from, epoch) is left unchanged and the error wraps ErrInvalidState.
+func (s *Store) TransitionResident(ctx context.Context, id string, epoch int64, from, to string) error {
+	if !residentTransitions[[2]string{from, to}] {
+		return fmt.Errorf("resident transition %s to %s: %w", from, to, ErrInvalidState)
+	}
+	next := epoch
+	if to == ResidentOn {
+		next++
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("resident transition: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE resident SET mode=?,epoch=?,on_since_ns=CASE WHEN ?=? THEN ? ELSE on_since_ns END WHERE conversation_id=? AND mode=? AND epoch=?",
+		to, next, to, ResidentOn, time.Now().UnixNano(), id, from, epoch)
+	if err != nil {
+		return fmt.Errorf("resident transition: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("resident transition: %w", err)
+	} else if n == 0 {
+		var exists bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=?)", id).Scan(&exists); err != nil {
+			return fmt.Errorf("resident transition: %w", err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return fmt.Errorf("resident transition %s to %s at epoch %d: stale state: %w", from, to, epoch, ErrInvalidState)
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("resident transition: %w", err)
+	}
+	return nil
 }
 
 // ResidentID returns the Resident conversation, or ErrNotFound when the store

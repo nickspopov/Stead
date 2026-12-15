@@ -101,6 +101,16 @@ func (e *Engine) RequireSessionAdmission(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	if e.Store != nil {
+		if _, err := e.ResidentEpoch(ctx, id); err != nil {
+			return err
+		}
+		if e.Tasks != nil {
+			if err := e.Tasks.RequireCurrentFence(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
 	_, _, err := e.RootSessionConfig(ctx, id)
 	return err
 }
@@ -113,7 +123,7 @@ func (e *Engine) RootSessionPeers(ctx context.Context, left, right string) (bool
 	}
 	for _, id := range []string{left, right} {
 		if err := e.RequireSessionAdmission(ctx, id); err != nil {
-			if errors.Is(err, sessions.ErrDeleting) || errors.Is(err, sessions.ErrDeleted) {
+			if errors.Is(err, ErrResidentOff) || errors.Is(err, sessions.ErrDeleting) || errors.Is(err, sessions.ErrDeleted) {
 				return false, nil
 			}
 			return false, err

@@ -147,6 +147,13 @@ func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq 
 	if err = conversationExists(ctx, tx, conversation); err != nil {
 		return false, err
 	}
+	var blocked bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=? AND mode<>'on')`, conversation).Scan(&blocked); err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, fmt.Errorf("resident voice transcript is read-only: %w", ErrInvalidState)
+	}
 	var last, frameTotal, textTotal int
 	var lastFrames sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT seq,frames,COALESCE(frame_total,0),COALESCE(text_total,0) FROM voice_chunks

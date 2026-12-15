@@ -8,36 +8,35 @@ import (
 	"slices"
 	"sync"
 	"testing"
-
-	"github.com/nickspopov/stead/internal/sessions"
 )
 
-var _ sessions.Store = (*Store)(nil)
+// catalogKey mirrors sessions.CatalogKey; store tests cannot import sessions.
+const catalogKey = "sessions/v1/catalog"
 
 func TestConversationCatalogCreationIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openTestStore(t)
 	catalog := json.RawMessage(`{"sessions":["provided-id"]}`)
-	if err := s.CreateConversationWithState(ctx, "provided-id", sessions.CatalogKey, catalog); err != nil {
+	if err := s.CreateConversationWithState(ctx, "provided-id", catalogKey, catalog); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := s.ListConversations(ctx)
 	if err != nil || !reflect.DeepEqual(ids, []string{"provided-id"}) {
 		t.Fatalf("IDs %v %v", ids, err)
 	}
-	raw, err := s.GetState(ctx, sessions.CatalogKey)
+	raw, err := s.GetState(ctx, catalogKey)
 	if err != nil || string(raw) != string(catalog) {
 		t.Fatalf("catalog %s %v", raw, err)
 	}
-	if err = s.CreateConversationWithState(ctx, "provided-id", sessions.CatalogKey, json.RawMessage(`"wrong"`)); err == nil {
+	if err = s.CreateConversationWithState(ctx, "provided-id", catalogKey, json.RawMessage(`"wrong"`)); err == nil {
 		t.Fatal("duplicate create accepted")
 	}
-	raw, _ = s.GetState(ctx, sessions.CatalogKey)
+	raw, _ = s.GetState(ctx, catalogKey)
 	if string(raw) != string(catalog) {
 		t.Fatal("failed duplicate changed catalog")
 	}
 	execTestSQL(t, s, `CREATE TRIGGER reject_catalog BEFORE UPDATE ON state WHEN NEW.key='sessions/v1/catalog' BEGIN SELECT RAISE(ABORT,'fixture catalog rejected'); END;`)
-	if err = s.CreateConversationWithState(ctx, "rolled-back", sessions.CatalogKey, json.RawMessage(`"rejected"`)); err == nil {
+	if err = s.CreateConversationWithState(ctx, "rolled-back", catalogKey, json.RawMessage(`"rejected"`)); err == nil {
 		t.Fatal("trigger failure not reported")
 	}
 	ids, _ = s.ListConversations(ctx)
@@ -110,7 +109,7 @@ func TestConversationPurgeDeletesOnlyOwnedOperationalData(t *testing.T) {
 		}
 	}
 	tombstone := json.RawMessage(`{"sessions":[{"status":"deleted"}]}`)
-	if err = s.DeleteConversationWithState(ctx, target, sessions.CatalogKey, tombstone); err != nil {
+	if err = s.DeleteConversationWithState(ctx, target, catalogKey, tombstone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Messages(ctx, target); !errors.Is(err, ErrNotFound) {
@@ -155,7 +154,7 @@ func TestConversationPurgeDeletesOnlyOwnedOperationalData(t *testing.T) {
 	if err != nil || !ok || result != "other result" {
 		t.Fatalf("other receipt: %s %v %v", result, ok, err)
 	}
-	raw, _ := s.GetState(ctx, sessions.CatalogKey)
+	raw, _ := s.GetState(ctx, catalogKey)
 	if string(raw) != string(tombstone) {
 		t.Fatalf("missing tombstone: %s", raw)
 	}
@@ -170,13 +169,13 @@ func TestConversationPurgeRejectsActiveRunsAndRollsBackFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := json.RawMessage(`"deleting"`)
-	if err = s.PutState(ctx, sessions.CatalogKey, before); err != nil {
+	if err = s.PutState(ctx, catalogKey, before); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.PutState(ctx, "kernel/"+id, json.RawMessage(`"saved"`)); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.DeleteConversationWithState(ctx, id, sessions.CatalogKey, json.RawMessage(`"deleted"`)); !errors.Is(err, ErrInvalidState) {
+	if err = s.DeleteConversationWithState(ctx, id, catalogKey, json.RawMessage(`"deleted"`)); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("active deletion: %v", err)
 	}
 	if err = s.FinishRun(ctx, run, "cancelled", nil); err != nil {
@@ -189,7 +188,7 @@ func TestConversationPurgeRejectsActiveRunsAndRollsBackFailure(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			failures <- s.DeleteConversationWithState(ctx, id, sessions.CatalogKey, json.RawMessage(`"deleted"`))
+			failures <- s.DeleteConversationWithState(ctx, id, catalogKey, json.RawMessage(`"deleted"`))
 		}()
 	}
 	wg.Wait()
@@ -208,14 +207,14 @@ func TestConversationPurgeRejectsActiveRunsAndRollsBackFailure(t *testing.T) {
 	if status, _, err := s.InputReceipt(ctx, "purge-input"); err != nil || status != "cancelled" {
 		t.Fatalf("receipt lost %s %v", status, err)
 	}
-	for key, want := range map[string]string{sessions.CatalogKey: string(before), "kernel/" + id: `"saved"`} {
+	for key, want := range map[string]string{catalogKey: string(before), "kernel/" + id: `"saved"`} {
 		raw, err := s.GetState(ctx, key)
 		if err != nil || string(raw) != want {
 			t.Errorf("rollback state %s %s %v", key, raw, err)
 		}
 	}
 	execTestSQL(t, s, "DROP TRIGGER fail_purge")
-	if err = s.DeleteConversationWithState(ctx, id, sessions.CatalogKey, json.RawMessage(`"deleted"`)); err != nil {
+	if err = s.DeleteConversationWithState(ctx, id, catalogKey, json.RawMessage(`"deleted"`)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -226,7 +225,7 @@ func TestStandaloneConversationPurgeHasNoCatalogWrites(t *testing.T) {
 	target := conversation(t, s)
 	other := conversation(t, s)
 	catalog := json.RawMessage(`{"sessions":["keep catalog unchanged"]}`)
-	if err := s.PutState(ctx, sessions.CatalogKey, catalog); err != nil {
+	if err := s.PutState(ctx, catalogKey, catalog); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range conversationStateKeys(target) {
@@ -277,7 +276,7 @@ func TestStandaloneConversationPurgeHasNoCatalogWrites(t *testing.T) {
 			t.Errorf("owned state retained %s %s %v", key, raw, err)
 		}
 	}
-	raw, err := s.GetState(ctx, sessions.CatalogKey)
+	raw, err := s.GetState(ctx, catalogKey)
 	if err != nil || string(raw) != string(catalog) {
 		t.Fatalf("catalog changed %s %v", raw, err)
 	}

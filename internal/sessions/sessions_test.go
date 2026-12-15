@@ -5,13 +5,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	"github.com/nickspopov/stead/internal/store"
 	_ "modernc.org/sqlite"
 )
+
+var _ Store = (*store.Store)(nil)
 
 // This adapter tests the package's atomic-store contract against real SQLite.
 // The production store adapter is root-owned and needs its own schema tests.
@@ -94,6 +98,15 @@ func (s *testStore) DeleteConversationWithState(ctx context.Context, id, key str
 		return err
 	}
 	return tx.Commit()
+}
+func (s *testStore) CreateResidentWithState(context.Context, string, string, json.RawMessage, store.ResidentSettings) error {
+	return errors.New("test store has no resident")
+}
+func (s *testStore) PutSessionState(ctx context.Context, _ string, key string, raw json.RawMessage) error {
+	return s.PutState(ctx, key, raw)
+}
+func (s *testStore) Resident(context.Context, string) (store.ResidentState, error) {
+	return store.ResidentState{}, store.ErrNotFound
 }
 func resolver(_ context.Context, selection Selection) (Selection, error) {
 	if selection.Model == "bad" {
@@ -420,5 +433,167 @@ func TestCreatorMetadataPersistsWithoutClaimingLegacyOwnership(t *testing.T) {
 	}
 	if _, err := s.Create(ctx, CreateOptions{CreatorID: "not-an-id", Name: "bad", CWD: t.TempDir()}); err == nil {
 		t.Fatal("invalid creator accepted")
+	}
+}
+
+func residentService(t *testing.T) (*Service, *store.Store, *int) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "history.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	cleanups := 0
+	s, err := New(Config{Store: db, Resolve: resolver, Cleanup: func(context.Context, string) error { cleanups++; return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, db, &cleanups
+}
+
+func TestCreateResidentIsSingletonOnAtEpochOne(t *testing.T) {
+	ctx := context.Background()
+	s, db, _ := residentService(t)
+	settings := store.DefaultResidentSettings()
+	settings.Prompt = "Speak plainly."
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	created := make(chan Session, 8)
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			item, err := s.CreateResident(ctx, CreateOptions{Name: fmt.Sprintf("resident-%d", i), Provider: "anthropic", Model: "model-r", CWD: dir}, settings)
+			if err == nil {
+				created <- item
+			} else if !errors.Is(err, store.ErrInvalidState) {
+				t.Errorf("create: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(created)
+	if len(created) != 1 {
+		t.Fatalf("%d residents created", len(created))
+	}
+	item := <-created
+	if item.Provider != "anthropic" || item.Model != "model-r" || item.Status != "active" {
+		t.Fatalf("catalog entry %+v", item)
+	}
+	state, err := db.Resident(ctx, item.ID)
+	if err != nil || state != (store.ResidentState{Mode: store.ResidentOn, Epoch: 1, Settings: settings}) {
+		t.Fatalf("resident %+v %v", state, err)
+	}
+	list, err := s.List(ctx, true)
+	if err != nil || len(list) != 1 || list[0] != item {
+		t.Fatalf("catalog %+v %v", list, err)
+	}
+	if ids, err := db.ListConversations(ctx); err != nil || len(ids) != 1 {
+		t.Fatalf("conversations %v %v", ids, err)
+	}
+	ordinary, err := s.Create(ctx, CreateOptions{Name: "ordinary", CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Resident(ctx, ordinary.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("ordinary root became resident: %v", err)
+	}
+}
+
+func TestCreateResidentRefusesProviderAndSettingsAtomically(t *testing.T) {
+	ctx := context.Background()
+	s, db, _ := residentService(t)
+	invalid := store.DefaultResidentSettings()
+	invalid.TailTokens = 0
+	for _, c := range []struct {
+		options  CreateOptions
+		settings store.ResidentSettings
+		want     error
+	}{
+		{CreateOptions{Name: "fixture", Model: "model-a", CWD: t.TempDir()}, store.DefaultResidentSettings(), ErrResident},
+		{CreateOptions{Name: "invalid", Provider: "openai-codex", Model: "model-a", CWD: t.TempDir()}, invalid, store.ErrInvalidState},
+	} {
+		if _, err := s.CreateResident(ctx, c.options, c.settings); !errors.Is(err, c.want) {
+			t.Fatalf("%+v: %v", c.options, err)
+		}
+	}
+	if list, err := s.List(ctx, true); err != nil || len(list) != 0 {
+		t.Fatalf("refused create published %+v %v", list, err)
+	}
+	if ids, _ := db.ListConversations(ctx); len(ids) != 0 {
+		t.Fatalf("refused create left %v", ids)
+	}
+	if _, err := db.ResidentID(ctx); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("refused create left identity: %v", err)
+	}
+}
+
+func TestResidentRefusesDeletionAndForeignProviders(t *testing.T) {
+	ctx := context.Background()
+	s, _, cleanups := residentService(t)
+	item, err := s.CreateResident(ctx, CreateOptions{Name: "resident", Provider: "anthropic", Model: "model-r", CWD: t.TempDir()}, store.DefaultResidentSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Delete(ctx, item.ID); !errors.Is(err, ErrResident) {
+		t.Fatalf("delete: %v", err)
+	}
+	if saved, err := s.RequireActive(ctx, item.ID); err != nil || saved != item || *cleanups != 0 {
+		t.Fatalf("refused delete changed %+v %v cleanups=%d", saved, err, *cleanups)
+	}
+	if _, err = s.SetSelection(ctx, item.ID, Selection{Provider: "fixture", Model: "model-a"}); !errors.Is(err, ErrResident) {
+		t.Fatalf("foreign provider: %v", err)
+	}
+	if saved, _ := s.Get(ctx, item.ID); saved.Provider != "anthropic" || saved.Model != "model-r" {
+		t.Fatalf("refused selection changed %+v", saved)
+	}
+	switched, err := s.SetSelection(ctx, item.ID, Selection{Provider: "openai-codex", Model: "model-c", Thinking: "high"})
+	if err != nil || switched.Provider != "openai-codex" || switched.Model != "model-c" {
+		t.Fatalf("allowed provider %+v %v", switched, err)
+	}
+	ordinary, err := s.Create(ctx, CreateOptions{Name: "ordinary", CWD: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetSelection(ctx, ordinary.ID, Selection{Provider: "fixture", Model: "model-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Delete(ctx, ordinary.ID); err != nil || *cleanups != 1 {
+		t.Fatalf("ordinary delete %v cleanups=%d", err, *cleanups)
+	}
+}
+
+func TestResidentCatalogChangesOnlyWhileOn(t *testing.T) {
+	ctx := context.Background()
+	s, db, _ := residentService(t)
+	item, err := s.CreateResident(ctx, CreateOptions{Name: "resident", Provider: "anthropic", Model: "model-r", CWD: t.TempDir()}, store.DefaultResidentSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item, err = s.Rename(ctx, item.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ from, to string }{{store.ResidentOn, store.ResidentStopping}, {store.ResidentStopping, store.ResidentOff}} {
+		if err = db.TransitionResident(ctx, item.ID, 1, step.from, step.to); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Rename(ctx, item.ID, "while-"+step.to); !errors.Is(err, store.ErrResidentNotOn) {
+			t.Fatalf("rename while %s: %v", step.to, err)
+		}
+		if _, err = s.SetSelection(ctx, item.ID, Selection{Provider: "openai-codex", Model: "model-c"}); !errors.Is(err, store.ErrResidentNotOn) {
+			t.Fatalf("selection while %s: %v", step.to, err)
+		}
+		if saved, err := s.Get(ctx, item.ID); err != nil || saved != item {
+			t.Fatalf("refused change while %s: %+v %v", step.to, saved, err)
+		}
+	}
+	if err = db.TransitionResident(ctx, item.ID, 1, store.ResidentOff, store.ResidentOn); err != nil {
+		t.Fatal(err)
+	}
+	if switched, err := s.SetSelection(ctx, item.ID, Selection{Provider: "openai-codex", Model: "model-c"}); err != nil || switched.Provider != "openai-codex" {
+		t.Fatalf("selection after re-enable %+v %v", switched, err)
+	}
+	if renamed, err := s.Rename(ctx, item.ID, "back"); err != nil || renamed.Name != "back" {
+		t.Fatalf("rename after re-enable %+v %v", renamed, err)
 	}
 }

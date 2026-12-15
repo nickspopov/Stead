@@ -50,6 +50,40 @@ func (s *Store) CreateConversationWithState(ctx context.Context, id, key string,
 	return nil
 }
 
+// ErrResidentNotOn refuses catalog changes to a Resident in Stopping or Off.
+var ErrResidentNotOn = errors.New("store: resident is not on")
+
+// PutSessionState writes the catalog state for a change to root id. When id is
+// the Resident it writes only while the Resident is On, in the same
+// transaction as the check, so it cannot interleave with TransitionResident.
+func (s *Store) PutSessionState(ctx context.Context, id, key string, value json.RawMessage) error {
+	if err := validConversationState(id, key, value); err != nil {
+		return err
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("put session state: %w", err)
+	}
+	defer tx.Rollback()
+	var mode string
+	err = tx.QueryRowContext(ctx, "SELECT mode FROM resident WHERE conversation_id=?", id).Scan(&mode)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("put session state: %w", err)
+	}
+	if err == nil && mode != ResidentOn {
+		return fmt.Errorf("resident %s: %w", mode, ErrResidentNotOn)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
+		return fmt.Errorf("put session state: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("put session state: %w", err)
+	}
+	return nil
+}
+
 // DeleteConversationWithState purges one quiescent conversation and publishes
 // the catalog tombstone in the same transaction. The host must first prevent
 // admission and cancel/wait for active work; this method never discards a live run.

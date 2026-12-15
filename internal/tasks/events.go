@@ -43,6 +43,10 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 			return Admission{}, err
 		}
 	}
+	epoch, fenceErr := s.epoch(ctx, conversation, 0)
+	if fenceErr != nil && !errors.Is(fenceErr, ErrFenced) {
+		return Admission{}, fenceErr
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Admission{}, err
@@ -60,6 +64,9 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Admission{}, err
 	}
+	if fenceErr != nil {
+		return Admission{}, fenceErr
+	}
 	var child, cancelled int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN status IN ('cancelled','deleted') THEN 1 END) FROM agents WHERE id=?`, conversation).Scan(&child, &cancelled); err != nil {
 		return Admission{}, err
@@ -72,7 +79,7 @@ func (s *Service) EnqueueWithMode(ctx context.Context, conversation, dedupKey, t
 	now := time.Now().UnixNano()
 	// A subagent's resumed final has no transport; its parent receives it as an update.
 	notifyParent := child != 0 && destination == ""
-	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,delivery_mode,source) VALUES(?,?,?,?,'pending',?,?,?,?,?,?)`, a.ID, conversation, dedupKey, text, now, now, destination, notifyParent, mode, encodeSource(source)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns,destination,notify_parent,delivery_mode,source,epoch) VALUES(?,?,?,?,'pending',?,?,?,?,?,?,?)`, a.ID, conversation, dedupKey, text, now, now, destination, notifyParent, mode, encodeSource(source), epoch); err != nil {
 		return Admission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status<>'running'`, conversation); err != nil {

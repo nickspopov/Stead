@@ -226,3 +226,36 @@ func TestVoiceKeyMutationsAreNotOnTheGateway(t *testing.T) {
 		t.Fatalf("preview on the gateway: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestResidentVoiceSessionNeverSendsHistory(t *testing.T) {
+	d := startDaemon(t)
+	f := stubVoice(t)
+	ctx := t.Context()
+	id, err := d.host.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.host.Store.Append(ctx, id, store.Message{Role: "user", Text: "private context"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{store.ResidentOn, store.ResidentStopping, store.ResidentOff} {
+		if _, err = d.client.VoiceSession(ctx, id, "v=0 offer"); apiCode(err) != localapi.CodeReadOnly {
+			t.Errorf("%s: %v", mode, err)
+		}
+		if _, err = d.client.VoiceHistory(ctx, id, 0); err != nil {
+			t.Fatalf("history %s: %v", mode, err)
+		}
+		switch mode {
+		case store.ResidentOn:
+			err = d.host.Engine.BeginResidentStop(ctx, id, 1)
+		case store.ResidentStopping:
+			err = d.host.Engine.FinishResidentStop(ctx, id, 1)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("Resident session reached provider: %v", f.calls)
+	}
+}

@@ -741,6 +741,13 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
+	// An Off Resident is read-only: no stop record and no receipt. While
+	// Stopping the explicit stop stays allowed.
+	release, err := h.Engine.AdmitHostStop(ctx, req.ConversationID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer release()
 	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandStop, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
 	// Only a stop of unfinished work is recorded: a follower of that work then
 	// ends "stopped", and a finished task stays finished. The record is
@@ -758,6 +765,16 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 		if err = h.writeStop(ctx, req.ConversationID, record); err != nil {
 			return Receipt{}, err
 		}
+	}
+	// restore takes back the record of a stop the engine refused.
+	restore := func() error {
+		if !working {
+			return nil
+		}
+		if previous == nil {
+			previous = &stopRecord{Applied: true} // no stop: a zero time never counts
+		}
+		return h.writeStop(ctx, req.ConversationID, *previous)
 	}
 	var runID string
 	var active bool
@@ -787,13 +804,8 @@ func (h *Host) Stop(ctx context.Context, req StopRequest) (Receipt, error) {
 	default:
 		runID, active, stopErr = h.Engine.StopConversation(ctx, req.ConversationID, req.ExpectedRunID)
 		if errors.Is(stopErr, engine.ErrStaleRun) {
-			if working {
-				if previous == nil {
-					previous = &stopRecord{Applied: true} // no stop: a zero time never counts
-				}
-				if err = h.writeStop(ctx, req.ConversationID, *previous); err != nil {
-					return Receipt{}, err
-				}
+			if err = restore(); err != nil {
+				return Receipt{}, err
 			}
 			status := "none"
 			if runID != "" {

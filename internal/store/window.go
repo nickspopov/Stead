@@ -10,11 +10,11 @@ import (
 
 const messageColumns = `id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,source`
 
-func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
+func scanMessage(row interface{ Scan(...any) error }, extra ...any) (Message, error) {
 	var m Message
 	var providerData, images, audio []byte
 	var source string
-	if err := row.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &audio, &source); err != nil {
+	if err := row.Scan(append([]any{&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &audio, &source}, extra...)...); err != nil {
 		return Message{}, err
 	}
 	if source != "" {
@@ -31,17 +31,37 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 // MessagesFrom reads the messages of a conversation with ID first or later,
 // in order, through the conversation/ID index.
 func (s *Store) MessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
+	return s.messagesFrom(ctx, conversationID, first, false)
+}
+
+// TimedMessagesFrom is MessagesFrom with each row's CreatedNS, which is 0 for
+// rows stored before it was recorded.
+func (s *Store) TimedMessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
+	return s.messagesFrom(ctx, conversationID, first, true)
+}
+
+func (s *Store) messagesFrom(ctx context.Context, conversationID string, first int64, timed bool) ([]Message, error) {
+	columns := messageColumns
+	if timed {
+		columns += ",COALESCE(created_ns,0)"
+	}
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageColumns+` FROM messages WHERE conversation_id = ? AND id >= ? ORDER BY id`, conversationID, first)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM messages WHERE conversation_id = ? AND id >= ? ORDER BY id`, conversationID, first)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
 	defer rows.Close()
 	messages := []Message{}
 	for rows.Next() {
-		m, err := scanMessage(rows)
+		var created int64
+		var extra []any
+		if timed {
+			extra = []any{&created}
+		}
+		m, err := scanMessage(rows, extra...)
+		m.CreatedNS = created
 		if err != nil {
 			return nil, fmt.Errorf("read messages: %w", err)
 		}
@@ -63,4 +83,35 @@ func (s *Store) ConversationMessage(ctx context.Context, conversationID string, 
 		return Message{}, fmt.Errorf("read message: %w", err)
 	}
 	return m, nil
+}
+
+// NextMessageIDs returns, for each ID in after, the conversation's first
+// message with a greater ID, or 0 when there is none. Each is one probe of
+// the conversation/ID index.
+func (s *Store) NextMessageIDs(ctx context.Context, conversationID string, after []int64) ([]int64, error) {
+	next := make([]int64, len(after))
+	for i, id := range after {
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT 1`, conversationID, id).Scan(&next[i])
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("next message: %w", err)
+		}
+	}
+	return next, nil
+}
+
+// MessageTimes returns the CreatedNS of those of the conversation's messages
+// ids that have one, by point lookups.
+func (s *Store) MessageTimes(ctx context.Context, conversationID string, ids []int64) (map[int64]int64, error) {
+	times := make(map[int64]int64, len(ids))
+	for _, id := range ids {
+		var created int64
+		err := s.db.QueryRowContext(ctx, `SELECT COALESCE(created_ns,0) FROM messages WHERE conversation_id = ? AND id = ?`, conversationID, id).Scan(&created)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("message time: %w", err)
+		}
+		if created > 0 {
+			times[id] = created
+		}
+	}
+	return times, nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -231,5 +232,78 @@ func TestGoalsOperatorKnownBudgetResumeRequestsWorkWithoutProvider(t *testing.T)
 	g, err := v.GoalGet(context.Background())
 	if err != nil || g.TokensUsed != 0 || g.Turns != 0 || g.Status != "active" {
 		t.Fatalf("resume invented usage %#v %v", g, err)
+	}
+}
+
+func TestGoalsOperatorRefusesOffResident(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"provider":"unavailable","model":"unavailable"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "state.sqlite")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := db.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := harness.New(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := h.View(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = view.GoalCreate(ctx, "synthetic goal", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &engine.Engine{Store: db, Harness: h}
+	if err = runtime.BeginResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.FinishResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	dump := func() string {
+		t.Helper()
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query(`SELECT key, value FROM state ORDER BY key`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out strings.Builder
+		for rows.Next() {
+			var key, value string
+			if err = rows.Scan(&key, &value); err != nil {
+				t.Fatal(err)
+			}
+			out.WriteString(key + "=" + value + "\n")
+		}
+		if err = rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	before := dump()
+	for _, action := range []string{"pause", "resume", "clear"} {
+		if out, _, err := goalOperatorCall(t, action, "--home", home, "--conversation", id); !errors.Is(err, engine.ErrResidentOff) || out != "" {
+			t.Fatalf("%s on Off: %s %v", action, out, err)
+		}
+	}
+	if out, _, err := goalOperatorCall(t, "get", "--home", home, "--conversation", id); err != nil || !strings.Contains(out, `"status":"active"`) {
+		t.Fatalf("get on Off: %s %v", out, err)
+	}
+	if after := dump(); after != before {
+		t.Fatalf("Off state changed:\n%s\n---\n%s", before, after)
 	}
 }

@@ -47,12 +47,20 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 	if err != nil {
 		return false, err
 	}
+	// A fenced Resident absorbs nothing; a running one only its epoch's work.
+	epoch, err := s.epoch(ctx, conversation, 0)
+	if errors.Is(err, ErrFenced) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,prompt,source FROM work WHERE conversation_id=? AND delivery_mode='steer' AND destination=? AND (status='pending' OR (? AND status='running')) AND ('task:' || id)<>? ORDER BY created_ns,id LIMIT 32`, conversation, active, includeClaimed, primaryInputKey)
+	rows, err := tx.QueryContext(ctx, `SELECT id,prompt,source FROM work WHERE conversation_id=? AND delivery_mode='steer' AND destination=? AND epoch=? AND (status='pending' OR (? AND status='running')) AND ('task:' || id)<>? ORDER BY created_ns,id LIMIT 32`, conversation, active, epoch, includeClaimed, primaryInputKey)
 	if err != nil {
 		return false, err
 	}

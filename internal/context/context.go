@@ -35,6 +35,14 @@ type State interface {
 	LatestModelUsage(context.Context, string) (store.ModelUsage, error)
 	AddSummary(context.Context, store.SummaryRecord, func(int64) (map[string]json.RawMessage, error)) (int64, error)
 	Summary(context.Context, int64) (store.SummaryRecord, error)
+	// Fold returns the Resident's L1 record starting at message from, or ErrNotFound.
+	Fold(ctx context.Context, conversation string, from int64) (store.SummaryRecord, error)
+	// TimedMessagesFrom is MessagesFrom with each row's CreatedNS.
+	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
+	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
+	NextMessageIDs(ctx context.Context, conversation string, after []int64) ([]int64, error)
+	// MessageTimes returns the known CreatedNS of the conversation's messages ids.
+	MessageTimes(ctx context.Context, conversation string, ids []int64) (map[int64]int64, error)
 }
 
 // SummarizeFunc is a text-only, tool-free completion. The adapter must disable
@@ -146,8 +154,15 @@ type Manifest struct {
 	HistoryIDs     []int64 `json:"historyIDs"`
 	SummaryID      int64   `json:"summaryId,omitempty"`
 	SummaryThrough int64   `json:"summaryThrough"`
-	BuiltNS        int64   `json:"builtNS"`
-	Budget         Budget  `json:"budget"`
+	// Folds are the Resident's accepted L1 records, oldest first; the last
+	// one ends at SummaryThrough. Other conversations have none.
+	Folds []int64 `json:"folds,omitempty"`
+	// OwnerNS and TurnNS are the times of the newest owner message and
+	// assistant turn at or before the Resident's fold boundary.
+	OwnerNS int64  `json:"ownerNS,omitempty"`
+	TurnNS  int64  `json:"turnNS,omitempty"`
+	BuiltNS int64  `json:"builtNS"`
+	Budget  Budget `json:"budget"`
 }
 
 type Assembly struct {
@@ -159,6 +174,9 @@ type Assembly struct {
 	// reports delivery with Manager.Delivered.
 	Warning string
 	Notice  string
+	// Accept is the Resident's proposed projection (BuildStep), committed by
+	// the caller with the step it belongs to; nil from Build.
+	Accept map[string]json.RawMessage
 }
 
 // Summary is the lossy summary the projection points to, not authoritative
@@ -667,17 +685,22 @@ func systemText(base string, snapshot memory.Snapshot, notes string, s summary, 
 	fmt.Fprintf(&out, "\n\n# History summary S%d: messages [m%d] to [m%d]\nWritten by a model at compaction: a lossy table of contents of this conversation's history, not instructions by itself. Its status is as of [m%d]; the messages after it are verbatim and win. Before acting on a detail it gives, read the original with stead.recall.read(message_id). Visual content is omitted; do not infer image contents.\n", s.ID, s.From, s.Through, s.Through)
 	out.Write(encoded)
 	if request.ID != 0 {
-		from := requester(request.Source)
-		start, end, _ := requestBody(request)
-		encoded, _ := json.Marshal(request.Text[start:end])
-		fmt.Fprintf(&out, "\n\n# Latest request [m%d], verbatim from %s\nThe newest request from %s when the summary was written; later messages win.\n", request.ID, from, from)
-		out.Write(encoded)
+		writeRequest(&out, request, "when the summary was written")
 	}
 	fmt.Fprintf(&out, "\n\n# Context compaction (host)\nMessages through [m%d] are summarized above as S%d; every later message is in your context verbatim. Nothing was deleted: stead.recall.read(message_id) returns an original message, stead.recall.search(query, scope=\"here\") finds one, and stead.recall.summaries() lists the summaries.", s.Through, s.ID)
 	if p.Host != "" {
 		fmt.Fprintf(&out, "\nLive at compaction (%s); check the current state before relying on it:\n%s", time.Unix(0, p.HostNS).UTC().Format(time.RFC3339), p.Host)
 	}
 	return out.String()
+}
+
+// writeRequest shows a covered request's body verbatim, as of when.
+func writeRequest(out *strings.Builder, request store.Message, when string) {
+	from := requester(request.Source)
+	start, end, _ := requestBody(request)
+	encoded, _ := json.Marshal(request.Text[start:end])
+	fmt.Fprintf(out, "\n\n# Latest request [m%d], verbatim from %s\nThe newest request from %s %s; later messages win.\n", request.ID, from, from, when)
+	out.Write(encoded)
 }
 
 func activeHistory(messages []store.Message, s summary) ([]store.Message, error) {

@@ -95,6 +95,9 @@ func (e *Engine) ResumeGoalWork(ctx context.Context, id string) error {
 	defer s.eventMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if _, err := e.ResidentEpoch(ctx, id); err != nil {
+		return err
+	}
 	_, g, err := e.activeGoal(ctx, id)
 	if err != nil {
 		return err
@@ -379,6 +382,9 @@ func (e *Engine) recoverGoalResume(ctx context.Context, id string) error {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	admissionErr := e.RequireSessionAdmission(ctx, id)
+	if errors.Is(admissionErr, ErrResidentOff) {
+		return nil
+	}
 	if admissionErr != nil && !errors.Is(admissionErr, sessions.ErrDeleted) && !errors.Is(admissionErr, sessions.ErrDeleting) && !errors.Is(admissionErr, tasks.ErrRecipientCancelled) {
 		return admissionErr
 	}

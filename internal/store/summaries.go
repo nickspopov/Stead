@@ -9,9 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// SummaryRecord is one compaction summary of a conversation. Records are
-// append-only and cumulative: each covers FromID..ThroughID from the start of
-// the conversation and updates PreviousID.
+// SummaryRecord is one summary of a conversation's history FromID..ThroughID.
+// Records are append-only. Level 0 is a cumulative compaction summary that
+// covers the conversation from its start and updates PreviousID. Level 1 is a
+// Resident fold of one closed segment; a segment start has at most one fold.
 type SummaryRecord struct {
 	ID             int64  `json:"id"`
 	ConversationID string `json:"conversation_id"`
@@ -21,6 +22,7 @@ type SummaryRecord struct {
 	Text           string `json:"text"`
 	Model          string `json:"model,omitempty"`
 	CreatedNS      int64  `json:"created_ns"`
+	Level          int    `json:"level,omitempty"`
 }
 
 const summariesSchema = `CREATE TABLE IF NOT EXISTS summaries (
@@ -35,10 +37,31 @@ const summariesSchema = `CREATE TABLE IF NOT EXISTS summaries (
 );
 CREATE INDEX IF NOT EXISTS summaries_conversation ON summaries(conversation_id, id);`
 
+// ensureSummaries creates the table and adds level to stores created before
+// folds; their records read as level 0.
+func ensureSummaries(tx *sql.Tx) error {
+	if _, err := tx.Exec(summariesSchema); err != nil {
+		return err
+	}
+	columns, err := tableColumns(tx, "summaries")
+	if err != nil {
+		return err
+	}
+	if !columns["level"] {
+		if _, err = tx.Exec("ALTER TABLE summaries ADD COLUMN level INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS summaries_fold ON summaries(conversation_id, from_id) WHERE level=1")
+	return err
+}
+
 // AddSummary inserts r and, in the same transaction, the state values that
-// states builds from the new record ID (the projection pointing to it).
+// states builds from the new record ID (the projection pointing to it). With
+// nil states the record is prepared but referenced by nothing. Level 1 is
+// accepted only for the Resident.
 func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id int64) (map[string]json.RawMessage, error)) (int64, error) {
-	if r.ConversationID == "" || r.FromID <= 0 || r.ThroughID < r.FromID || r.Text == "" || r.CreatedNS <= 0 {
+	if r.ConversationID == "" || r.FromID <= 0 || r.ThroughID < r.FromID || r.Text == "" || r.CreatedNS <= 0 || (r.Level != 0 && r.Level != 1) {
 		return 0, errors.New("store: invalid summary record")
 	}
 	s.writer.Lock()
@@ -48,11 +71,20 @@ func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id 
 		return 0, fmt.Errorf("add summary: %w", err)
 	}
 	defer tx.Rollback()
+	if r.Level == 1 {
+		var resident bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=?)", r.ConversationID).Scan(&resident); err != nil {
+			return 0, fmt.Errorf("add summary: %w", err)
+		}
+		if !resident {
+			return 0, fmt.Errorf("add summary: level 1 outside the Resident: %w", ErrInvalidState)
+		}
+	}
 	var previous any
 	if r.PreviousID != 0 {
 		previous = r.PreviousID
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO summaries(conversation_id,from_id,through_id,previous_id,text,model,created_ns) VALUES(?,?,?,?,?,?,?)`, r.ConversationID, r.FromID, r.ThroughID, previous, r.Text, r.Model, r.CreatedNS)
+	result, err := tx.ExecContext(ctx, `INSERT INTO summaries(conversation_id,from_id,through_id,previous_id,text,model,created_ns,level) VALUES(?,?,?,?,?,?,?,?)`, r.ConversationID, r.FromID, r.ThroughID, previous, r.Text, r.Model, r.CreatedNS, r.Level)
 	if err != nil {
 		return 0, fmt.Errorf("add summary: %w", err)
 	}
@@ -60,16 +92,13 @@ func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id 
 	if err != nil {
 		return 0, fmt.Errorf("add summary: %w", err)
 	}
-	values, err := states(id)
-	if err != nil {
-		return 0, err
-	}
-	for key, value := range values {
-		if key == "" || !json.Valid(value) {
-			return 0, errors.New("store: invalid state value")
+	if states != nil {
+		values, err := states(id)
+		if err != nil {
+			return 0, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
-			return 0, fmt.Errorf("add summary: %w", err)
+		if err = putStatesTx(ctx, tx, values); err != nil {
+			return 0, err
 		}
 	}
 	if err = tx.Commit(); err != nil {
@@ -78,11 +107,11 @@ func (s *Store) AddSummary(ctx context.Context, r SummaryRecord, states func(id 
 	return id, nil
 }
 
-const summaryColumns = `id,conversation_id,from_id,through_id,COALESCE(previous_id,0),text,model,created_ns`
+const summaryColumns = `id,conversation_id,from_id,through_id,COALESCE(previous_id,0),text,model,created_ns,level`
 
 func scanSummary(row interface{ Scan(...any) error }) (SummaryRecord, error) {
 	var r SummaryRecord
-	err := row.Scan(&r.ID, &r.ConversationID, &r.FromID, &r.ThroughID, &r.PreviousID, &r.Text, &r.Model, &r.CreatedNS)
+	err := row.Scan(&r.ID, &r.ConversationID, &r.FromID, &r.ThroughID, &r.PreviousID, &r.Text, &r.Model, &r.CreatedNS, &r.Level)
 	return r, err
 }
 
@@ -94,6 +123,19 @@ func (s *Store) Summary(ctx context.Context, id int64) (SummaryRecord, error) {
 	}
 	if err != nil {
 		return SummaryRecord{}, fmt.Errorf("read summary: %w", err)
+	}
+	return r, nil
+}
+
+// Fold returns the conversation's level 1 record that starts at message from;
+// a missing one is ErrNotFound.
+func (s *Store) Fold(ctx context.Context, conversation string, from int64) (SummaryRecord, error) {
+	r, err := scanSummary(s.db.QueryRowContext(ctx, `SELECT `+summaryColumns+` FROM summaries WHERE conversation_id=? AND from_id=? AND level=1`, conversation, from))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SummaryRecord{}, fmt.Errorf("fold %s from %d: %w", conversation, from, ErrNotFound)
+	}
+	if err != nil {
+		return SummaryRecord{}, fmt.Errorf("read fold: %w", err)
 	}
 	return r, nil
 }
