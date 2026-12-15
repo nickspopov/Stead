@@ -3,12 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"modernc.org/sqlite"
 )
 
 const recallSnippetBytes = 300
@@ -16,71 +20,216 @@ const recallSnippetBytes = 300
 // RecallHit is one model-visible recall match: identifiers and a snippet of
 // the matching text or tool arguments, never provider data or images.
 type RecallHit struct {
-	ConversationID string `json:"conversation_id"`
-	MessageID      int64  `json:"message_id"`
-	Role           string `json:"role"`
-	CreatedAt      string `json:"created_at,omitempty"`
-	ToolName       string `json:"tool_name,omitempty"`
-	Snippet        string `json:"snippet"`
-	Here           bool   `json:"here"`
+	ConversationID string        `json:"conversation_id"`
+	MessageID      int64         `json:"message_id"`
+	Role           string        `json:"role"`
+	CreatedAt      string        `json:"created_at,omitempty"`
+	ToolName       string        `json:"tool_name,omitempty"`
+	Source         *RecallSource `json:"source,omitempty"`
+	Snippet        string        `json:"snippet"`
+	Here           bool          `json:"here"`
 }
 
-// RecallSearch finds literal substrings (SQLite LIKE, ASCII case-insensitive)
-// in message text, tool arguments and tool results, newest first, unranked.
-// An empty only searches every conversation; otherwise only that one. here
-// marks hits in the caller's conversation.
+// RecallSearch is the list form of RecallSearchPage without filters: newest
+// hits of query, in only when it is set, with here marking the caller's
+// conversation.
 func (s *Store) RecallSearch(ctx context.Context, query, only, here string, limit int) ([]RecallHit, error) {
-	if query == "" {
-		return nil, errors.New("store: empty recall query")
+	page, err := s.RecallSearchPage(ctx, RecallSearchQuery{Query: query, Only: only, Here: here, Limit: limit})
+	return page.Hits, err
+}
+
+// RecallSource is a row's recorded provenance, not proof of who wrote the
+// matching words: a row can quote others.
+type RecallSource struct {
+	Kind     string `json:"kind,omitempty"`
+	Via      string `json:"via,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Relation string `json:"relation,omitempty"`
+	Event    string `json:"event,omitempty"`
+}
+
+// RecallSourceFilter selects rows by recorded provenance: set fields match
+// exactly and rows stored without a source never match. Kind owner further
+// takes only rows the owner sent, as internal/context requester does: user
+// rows without a host event, and from Slack only with relation owner (older
+// Slack rows did not check the sender).
+type RecallSourceFilter struct {
+	Kind     string `json:"kind,omitempty"`
+	Via      string `json:"via,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Relation string `json:"relation,omitempty"`
+}
+
+// RecallSearchQuery selects hits for RecallSearchPage. Only restricts the
+// search to one conversation; From and Through bound message IDs inclusively
+// when non-zero; Here marks hits in the caller's conversation. CaseFold
+// matches under Unicode full case folding instead of ASCII LIKE. Page adds
+// each hit's source and NextThrough.
+type RecallSearchQuery struct {
+	Query         string
+	Only, Here    string
+	Source        RecallSourceFilter
+	From, Through int64
+	CaseFold      bool
+	Page          bool
+	Limit         int
+}
+
+// RecallHitPage is one page of hits, newest first. NextThrough, when set, is
+// the Through of the next page with the same query.
+type RecallHitPage struct {
+	Hits        []RecallHit `json:"hits"`
+	NextThrough int64       `json:"next_through,omitempty"`
+}
+
+// RecallSearchPage finds literal substrings in message text, tool arguments
+// and tool results, newest first, unranked. All filters apply before the
+// limit. By default the query matches as SQLite LIKE (ASCII case-insensitive);
+// with CaseFold both sides are compared after Unicode full case folding,
+// without normalization. Snippets are always cut from the original text.
+func (s *Store) RecallSearchPage(ctx context.Context, q RecallSearchQuery) (RecallHitPage, error) {
+	if q.Query == "" {
+		return RecallHitPage{}, errors.New("store: empty recall query")
 	}
-	if limit < 1 || limit > 50 {
-		return nil, errors.New("store: recall limit must be 1..50")
+	if q.Limit < 1 || q.Limit > 50 {
+		return RecallHitPage{}, errors.New("store: recall limit must be 1..50")
 	}
-	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query) + "%"
-	where := `(text LIKE ?1 ESCAPE '\' OR arguments LIKE ?1 ESCAPE '\')`
-	args := []any{pattern, limit}
-	if only != "" {
-		where += ` AND conversation_id=?3`
-		args = append(args, only)
+	if q.From < 0 || q.Through < 0 || q.Through != 0 && q.From > q.Through {
+		return RecallHitPage{}, errors.New("store: recall range must satisfy 0 <= from <= through")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,tool_name,text,arguments,COALESCE(created_ns,0) FROM messages WHERE `+where+` ORDER BY id DESC LIMIT ?2`, args...)
+	var where []string
+	var args []any
+	if q.CaseFold {
+		folded := cases.Fold().String(q.Query)
+		where = append(where, `(stead_casefold_contains(text,?) OR stead_casefold_contains(arguments,?))`)
+		args = append(args, folded, folded)
+	} else {
+		pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q.Query) + "%"
+		where = append(where, `(text LIKE ? ESCAPE '\' OR arguments LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern)
+	}
+	if q.Only != "" {
+		where = append(where, `conversation_id=?`)
+		args = append(args, q.Only)
+	}
+	if q.From > 0 {
+		where = append(where, `id>=?`)
+		args = append(args, q.From)
+	}
+	if q.Through > 0 {
+		where = append(where, `id<=?`)
+		args = append(args, q.Through)
+	}
+	for _, field := range []struct{ path, value string }{{"kind", q.Source.Kind}, {"via", q.Source.Via}, {"id", q.Source.ID}, {"relation", q.Source.Relation}} {
+		if field.value != "" {
+			where = append(where, `CASE WHEN source<>'' THEN json_extract(source,'$.`+field.path+`') END=?`)
+			args = append(args, field.value)
+		}
+	}
+	if q.Source.Kind == "owner" {
+		where = append(where, `role='user' AND CASE WHEN source<>'' THEN COALESCE(json_extract(source,'$.event'),'')='' AND (COALESCE(json_extract(source,'$.via'),'')<>'slack' OR COALESCE(json_extract(source,'$.relation'),'')='owner') END`)
+	}
+	source, limit := `''`, q.Limit
+	if q.Page {
+		source, limit = `source`, q.Limit+1
+	}
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,id,role,tool_name,text,arguments,`+source+`,COALESCE(created_ns,0) FROM messages WHERE `+strings.Join(where, " AND ")+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("recall: %w", err)
+		return RecallHitPage{}, fmt.Errorf("recall: %w", err)
 	}
 	defer rows.Close()
-	hits := []RecallHit{}
+	page := RecallHitPage{Hits: []RecallHit{}}
 	for rows.Next() {
 		var hit RecallHit
-		var text, arguments string
+		var text, arguments, source string
 		var created int64
-		if err := rows.Scan(&hit.ConversationID, &hit.MessageID, &hit.Role, &hit.ToolName, &text, &arguments, &created); err != nil {
-			return nil, fmt.Errorf("recall: %w", err)
+		if err := rows.Scan(&hit.ConversationID, &hit.MessageID, &hit.Role, &hit.ToolName, &text, &arguments, &source, &created); err != nil {
+			return RecallHitPage{}, fmt.Errorf("recall: %w", err)
+		}
+		if len(page.Hits) == q.Limit {
+			page.NextThrough = page.Hits[q.Limit-1].MessageID - 1
+			break
+		}
+		if source != "" {
+			hit.Source = &RecallSource{}
+			if err := json.Unmarshal([]byte(source), hit.Source); err != nil {
+				return RecallHitPage{}, fmt.Errorf("message %d source: %w", hit.MessageID, err)
+			}
+			if *hit.Source == (RecallSource{}) {
+				hit.Source = nil
+			}
 		}
 		if created > 0 {
 			hit.CreatedAt = time.Unix(0, created).UTC().Format(time.RFC3339)
 		}
-		if !strings.Contains(asciiLower(text), asciiLower(query)) && arguments != "" {
-			text = arguments
+		if q.CaseFold {
+			at := casefoldIndex(text, q.Query)
+			if at < 0 && arguments != "" {
+				text, at = arguments, casefoldIndex(arguments, q.Query)
+			}
+			hit.Snippet = snippetAt(text, max(0, at), len(q.Query), recallSnippetBytes)
+		} else {
+			if !strings.Contains(asciiLower(text), asciiLower(q.Query)) && arguments != "" {
+				text = arguments
+			}
+			hit.Snippet = Snippet(text, q.Query, recallSnippetBytes)
 		}
-		hit.Snippet = Snippet(text, query, recallSnippetBytes)
-		hit.Here = hit.ConversationID == here
-		hits = append(hits, hit)
+		hit.Here = hit.ConversationID == q.Here
+		page.Hits = append(page.Hits, hit)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("recall: %w", err)
+		return RecallHitPage{}, fmt.Errorf("recall: %w", err)
 	}
-	return hits, nil
+	return page, nil
+}
+
+func init() {
+	sqlite.MustRegisterFunction("stead_casefold_contains", &sqlite.FunctionImpl{
+		NArgs:         2,
+		Deterministic: true,
+		// The callback keeps neither argument, so SQLite memory is read in place.
+		VolatileArgs: true,
+		Scalar: func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			text, _ := args[0].(string)
+			folded, _ := args[1].(string)
+			return strings.Contains(cases.Fold().String(text), folded), nil
+		},
+	})
+}
+
+// casefoldIndex is the byte offset in text of the rune where the first match
+// of query under full case folding begins, or -1.
+func casefoldIndex(text, query string) int {
+	fold := cases.Fold()
+	var folded strings.Builder
+	var origin []int
+	for i, r := range text {
+		f := fold.String(string(r))
+		folded.WriteString(f)
+		for range len(f) {
+			origin = append(origin, i)
+		}
+	}
+	at := strings.Index(folded.String(), fold.String(query))
+	if at < 0 {
+		return -1
+	}
+	return origin[at]
 }
 
 // Snippet returns at most size bytes of text centred on the first ASCII
 // case-insensitive occurrence of query, cut on rune boundaries; the head when
 // query does not occur.
 func Snippet(text, query string, size int) string {
+	return snippetAt(text, max(0, strings.Index(asciiLower(text), asciiLower(query))), len(query), size)
+}
+
+func snippetAt(text string, start, length, size int) string {
 	if len(text) <= size {
 		return text
 	}
-	start := max(0, strings.Index(asciiLower(text), asciiLower(query)))
-	start -= (size - min(len(query), size)) / 2
+	start -= (size - min(length, size)) / 2
 	start = min(max(0, start), len(text)-size)
 	end := start + size
 	for start > 0 && !utf8.RuneStart(text[start]) {

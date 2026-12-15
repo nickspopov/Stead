@@ -13,16 +13,20 @@ import (
 // search and read only its own conversation; other rows read as missing.
 func (e *Engine) recallCapability(ctx context.Context, id, method string, args json.RawMessage) (json.RawMessage, error) {
 	var a struct {
-		Query        string `json:"query"`
-		Scope        string `json:"scope"`
-		Limit        *int   `json:"limit"`
-		MessageID    int64  `json:"message_id"`
-		Through      int64  `json:"through"`
-		Before       int    `json:"before"`
-		After        int    `json:"after"`
-		Offset       int    `json:"offset"`
-		MaxBytes     *int   `json:"max_bytes"`
-		Conversation string `json:"conversation"`
+		Query        string          `json:"query"`
+		Scope        string          `json:"scope"`
+		Limit        *int            `json:"limit"`
+		MessageID    int64           `json:"message_id"`
+		Through      int64           `json:"through"`
+		Before       int             `json:"before"`
+		After        int             `json:"after"`
+		Offset       int             `json:"offset"`
+		MaxBytes     *int            `json:"max_bytes"`
+		Conversation string          `json:"conversation"`
+		Source       json.RawMessage `json:"source"`
+		FromID       int64           `json:"from_id"`
+		CaseFold     bool            `json:"casefold"`
+		Page         bool            `json:"page"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return nil, argumentError{err}
@@ -45,7 +49,17 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		default:
 			return nil, errors.New(`recall.search: scope must be "all" or "here"`)
 		}
-		value, err = e.Store.RecallSearch(ctx, a.Query, only, id, intOr(a.Limit, 10))
+		var source store.RecallSourceFilter
+		source, err = recallSourceFilter(a.Source)
+		if err != nil {
+			return nil, err
+		}
+		var page store.RecallHitPage
+		page, err = e.Store.RecallSearchPage(ctx, store.RecallSearchQuery{Query: a.Query, Only: only, Here: id, Source: source, From: a.FromID, Through: a.Through, CaseFold: a.CaseFold, Page: a.Page, Limit: intOr(a.Limit, 10)})
+		value = page
+		if !a.Page {
+			value = page.Hits
+		}
 	case "recall.read":
 		only := ""
 		if own {
@@ -77,4 +91,35 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+// recallSourceFilter decodes a supplied recall.search source: an object of
+// known keys with non-empty string values. Omitted means no filter.
+func recallSourceFilter(raw json.RawMessage) (store.RecallSourceFilter, error) {
+	var filter store.RecallSourceFilter
+	if raw == nil {
+		return filter, nil
+	}
+	var fields map[string]*string
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) == 0 {
+		return filter, errors.New("recall.search: source must be an object with at least one of kind, via, id, relation")
+	}
+	for key, value := range fields {
+		if value == nil || *value == "" {
+			return filter, fmt.Errorf("recall.search: source %s must be a non-empty string; omit it to match any", key)
+		}
+		switch key {
+		case "kind":
+			filter.Kind = *value
+		case "via":
+			filter.Via = *value
+		case "id":
+			filter.ID = *value
+		case "relation":
+			filter.Relation = *value
+		default:
+			return filter, fmt.Errorf("recall.search: unknown source key %q; use kind, via, id or relation", key)
+		}
+	}
+	return filter, nil
 }

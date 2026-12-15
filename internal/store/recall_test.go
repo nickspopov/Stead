@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 )
 
 func TestRecallSearchTextArgumentsResultsAndScope(t *testing.T) {
@@ -56,6 +59,209 @@ func TestRecallSearchTextArgumentsResultsAndScope(t *testing.T) {
 	}
 	if _, err := s.RecallSearch(ctx, "", "", first, 10); err == nil {
 		t.Fatal("empty query accepted")
+	}
+}
+
+// Filters apply before the limit: an owner row behind more than 50 newer
+// copies is found, pages follow next_through without gaps or duplicates, and
+// neither search nor neighbour reads cross into another conversation.
+func TestRecallSearchPageSourceRangeAndCursor(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	resident, other := conversation(t, s), conversation(t, s)
+	owner := Source{Kind: "owner", Via: "slack", Relation: "owner"}
+	appendRow := func(conv string, m Message) int64 {
+		t.Helper()
+		if err := s.Append(ctx, conv, m); err != nil {
+			t.Fatal(err)
+		}
+		rows := history(t, s, conv)
+		return rows[len(rows)-1].ID
+	}
+	decision := appendRow(resident, Message{Role: "user", Text: "Decision: keep the kettle", Source: owner})
+	legacy := appendRow(resident, Message{Role: "user", Text: "legacy kettle row"})
+	var residentIDs, otherIDs []int64
+	for i := 0; i < 60; i++ {
+		residentIDs = append(residentIDs, appendRow(resident, Message{Role: "assistant", Text: fmt.Sprintf("kettle copy %d", i), Source: Source{Kind: "assistant"}}))
+		otherIDs = append(otherIDs, appendRow(other, Message{Role: "user", Text: "kettle elsewhere", Source: Source{Kind: "agent", ID: fmt.Sprintf("child-%d", i%2), Relation: "child"}}))
+	}
+	if hits, err := s.RecallSearch(ctx, "kettle", resident, resident, 50); err != nil || hits[49].MessageID != residentIDs[10] {
+		t.Fatalf("unfiltered search = %v", err)
+	}
+	page, err := s.RecallSearchPage(ctx, RecallSearchQuery{Query: "KETTLE", Only: resident, Here: resident, Source: RecallSourceFilter{Kind: "owner", Relation: "owner"}, Page: true, Limit: 50})
+	if err != nil || len(page.Hits) != 1 || page.Hits[0].MessageID != decision || !page.Hits[0].Here || page.NextThrough != 0 {
+		t.Fatalf("owner search = %+v, %v", page, err)
+	}
+	for _, source := range []RecallSourceFilter{{Kind: "user"}, {Via: "local"}, {Kind: "assistant", ID: "x"}} {
+		if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "legacy", Source: source, Limit: 50}); err != nil || len(page.Hits) != 0 {
+			t.Fatalf("source %+v matched %+v, %v", source, page.Hits, err)
+		}
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "kettle", Source: RecallSourceFilter{ID: "child-1"}, Limit: 50}); err != nil || len(page.Hits) != 30 || page.Hits[0].MessageID != otherIDs[59] {
+		t.Fatalf("source id search = %d hits, %v", len(page.Hits), err)
+	}
+	want := append([]int64{decision, legacy}, residentIDs...)
+	var got []int64
+	query := RecallSearchQuery{Query: "kettle", Only: resident, Page: true, Limit: 50}
+	for pages := 0; ; pages++ {
+		page, err = s.RecallSearchPage(ctx, query)
+		if err != nil || pages > 2 {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		for _, hit := range page.Hits {
+			if hit.ConversationID != resident {
+				t.Fatalf("hit from another conversation: %+v", hit)
+			}
+			got = append(got, hit.MessageID)
+		}
+		if page.NextThrough == 0 {
+			break
+		}
+		query.Through = page.NextThrough
+	}
+	if len(got) != len(want) {
+		t.Fatalf("pages returned %d hits, want %d", len(got), len(want))
+	}
+	for i := range got {
+		if got[i] != want[len(want)-1-i] {
+			t.Fatalf("hit %d = %d, want %d", i, got[i], want[len(want)-1-i])
+		}
+	}
+	// A range of interleaved IDs keeps its bounds and, with Only, its conversation.
+	from, through := residentIDs[20], residentIDs[29]
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "kettle", Only: resident, From: from, Through: through, Limit: 50}); err != nil || len(page.Hits) != 10 || page.Hits[0].MessageID != through || page.Hits[9].MessageID != from {
+		t.Fatalf("range in resident = %+v, %v", page, err)
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "kettle", From: from, Through: through, Limit: 50}); err != nil || len(page.Hits) != 19 {
+		t.Fatalf("range in all = %d hits, %v", len(page.Hits), err)
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "kettle", Only: resident, From: from, Through: through, Page: true, Limit: 10}); err != nil || len(page.Hits) != 10 || page.NextThrough != 0 {
+		t.Fatalf("exactly full range page = %+v, %v", page, err)
+	}
+	for _, bad := range []RecallSearchQuery{{From: 5, Through: 4}, {From: -1}, {Through: -1}} {
+		bad.Query, bad.Limit = "kettle", 10
+		if _, err := s.RecallSearchPage(ctx, bad); err == nil {
+			t.Fatalf("range %d..%d accepted", bad.From, bad.Through)
+		}
+	}
+	// Neighbours of a hit come from its conversation only, also at its start.
+	read, err := s.RecallRead(ctx, resident, residentIDs[0], 0, 5, 2, 0, DefaultRecallBytes)
+	if err != nil || len(read.Messages) != 5 || read.Messages[0].ID != decision || read.Messages[0].Source.Kind != "owner" || read.Messages[1].Source != nil || read.Messages[4].ID != residentIDs[2] {
+		t.Fatalf("neighbours = %+v, %v", read, err)
+	}
+	if _, err := s.RecallRead(ctx, resident, otherIDs[0], 0, 1, 1, 0, DefaultRecallBytes); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other conversation read: %v", err)
+	}
+}
+
+// The default stays SQLite LIKE (ASCII case only); CaseFold compares under
+// Unicode full case folding and still returns the original text.
+func TestRecallSearchCaseFold(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	conv := conversation(t, s)
+	long := strings.Repeat("x", 1000) + "Cr\u00e8me BR\u00db\u004c\u00c9E" + strings.Repeat("y", 1000)
+	for _, m := range []Message{
+		{Role: "user", Text: long},
+		{Role: "user", Text: "Ma\u00dfstab 1:100", Source: Source{Kind: "owner", Via: "local", RequestID: "r1"}},
+		{Role: "user", Text: "\u039f\u0394\u03a5\u03a3\u03a3\u0395\u03a5\u03a3 sailed"},
+		{Role: "user", Text: "Cafe\u0301 decomposed"},
+		{Role: "user", Text: "50\u00e9% off"},
+		{Role: "user", Text: "50\u00e9x off"},
+		{Role: "assistant", ToolCallID: "c", ToolName: "python_repl", Arguments: "{\"code\":\"print('\u00dcn\u00efcode')\"}"},
+	} {
+		if err := s.Append(ctx, conv, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		query, want string
+		like        bool
+	}{
+		{"cr\u00e8me br\u00fbl\u00e9e", "Cr\u00e8me BR\u00db\u004c\u00c9E", false},
+		{"CR\u00e8ME", "Cr\u00e8me", true},
+		{"MASSSTAB", "Ma\u00dfstab", false},
+		{"ma\u00dfstab", "Ma\u00dfstab", true},
+		{"\u03bf\u03b4\u03c5\u03c3\u03c3\u03b5\u03c5\u03c2", "\u039f\u0394\u03a5\u03a3\u03a3\u0395\u03a5\u03a3 sailed", false},
+		{"\u00dcN\u00cfCODE", "{\"code\":\"print('\u00dcn\u00efcode')\"}", false},
+		{"\u00e9%", "50\u00e9% off", true},
+		{"caf\u00e9", "", false},
+	} {
+		for _, fold := range []bool{false, true} {
+			page, err := s.RecallSearchPage(ctx, RecallSearchQuery{Query: c.query, Only: conv, CaseFold: fold, Limit: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := len(page.Hits) == 1 && c.want != "" && strings.Contains(page.Hits[0].Snippet, c.want) && len(page.Hits[0].Snippet) <= recallSnippetBytes
+			if found != (fold && c.want != "" || c.like) || len(page.Hits) > 1 {
+				t.Fatalf("%q casefold=%v = %+v", c.query, fold, page.Hits)
+			}
+		}
+	}
+	page, err := s.RecallSearchPage(ctx, RecallSearchQuery{Query: "massstab", CaseFold: true, Source: RecallSourceFilter{Kind: "owner"}, Page: true, Limit: 1})
+	if err != nil || len(page.Hits) != 1 || *page.Hits[0].Source != (RecallSource{Kind: "owner", Via: "local"}) {
+		t.Fatalf("source of hit = %+v, %v", page.Hits, err)
+	}
+	if hits, _ := s.RecallSearch(ctx, "stab", conv, conv, 10); len(hits) != 1 || hits[0].Source != nil {
+		t.Fatalf("list hits carry a source: %+v", hits)
+	}
+	fold := cases.Fold()
+	for _, text := range []string{long, "Ma\u00dfstab \u03a3\u03c2 \u0130i \u212a \ufb03"} {
+		var perRune strings.Builder
+		for _, r := range text {
+			perRune.WriteString(fold.String(string(r)))
+		}
+		if perRune.String() != fold.String(text) {
+			t.Fatalf("folding of %q depends on context", text)
+		}
+	}
+}
+
+// Kind owner keeps only rows the owner sent, like internal/context requester,
+// before the limit; paged hits show the event, list hits read no source.
+func TestRecallSearchOwnerRuleAndListCost(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	conv := conversation(t, s)
+	slackOwner := Source{Kind: "owner", Via: "slack", Relation: "owner"}
+	rows := []Message{
+		{Role: "user", Text: "plan local", Source: Source{Kind: "owner", Via: "local"}},
+		{Role: "user", Text: "plan slack", Source: slackOwner},
+	}
+	for i := 0; i < 20; i++ {
+		rows = append(rows,
+			Message{Role: "user", Text: "plan unchecked", Source: Source{Kind: "owner", Via: "slack"}},
+			Message{Role: "user", Text: "plan attachment", Source: Source{Kind: "owner", Via: "slack", Relation: "owner", Event: "attachment-update"}},
+			Message{Role: "tool", ToolCallID: "c", ToolName: "python_repl", Text: "plan tool", Source: Source{Kind: "owner"}},
+			Message{Role: "user", Text: "plan legacy"},
+		)
+	}
+	ids, err := s.AppendBatch(ctx, conv, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.RecallSearchPage(ctx, RecallSearchQuery{Query: "plan", Source: RecallSourceFilter{Kind: "owner"}, Page: true, Limit: 2})
+	if err != nil || len(page.Hits) != 2 || page.Hits[0].MessageID != ids[1] || page.Hits[1].MessageID != ids[0] || page.NextThrough != 0 {
+		t.Fatalf("owner hits = %+v, %v", page, err)
+	}
+	if *page.Hits[0].Source != (RecallSource{Kind: "owner", Via: "slack", Relation: "owner"}) {
+		t.Fatalf("owner source = %+v", page.Hits[0].Source)
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "attachment", Page: true, Limit: 1}); err != nil || page.Hits[0].Source.Event != "attachment-update" || page.NextThrough == 0 {
+		t.Fatalf("event hit = %+v, %v", page, err)
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "plan", Source: RecallSourceFilter{Kind: "owner", Via: "slack", Relation: "owner"}, Page: true, Limit: 50}); err != nil || len(page.Hits) != 1 {
+		t.Fatalf("explicit slack owner = %+v, %v", page, err)
+	}
+	// The list form does not decode provenance and has no cursor.
+	if _, err = s.db.ExecContext(ctx, `UPDATE messages SET source='not json' WHERE id=?`, ids[len(ids)-1]); err != nil {
+		t.Fatal(err)
+	}
+	if page, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "plan", Limit: 1}); err != nil || len(page.Hits) != 1 || page.Hits[0].Source != nil || page.NextThrough != 0 {
+		t.Fatalf("list = %+v, %v", page, err)
+	}
+	if _, err = s.RecallSearchPage(ctx, RecallSearchQuery{Query: "plan", Page: true, Limit: 1}); err == nil {
+		t.Fatal("page decoded a malformed source without error")
 	}
 }
 

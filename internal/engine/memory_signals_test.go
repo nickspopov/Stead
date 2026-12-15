@@ -26,6 +26,7 @@ except Exception:
     pass
 stead.call("memory.list")
 stead.call("recall.search", query="needle-term", scope="here")
+stead.call("recall.search", query="needle-term", scope="here", page=True, limit=1)
 try:
     stead.call("memory.search", query="oversize/")
 except Exception:
@@ -78,7 +79,7 @@ stead.call("runtime.info")`)}}, nil
 			t.Fatalf("signal not stamped at cell start %d: %+v", cellStarted, event)
 		}
 	}
-	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "memory.search error"}
+	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "recall.search ok matches=1", "memory.search error"}
 	if len(signals) != len(want) {
 		t.Fatalf("signals %q", signals)
 	}

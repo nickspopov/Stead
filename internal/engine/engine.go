@@ -1044,6 +1044,14 @@ func (e *Engine) recordMemorySignal(ctx context.Context, run, id string, cellSta
 		detail = method + " error"
 	} else if strings.HasSuffix(method, ".search") {
 		var matches []json.RawMessage
+		if method == "recall.search" && len(result) > 0 && result[0] == '{' {
+			var page struct {
+				Hits json.RawMessage `json:"hits"`
+			}
+			if json.Unmarshal(result, &page) == nil {
+				result = page.Hits
+			}
+		}
 		if json.Unmarshal(result, &matches) == nil {
 			if len(matches) == 0 {
 				detail += " empty"
