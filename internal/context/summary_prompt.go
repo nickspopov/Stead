@@ -68,6 +68,9 @@ func transcript(messages []store.Message) (string, error) {
 			}
 			fmt.Fprintf(&out, "[%d image(s) omitted; metadata only, do not infer their content]\n", len(images))
 		}
+		if len(m.Audio) > 0 {
+			out.WriteString("[audio omitted; do not infer its content]\n")
+		}
 		out.WriteString("\n")
 	}
 	return out.String(), nil

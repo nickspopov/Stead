@@ -79,7 +79,7 @@ func (s *Store) ImportArchive(ctx context.Context, conversations []ArchiveConver
 			if m.CreatedNS <= 0 || i > 0 && m.CreatedNS < c.Messages[i-1].CreatedNS {
 				return fmt.Errorf("store: archive conversation %q message %d: time missing or out of order", c.ID, i)
 			}
-			if m.ID != 0 || m.ToolCallID != "" || m.ToolName != "" || m.Arguments != "" || m.ProviderData != nil || m.Images != nil || m.Files != nil || m.Source != (Source{}) || m.RunID != "" {
+			if m.ID != 0 || m.ToolCallID != "" || m.ToolName != "" || m.Arguments != "" || m.ProviderData != nil || m.Images != nil || m.Audio != nil || m.Files != nil || m.Source != (Source{}) || m.RunID != "" {
 				return fmt.Errorf("store: archive conversation %q message %d carries more than role, text and time", c.ID, i)
 			}
 			rows = append(rows, row{conversation, c.ID, c.Title, m})

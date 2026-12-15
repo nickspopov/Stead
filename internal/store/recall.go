@@ -129,6 +129,7 @@ type RecallMessage struct {
 	Offset       int         `json:"offset,omitempty"`
 	Partial      bool        `json:"partial,omitempty"`
 	Images       []ImageInfo `json:"images,omitempty"`
+	Audio        *ImageInfo  `json:"audio,omitempty"`
 }
 
 // RecallCursor continues a recall.read page; pass its fields back unchanged.
@@ -222,7 +223,7 @@ func (s *Store) RecallRead(ctx context.Context, only string, messageID, through 
 			return RecallPage{}, fmt.Errorf("recall read: %w", err)
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,COALESCE(images,''),source,COALESCE(created_ns,0) FROM messages WHERE conversation_id=? AND id>=? AND id<=? ORDER BY id LIMIT ?`, page.ConversationID, first, last, maxRecallMessages+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,COALESCE(images,''),COALESCE(json_extract(audio,'$.mimeType'),''),COALESCE(length(rtrim(json_extract(audio,'$.data'),'=')),0),source,COALESCE(created_ns,0) FROM messages WHERE conversation_id=? AND id>=? AND id<=? ORDER BY id LIMIT ?`, page.ConversationID, first, last, maxRecallMessages+1)
 	if err != nil {
 		return RecallPage{}, fmt.Errorf("recall read: %w", err)
 	}
@@ -231,9 +232,10 @@ func (s *Store) RecallRead(ctx context.Context, only string, messageID, through 
 	used := 200 + len(page.ConversationID)
 	for rows.Next() {
 		var m RecallMessage
-		var text, arguments, images, source string
+		var text, arguments, images, audioMIME, source string
 		var created int64
-		if err := rows.Scan(&m.ID, &m.Role, &text, &m.ToolCallID, &m.ToolName, &arguments, &images, &source, &created); err != nil {
+		var audioData int
+		if err := rows.Scan(&m.ID, &m.Role, &text, &m.ToolCallID, &m.ToolName, &arguments, &images, &audioMIME, &audioData, &source, &created); err != nil {
 			return RecallPage{}, fmt.Errorf("recall read: %w", err)
 		}
 		if len(page.Messages) == maxRecallMessages {
@@ -242,6 +244,9 @@ func (s *Store) RecallRead(ctx context.Context, only string, messageID, through 
 		}
 		if m.Images, err = imageInfo(images); err != nil {
 			return RecallPage{}, fmt.Errorf("message %d images: %w", m.ID, err)
+		}
+		if audioMIME != "" {
+			m.Audio = &ImageInfo{MIME: audioMIME, Bytes: audioData * 3 / 4}
 		}
 		if source != "" {
 			m.Source = &Source{}

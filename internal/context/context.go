@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nickspopov/stead/internal/hostfiles"
 	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -82,8 +84,11 @@ var ErrNoCompaction = errors.New("this conversation's provider keeps and compact
 // repeated failures; an explicit compaction turns it back on when it succeeds.
 var ErrCompactionStopped = errors.New("automatic compaction stopped after 3 consecutive failures; compact explicitly (stead.context.compact) or start a new conversation")
 
-// MaxImageBytes is the decoded-image aggregate admitted by the provider bridge.
+// MaxImageBytes is the decoded image and audio aggregate admitted by the provider bridge.
 const MaxImageBytes = 10 << 20
+
+// A conservative estimate for audio, not a billing rate.
+const audioTokensPerSecond = 32
 
 // MaxCompactionInstructionsBytes bounds optional summary focus text.
 const MaxCompactionInstructionsBytes = 4096
@@ -116,7 +121,7 @@ type Budget struct {
 	EstimateBasis   string `json:"estimateBasis"`
 	ByteInputTokens int    `json:"byteInputTokens"`
 	ImageTokens     int    `json:"imageTokensPerImage"`
-	ImageBytes      int    `json:"imageBytes"`
+	ImageBytes      int    `json:"imageBytes"` // decoded images and audio
 	ImageBytesLimit int    `json:"imageBytesLimit"`
 	// Unbounded: the provider keeps the context itself (Config.NoCompaction),
 	// so InputLimit is not enforced.
@@ -308,12 +313,26 @@ func (m *Manager) request(ctx context.Context, id string) (Config, SummarizeFunc
 // conservative estimate, not a model tokenizer or a claim of provider capacity.
 func EstimateTokens(text string) int { return len(text) }
 
-// textHistory removes native image payloads only from text-only projections.
-// The canonical source and foreground provider messages retain their images.
-func textHistory(messages []store.Message) ([]store.Message, int, error) {
+// textHistory removes native image and audio payloads only from text-only
+// projections and returns the image count and audio token estimate. The
+// canonical source and foreground provider messages retain their media.
+func textHistory(messages []store.Message) ([]store.Message, int, int, error) {
 	projected := append([]store.Message(nil), messages...)
-	count := 0
+	count, audioTokens := 0, 0
 	for i, message := range projected {
+		if len(message.Audio) > 0 {
+			data, seconds, err := historyAudio(message.Audio)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			projected[i].Audio, _ = json.Marshal(map[string]any{
+				"mimeType":        "audio/wav",
+				"decodedBytes":    len(data),
+				"durationSeconds": seconds,
+				"content":         "Audio content omitted from text projection; original audio remains in source history. Do not infer audio contents.",
+			})
+			audioTokens += seconds * audioTokensPerSecond
+		}
 		if len(message.Images) == 0 {
 			continue
 		}
@@ -322,17 +341,17 @@ func textHistory(messages []store.Message) ([]store.Message, int, error) {
 			Data string `json:"data"`
 		}
 		if err := json.Unmarshal(message.Images, &images); err != nil {
-			return nil, 0, fmt.Errorf("invalid history image metadata: %w", err)
+			return nil, 0, 0, fmt.Errorf("invalid history image metadata: %w", err)
 		}
 		metadata := make([]map[string]any, 0, len(images))
 		for _, image := range images {
 			switch image.MIME {
 			case "image/png", "image/jpeg", "image/gif", "image/webp":
 			default:
-				return nil, 0, errors.New("invalid history image MIME")
+				return nil, 0, 0, errors.New("invalid history image MIME")
 			}
 			if image.Data == "" {
-				return nil, 0, errors.New("empty history image data")
+				return nil, 0, 0, errors.New("empty history image data")
 			}
 			metadata = append(metadata, map[string]any{
 				"mimeType":     image.MIME,
@@ -343,14 +362,47 @@ func textHistory(messages []store.Message) ([]store.Message, int, error) {
 		}
 		projected[i].Images, _ = json.Marshal(metadata)
 	}
-	return projected, count, nil
+	return projected, count, audioTokens, nil
 }
 
-// historyImageBytes counts the provider's decoded payload budget separately
-// from visual token estimation. Ingress validates the actual image encoding.
-func historyImageBytes(messages []store.Message) (int, error) {
+// historyAudio decodes a message's audio, which must be a PCM-style WAV, and
+// returns its bytes and duration in whole seconds, rounded up. A data chunk
+// declaring more than the file holds (streamed WAV) counts what is present.
+func historyAudio(raw json.RawMessage) ([]byte, int, error) {
+	var audio struct {
+		MIME string `json:"mimeType"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &audio); err != nil {
+		return nil, 0, fmt.Errorf("invalid history audio metadata: %w", err)
+	}
+	if audio.MIME != "audio/wav" {
+		return nil, 0, errors.New("invalid history audio MIME")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(audio.Data)
+	if err != nil || base64.StdEncoding.EncodeToString(data) != audio.Data {
+		return nil, 0, errors.New("invalid history audio base64")
+	}
+	format, err := hostfiles.ParseWAV(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	return data, int(math.Ceil(format.Seconds)), nil
+}
+
+// historyMediaBytes counts the provider's decoded image and audio payload
+// budget separately from token estimation. Ingress validates the actual
+// image encoding.
+func historyMediaBytes(messages []store.Message) (int, error) {
 	total := 0
 	for _, message := range messages {
+		if len(message.Audio) > 0 {
+			data, _, err := historyAudio(message.Audio)
+			if err != nil {
+				return 0, err
+			}
+			total += len(data)
+		}
 		if len(message.Images) == 0 {
 			continue
 		}
@@ -400,7 +452,7 @@ func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summar
 // historyTokens estimates history as sent: provider data counts only where
 // the request carries it (see Config.ProviderData).
 func historyTokens(messages []store.Message, cfg Config) (int, error) {
-	projected, images, err := textHistory(messages)
+	projected, images, audioTokens, err := textHistory(messages)
 	if err != nil {
 		return 0, err
 	}
@@ -418,9 +470,9 @@ func historyTokens(messages []store.Message, cfg Config) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid history metadata: %w", err)
 	}
-	// Encoded image bytes are not language tokens. The configurable allowance is
-	// an accounting estimate, not a guarantee of a provider's visual token cost.
-	return len(data) + 16*len(messages) + images*cfg.ImageTokens, nil
+	// Encoded media bytes are not language tokens. The allowances are
+	// accounting estimates, not a guarantee of a provider's media token cost.
+	return len(data) + 16*len(messages) + images*cfg.ImageTokens + audioTokens, nil
 }
 
 func (m *Manager) get(ctx context.Context, key string, dst any) error {
@@ -973,7 +1025,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		estimated, basis := inputEstimate(p.Manifest, usage, cfg.Model, s, active, byteEstimate)
 		// The hard limit uses the whole estimate, the thresholds Budget.Level.
 		level := Budget{EstimatedInputTokens: estimated, EstimateBasis: basis}.Level()
-		imageBytes, err := historyImageBytes(active)
+		imageBytes, err := historyMediaBytes(active)
 		if err != nil {
 			return Assembly{}, err
 		}
@@ -1006,14 +1058,14 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 				eligible = len(parts) - 1
 			}
 			if imagePressure && len(parts) > 0 {
-				latestBytes, err := historyImageBytes(active[parts[len(parts)-1].start:])
+				latestBytes, err := historyMediaBytes(active[parts[len(parts)-1].start:])
 				if err != nil {
 					return Assembly{}, err
 				}
 				if latestBytes > MaxImageBytes {
 					newAttempt()
 					attempt.Kind = "budget"
-					return Assembly{}, fmt.Errorf("latest indivisible history group has %d decoded image bytes; provider limit is %d bytes: %w", latestBytes, MaxImageBytes, ErrBudget)
+					return Assembly{}, fmt.Errorf("latest indivisible history group has %d decoded image and audio bytes; provider limit is %d bytes: %w", latestBytes, MaxImageBytes, ErrBudget)
 				}
 			}
 			if force || eligible > 0 || hard || imagePressure {
@@ -1031,7 +1083,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 			if need && (hard || imagePressure) {
 				attempt.Kind = "budget"
 				if imagePressure {
-					return Assembly{}, fmt.Errorf("active images total %d decoded bytes, exceeding provider limit %d; no complete image-bearing prefix fits compaction: %w", imageBytes, MaxImageBytes, ErrBudget)
+					return Assembly{}, fmt.Errorf("active images and audio total %d decoded bytes, exceeding provider limit %d; no complete image-bearing prefix fits compaction: %w", imageBytes, MaxImageBytes, ErrBudget)
 				}
 				return Assembly{}, fmt.Errorf("retained tail or indivisible tool group cannot fit: %w", ErrBudget)
 			}
@@ -1102,7 +1154,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		attempt.Kind = "budget"
 		if summarize == nil {
 			if imagePressure {
-				return Assembly{}, fmt.Errorf("active images total %d decoded bytes, exceeding provider limit %d; compaction requires a summarizer: %w", imageBytes, MaxImageBytes, ErrBudget)
+				return Assembly{}, fmt.Errorf("active images and audio total %d decoded bytes, exceeding provider limit %d; compaction requires a summarizer: %w", imageBytes, MaxImageBytes, ErrBudget)
 			}
 			return Assembly{}, fmt.Errorf("compaction requires a summarizer: %w", ErrBudget)
 		}
@@ -1119,7 +1171,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 			}
 			end, prompt = candidate, candidatePrompt
 			if imagePressure && !force && !hard && level < compactAt {
-				remainingBytes, err := historyImageBytes(active[candidate:])
+				remainingBytes, err := historyMediaBytes(active[candidate:])
 				if err != nil {
 					return Assembly{}, err
 				}
@@ -1130,7 +1182,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 		}
 		if end == 0 {
 			if imagePressure {
-				return Assembly{}, fmt.Errorf("active images total %d decoded bytes, exceeding provider limit %d; no complete image-bearing prefix fits compaction: %w", imageBytes, MaxImageBytes, ErrBudget)
+				return Assembly{}, fmt.Errorf("active images and audio total %d decoded bytes, exceeding provider limit %d; no complete image-bearing prefix fits compaction: %w", imageBytes, MaxImageBytes, ErrBudget)
 			}
 			return Assembly{}, fmt.Errorf("retained tail or indivisible tool group cannot fit: %w", ErrBudget)
 		}

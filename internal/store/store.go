@@ -33,6 +33,9 @@ type Message struct {
 	Arguments    string          `json:"arguments,omitempty"`
 	ProviderData json.RawMessage `json:"providerData,omitempty"`
 	Images       json.RawMessage `json:"images,omitempty"`
+	// Audio is one {mimeType,data} object; base64 data leaves the store only
+	// through Messages, which builds provider requests.
+	Audio json.RawMessage `json:"audio,omitempty"`
 	// Files lists an owner row's attachments in input order (input.File JSON),
 	// written by the engine from the host-bound staged files; the transcript
 	// reads cards from it, never from Text.
@@ -209,6 +212,7 @@ func ensureMessageColumns(tx *sql.Tx) error {
 	for _, column := range []struct{ name, definition string }{
 		{"images", "TEXT"},
 		{"files", "TEXT"},
+		{"audio", "TEXT"},
 		{"source", "TEXT NOT NULL DEFAULT ''"},
 		{"created_ns", "INTEGER"},
 		{"run_id", "TEXT"},
@@ -312,6 +316,9 @@ func validMessage(m Message) error {
 	if m.Images != nil && !json.Valid(m.Images) {
 		return errors.New("store: images must be valid JSON")
 	}
+	if m.Audio != nil && !json.Valid(m.Audio) {
+		return errors.New("store: audio must be valid JSON")
+	}
 	if m.Files != nil && !json.Valid(m.Files) {
 		return errors.New("store: files must be valid JSON")
 	}
@@ -335,9 +342,12 @@ func conversationExists(ctx context.Context, q interface {
 
 // insertMessage stamps created_ns with the current time and returns the row ID.
 func insertMessage(ctx context.Context, tx *sql.Tx, conversationID string, m Message) (int64, error) {
-	var providerData, images, files, runID any
+	var providerData, images, audio, files, runID any
 	if m.Images != nil {
 		images = string(m.Images)
+	}
+	if m.Audio != nil {
+		audio = string(m.Audio)
 	}
 	if m.Files != nil {
 		files = string(m.Files)
@@ -356,8 +366,8 @@ func insertMessage(ctx context.Context, tx *sql.Tx, conversationID string, m Mes
 		}
 		source = string(data)
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO messages(conversation_id,role,text,tool_call_id,tool_name,arguments,provider_data,images,files,source,created_ns,run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		conversationID, m.Role, m.Text, m.ToolCallID, m.ToolName, m.Arguments, providerData, images, files, source, time.Now().UnixNano(), runID)
+	result, err := tx.ExecContext(ctx, `INSERT INTO messages(conversation_id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,files,source,created_ns,run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		conversationID, m.Role, m.Text, m.ToolCallID, m.ToolName, m.Arguments, providerData, images, audio, files, source, time.Now().UnixNano(), runID)
 	if err != nil {
 		return 0, err
 	}
@@ -408,7 +418,7 @@ func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message,
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,provider_data,images,source FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,source FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
@@ -416,9 +426,9 @@ func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message,
 	messages := []Message{}
 	for rows.Next() {
 		var m Message
-		var providerData, images []byte
+		var providerData, images, audio []byte
 		var source string
-		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &source); err != nil {
+		if err := rows.Scan(&m.ID, &m.Role, &m.Text, &m.ToolCallID, &m.ToolName, &m.Arguments, &providerData, &images, &audio, &source); err != nil {
 			return nil, fmt.Errorf("read messages: %w", err)
 		}
 		if source != "" {
@@ -428,6 +438,7 @@ func (s *Store) Messages(ctx context.Context, conversationID string) ([]Message,
 		}
 		m.ProviderData = json.RawMessage(providerData)
 		m.Images = json.RawMessage(images)
+		m.Audio = json.RawMessage(audio)
 		messages = append(messages, m)
 	}
 	if err := rows.Err(); err != nil {
