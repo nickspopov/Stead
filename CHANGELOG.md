@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.2-alpha
+
+### Changes by default
+
+Resident tail and segment sizes now use estimated tokens rather than serialized bytes. Existing settings keep their numbers, so more recent history generally stays verbatim and background folds are usually prepared later. Existing folds and original messages are preserved. The maximum length of a fold is still measured in UTF-8 bytes.
+
+### Fixed
+
+- Provider metadata no longer crowds conversation text out of the Resident tail or causes tiny segments to be summarized separately.
+
 ## v0.2.1-alpha
 
 ### Changes by default

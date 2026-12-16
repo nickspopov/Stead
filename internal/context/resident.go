@@ -273,7 +273,7 @@ func (w *writer) foldRequest(candidate []store.Message) (prompt string, through 
 	limit := w.cfg.ContextTokens - w.settings.FoldTokens - w.cfg.SafetyTokens
 	end, used := 0, 0
 	for _, g := range parts {
-		size, err := historyTokens(candidate[g.start:g.end], w.cfg)
+		size, err := residentTokens(candidate[g.start:g.end], w.cfg)
 		if err != nil {
 			return "", 0, false, err
 		}
@@ -475,14 +475,19 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 			return err
 		}
 		shown = withEventTimes(l.active, l.before)
-		size, err := historyTokens(shown, cfg)
+		size, shownMedia, err := residentWeight(shown, cfg)
 		if err != nil {
 			return err
 		}
+		media = shownMedia
 		byteEstimate = EstimateTokens(system) + size
-		estimated, basis = inputEstimate(p.Manifest, usage, cfg.Model, summary{Through: l.through}, foldIDs(l.folds), shown, byteEstimate)
-		if media, err = mediaTokens(shown, cfg); err != nil {
-			return err
+		current := Budget{EstimatedInputTokens: byteEstimate, EstimateBasis: "bytes", MediaTokens: media}.Level()
+		estimated, basis = byteEstimate, "bytes"
+		if anchor := usageAnchor(p.Manifest, usage, cfg.Model, summary{Through: l.through}, foldIDs(l.folds), shown); anchor != 0 {
+			// Growth since the anchor counts in tokens; shrinkage (edited
+			// memory or notes) is ignored.
+			last := p.Manifest.Budget
+			estimated, basis = anchor+max(0, current-Budget{EstimatedInputTokens: last.ByteInputTokens, EstimateBasis: "bytes", MediaTokens: last.MediaTokens}.Level()), "usage"
 		}
 		tokens = Budget{EstimatedInputTokens: estimated, EstimateBasis: basis, MediaTokens: media}.Level()
 		imageBytes, err = historyMediaBytes(l.active)
@@ -582,10 +587,37 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	return Assembly{MemoryChanged: p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision, Notes: notes, System: system, History: shown, Manifest: manifest, Accept: map[string]json.RawMessage{"context:projection:" + id: data}}, nil
 }
 
-// mediaTokens is the part of historyTokens that allows for images and audio.
+// mediaTokens is the part of historyTokens and residentWeight that allows for images and audio.
 func mediaTokens(messages []store.Message, cfg Config) (int, error) {
 	_, images, audio, err := textHistory(messages)
 	return images*cfg.ImageTokens + audio, err
+}
+
+// residentWeight is the Resident's portable estimate of history in the units
+// of historyTokens, and the media allowances it includes: the UTF-8 bytes of
+// text and tool arguments counted once, 16 bytes of framing per message and
+// the allowances in tokens. It counts no provider data or row metadata, so it
+// is the same under every model and grows by what a message says, not by how
+// a provider wraps it.
+func residentWeight(messages []store.Message, cfg Config) (weight, media int, err error) {
+	if media, err = mediaTokens(messages, cfg); err != nil {
+		return 0, 0, err
+	}
+	weight = media
+	for _, msg := range messages {
+		weight += len(msg.Text) + len(msg.Arguments) + 16
+		if msg.Role == "user" {
+			weight += len(VoiceNote(msg.Source))
+		}
+	}
+	return weight, media, nil
+}
+
+// residentTokens is residentWeight in tokens: a token per three bytes of
+// text, media allowances in full. Tail and segment sizes are in these units.
+func residentTokens(messages []store.Message, cfg Config) (int, error) {
+	weight, media, err := residentWeight(messages, cfg)
+	return textTokens(weight-media) + media, err
 }
 
 func foldIDs(folds []store.SummaryRecord) []int64 {
@@ -642,7 +674,7 @@ func foldable(active []store.Message, tail int, cfg Config) (int, error) {
 		return 0, err
 	}
 	cfg.TailTokens = tail
-	kept, err := tailGroups(active, parts, cfg)
+	kept, err := tailGroups(active, parts, cfg, residentTokens)
 	if err != nil {
 		return 0, err
 	}

@@ -196,7 +196,7 @@ print(json.dumps({"before": v["settings"]["tailTokens"], "after": w["settings"][
 	if run := latestResidentRun(t, e, id); run.Reply != "auto" {
 		t.Fatalf("the run in progress lost its admitted autoReply: %+v", run)
 	}
-	if requests[1].System != requests[0].System || !strings.Contains(requests[0].System, "verbatim tail 24000 units") || !strings.Contains(requests[0].System, "## Recall") {
+	if requests[1].System != requests[0].System || !strings.Contains(requests[0].System, "verbatim tail 24000 tokens") || !strings.Contains(requests[0].System, "## Recall") {
 		t.Fatal("the admitted prompt changed within the run")
 	}
 	reply = func(n int) (provider.Result, error) {
@@ -212,7 +212,7 @@ print(json.dumps({"before": v["settings"]["tailTokens"], "after": w["settings"][
 		t.Fatalf("retry: %v after %d requests", err, len(requests))
 	}
 	for _, r := range requests[2:] {
-		if !strings.Contains(r.System, "verbatim tail 3001 units") || strings.Contains(r.System, "## Recall") {
+		if !strings.Contains(r.System, "verbatim tail 3001 tokens") || strings.Contains(r.System, "## Recall") {
 			t.Fatalf("next run prompt lacks the new settings: %.300q", r.System)
 		}
 	}

@@ -60,8 +60,8 @@ type ResidentSettingsView struct {
 
 var residentSettingUnits = map[string]string{
 	"budgetTokens":      "estimated tokens of the visible context; folding starts above the smaller of this and the model's input limit (context.inspect reports it as compactAt)",
-	"tailTokens":        "estimated units of the newest history kept verbatim, one unit per UTF-8 byte of text",
-	"segmentTokens":     "estimated units per folded segment, one unit per UTF-8 byte of text",
+	"tailTokens":        "estimated tokens of the newest history kept verbatim in whole message groups: about one token per 3 UTF-8 bytes of text, plus message framing and media; provider request envelopes are not counted",
+	"segmentTokens":     "estimated tokens per folded segment of whole message groups, counted like tailTokens",
 	"foldTokens":        "UTF-8 bytes at most per fold text",
 	"mergeFanIn":        "folds of one level merged into one fold of the next level",
 	"prompt":            "UTF-8 bytes, at most 65536",

@@ -98,7 +98,7 @@ func (f *prepFixture) complete(ctx context.Context, r provider.Request) (provide
 // preparation has several full segments to fold.
 func (f *prepFixture) seed(ctx context.Context) {
 	for i := range 20 {
-		for _, m := range []store.Message{{Role: "user", Text: "seed-" + string(rune('a'+i)) + " " + strings.Repeat("q", 1500), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
+		for _, m := range []store.Message{{Role: "user", Text: "seed-" + string(rune('a'+i)) + " " + strings.Repeat("q", 3000), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
 			if err := f.e.Store.Append(ctx, f.id, m); err != nil {
 				panic(err)
 			}

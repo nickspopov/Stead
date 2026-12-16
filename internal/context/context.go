@@ -133,8 +133,9 @@ type Budget struct {
 	WarnAt               int `json:"warnAt"`
 	EstimatedInputTokens int `json:"estimatedInputTokens"`
 	// EstimateBasis is "usage" when EstimatedInputTokens is the last reported
-	// provider prompt size plus the byte estimate of what changed since, and
-	// "bytes" when it is the pure byte estimate ByteInputTokens.
+	// provider prompt size plus the estimate of what changed since, and
+	// "bytes" when it is the pure byte estimate ByteInputTokens. The
+	// Resident's byte estimate is its portable weight (residentWeight).
 	EstimateBasis   string `json:"estimateBasis"`
 	ByteInputTokens int    `json:"byteInputTokens"`
 	// MediaTokens is the part of a byte estimate that allows for images and
@@ -457,12 +458,13 @@ func historyMediaBytes(messages []store.Message) (int, error) {
 	return total, nil
 }
 
-// inputEstimate anchors the byte estimate to the provider's reported prompt
-// size. Usage belongs to the last persisted projection when its call started
-// after that build; otherwise a usage-based last estimate is carried forward
-// (call in flight or failed). The anchor holds only while the last projection's
-// history is a prefix of the active one under the same summary, folds and model.
-func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summary, folds []int64, active []store.Message, bytes int) (int, string) {
+// usageAnchor is the provider's reported prompt size that the estimate grows
+// from, or zero when there is none. Usage belongs to the last persisted
+// projection when its call started after that build; otherwise a usage-based
+// last estimate is carried forward (call in flight or failed). The anchor
+// holds only while the last projection's history is a prefix of the active
+// one under the same summary, folds and model.
+func usageAnchor(last Manifest, usage store.ModelUsage, model string, s summary, folds []int64, active []store.Message) int {
 	anchor := 0
 	switch {
 	case usage.PromptTokens == 0 || usage.Model != model || last.BuiltNS == 0 || last.SummaryThrough != s.Through || !slices.Equal(last.Folds, folds) || len(last.HistoryIDs) > len(active):
@@ -472,12 +474,22 @@ func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summar
 		anchor = last.Budget.EstimatedInputTokens
 	}
 	if anchor == 0 {
-		return bytes, "bytes"
+		return 0
 	}
 	for i, id := range last.HistoryIDs {
 		if active[i].ID != id {
-			return bytes, "bytes"
+			return 0
 		}
+	}
+	return anchor
+}
+
+// inputEstimate anchors the byte estimate to the provider's reported prompt
+// size (see usageAnchor).
+func inputEstimate(last Manifest, usage store.ModelUsage, model string, s summary, folds []int64, active []store.Message, bytes int) (int, string) {
+	anchor := usageAnchor(last, usage, model, s, folds, active)
+	if anchor == 0 {
+		return bytes, "bytes"
 	}
 	// Growth counts conservatively in bytes; shrinkage (edited memory or notes) is ignored.
 	return anchor + max(0, bytes-last.Budget.ByteInputTokens), "usage"
@@ -774,19 +786,19 @@ func groups(messages []store.Message) ([]group, error) {
 }
 
 // tailGroups counts the newest groups kept verbatim: as many as fit
-// TailTokens, and always the newest one.
-func tailGroups(active []store.Message, parts []group, cfg Config) (int, error) {
+// TailTokens as size measures them, and always the newest one.
+func tailGroups(active []store.Message, parts []group, cfg Config, size func([]store.Message, Config) (int, error)) (int, error) {
 	used := 0
 	for kept := 0; kept < len(parts); kept++ {
 		g := parts[len(parts)-1-kept]
-		size, err := historyTokens(active[g.start:g.end], cfg)
+		n, err := size(active[g.start:g.end], cfg)
 		if err != nil {
 			return 0, err
 		}
-		if kept > 0 && used+size > cfg.TailTokens {
+		if kept > 0 && used+n > cfg.TailTokens {
 			return kept, nil
 		}
-		used += size
+		used += n
 	}
 	return len(parts), nil
 }
@@ -1097,7 +1109,7 @@ func (m *Manager) build(ctx context.Context, id, baseSystem, trigger string, rea
 			if parts, err = groups(active); err != nil {
 				return Assembly{}, err
 			}
-			tail, err := tailGroups(active, parts, cfg)
+			tail, err := tailGroups(active, parts, cfg, historyTokens)
 			if err != nil {
 				return Assembly{}, err
 			}

@@ -559,7 +559,7 @@ func TestToolHeavyRunsKeepTheBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := store.ResidentSettings{BudgetTokens: 30000, TailTokens: 24000, SegmentTokens: 16000, FoldTokens: 2000}
+	settings := store.ResidentSettings{BudgetTokens: 30000, TailTokens: 8000, SegmentTokens: 5000, FoldTokens: 2000}
 	cfg := Config{ContextTokens: 60000, ReservedOutputTokens: 8000, SafetyTokens: 2000, PromptVersion: "test-v1"}
 	f := &fakeFolds{}
 	m, err := New(&fixedMemory{snapshot: memory.Snapshot{Revision: "rev-A", Text: "root memory"}}, db, f.summarize, cfg)

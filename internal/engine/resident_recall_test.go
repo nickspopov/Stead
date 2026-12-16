@@ -73,10 +73,10 @@ func checkFoldedQuote(t *testing.T, level, segment int) {
 	seeds := 4
 	if level == 2 {
 		// Cross the normal tier threshold, without depending on emergency merges.
-		seeds = 16
+		seeds = 20
 	}
 	for i := range seeds {
-		for _, m := range []store.Message{{Role: "user", Text: fmt.Sprintf("seed-%d %s", i, strings.Repeat("q", 600)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
+		for _, m := range []store.Message{{Role: "user", Text: fmt.Sprintf("seed-%d %s", i, strings.Repeat("q", 1800)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
 			if err = e.Store.Append(ctx, id, m); err != nil {
 				t.Fatal(err)
 			}

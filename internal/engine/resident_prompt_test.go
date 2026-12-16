@@ -69,7 +69,7 @@ func TestResidentInstructionsTrackSettingsAndSlack(t *testing.T) {
 	settings = store.DefaultResidentSettings()
 	settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens = 91000, 17000, 13000, 1500
 	got := residentInstructions("", settings, false, "")
-	for _, want := range []string{"passes about 91000 tokens", "older than the newest 17000 estimated units", "segments of about 13000 units", "at most 1500 UTF-8 bytes", "context budget 91000 tokens, verbatim tail 17000 units, segment 13000 units, fold 1500"} {
+	for _, want := range []string{"passes about 91000 tokens", "older than the newest 17000 estimated tokens", "segments of about 13000 estimated tokens", "at most 1500 UTF-8 bytes", "context budget 91000 tokens, verbatim tail 17000 tokens, segment 13000 tokens, fold 1500"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("instructions lack %q", want)
 		}

@@ -65,8 +65,10 @@ func (s *meteredStore) TimedMessagesFrom(ctx context.Context, id string, first i
 	return s.Store.TimedMessagesFrom(ctx, id, first)
 }
 
+// residentSettings keep about two exchanges of residentStore in the tail and
+// fold about three at a time.
 func residentSettings() store.ResidentSettings {
-	return store.ResidentSettings{BudgetTokens: 6000, TailTokens: 2000, SegmentTokens: 4000, FoldTokens: 500}
+	return store.ResidentSettings{BudgetTokens: 6000, TailTokens: 700, SegmentTokens: 1400, FoldTokens: 500}
 }
 
 // residentStore holds a Resident whose rows interleave with another
@@ -317,7 +319,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 		t.Fatalf("under budget folded: calls=%d err=%v", calls, err)
 	}
 	settings := residentSettings()
-	settings.TailTokens = 1000
+	settings.TailTokens = 300
 	built, err = m.BuildOverflowStep(ctx, id, "base", settings)
 	if err != nil {
 		t.Fatal(err)
