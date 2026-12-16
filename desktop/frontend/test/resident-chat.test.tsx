@@ -134,7 +134,7 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
     input(9, "Long one", "running", "local", { text: txt("Long", true) }),
   ];
   await mount();
-  expect(keys()).toEqual(["m:1", "f:2", "m:3", "m:4", "m:5", "a:1", "a:2", "a:3", "m:9"]);
+  expect(keys()).toEqual(["m:1", "f:2", "m:3", "m:4", "m:5", "a:1", "a:2", "m:9"]);
   expect(text(row("m:1").querySelector(".owner .bubble"))).toBe("Hi");
   expect(text(row("f:2").querySelector(".msg-head"))).toMatch(/^Stead\d\d:\d\d$/);
   expect(text(row("m:3").querySelector(".cap"))).toMatch(/^via Slack · \d\d:\d\d · No reply$/);
@@ -144,7 +144,7 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
   expect([...row("a:2").querySelectorAll(".badge")].map(text)).toEqual(["Slack", "Queued"]);
   expect(text(row("a:2").querySelector(".chat-note"))).toBe("In reply to “Thanks, no answer needed”");
   expect(row("a:1").querySelector(".chat-note")).toBeNull();
-  expect(text(row("a:3"))).toMatch(/^Reacted :eyes:SlackDelivered· \d\d:\d\d$/);
+  expect(row("m:5").querySelector(".chat-chip")!.getAttribute("aria-label")).toBe("Reaction :eyes: · Slack · Delivered");
   expect(text(row("m:9"))).toContain("Shortened here · the full text is in Activity");
   expect(text(row("m:9").querySelector(".cap"))).toMatch(/· Working…$/);
   // Raw history stays out of Chat.

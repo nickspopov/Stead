@@ -149,6 +149,67 @@ func (s *Store) ResidentChat(ctx context.Context, id string, before ResidentChat
 	return entries, next, more, nil
 }
 
+// SlackBody returns what the Slack sender wrote in the text of a Slack input
+// row, without the escaped thread history and the location header the
+// transport put before it, empty when nothing follows the header; ok is
+// false when the header is missing.
+func SlackBody(text string) (body string, ok bool) {
+	rest := text
+	if strings.HasPrefix(rest, "<slack_thread_history ") {
+		// History text is XML-escaped, so it cannot contain the closing tag.
+		if _, rest, ok = strings.Cut(rest, "</slack_thread_history>\n"); !ok {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(rest, "(thread history unavailable: ") {
+		if _, rest, ok = strings.Cut(rest, "\n"); !ok {
+			return "", false
+		}
+	}
+	header, body, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(header, "[Slack: ") || !strings.HasSuffix(header, "]") {
+		return "", false
+	}
+	return body, true
+}
+
+// chatText is the text of a direct input as Chat shows it: what the sender
+// wrote, without the lines the host appended for files and, for Slack, the
+// route lines, envelope and peer marker before it. A Slack envelope that does
+// not parse shows no text.
+func chatText(text string, source Source, attached bool) string {
+	if at := source.HostTextAt; at > 0 && at <= len(text) {
+		text = text[:at]
+	}
+	if source.Via == "slack" {
+		peer := source.Kind == "channel"
+		for peer && (strings.HasPrefix(text, "reply: ") || strings.HasPrefix(text, "note: ")) {
+			_, text, _ = strings.Cut(text, "\n")
+		}
+		body, ok := SlackBody(text)
+		if ok && peer {
+			var marker string
+			marker, body, _ = strings.Cut(body, "\n")
+			ok = strings.HasPrefix(marker, "[Slack message from peer agent <@") && strings.HasSuffix(marker, ", not the owner]")
+		}
+		if !ok {
+			return ""
+		}
+		text = body
+	}
+	// Rows without an offset (older or file-only ones) end with the host's
+	// lines: typed file lines are neutralized, and only Slack has
+	// unavailable ones.
+	if source.HostTextAt == 0 && (attached || source.Via == "slack") {
+		for _, boundary := range []string{"\n[Attachment \"", "\nAttachment unavailable: "} {
+			if i := strings.Index(text, boundary); i >= 0 {
+				text = text[:i]
+			}
+		}
+	}
+	return strings.TrimRight(text, "\n")
+}
+
 func (c ResidentChatCursor) less(o ResidentChatCursor) bool {
 	if c.NS != o.NS {
 		return c.NS < o.NS
@@ -186,9 +247,7 @@ func (s *Store) chatInputs(ctx context.Context, id string, before ResidentChatCu
 		if err = json.Unmarshal([]byte(source), e.Source); err != nil {
 			return nil, err
 		}
-		if at := e.Source.HostTextAt; at > 0 && at <= len(e.Text) {
-			e.Text = strings.TrimRight(e.Text[:at], "\n")
-		}
+		e.Text = chatText(e.Text, *e.Source, e.Attached)
 		switch {
 		case status != "completed":
 			e.Outcome = status

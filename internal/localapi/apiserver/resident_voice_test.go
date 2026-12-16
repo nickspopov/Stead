@@ -59,6 +59,12 @@ func TestResidentVoiceInputIsTheLocalChatOnly(t *testing.T) {
 	captioned := owner("voice")
 	captioned.HostTextAt = len(spoken)
 	residentTurn(t, db, id, 1, true, "local:2", store.Message{Text: spoken + input.FileLines(files), Files: attached, Source: captioned}, "read it")
+	// A typed caption with an image and a file: only the caption is voice input.
+	mixed := append([]input.File{{Name: "cat.png", MIME: "image/png", Bytes: 6, Path: "/private/staged/cat.png", Inline: true}}, files...)
+	mixedFiles, _ := json.Marshal(mixed)
+	caption := owner("local")
+	caption.HostTextAt = len("see these")
+	residentTurn(t, db, id, 1, true, "local:5", store.Message{Text: "see these" + input.FileLines(mixed), Images: json.RawMessage(`[{"mimeType":"image/png","data":"iVBORw0K"}]`), Files: mixedFiles, Source: caption}, "seen")
 	residentTurn(t, db, id, 1, true, "local:3", store.Message{Text: input.FileLines(files), Files: attached, Source: owner("local")}, "saw the file")
 	residentTurn(t, db, id, 1, true, "slack:l:1", store.Message{Text: "slack question", Source: store.Source{Kind: "owner", Via: "slack", Relation: "owner"}}, "slack answer")
 	residentTurn(t, db, id, 1, true, "slack:l:2", store.Message{Text: "peer question", Source: store.Source{Kind: "channel", Via: "slack", Relation: "peer"}}, "peer answer")
@@ -87,7 +93,7 @@ func TestResidentVoiceInputIsTheLocalChatOnly(t *testing.T) {
 
 	preview := voicePreview(t, d, id)
 	want := []localapi.VoiceTurn{{Role: "user", Text: "first question"}, {Role: "assistant", Text: "first answer"}, {Role: "user", Text: spoken},
-		{Role: "assistant", Text: "read it"}, {Role: "assistant", Text: "saw the file"}, {Role: "assistant", Text: "note from a job run"}, {Role: "user", Text: "manual question"}, {Role: "assistant", Text: "explicit reply"}}
+		{Role: "assistant", Text: "read it"}, {Role: "user", Text: "see these"}, {Role: "assistant", Text: "seen"}, {Role: "assistant", Text: "saw the file"}, {Role: "assistant", Text: "note from a job run"}, {Role: "user", Text: "manual question"}, {Role: "assistant", Text: "explicit reply"}}
 	got, _ := json.Marshal(preview.Input)
 	wanted, _ := json.Marshal(want)
 	size := 0

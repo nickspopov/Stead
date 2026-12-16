@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+`resident.react` now stores and sends a standard emoji character as its Slack name (👍 becomes `+1`) and accepts `:name:`; an unknown character is refused before anything is queued, with a hint. Emoji names, custom ones in any script, are kept as given; a skin tone is accepted only on emoji that take one. Resident Chat items carry `attachments` (inputs and published finals) and reactions carry `emoji`, the character to show.
+
+### Resident Chat: attachments and reactions
+
+- Images and files sent from the desktop or Slack now show in the Resident's Chat at their message, as in Activity, including messages without a caption and older messages that stored their files. The agent's published replies show their images too.
+- Chat shows only what the sender wrote: no lines the host appends for attachments (with their staged paths), no Slack location header or thread history, and no host notes on Slack peer messages. Text whose Slack envelope cannot be read is not shown.
+- Reactions show as chips on the message they answer instead of a separate row; a Slack reaction shows its delivery state until it is delivered. A reaction to a message not yet loaded stays a short row until Load earlier brings the message.
+- A reaction queued for Slack as a character before this version is sent by its name; reactions Slack already rejected are not sent again.
+- Voice context is unchanged: reactions, attachment details and Slack messages stay out of it.
+- The emoji table comes from emojibase-data 16.0.3 and emoji-data (both MIT); see `internal/emoji/LICENSE-DATA`.
+
 ## v0.2.4-alpha
 
 ### Changes by default

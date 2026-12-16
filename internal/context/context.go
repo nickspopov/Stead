@@ -645,20 +645,8 @@ func requestBody(m store.Message) (start, end int, ok bool) {
 	text := m.Text[:end]
 	switch {
 	case m.Source.Via == "slack":
-		rest := text
-		if strings.HasPrefix(rest, "<slack_thread_history ") {
-			// History text is XML-escaped, so it cannot contain the closing tag.
-			if _, rest, ok = strings.Cut(rest, "</slack_thread_history>\n"); !ok {
-				return 0, 0, false
-			}
-		}
-		if strings.HasPrefix(rest, "(thread history unavailable: ") {
-			if _, rest, ok = strings.Cut(rest, "\n"); !ok {
-				return 0, 0, false
-			}
-		}
-		header, body, ok := strings.Cut(rest, "\n")
-		if !ok || !strings.HasPrefix(header, "[Slack: ") || !strings.HasSuffix(header, "]") {
+		body, ok := store.SlackBody(text)
+		if !ok {
 			return 0, 0, false
 		}
 		return end - len(body), end, true

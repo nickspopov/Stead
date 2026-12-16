@@ -55,6 +55,8 @@ type ChatPage struct {
 // running, failed, cancelled, interrupted, replied, silent or unsent (a
 // final was written but not selected; its text is never returned). Delivery
 // is the transport state of a Slack item, set by the receipt hook.
+// Attachments of an input or final are numbered as Row.Attachments. Emoji is
+// the character of a reaction to a standard emoji, empty for a custom one.
 type ChatItem struct {
 	Key             string       `json:"key"`
 	Kind            string       `json:"kind"`
@@ -68,6 +70,8 @@ type ChatItem struct {
 	Source          *Source      `json:"source,omitempty"`
 	Outcome         string       `json:"outcome,omitempty"`
 	Delivery        string       `json:"delivery,omitempty"`
+	Attachments     []Attachment `json:"attachments,omitempty"`
+	Emoji           string       `json:"emoji,omitempty"`
 	CreatedAt       *time.Time   `json:"created_at,omitempty"`
 	// InputKey is the target input's key of a Slack final or action, for
 	// the receipt hook only; it is never serialized.

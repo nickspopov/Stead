@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/emoji"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -91,12 +92,17 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 	switch {
 	case payload == nil || strings.TrimSpace(*payload) == "":
 		return nil, argumentError{fmt.Errorf("%s requires non-empty %s", method, map[string]string{"message": "text", "reaction": "emoji"}[action.Kind])}
-	case action.Kind == "reaction" && (strings.HasPrefix(*payload, ":") || strings.HasSuffix(*payload, ":")):
-		return nil, argumentError{errors.New("resident.react: emoji name without surrounding colons")}
 	case a.To != nil && *a.To <= 0:
 		return nil, argumentError{fmt.Errorf("%s: to must be a positive message ID", method)}
 	}
 	action.Text = *payload
+	if action.Kind == "reaction" {
+		name, ok := emoji.Normalize(*payload)
+		if !ok {
+			return nil, fmt.Errorf("resident.react: unknown emoji %q; use an emoji name such as +1 or a standard emoji character", *payload)
+		}
+		action.Text = name
+	}
 	if a.To != nil {
 		action.TargetMessageID = *a.To
 	}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/emoji"
 	"github.com/nickspopov/stead/internal/input"
 )
 
@@ -129,10 +130,10 @@ func (s *Service) ResidentReply(ctx context.Context, actionID string, t Resident
 }
 
 // ResidentReact queues an explicit reaction to the target input message; states as ResidentReply.
-func (s *Service) ResidentReact(ctx context.Context, actionID string, t ResidentTarget, emoji string) (string, error) {
-	name := strings.Trim(emoji, ":")
-	if name == "" {
-		return actionStatus("", fmt.Errorf("%w: emoji required", ErrResidentTarget))
+func (s *Service) ResidentReact(ctx context.Context, actionID string, t ResidentTarget, reaction string) (string, error) {
+	name, ok := emoji.Normalize(reaction)
+	if !ok {
+		return actionStatus("", fmt.Errorf("%w: unknown emoji %q", ErrResidentTarget, reaction))
 	}
 	return actionStatus(s.residentAction(ctx, actionID, t, "react", []string{name}))
 }
@@ -295,9 +296,15 @@ func existingState(states []string) string {
 	return "queued"
 }
 
-// residentReaction adds a queued reaction; one already present counts as accepted.
+// residentReaction adds a queued reaction; one already present counts as
+// accepted. A standard character queued before names were normalized is
+// sent by its name.
 func (s *Service) residentReaction(ctx context.Context, d delivery) (map[string]json.RawMessage, error) {
-	_, err := s.api(ctx, "reactions.add", s.cfg.BotToken, map[string]any{"channel": d.Channel, "timestamp": d.StreamTS, "name": d.Text})
+	name := d.Text
+	if normal, ok := emoji.Normalize(name); ok {
+		name = normal
+	}
+	_, err := s.api(ctx, "reactions.add", s.cfg.BotToken, map[string]any{"channel": d.Channel, "timestamp": d.StreamTS, "name": name})
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Code == "already_reacted" {
 		err = nil

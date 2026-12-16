@@ -106,6 +106,13 @@ func TestResidentExplicitActionsFromPython(t *testing.T) {
  "channel": t(stead.resident.reply, "x", channel="C1"),
  "empty": t(stead.resident.reply, "  "),
  "colons": t(stead.resident.react, ":eyes:"),
+ "glyph": t(stead.resident.react, "👍"),
+ "tone": t(stead.resident.react, "👍🏽"),
+ "alias": t(stead.resident.react, "thumbsup"),
+ "custom": t(stead.resident.react, "custom_name"),
+ "unknown": t(stead.resident.react, "☃ snow"),
+ "misplaced": t(stead.resident.react, "🏽👍"),
+ "untoned": t(stead.resident.react, "🚀🏽"),
  "zero": t(stead.resident.reply, "x", to=0),
 }
 print(json.dumps(out))`), provider.Result{Text: "summary of what I said"})
@@ -115,10 +122,13 @@ print(json.dumps(out))`), provider.Result{Text: "summary of what I said"})
 	if b["reply"].Status != "queued" || b["reply"].Audience != "slack" || b["reply"].To != threadB || b["react"].Status != "queued" {
 		t.Fatalf("thread B actions %+v", b)
 	}
-	if b["again"].Status != "duplicate" || b["again"].ID != b["reply"].ID {
-		t.Fatalf("repeated call %+v", b["again"])
+	if b["again"].Status != "duplicate" || b["again"].ID != b["reply"].ID || b["colons"].Status != "duplicate" || b["colons"].ID != b["react"].ID {
+		t.Fatalf("repeated call %+v %+v", b["again"], b["colons"])
 	}
-	for _, name := range []string{"slack", "channel", "empty", "colons", "zero"} {
+	if !strings.Contains(b["unknown"].Error, `unknown emoji "☃ snow"`) {
+		t.Fatalf("unknown emoji %+v", b["unknown"])
+	}
+	for _, name := range []string{"slack", "channel", "empty", "unknown", "misplaced", "untoned", "zero"} {
 		if b[name].Error == "" || b[name].Status != "" {
 			t.Fatalf("%s accepted: %+v", name, b[name])
 		}
@@ -126,8 +136,15 @@ print(json.dumps(out))`), provider.Result{Text: "summary of what I said"})
 	if !strings.Contains(b["slack"].Error, "resident.reply") {
 		t.Fatalf("slack.reply refusal %q", b["slack"].Error)
 	}
-	if len(transport.sent) != 2 || len(transport.slack) != 0 {
-		t.Fatalf("sent %+v slack %v", transport.sent, transport.slack)
+	var sent []string
+	for _, a := range transport.sent {
+		sent = append(sent, a.Text)
+	}
+	if strings.Join(sent, " ") != "hello B eyes +1 +1::skin-tone-4 thumbsup custom_name" || len(transport.slack) != 0 {
+		t.Fatalf("sent %q slack %v", sent, transport.slack)
+	}
+	if recorded, err := e.Store.ResidentActions(ctx, id, 0, 100); err != nil || len(recorded) != len(transport.sent) {
+		t.Fatalf("recorded %d actions for %d sent: %v", len(recorded), len(transport.sent), err)
 	}
 	for i, a := range transport.sent {
 		if a.InputKey != "slack:B:1" || a.TargetMessageID != threadB || transport.epochs[i] != 1 {
@@ -192,7 +209,7 @@ print(json.dumps(out))`, threadA, hostRow, 1<<40)), provider.Result{Text: ""})
 	if h["assistant"].Error == "" || h["missing"].Error == "" || !strings.Contains(h["restore"].Error, "no backup") {
 		t.Fatalf("host-event refusals %+v", h)
 	}
-	if len(transport.sent) != 3 || transport.sent[2].InputKey != "slack:A:1" {
+	if len(transport.sent) != 7 || transport.sent[6].InputKey != "slack:A:1" {
 		t.Fatalf("sent %+v", transport.sent)
 	}
 }

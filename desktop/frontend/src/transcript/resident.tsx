@@ -16,6 +16,7 @@ import { firstLine, Markdown, Time } from "./body";
 import { DayDivider, hhmm, LoadEarlier } from "./markers";
 import { PendingMessages } from "./pending";
 import { reading, readingKey, sourceJump } from "./reading";
+import { Attachments } from "./step";
 import { chatStore, loadEarlierChat, refreshChat, type ChatStore } from "./resident-chat";
 import { residentView, setResidentView, type ResidentView } from "./resident-mode";
 import { Transcript } from "./rows";
@@ -56,15 +57,54 @@ function inputPrefix(s?: Source): string {
   return s && s.kind !== "owner" ? `${s.name || "Peer"} · ${via}` : via;
 }
 
-/** Audience is the Slack badge and the transport state; a local reply is shown at commit and needs neither. */
+/**
+ * Audience is the Slack badge and the transport state; a local reply is shown at commit and needs neither.
+ * A Slack reaction without a reported state shows it as unknown, as its chip does.
+ */
 function Audience({ item }: { item: ChatItem }) {
   if (item.audience !== "slack") return null;
-  const d = item.delivery ? deliveries[item.delivery] : undefined;
+  const d = item.kind === "reaction" ? pending(item) ?? deliveries.delivered : item.delivery ? deliveries[item.delivery] : undefined;
   return (
     <>
       <Badge>Slack</Badge>
       {d && <Badge tone={d[1]}>{d[0]}</Badge>}
     </>
+  );
+}
+
+/** glyph is a reaction as shown: the Unicode emoji the route resolved, else its stored name. */
+const glyph = (r: ChatItem) => r.emoji ?? `:${r.text?.text ?? ""}:`;
+
+/** pending is the delivery state of a Slack reaction not known to be delivered; a missing one is unknown. */
+function pending(r: ChatItem): [string, Tone] | undefined {
+  if (r.audience !== "slack" || r.delivery === "delivered") return undefined;
+  return deliveries[r.delivery ?? "unknown"] ?? deliveries.unknown;
+}
+
+/** Chips are the reactions on an input, one per emoji; a Slack reaction not yet delivered shows its state. */
+function Chips({ reactions }: { reactions?: ChatItem[] }) {
+  if (!reactions) return null;
+  const groups = new Map<string, ChatItem[]>();
+  for (const r of reactions) groups.set(glyph(r), [...(groups.get(glyph(r)) ?? []), r]);
+  return (
+    <div class="chat-chips">
+      {[...groups].map(([g, rs]) => {
+        const states = new Set(rs.filter((r) => r.audience === "slack").map((r) => `Slack · ${pending(r)?.[0] ?? "Delivered"}`));
+        const label = [rs.length > 1 ? `${rs.length} reactions ${g}` : `Reaction ${g}`, [...states].join("; ")].filter(Boolean).join(" · ");
+        const open = new Map(rs.map(pending).filter((p) => p !== undefined));
+        return (
+          <span key={g} class="chat-chip" role="img" aria-label={label} title={label}>
+            <span class="chat-glyph">{g}</span>
+            {rs.length > 1 && <span class="num">{rs.length}</span>}
+            {[...open].map(([state, tone]) => (
+              <Badge key={state} tone={tone}>
+                {state}
+              </Badge>
+            ))}
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -83,17 +123,32 @@ function Cut({ item }: { item: ChatItem }) {
   return item.text?.truncated ? <p class="chat-note">Shortened here · the full text is in Activity</p> : null;
 }
 
-function ChatRow({ item, items, at, agentName }: { item: ChatItem; items: readonly ChatItem[]; at: number; agentName: string }) {
+interface RowProps {
+  item: ChatItem;
+  items: readonly ChatItem[];
+  at: number;
+  agentName: string;
+  profileId: string;
+  conversationId: string;
+  reactions?: ChatItem[];
+}
+
+function ChatRow({ item, items, at, agentName, profileId, conversationId, reactions }: RowProps) {
   const text = item.text?.text ?? "";
+  const files = <Attachments items={item.attachments} profileId={profileId} conversationId={conversationId} messageId={item.message_id} />;
   let body;
   if (item.kind === "input") {
     const outcome = outcomes[item.outcome ?? ""];
     body = (
       <div class="owner">
-        <div class="bubble">
-          <Markdown text={text} breaks />
-          <Cut item={item} />
-        </div>
+        {text && (
+          <div class="bubble">
+            <Markdown text={text} breaks />
+            <Cut item={item} />
+          </div>
+        )}
+        {files}
+        <Chips reactions={reactions} />
         <span class="cap">
           <Time iso={item.created_at} prefix={inputPrefix(item.source)} />
           {outcome && <span class="chat-outcome">{` · ${outcome}`}</span>}
@@ -103,7 +158,7 @@ function ChatRow({ item, items, at, agentName }: { item: ChatItem; items: readon
   } else if (item.kind === "reaction") {
     body = (
       <div class="event chat-reaction">
-        <span class="t1">Reacted :{text}:</span>
+        <span class="t1">{`Reacted ${glyph(item)}${item.target_message_id ? " to an earlier message" : ""}`}</span>
         <Audience item={item} />
         {item.created_at && <span class="num">· {hhmm(item.created_at)}</span>}
       </div>
@@ -120,19 +175,29 @@ function ChatRow({ item, items, at, agentName }: { item: ChatItem; items: readon
         <Reference item={item} items={items} at={at} />
         <Markdown text={text} />
         <Cut item={item} />
+        {files}
       </div>
     );
   }
   return (
     <div class="item" data-key={item.key} data-kind={item.kind}>
-      {item.kind === "reaction" && <Reference item={item} items={items} at={at} />}
       {body}
     </div>
   );
 }
 
+/** onInputs groups the reactions whose target input is loaded; the others keep a row of their own. */
+function onInputs(items: readonly ChatItem[]): Map<number, ChatItem[]> {
+  const out = new Map<number, ChatItem[]>();
+  for (const i of items) if (i.kind === "input" && i.message_id) out.set(i.message_id, []);
+  for (const i of items) if (i.kind === "reaction" && i.target_message_id) out.get(i.target_message_id)?.push(i);
+  for (const [id, rs] of out) if (!rs.length) out.delete(id);
+  return out;
+}
+
 function ChatList({ chat, agentName }: { chat: ChatStore; agentName: string }) {
   const items = chat.items.value;
+  const reactions = onInputs(items);
   let day = "";
   return (
     <div class="transcript" aria-live="off">
@@ -143,10 +208,14 @@ function ChatList({ chat, agentName }: { chat: ChatStore; agentName: string }) {
         </div>
       )}
       {items.flatMap((item, at) => {
+        if (item.kind === "reaction" && reactions.has(item.target_message_id ?? 0)) return [];
         const d = item.created_at ? new Date(item.created_at).toDateString() : day;
         const divider = d !== day && item.created_at ? <DayDivider key={`day:${d}`} iso={item.created_at} /> : null;
         day = d;
-        return [divider, <ChatRow key={item.key} item={item} items={items} at={at} agentName={agentName} />];
+        const row = (
+          <ChatRow key={item.key} item={item} items={items} at={at} agentName={agentName} profileId={chat.profileId} conversationId={chat.conversationId} reactions={reactions.get(item.message_id ?? 0)} />
+        );
+        return [divider, row];
       })}
       {chat.error.value && <p class="error transcript-error">{chat.error.value}</p>}
     </div>

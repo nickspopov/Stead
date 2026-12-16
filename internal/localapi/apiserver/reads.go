@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nickspopov/stead/internal/emoji"
 	"github.com/nickspopov/stead/internal/hostres"
 	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/kernel"
@@ -733,6 +734,20 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 	if more {
 		page.NextBefore = base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%d:%d", next.NS, next.Source, next.ID))
 	}
+	var ids []int64
+	for _, e := range entries {
+		if e.MessageID != 0 {
+			ids = append(ids, e.MessageID)
+		}
+	}
+	views, err := s.Engine.Store.MessageViews(ctx, id, ids, 1)
+	if err != nil {
+		return err
+	}
+	byID := make(map[int64]store.MessageView, len(views))
+	for _, m := range views {
+		byID[m.ID] = m
+	}
 	for _, e := range entries {
 		text := bounded(e.Text, len(e.Text), limits.MaxTextBytes)
 		item := localapi.ChatItem{Kind: e.Kind, Audience: e.Audience, RunID: e.RunID, MessageID: e.MessageID, ActionSeq: e.ActionSeq, ActionID: e.ActionID,
@@ -741,8 +756,13 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 		case localapi.ChatInput:
 			item.Key = "m:" + strconv.FormatInt(e.MessageID, 10)
 			item.Source = row(store.MessageView{Source: e.Source}, "", nil, nil).Source
+			item.Attachments = attachments(byID[e.MessageID])
 		case localapi.ChatFinal:
 			item.Key = "f:" + strconv.FormatInt(e.MessageID, 10)
+			item.Attachments = attachments(byID[e.MessageID])
+		case localapi.ChatReaction:
+			item.Key = "a:" + strconv.FormatInt(e.ActionSeq, 10)
+			item.Emoji = emoji.Glyph(e.Text)
 		default:
 			item.Key = "a:" + strconv.FormatInt(e.ActionSeq, 10)
 		}

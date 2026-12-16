@@ -371,6 +371,8 @@ func TestResidentActionsTargetTheExactInput(t *testing.T) {
 	queued(s.ResidentReply(ctx, "reply/run-2/call-1", mention, "channel answer"))
 	queued(s.ResidentReact(ctx, "react/run-2/call-2", mention, ":eyes:"))
 	queued(s.ResidentReply(ctx, "reply/run-1/call-1", dm, "dm answer"))
+	// A reaction queued as a character before names were normalized.
+	queued(s.residentAction(ctx, "react/run-1/call-2", dm, "react", []string{"👍"}))
 	deliveryRun(t, s)
 	got := map[string]deliveryCall{}
 	for _, c := range calls()[before:] {
@@ -385,7 +387,10 @@ func TestResidentActionsTargetTheExactInput(t *testing.T) {
 	if c := got["chat.postMessage:D123"]; c.Body["markdown_text"] != "dm answer" {
 		t.Fatalf("DM reply: %+v", c)
 	}
-	if n := len(calls()) - before; n != 3 {
+	if c := got["reactions.add:D123"]; c.Body["timestamp"] != "100" || c.Body["name"] != "+1" {
+		t.Fatalf("legacy reaction: %+v", c)
+	}
+	if n := len(calls()) - before; n != 4 {
 		t.Fatalf("Slack calls %d", n)
 	}
 	if state, err := s.ResidentReply(ctx, "reply/run-2/call-1", mention, "channel answer"); err != nil || state != "queued" {
@@ -397,7 +402,7 @@ func TestResidentActionsTargetTheExactInput(t *testing.T) {
 	if _, err := s.ResidentReply(ctx, "reply/run-2/call-1", dm, "channel answer"); !errors.Is(err, ErrResidentTarget) {
 		t.Fatalf("reused action ID for another audience: %v", err)
 	}
-	if n := deliveryRows(t, s); n != 3 {
+	if n := deliveryRows(t, s); n != 4 {
 		t.Fatalf("outbox rows %d", n)
 	}
 }
@@ -428,6 +433,7 @@ func TestResidentActionsRefuseStaleTargets(t *testing.T) {
 	rejected("not admitted")(s.ResidentReply(ctx, "a4", pending, "x"))
 	rejected("empty text")(s.ResidentReply(ctx, "a5", mention, " "))
 	rejected("empty emoji")(s.ResidentReact(ctx, "a5", mention, "::"))
+	rejected("unknown emoji")(s.ResidentReact(ctx, "a5", mention, "☃ x"))
 	h.mu.Lock()
 	h.dm = false
 	h.mu.Unlock()

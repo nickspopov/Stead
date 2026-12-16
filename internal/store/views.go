@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/input"
@@ -197,6 +198,30 @@ func (s *Store) MessagesAfter(ctx context.Context, conversationID string, after 
 		page, more = page[:limit], true
 	}
 	return page, more, nil
+}
+
+// MessageViews returns the rows of a conversation with the given IDs, at
+// most MaxViewPage, in ID order; missing IDs are left out.
+func (s *Store) MessageViews(ctx context.Context, conversationID string, ids []int64, bytes int) ([]MessageView, error) {
+	if err := validView(max(len(ids), 1), bytes); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []MessageView{}, nil
+	}
+	args := append(clipArgs(bytes), conversationID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageViewColumns+` FROM messages WHERE conversation_id=? AND id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read message views: %w", err)
+	}
+	views, err := scanMessageViews(rows, bytes)
+	if err != nil {
+		return nil, fmt.Errorf("read message views: %w", err)
+	}
+	return views, nil
 }
 
 // MessageImage returns the claimed MIME type and base64 data of one stored

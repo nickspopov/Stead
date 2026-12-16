@@ -8,6 +8,7 @@ import type {
   ChatItem, ChatPage, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
   ResidentInspectionFold, ResidentInspectionRun, ResidentMode, ResidentModeRequest, ResidentPrewarmRoute, ResidentSettings, ResidentSettingsRequest, ResidentSettingsView,
 } from "../src/bridge/types";
+import type { Row } from "../src/transcript/body";
 import { repo } from "./content";
 import { bt, Daemon, type Spec } from "./fixture";
 import type { Scenario } from "./scenarios";
@@ -115,6 +116,16 @@ const residentRuns: { id: string; rows: Spec[] }[] = [
     { t: "owner", via: "slack", text: "Remind me to send the invoice after lunch." },
     { t: "assistant", text: "Done: a reminder at 14:00 in this DM." },
   ] },
+  { id: "run-r6", rows: [
+    { t: "owner", text: "", attachments: [{ index: 0, kind: "image", mime: "image/png", bytes: 184_000, name: "dashboard.png" }] },
+    { t: "assistant", text: "That is the billing dashboard: the March total is missing the studio invoice, so the sum is 1,200 short." },
+  ] },
+  { id: "run-r7", rows: [
+    { t: "owner", via: "slack", text: "Here is the invoice and the logo they asked for.", attachments: [
+      { index: 0, kind: "image", mime: "image/png", bytes: 42_000, name: "logo.png" },
+      { index: 1, kind: "file", mime: "application/pdf", bytes: 96_000, name: "invoice-design-studio.pdf" },
+    ] },
+  ] },
   { id: "run-r3", rows: [
     { t: "job", job_kind: "heartbeat", name: "heartbeat", text: "Heartbeat: check the inbox and the calendar." },
     { t: "step", code: "print(stead.call(\"calendar.today\"))", stdout: "no new events" },
@@ -138,9 +149,9 @@ function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, hist
   const data = d.addConversation(meta, [...earlier, ...residentRuns].map((r) => ({ ...r, status: "completed" as const })), Date.now() - 4 * 3600_000 - history * 27 * 60_000, 9 * 60_000);
   const runRows = (run: string) => data.rows.filter((r) => r.run_id === run);
   const input = (run: string, outcome: string): ChatItem => {
-    const row = runRows(run)[0];
+    const row: Row = runRows(run)[0];
     const slack = row.source?.via === "slack";
-    return { key: `m:${row.id}`, kind: "input", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, text: row.text, source: row.source, outcome, created_at: row.created_at };
+    return { key: `m:${row.id}`, kind: "input", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, text: row.text, source: row.source, outcome, created_at: row.created_at, ...(row.attachments ? { attachments: row.attachments } : {}) };
   };
   const final = (run: string, delivery?: string): ChatItem => {
     const rows = runRows(run);
@@ -148,17 +159,20 @@ function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, hist
     const slack = rows[0].source?.via === "slack";
     return { key: `m:${row.id}`, kind: "final", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, target_message_id: rows[0].id, text: row.text, created_at: row.created_at, ...(delivery ? { delivery } : {}) };
   };
-  const last = runRows("run-r5")[0];
-  const action = (seq: number, kind: "message" | "reaction", text: string, delivery: string): ChatItem => ({
-    key: `a:${seq}`, kind, audience: "slack", run_id: "run-r5", action_seq: seq, action_id: `act-${seq}`, target_message_id: last.id, text: bt(text), delivery, created_at: last.created_at,
-  });
+  const action = (seq: number, run: string, kind: "message" | "reaction", text: string, extra: Partial<ChatItem>): ChatItem => {
+    const target = runRows(run)[0];
+    return { key: `a:${seq}`, kind, audience: "slack", run_id: run, action_seq: seq, action_id: `act-${seq}`, target_message_id: target.id, text: bt(text), created_at: target.created_at, ...extra };
+  };
   const chat = [
     ...earlier.flatMap((r) => [input(r.id, "replied"), final(r.id)]),
     input("run-r1", "replied"), final("run-r1"),
     input("run-r2", "replied"), final("run-r2", "delivered"),
+    input("run-r6", "replied"), final("run-r6"), action(3, "run-r6", "reaction", "white_check_mark", { audience: "local", emoji: "✅" }),
+    input("run-r7", "silent"), action(4, "run-r7", "reaction", "+1", { emoji: "👍", delivery: "delivered" }),
+    action(5, "run-r7", "reaction", "shipit", { delivery: "queued" }),
     input("run-r4", "silent"),
-    input("run-r5", "replied"), action(1, "reaction", "eyes", "delivered"),
-    action(2, "message", "Almost: the draft is in notes/onboarding.md. Two open questions are at the top; I need your call on the second one.", "unknown"),
+    input("run-r5", "replied"), action(1, "run-r5", "reaction", "eyes", { emoji: "👀", delivery: "delivered" }),
+    action(2, "run-r5", "message", "Almost: the draft is in notes/onboarding.md. Two open questions are at the top; I need your call on the second one.", { delivery: "unknown" }),
   ];
   meta.resident!.local_reply = localMark(chat);
   return chat;

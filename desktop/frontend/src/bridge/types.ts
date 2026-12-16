@@ -1,6 +1,7 @@
 // DTOs of the local API (internal/localapi/types.go) and the desktop
 // envelopes (desktop/app.go). Field names are the JSON names.
 
+import type { Attachment } from "../transcript/step";
 import type { RunUsage } from "./capabilities";
 
 export interface ApiError {
@@ -227,6 +228,10 @@ export interface ChatItem {
   /** Slack actions only; recorded is not delivered. */
   delivery?: string;
   created_at?: string;
+  /** Inputs and finals only, numbered as on the message's transcript row. */
+  attachments?: Attachment[];
+  /** Reactions only: the Unicode glyph of text when known; absent for custom names. */
+  emoji?: string;
 }
 
 /** GET …/conversations/{id}/chat (capability "resident.chat"); items oldest first. */

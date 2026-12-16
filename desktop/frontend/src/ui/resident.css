@@ -1,3 +1,8 @@
 .chat-mode{position:sticky;top:0;z-index:2;display:flex;justify-content:flex-end;align-items:center;gap:var(--s2);margin-top:var(--s2);padding:var(--s2) 0;background:var(--bg-canvas)}
 .chat-note{margin:0 0 var(--s1);font:var(--t-caption);color:var(--text-3)}
 .chat-reaction .badge{flex:none}
+.chat-chips{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s1);max-width:min(85%,var(--bubble-max));margin-top:var(--s1)}
+.chat-chip{display:inline-flex;align-items:center;gap:var(--s1);height:var(--s5);padding:0 var(--s2);border:1px solid var(--line);border-radius:var(--r-full);background:var(--bg-sunken);font:var(--t-small);color:var(--text-2)}
+.chat-glyph{font:var(--t-body)}
+.owner>.attachments{justify-content:flex-end;max-width:min(85%,var(--bubble-max));margin:var(--s1) 0 0}
+.owner>.bubble+.attachments{margin-top:var(--s2)}
