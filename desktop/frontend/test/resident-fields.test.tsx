@@ -28,6 +28,7 @@ const base = (): ResidentSettings => ({
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
   prewarmMinutes: 0,
+  voiceInstructions: "",
 });
 const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView => ({
   mode: "on",
@@ -37,6 +38,7 @@ const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView =>
   units: { budgetTokens: "estimated tokens of the visible context" },
   applies: "A change starts no run and wakes nothing.",
   instructions: "# Instructions\nexact text",
+  voiceCallInstructions: "You are the voice of Resident.",
   slackEnabled: false,
   prewarm: "unsupported",
   ...over,
@@ -95,6 +97,7 @@ const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) =
   el.value = value;
   await act(() => void el.dispatchEvent(new Event("input", { bubbles: true })));
 };
+const block = () => root.querySelector("pre[aria-label='Instructions preview']");
 const click = async (el: HTMLElement) => {
   await act(() => el.click());
   await flush();
@@ -104,7 +107,7 @@ test("unchanged settings show the view's exact block, prewarm honestly and no da
   info.value = { slack_enabled: true, capabilities: [] } as never;
   const onChange = vi.fn();
   await show(<ResidentFields profileId="default" view={view()} settings={base()} onChange={onChange} disabled={false} />);
-  expect(root.querySelector("pre")!.textContent).toBe("# Instructions\nexact text");
+  expect(block()!.textContent).toBe("# Instructions\nexact text");
   expect(root.textContent).toContain("Unavailable");
   expect(root.textContent).toContain("Nothing is sent to keep the cache");
   expect(root.querySelector("#rf-prewarm")).toBeNull();
@@ -121,12 +124,12 @@ test("unchanged settings show the view's exact block, prewarm honestly and no da
 test("a changed draft is previewed by the daemon and shown as text only for that draft", async () => {
   const draft = { ...base(), instructions: { ...base().instructions, recall: false } };
   await show(<ResidentFields profileId="default" view={view()} settings={draft} onChange={() => {}} disabled={false} />);
-  expect(root.querySelector("pre")).toBeNull();
+  expect(block()).toBeNull();
   expect(root.textContent).toContain("Updating the preview");
   await flush(300);
   expect(app.ResidentSave).toHaveBeenCalledTimes(1);
   expect(app.ResidentSave.mock.calls[0][1]).toEqual({ revision: "rev1", settings: draft, preview: true });
-  const pre = root.querySelector("pre")!;
+  const pre = block()!;
   expect(pre.textContent).toBe("<b>preview</b>");
   expect(pre.querySelector("b")).toBeNull();
 
@@ -134,19 +137,50 @@ test("a changed draft is previewed by the daemon and shown as text only for that
   await show(<ResidentFields profileId="default" view={view()} settings={{ ...draft, foldTokens: 99999 }} onChange={() => {}} disabled={false} />);
   await flush(300);
   expect(root.querySelector("[role=alert]")!.textContent).toContain("fold must be smaller");
-  expect(root.querySelector("pre")).toBeNull();
+  expect(block()).toBeNull();
 });
 
 test("an empty block says so; disabled fields stay readable; Slack shows only when enabled", async () => {
   info.value = { slack_enabled: false, capabilities: [] } as never;
   const settings = { ...base(), prompt: "Be brief." };
   await show(<ResidentFields profileId="default" view={view({ mode: "off", slackEnabled: true, instructions: "", settings })} settings={settings} onChange={() => {}} disabled />);
-  expect(root.querySelector("pre")).toBeNull();
+  expect(block()).toBeNull();
   expect(root.textContent).toContain("no Instructions block");
   expect(input<HTMLTextAreaElement>("rf-prompt").disabled).toBe(true);
   expect(input<HTMLTextAreaElement>("rf-prompt").value).toBe("Be brief.");
   expect(input<HTMLInputElement>("rf-dm").disabled).toBe(true);
   expect(root.textContent).toContain("9 of 65,536 bytes");
+});
+
+test("voice instructions are edited with a byte count and previewed exactly with the transcript as of now", async () => {
+  const onChange = vi.fn();
+  app.ResidentVoicePreview = vi.fn<Handler>((p) => reply({ input: [{ role: "user", text: "Morning." }, { role: "assistant", text: "Morning. Three things today." }], messages: 2, bytes: 35 }, p as string));
+  const voiceBlock = () => root.querySelector("pre[aria-label='Voice instructions preview']")?.textContent;
+  await show(<ResidentFields profileId="default" view={view()} settings={base()} onChange={onChange} disabled={false} residentId="res" />);
+  expect(voiceBlock()).toBe("You are the voice of Resident.");
+  expect(root.textContent).toContain("0 of 8,192 bytes");
+  expect(root.textContent).toContain("Applies from the next call");
+  expect(root.textContent).toContain("Text already sent to OpenAI cannot be recalled.");
+  await type(input<HTMLTextAreaElement>("rf-voice"), "Speak slowly.");
+  expect(onChange).toHaveBeenLastCalledWith({ ...base(), voiceInstructions: "Speak slowly." });
+  expect(app.ResidentVoicePreview).not.toHaveBeenCalled();
+
+  const draft = { ...base(), voiceInstructions: "Speak slowly." };
+  app.ResidentSave.mockImplementation((p, req) => reply({ ...view(), settings: (req as { settings: ResidentSettings }).settings, voiceCallInstructions: "You are the voice of Resident.\n\nSpeak slowly." }, p as string));
+  await show(<ResidentFields profileId="default" view={view()} settings={draft} onChange={onChange} disabled={false} residentId="res" />);
+  expect(root.textContent).toContain("13 of 8,192 bytes");
+  await flush(300);
+  expect(app.ResidentSave.mock.calls.at(-1)![1]).toEqual({ revision: "rev1", settings: draft, preview: true });
+  expect(voiceBlock()).toBe("You are the voice of Resident.\n\nSpeak slowly.");
+
+  const details = root.querySelector<HTMLDetailsElement>("section[aria-label='Voice calls'] details")!;
+  details.open = true;
+  await act(() => void details.dispatchEvent(new Event("toggle")));
+  await flush();
+  expect(app.ResidentVoicePreview).toHaveBeenCalledWith("default", "res");
+  expect(details.textContent).toContain("As of now");
+  expect(details.textContent).toContain("2 messages, 35 bytes of text");
+  expect([...root.querySelectorAll("ol[aria-label='Transcript preview'] li")].map((li) => li.textContent)).toEqual(["You Morning.", "Resident Morning. Three things today."]);
 });
 
 const granted = { ...base(), prewarmDailyLimit: 8, prewarmMinutes: 45 };

@@ -25,10 +25,11 @@ const settings: ResidentSettings = {
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
   prewarmMinutes: 0,
+  voiceInstructions: "",
 };
 const granted = { ...settings, prewarmDailyLimit: 8, prewarmMinutes: 45 };
 const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView => ({
-  mode: "on", epoch: 1, revision: "r1", settings, units: {}, applies: "", instructions: "", slackEnabled: false, prewarm: "available", ...over,
+  mode: "on", epoch: 1, revision: "r1", settings, units: {}, applies: "", instructions: "", voiceCallInstructions: "", slackEnabled: false, prewarm: "available", ...over,
 });
 
 let settingsView: ResidentSettingsView;

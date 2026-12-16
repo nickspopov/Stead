@@ -25,6 +25,9 @@ type ResidentSettings struct {
 	// minutes; a positive value needs a positive PrewarmDailyLimit.
 	PrewarmDailyLimit int `json:"prewarmDailyLimit"`
 	PrewarmMinutes    int `json:"prewarmMinutes"`
+	// VoiceInstructions, at most 8192 UTF-8 bytes, is appended to the
+	// instructions of the Resident's voice calls from the next call.
+	VoiceInstructions string `json:"voiceInstructions"`
 }
 
 // ResidentSlack routes the owner's Slack direct messages and @mentions to the
@@ -48,17 +51,19 @@ type ResidentInstructions struct {
 // Mode is on, stopping, off or absent; without a Resident, Settings are the
 // defaults a new one starts with, Epoch is 0 and Revision is empty.
 // Instructions is the exact Instructions block the next run would show, empty
-// when it shows none.
+// when it shows none; VoiceCallInstructions the exact instructions the next
+// voice call of the Resident would send.
 type ResidentSettingsView struct {
-	SlackEnabled bool              `json:"slackEnabled"`
-	Mode         string            `json:"mode"`
-	Epoch        int64             `json:"epoch"`
-	Revision     string            `json:"revision"`
-	Settings     ResidentSettings  `json:"settings"`
-	Units        map[string]string `json:"units"`
-	Applies      string            `json:"applies"`
-	Instructions string            `json:"instructions"`
-	Prewarm      string            `json:"prewarm"`
+	SlackEnabled          bool              `json:"slackEnabled"`
+	Mode                  string            `json:"mode"`
+	Epoch                 int64             `json:"epoch"`
+	Revision              string            `json:"revision"`
+	Settings              ResidentSettings  `json:"settings"`
+	Units                 map[string]string `json:"units"`
+	Applies               string            `json:"applies"`
+	Instructions          string            `json:"instructions"`
+	Prewarm               string            `json:"prewarm"`
+	VoiceCallInstructions string            `json:"voiceCallInstructions"`
 }
 
 // ResidentSettingsRequest is POST /v1/profiles/{profile}/resident/settings:

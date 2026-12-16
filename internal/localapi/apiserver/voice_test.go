@@ -24,19 +24,19 @@ func TestVoiceTranscriptRoutes(t *testing.T) {
 		frames []localapi.VoiceFrame
 		want   bool
 	}{{0, hello, true}, {0, hello, false}, {1, hi, true}} {
-		if ok, err := d.client.AppendVoice(ctx, conv, "rtc_1", batch.seq, batch.frames); ok != batch.want || err != nil {
+		if ok, err := d.client.AppendVoice(ctx, conv, "rtc_1", batch.seq, batch.frames, 0); ok != batch.want || err != nil {
 			t.Fatalf("append %d: %v %v", batch.seq, ok, err)
 		}
 	}
 	for name, code := range map[string]string{
-		"conflict": apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "rtc_1", 1, hello); return err }()),
-		"gap":      apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "rtc_1", 3, hi); return err }()),
-		"call id":  apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "a/b", 0, hi); return err }()),
+		"conflict": apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "rtc_1", 1, hello, 0); return err }()),
+		"gap":      apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "rtc_1", 3, hi, 0); return err }()),
+		"call id":  apiCode(func() error { _, err := d.client.AppendVoice(ctx, conv, "a/b", 0, hi, 0); return err }()),
 		"delegation": apiCode(func() error {
-			_, err := d.client.AppendVoice(ctx, conv, "rtc_2", 0, []localapi.VoiceFrame{{Speaker: "delegation", Text: "x"}})
+			_, err := d.client.AppendVoice(ctx, conv, "rtc_2", 0, []localapi.VoiceFrame{{Speaker: "delegation", Text: "x"}}, 0)
 			return err
 		}()),
-		"missing": apiCode(func() error { _, err := d.client.AppendVoice(ctx, "missing", "rtc_1", 0, hi); return err }()),
+		"missing": apiCode(func() error { _, err := d.client.AppendVoice(ctx, "missing", "rtc_1", 0, hi, 0); return err }()),
 	} {
 		want := map[string]string{"conflict": localapi.CodeConflict, "gap": localapi.CodeConflict, "call id": localapi.CodeInvalidRequest, "delegation": localapi.CodeInvalidRequest, "missing": localapi.CodeNotFound}[name]
 		if code != want {
@@ -60,7 +60,7 @@ func TestVoiceTranscriptRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = d.client.AppendVoice(ctx, child.ID, "rtc_2", 0, hi); apiCode(err) != localapi.CodeReadOnly {
+	if _, err = d.client.AppendVoice(ctx, child.ID, "rtc_2", 0, hi, 0); apiCode(err) != localapi.CodeReadOnly {
 		t.Fatalf("child append: %v", err)
 	}
 	if _, err = d.client.VoiceHistory(ctx, child.ID, 0); apiCode(err) != localapi.CodeReadOnly {

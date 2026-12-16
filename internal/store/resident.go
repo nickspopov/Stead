@@ -28,6 +28,9 @@ const (
 
 const maxResidentPromptBytes = 64 * 1024
 
+// MaxResidentVoiceInstructionsBytes bounds ResidentSettings.VoiceInstructions.
+const MaxResidentVoiceInstructionsBytes = 8192
+
 // Prewarm bounds: requests per UTC day, and idle minutes within a one-hour cache lifetime.
 const (
 	MaxPrewarmDailyLimit = 36
@@ -70,6 +73,9 @@ type ResidentSettings struct {
 	// existed decode both as 0: no grant.
 	PrewarmDailyLimit int `json:"prewarmDailyLimit"`
 	PrewarmMinutes    int `json:"prewarmMinutes"`
+	// VoiceInstructions is appended to the instructions of the Resident's
+	// voice calls; rows stored before it existed decode it as "".
+	VoiceInstructions string `json:"voiceInstructions"`
 }
 
 type ResidentState struct {
@@ -89,6 +95,8 @@ func (r ResidentSettings) Validate() error {
 	switch {
 	case len(r.Prompt) > maxResidentPromptBytes || !utf8.ValidString(r.Prompt):
 		return fmt.Errorf("resident settings: prompt must be valid UTF-8 of at most %d bytes: %w", maxResidentPromptBytes, ErrInvalidState)
+	case len(r.VoiceInstructions) > MaxResidentVoiceInstructionsBytes || !utf8.ValidString(r.VoiceInstructions):
+		return fmt.Errorf("resident settings: voice instructions must be valid UTF-8 of at most %d bytes: %w", MaxResidentVoiceInstructionsBytes, ErrInvalidState)
 	case r.BudgetTokens <= 0 || r.TailTokens <= 0 || r.SegmentTokens <= 0 || r.FoldTokens <= 0:
 		return fmt.Errorf("resident settings: token sizes must be positive: %w", ErrInvalidState)
 	case r.TailTokens >= r.BudgetTokens || r.SegmentTokens >= r.BudgetTokens:

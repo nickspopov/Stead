@@ -14,6 +14,7 @@ import (
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/input"
+	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/provider"
 )
 
@@ -96,6 +97,9 @@ func TestLocalSteerJoinsActiveResidentTurn(t *testing.T) {
 	}
 	if _, err = send("stale", "stale epoch", host.ModeSteer, state.Epoch+1); !errors.Is(err, engine.ErrResidentOff) {
 		t.Fatalf("steer of another epoch: %v", err)
+	}
+	if _, err = f.h.SendInput(ctx, host.InputRequest{RequestID: "voice", ConversationID: id, Text: "spoken", Voice: true}); !errors.Is(err, engine.ErrResidentOff) {
+		t.Fatalf("voice input without the call's epoch: %v", err)
 	}
 	steer, err := send("steer", "also this", host.ModeSteer, state.Epoch)
 	if err != nil || steer.Mode != host.ModeSteer {
@@ -187,5 +191,12 @@ func TestLocalSteerJoinsActiveResidentTurn(t *testing.T) {
 	}
 	if f.slack.count() != 0 {
 		t.Fatalf("local input reached Slack: %+v", f.slack.sent)
+	}
+	named := localapi.ChannelRequestID("voice", "n1")
+	if _, err = f.h.SendChannel(ctx, host.ChannelRequest{RequestID: named, ConversationID: id, Channel: "voice", ID: "n1", Sender: "peer", Trust: host.TrustPeer, Text: "from a channel named voice"}); err != nil {
+		t.Fatalf("a channel named voice is not voice input: %v", err)
+	}
+	if work := waitWork(t, f.h, named, "completed", "failed"); work.WorkStatus != "completed" {
+		t.Fatalf("channel %+v", work)
 	}
 }

@@ -153,6 +153,9 @@ export const ResidentInspection = (p: string, runsBefore = 0, foldsBefore = 0) =
 export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[], epoch: number) =>
   scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, mode, attachmentIDs, epoch);
 
+/** ResidentVoicePreview reads the starting transcript of a Resident voice call. */
+export const ResidentVoicePreview = (p: string, conversationID: string) => scoped<api.ResidentVoicePreview>("ResidentVoicePreview", p, conversationID);
+
 /** requestID makes a client request id; retries of one command reuse it. */
 export function requestID(): string {
   const bytes = new Uint8Array(16);

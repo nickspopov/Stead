@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -100,7 +101,7 @@ func TestResidentPrewarmSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := s.Resident(ctx, id)
-	if err != nil || state.Settings != DefaultResidentSettings() || state.Settings.PrewarmDailyLimit != 0 || state.Settings.PrewarmMinutes != 0 {
+	if err != nil || state.Settings != DefaultResidentSettings() || state.Settings.PrewarmDailyLimit != 0 || state.Settings.PrewarmMinutes != 0 || state.Settings.VoiceInstructions != "" {
 		t.Fatalf("legacy row: %v %+v", err, state.Settings)
 	}
 	for name, prewarm := range map[string][2]int{
@@ -135,5 +136,20 @@ func TestResidentPrewarmSettings(t *testing.T) {
 	}
 	if got, err := s.Resident(ctx, id); err != nil || got.Settings != next {
 		t.Fatalf("stored %v %+v", err, got.Settings)
+	}
+}
+
+func TestResidentVoiceInstructionsSetting(t *testing.T) {
+	for name, text := range map[string]string{"over 8192 bytes": strings.Repeat("x", MaxResidentVoiceInstructionsBytes+1), "invalid UTF-8": "\xff"} {
+		next := DefaultResidentSettings()
+		next.VoiceInstructions = text
+		if err := next.Validate(); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+	}
+	next := DefaultResidentSettings()
+	next.VoiceInstructions = strings.Repeat("\u20ac", MaxResidentVoiceInstructionsBytes/3)
+	if err := next.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

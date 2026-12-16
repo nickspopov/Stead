@@ -253,7 +253,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	artifactDir := filepath.Join(home, "artifacts")
-	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, ResidentSystem: residentSystem, SlackConfigured: d.command == "slack" || d.slackSlot != nil, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens}}
+	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, ResidentSystem: residentSystem, SlackConfigured: d.command == "slack" || d.slackSlot != nil, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens, VoiceName: d.voiceName()}}
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
@@ -431,8 +431,16 @@ func (d *daemonRuntime) apiConfig(state func() string) (apiserver.Config, error)
 	return apiserver.Config{
 		Host: d.host, Hub: d.hub, ChatReceipts: d.host.ChatReceipts, Instance: hex.EncodeToString(instance[:]),
 		SlackEnabled: d.slack != nil || d.slackSlot != nil, State: state, ProfileID: profile,
-		VoiceRoot: root, VoiceName: profileName(profile, d.config.Name),
+		VoiceRoot: root,
 	}, nil
+}
+
+// voiceName is the agent's name in the instructions of its voice calls.
+func (d *daemonRuntime) voiceName() string {
+	if d.root == "" {
+		return profileName(localapi.DefaultProfile, d.config.Name)
+	}
+	return profileName(d.profile, d.config.Name)
 }
 
 // startWork starts the scheduler and kernel maintenance.

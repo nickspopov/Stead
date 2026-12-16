@@ -200,17 +200,34 @@ describe("web host events", () => {
 
 test("web voice calls are profile scoped and cannot mutate the shared key", async () => {
   const { App, calls } = setup(() => json({ sdp: "answer", appended: true }));
-  expect(await App.VoiceSession("other", "chat", "offer")).toMatchObject({ data: "answer" });
+  expect(await App.VoiceSession("other", "chat", "offer", 0)).toMatchObject({ data: "answer" });
   await App.VoiceSettings("other");
   await App.SetVoice("other", "cedar");
   await App.PreviewVoice("other", "ash", "offer");
   await App.VoiceHistory("other", "chat", 0);
-  expect(await App.AppendVoice("other", "chat", "id", 0, [])).toMatchObject({ data: true });
-  await App.SubmitVoice("other", "request", "chat", "Check this", "Earlier");
+  expect(await App.AppendVoice("other", "chat", "id", 0, [], 0)).toMatchObject({ data: true });
+  await App.SubmitVoice("other", "request", "chat", "Check this", "Earlier", 0);
   for (const name of ["SetVoiceKey", "RemoveVoiceKey"]) await expect(App[name]("other")).rejects.toContain("unsupported");
   expect(calls.map(c => c.url)).toEqual([
     "conversations/chat/voice/session", "voice/settings", "voice/settings", "voice/preview",
     "conversations/chat/voice?before=0", "conversations/chat/voice", "commands",
   ].map(p => `/v1/profiles/other/${p}`));
-  expect(JSON.parse(String(calls.at(-1)?.body)).payload).toEqual({ text: "Check this", mode: "follow_up", voice: { context: "Earlier" } });
+  expect(calls.map(c => JSON.parse(String(c.body ?? "null")))).toEqual([
+    { sdp: "offer" }, null, { voice: "cedar" }, { voice: "ash", sdp: "offer" }, null, { call_id: "id", seq: 0, frames: [] },
+    { request_id: "request", type: "input.submit", conversation_id: "chat", payload: { text: "Check this", mode: "follow_up", voice: { context: "Earlier" } } },
+  ]);
+});
+
+test("web Resident voice calls carry the epoch and read the transcript preview", async () => {
+  const { App, calls } = setup(() => json({ sdp: "answer", appended: true, input: [], messages: 0, bytes: 0 }));
+  await App.VoiceSession("p", "res", "offer", 4);
+  await App.AppendVoice("p", "res", "id", 2, [], 4);
+  await App.SubmitVoice("p", "request", "res", "Check this", "", 4);
+  expect(await App.ResidentVoicePreview("p", "res")).toMatchObject({ data: { input: [], messages: 0, bytes: 0 } });
+  expect(calls.map(c => [c.method ?? "GET", c.url, JSON.parse(String(c.body ?? "null"))])).toEqual([
+    ["POST", "/v1/profiles/p/conversations/res/voice/session", { sdp: "offer", epoch: 4 }],
+    ["POST", "/v1/profiles/p/conversations/res/voice", { call_id: "id", seq: 2, frames: [], epoch: 4 }],
+    ["POST", "/v1/profiles/p/commands", { request_id: "request", type: "input.submit", conversation_id: "res", payload: { text: "Check this", mode: "follow_up", voice: { context: "" }, resident_epoch: 4 } }],
+    ["GET", "/v1/profiles/p/conversations/res/voice/preview", null],
+  ]);
 });

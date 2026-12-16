@@ -41,10 +41,19 @@ func (a *App) RemoveVoiceKey(profile string) (Reply[bool], error) {
 }
 
 // VoiceSession exchanges the page's WebRTC offer for the SDP answer of a
-// voice session in a local root conversation.
-func (a *App) VoiceSession(profile, conversationID, sdp string) (Reply[string], error) {
+// voice session in a local root conversation; epoch is the Resident's epoch
+// for a Resident call, else 0.
+func (a *App) VoiceSession(profile, conversationID, sdp string, epoch int64) (Reply[string], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (string, error) {
-		return c.VoiceSession(ctx, conversationID, sdp)
+		return c.VoiceSession(ctx, conversationID, sdp, epoch)
+	})
+}
+
+// ResidentVoicePreview reads the conversation a Resident voice call started
+// now would begin with.
+func (a *App) ResidentVoicePreview(profile, conversationID string) (Reply[localapi.ResidentVoicePreview], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentVoicePreview, error) {
+		return c.ResidentVoicePreview(ctx, conversationID)
 	})
 }
 

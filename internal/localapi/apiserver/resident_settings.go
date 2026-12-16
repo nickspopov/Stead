@@ -22,6 +22,7 @@ func residentStoreSettings(settings localapi.ResidentSettings) (store.ResidentSe
 		FoldTokens: settings.FoldTokens, MergeFanIn: settings.MergeFanIn,
 		Instructions:      store.ResidentInstructions(settings.Instructions),
 		PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
+		VoiceInstructions: settings.VoiceInstructions,
 	}
 	if err := converted.Validate(); err != nil {
 		return store.ResidentSettings{}, invalid("%v", err)
@@ -39,8 +40,10 @@ func (s *server) residentSettingsView(view engine.ResidentSettingsView) localapi
 			FoldTokens: settings.FoldTokens, MergeFanIn: settings.FanIn(),
 			Instructions:      localapi.ResidentInstructions(settings.Instructions),
 			PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
+			VoiceInstructions: settings.VoiceInstructions,
 		},
-		SlackEnabled: s.Engine.Config.SlackConfigured, Units: view.Units, Applies: view.Applies, Instructions: view.Instructions, Prewarm: view.Prewarm}
+		SlackEnabled: s.Engine.Config.SlackConfigured, Units: view.Units, Applies: view.Applies, Instructions: view.Instructions, Prewarm: view.Prewarm,
+		VoiceCallInstructions: view.VoiceCallInstructions}
 }
 
 func (s *server) residentSettings(w http.ResponseWriter, r *http.Request) error {

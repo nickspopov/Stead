@@ -50,6 +50,8 @@ func TestLiveVoiceBindingsForwardToTheDaemon(t *testing.T) {
 			json.NewEncoder(w).Encode(localapi.VoiceSDP{SDP: "v=0 preview answer"})
 		case "/v1/profiles/kira/conversations/c1/voice/session":
 			json.NewEncoder(w).Encode(localapi.VoiceSDP{SDP: "v=0 answer"})
+		case "/v1/profiles/kira/conversations/c1/voice/preview":
+			json.NewEncoder(w).Encode(localapi.ResidentVoicePreview{Input: []localapi.VoiceTurn{{Role: "user", Text: "hi"}}, Messages: 1, Bytes: 2})
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			json.NewEncoder(w).Encode(localapi.Error{Code: localapi.CodeUnavailable, Message: "voice is not configured"})
@@ -81,13 +83,16 @@ func TestLiveVoiceBindingsForwardToTheDaemon(t *testing.T) {
 	if got, err := app.RemoveVoiceKey("kira"); err != nil || got.Data {
 		t.Fatalf("remove key %+v %v", got, err)
 	}
-	if got, err := app.VoiceSession("kira", "c1", "v=0 offer"); err != nil || got.Data != "v=0 answer" {
+	if got, err := app.VoiceSession("kira", "c1", "v=0 offer", 3); err != nil || got.Data != "v=0 answer" {
 		t.Fatalf("session %+v %v", got, err)
+	}
+	if got, err := app.ResidentVoicePreview("kira", "c1"); err != nil || got.Data.Messages != 1 || got.Data.Input[0].Text != "hi" {
+		t.Fatalf("voice preview %+v %v", got, err)
 	}
 	if got, err := app.PreviewVoice("kira", "juni", "v=0 sendrecv"); err != nil || got.Data != "v=0 preview answer" {
 		t.Fatalf("preview %+v %v", got, err)
 	}
-	_, err = app.VoiceSession("kira", "c2", "v=0 offer")
+	_, err = app.VoiceSession("kira", "c2", "v=0 offer", 0)
 	var page localapi.Error
 	if err == nil || json.Unmarshal([]byte(err.Error()), &page) != nil || page.Code != localapi.CodeUnavailable {
 		t.Fatalf("daemon error: %v", err)
@@ -97,7 +102,8 @@ func TestLiveVoiceBindingsForwardToTheDaemon(t *testing.T) {
 		`POST /voice/settings {"voice":"cedar"}`,
 		`POST /voice/key {"key":"sk-test-0123456789abcdef"}`,
 		"DELETE /voice/key ",
-		`POST /conversations/c1/voice/session {"sdp":"v=0 offer"}`,
+		`POST /conversations/c1/voice/session {"sdp":"v=0 offer","epoch":3}`,
+		"GET /conversations/c1/voice/preview ",
 		`POST /voice/preview {"voice":"juni","sdp":"v=0 sendrecv"}`,
 		`POST /conversations/c2/voice/session {"sdp":"v=0 offer"}`,
 	}

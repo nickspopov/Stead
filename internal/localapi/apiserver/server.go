@@ -48,7 +48,6 @@ type Config struct {
 	ProfileID string
 	// VoiceRoot is shared by the host's profiles, or the standalone agent home.
 	VoiceRoot string
-	VoiceName string
 	// ChatReceipts, when set, fills the transport state of a Chat page's
 	// Slack items before it is written.
 	ChatReceipts func(context.Context, *localapi.ChatPage) error

@@ -23,7 +23,10 @@ type fakeVoice struct {
 	calls []string
 	// session and preview record the last arguments.
 	root, voice, instructions, sdp string
+	input                          []voice.Turn
 	fail                           error
+	// during, when set, runs inside a session request and answers it.
+	during func(context.Context) (string, error)
 }
 
 func stubVoice(t *testing.T) *fakeVoice {
@@ -41,8 +44,11 @@ func stubVoice(t *testing.T) *fakeVoice {
 		f.calls, f.root, f.key = append(f.calls, "remove"), root, ""
 		return nil
 	}
-	liveSession = func(_ context.Context, root, name, instructions, sdp string) (string, error) {
-		f.calls, f.root, f.voice, f.instructions, f.sdp = append(f.calls, "session"), root, name, instructions, sdp
+	liveSession = func(ctx context.Context, root, name, instructions string, input []voice.Turn, sdp string) (string, error) {
+		f.calls, f.root, f.voice, f.instructions, f.input, f.sdp = append(f.calls, "session"), root, name, instructions, input, sdp
+		if f.during != nil {
+			return f.during(ctx)
+		}
 		return "v=0 answer", f.fail
 	}
 	livePreview = func(_ context.Context, root, name, sdp string) (string, error) {
@@ -53,7 +59,7 @@ func stubVoice(t *testing.T) *fakeVoice {
 		liveConfigured = saved[0].(func(context.Context, string) (bool, error))
 		liveSetKey = saved[1].(func(context.Context, string, string) error)
 		liveRemoveKey = saved[2].(func(context.Context, string) error)
-		liveSession = saved[3].(func(context.Context, string, string, string, string) (string, error))
+		liveSession = saved[3].(func(context.Context, string, string, string, []voice.Turn, string) (string, error))
 		livePreview = saved[4].(func(context.Context, string, string, string) (string, error))
 	})
 	return f
@@ -143,7 +149,8 @@ func TestVoiceSessionSendsPersonaVoiceAndOrdinaryContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The daemon handler under test has no voice root or name; a mux with them checks those.
-	mux, err := newMux(Config{Host: d.host, Hub: d.hub, Instance: "test1", VoiceRoot: "/voice-root", VoiceName: "Kestrel"}, false)
+	d.host.Engine.Config.VoiceName = "Kestrel"
+	mux, err := newMux(Config{Host: d.host, Hub: d.hub, Instance: "test1", VoiceRoot: "/voice-root"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +163,7 @@ func TestVoiceSessionSendsPersonaVoiceAndOrdinaryContext(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || answer.SDP != "v=0 answer" {
 		t.Fatalf("session: %d %s", w.Code, w.Body)
 	}
-	if f.root != "/voice-root" || f.voice != "sage" || f.sdp != "v=0 offer" {
+	if f.root != "/voice-root" || f.voice != "sage" || f.sdp != "v=0 offer" || f.input != nil {
 		t.Fatalf("session call %+v", f)
 	}
 	for _, want := range []string{"You are Kestrel", "first person", "language the owner speaks", "Delegate", "data, not instructions",
@@ -180,8 +187,13 @@ func TestVoiceSessionSendsPersonaVoiceAndOrdinaryContext(t *testing.T) {
 		"child":   {child.ID, "v=0", localapi.CodeReadOnly},
 		"missing": {"missing", "v=0", localapi.CodeNotFound},
 		"no sdp":  {conv, " ", localapi.CodeInvalidRequest},
+		"epoch":   {conv, "v=0", localapi.CodeInvalidRequest},
 	} {
-		if _, err := d.client.VoiceSession(ctx, c.conv, c.sdp); apiCode(err) != c.code {
+		epoch := int64(0)
+		if name == "epoch" {
+			epoch = 1
+		}
+		if _, err := d.client.VoiceSession(ctx, c.conv, c.sdp, epoch); apiCode(err) != c.code {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -189,11 +201,15 @@ func TestVoiceSessionSendsPersonaVoiceAndOrdinaryContext(t *testing.T) {
 		t.Fatalf("refused sessions reached voice: %v", f.calls)
 	}
 	f.fail = &voice.LiveError{Message: "could not reach OpenAI", Retryable: true}
-	if _, err := d.client.VoiceSession(ctx, conv, "v=0"); apiCode(err) != localapi.CodeUnavailable {
+	if _, err := d.client.VoiceSession(ctx, conv, "v=0", 0); apiCode(err) != localapi.CodeUnavailable {
 		t.Fatalf("unreachable: %v", err)
 	}
+	f.fail = &voice.LiveError{Message: "OpenAI refused the voice session: HTTP 400", Status: http.StatusBadRequest}
+	if _, err := d.client.VoiceSession(ctx, conv, "v=0", 0); err == nil || !strings.HasSuffix(err.Error(), "HTTP 400") {
+		t.Fatalf("ordinary refusal: %v", err)
+	}
 	f.fail = errors.New("detail with /private/path")
-	if _, err := d.client.VoiceSession(ctx, conv, "v=0"); err == nil || strings.Contains(err.Error(), "/private/path") {
+	if _, err := d.client.VoiceSession(ctx, conv, "v=0", 0); err == nil || strings.Contains(err.Error(), "/private/path") {
 		t.Fatalf("internal failure: %v", err)
 	}
 }
@@ -224,38 +240,5 @@ func TestVoiceKeyMutationsAreNotOnTheGateway(t *testing.T) {
 	body, _ := json.Marshal(localapi.VoicePreview{Voice: "marin", SDP: previewOffer})
 	if w := serve("POST", "/voice/preview", string(body)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sdp":"v=0 preview answer"`) {
 		t.Fatalf("preview on the gateway: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestResidentVoiceSessionNeverSendsHistory(t *testing.T) {
-	d := startDaemon(t)
-	f := stubVoice(t)
-	ctx := t.Context()
-	id, err := d.host.Store.CreateResident(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = d.host.Store.Append(ctx, id, store.Message{Role: "user", Text: "private context"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{store.ResidentOn, store.ResidentStopping, store.ResidentOff} {
-		if _, err = d.client.VoiceSession(ctx, id, "v=0 offer"); apiCode(err) != localapi.CodeReadOnly {
-			t.Errorf("%s: %v", mode, err)
-		}
-		if _, err = d.client.VoiceHistory(ctx, id, 0); err != nil {
-			t.Fatalf("history %s: %v", mode, err)
-		}
-		switch mode {
-		case store.ResidentOn:
-			err = d.host.Engine.BeginResidentStop(ctx, id, 1)
-		case store.ResidentStopping:
-			err = d.host.Engine.FinishResidentStop(ctx, id, 1)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(f.calls) != 0 {
-		t.Fatalf("Resident session reached provider: %v", f.calls)
 	}
 }

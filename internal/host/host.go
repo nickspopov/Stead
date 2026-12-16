@@ -651,6 +651,12 @@ func (h *Host) admit(ctx context.Context, first Receipt, text string, attachment
 	if err == nil && source.Kind == "owner" && source.Via == "voice" && origin != OriginLocal {
 		err = fmt.Errorf("%w: voice input needs a local root conversation", ErrUnsupported)
 	}
+	if err == nil && source.Kind == "owner" && source.Via == "voice" && residentEpoch == 0 {
+		var resident bool
+		if resident, err = h.Engine.Store.IsResident(ctx, first.ConversationID); err == nil && resident {
+			err = fmt.Errorf("%w: voice input to the Resident must name the epoch of its call", engine.ErrResidentOff)
+		}
+	}
 	if err == nil && residentEpoch != 0 {
 		if epoch, epochErr := h.Engine.ResidentEpoch(ctx, first.ConversationID); epochErr != nil || epoch != residentEpoch {
 			err = engine.ErrResidentOff

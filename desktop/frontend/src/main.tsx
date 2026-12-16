@@ -63,7 +63,7 @@ function ComposerSlot({ store, conversation }: ConversationProps) {
       composer={composerFor(store.profileId)}
       capabilities={capabilities}
       showHints={prefs.value.keyHints}
-      actions={!conversation.resident && slots.voice && <slots.voice.controls store={store} conversation={conversation} />}
+      actions={slots.voice && <slots.voice.controls store={store} conversation={conversation} />}
       submit={submitterFor(store.profileId)}
       allowEmpty={hasReady(store.profileId, conversation.id)}
       attachments={<AttachTray profileId={store.profileId} conversationId={conversation.id} />}

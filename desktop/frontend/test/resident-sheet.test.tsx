@@ -51,6 +51,7 @@ const settings: ResidentSettings = {
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
   prewarmMinutes: 0,
+  voiceInstructions: "",
 };
 const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView => ({
   mode: "on",
@@ -60,6 +61,7 @@ const view = (over: Partial<ResidentSettingsView> = {}): ResidentSettingsView =>
   units: {},
   applies: "Applies from the next run.",
   instructions: "",
+  voiceCallInstructions: "",
   slackEnabled: false,
   prewarm: "unsupported",
   ...over,

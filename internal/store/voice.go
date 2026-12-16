@@ -122,8 +122,11 @@ func validVoiceFrames(frames []VoiceFrame) error {
 // AppendVoice stores frame batch seq of call in conversation. Batches start
 // at 0 and arrive in order; a repeated batch with the same frames is a no-op
 // and answers false, with other frames it fails with ErrInvalidState, as do a
-// gap and a call stored before frames existed.
-func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq int, frames []VoiceFrame) (bool, error) {
+// gap and a call stored before frames existed. epoch is the Resident epoch of
+// the call, 0 for an ordinary conversation; a Resident accepts frames only
+// while On at that epoch, checked in the writing transaction
+// (ErrResidentNotOn).
+func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq int, frames []VoiceFrame, epoch int64) (bool, error) {
 	if !voiceCallID.MatchString(call) {
 		return false, fmt.Errorf("%w: call id must match %s", ErrVoiceInvalid, voiceCallID)
 	}
@@ -147,12 +150,18 @@ func (s *Store) AppendVoice(ctx context.Context, conversation, call string, seq 
 	if err = conversationExists(ctx, tx, conversation); err != nil {
 		return false, err
 	}
-	var blocked bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM resident WHERE conversation_id=? AND mode<>'on')`, conversation).Scan(&blocked); err != nil {
-		return false, err
-	}
-	if blocked {
-		return false, fmt.Errorf("resident voice transcript is read-only: %w", ErrInvalidState)
+	var mode string
+	var current int64
+	err = tx.QueryRowContext(ctx, `SELECT mode,epoch FROM resident WHERE conversation_id=?`, conversation).Scan(&mode, &current)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if epoch != 0 {
+			return false, fmt.Errorf("%w: epoch is only for the Resident", ErrVoiceInvalid)
+		}
+	case err != nil:
+		return false, fmt.Errorf("append voice: %w", err)
+	case mode != ResidentOn || current != epoch:
+		return false, fmt.Errorf("resident voice transcript at epoch %d: %w", epoch, ErrResidentNotOn)
 	}
 	var last, frameTotal, textTotal int
 	var lastFrames sql.NullString

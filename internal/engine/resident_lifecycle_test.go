@@ -78,7 +78,7 @@ func TestResidentStopRecoveryAndReadOnly(t *testing.T) {
 	if _, err = e.RequestCompaction(ctx, id, ""); err == nil {
 		t.Fatal("compaction admitted")
 	}
-	if _, err = db.AppendVoice(ctx, id, "call", 0, []store.VoiceFrame{{Speaker: store.VoiceOwner, Text: "test", EndMS: 100}}); !errors.Is(err, store.ErrInvalidState) {
+	if _, err = db.AppendVoice(ctx, id, "call", 0, []store.VoiceFrame{{Speaker: store.VoiceOwner, Text: "test", EndMS: 100}}, 1); !errors.Is(err, store.ErrResidentNotOn) {
 		t.Fatal(err)
 	}
 	if history, err := db.Messages(ctx, id); err != nil || len(history) != 0 || calls != 0 {
@@ -97,10 +97,10 @@ func TestResidentStopRecoveryAndReadOnly(t *testing.T) {
 	if err = e.StartResident(ctx, id, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err = e.requireResidentEpoch(ctx, id, 1); !errors.Is(err, ErrResidentOff) {
+	if err = e.RequireResidentEpoch(ctx, id, 1); !errors.Is(err, ErrResidentOff) {
 		t.Fatal(err)
 	}
-	if err = e.requireResidentEpoch(ctx, id, 2); err != nil || calls != 1 {
+	if err = e.RequireResidentEpoch(ctx, id, 2); err != nil || calls != 1 {
 		t.Fatal(calls, err)
 	}
 	if state, err = db.Resident(ctx, id); err != nil || state.OnSinceNS == 0 {

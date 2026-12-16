@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS resident_actions_local ON resident_actions(conversati
 const (
 	chatInputsQuery = `SELECT m.id,m.text,m.source,m.created_ns,COALESCE(i.input_key,''),COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.reply,''),
     COALESCE(r.input_message_id=m.id OR i.message_id IS NOT NULL,0),r.final_target_id IS NOT NULL,COALESCE(f.text,''),
-    EXISTS(SELECT 1 FROM resident_actions a WHERE a.target_message_id=m.id)
+    EXISTS(SELECT 1 FROM resident_actions a WHERE a.target_message_id=m.id),m.files IS NOT NULL
 FROM messages m LEFT JOIN run_inputs i ON i.message_id=m.id LEFT JOIN runs r ON r.id=COALESCE(i.run_id,m.run_id) LEFT JOIN messages f ON f.id=r.final_message_id
 WHERE m.conversation_id=? AND ` + residentChatCandidate + ` AND m.created_ns<=? AND (m.created_ns<? OR m.id<?)
 ORDER BY m.created_ns DESC,m.id DESC LIMIT ?`
@@ -95,9 +95,12 @@ type ResidentChatEntry struct {
 	Text            string
 	Source          *Source
 	Outcome         string
-	CreatedNS       int64
-	position        ResidentChatCursor
-	skip            bool
+	// Attached marks an input that carried files; with Source.HostTextAt 0
+	// its whole text is lines the host appended.
+	Attached  bool
+	CreatedNS int64
+	position  ResidentChatCursor
+	skip      bool
 }
 
 // keyset returns the bounds of source src strictly before cursor c: every
@@ -168,7 +171,7 @@ func (s *Store) chatInputs(ctx context.Context, id string, before ResidentChatCu
 		e := ResidentChatEntry{Kind: "input"}
 		var source, status, reply, final string
 		var linked, finalSelected, acted bool
-		if err = rows.Scan(&e.MessageID, &e.Text, &source, &e.CreatedNS, &e.InputKey, &e.RunID, &status, &reply, &linked, &finalSelected, &final, &acted); err != nil {
+		if err = rows.Scan(&e.MessageID, &e.Text, &source, &e.CreatedNS, &e.InputKey, &e.RunID, &status, &reply, &linked, &finalSelected, &final, &acted, &e.Attached); err != nil {
 			return nil, err
 		}
 		e.position = ResidentChatCursor{NS: e.CreatedNS, Source: chatInput, ID: e.MessageID}

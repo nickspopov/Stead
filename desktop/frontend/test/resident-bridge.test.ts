@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import { generation } from "../src/bridge/events";
 import type { ResidentSettings } from "../src/bridge/types";
-import { Resident, ResidentCreate, ResidentHeartbeat, ResidentInspection, ResidentMode, ResidentSave, ResidentSettings as ReadSettings, SubmitResident } from "../src/bridge/wails";
+import { Resident, ResidentCreate, ResidentHeartbeat, ResidentInspection, ResidentMode, ResidentSave, ResidentSettings as ReadSettings, SubmitResident, ResidentVoicePreview } from "../src/bridge/wails";
 import { createWebHost, webGeneration, type WebDeps } from "../src/web/host";
 
 const settings: ResidentSettings = {
@@ -17,6 +17,7 @@ const settings: ResidentSettings = {
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
   prewarmMinutes: 0,
+  voiceInstructions: "",
 };
 const resident = { id: "r1", mode: "on", epoch: 2 };
 const calls: [string, unknown[]][] = [];
@@ -46,6 +47,7 @@ test("Resident bindings pass the profile first and their arguments in order", as
   await SubmitResident("p1", "q3", "r1", "hello", "follow_up", ["s1"], 2);
   await ResidentInspection("p1");
   await ResidentInspection("p1", 0, 9);
+  await ResidentVoicePreview("p1", "r1");
   expect(calls.map(([name, args]) => [name, args.length])).toEqual([
     ["Resident", 1],
     ["ResidentCreate", 3],
@@ -56,6 +58,7 @@ test("Resident bindings pass the profile first and their arguments in order", as
     ["SubmitResident", 7],
     ["ResidentInspection", 3],
     ["ResidentInspection", 3],
+    ["ResidentVoicePreview", 2],
   ]);
   expect(calls[6][1]).toEqual(["p1", "q3", "r1", "hello", "follow_up", ["s1"], 2]);
   expect(calls[7][1]).toEqual(["p1", 0, 0]);

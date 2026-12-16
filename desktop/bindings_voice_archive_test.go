@@ -59,8 +59,8 @@ func TestVoiceBindingsForwardToTheDaemon(t *testing.T) {
 	}
 
 	frames := []localapi.VoiceFrame{{Speaker: "owner", StartMS: 0, EndMS: 800, Text: "hi"}}
-	ok, err := app.AppendVoice("default", "c1", "rtc_1", 2, frames)
-	if err != nil || !ok.Data || !reflect.DeepEqual(appended, localapi.VoiceAppend{CallID: "rtc_1", Seq: 2, Frames: frames}) {
+	ok, err := app.AppendVoice("default", "c1", "rtc_1", 2, frames, 4)
+	if err != nil || !ok.Data || !reflect.DeepEqual(appended, localapi.VoiceAppend{CallID: "rtc_1", Seq: 2, Frames: frames, Epoch: 4}) {
 		t.Fatalf("append %+v %v, daemon got %+v", ok, err, appended)
 	}
 	page, err := app.VoiceHistory("default", "c1", 42)

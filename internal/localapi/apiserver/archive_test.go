@@ -105,7 +105,7 @@ func TestArchivesListReadSearchAndRefuseMutations(t *testing.T) {
 	if err = d.client.DeleteStaged(ctx, titled, "missing"); apiCode(err) != localapi.CodeReadOnly {
 		t.Fatalf("delete staged attachment: %v", err)
 	}
-	if _, err = d.client.AppendVoice(ctx, titled, "call", 0, nil); apiCode(err) != localapi.CodeReadOnly {
+	if _, err = d.client.AppendVoice(ctx, titled, "call", 0, nil, 0); apiCode(err) != localapi.CodeReadOnly {
 		t.Fatalf("voice: %v", err)
 	}
 	if snapshot, err = d.client.Snapshot(ctx, titled, 1); err != nil || snapshot.Conversation.LastRun != nil || snapshot.Queue.Pending != 0 || len(snapshot.Queue.Items) != 0 {

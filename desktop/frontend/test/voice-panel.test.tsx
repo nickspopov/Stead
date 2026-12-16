@@ -44,6 +44,9 @@ test("controls show in any profile's writable local root conversations", () => {
     ["default", { origin: "slack" }, false],
     ["default", { origin: "child", parent_id: "c0" }, false],
     ["default", { writable: false }, false],
+    ["default", { resident: { mode: "on", epoch: 3, local_reply: { message_id: 0, action_seq: 0 } } }, true],
+    ["default", { resident: { mode: "stopping", epoch: 3, local_reply: { message_id: 0, action_seq: 0 } } }, false],
+    ["default", { resident: { mode: "off", epoch: 3, local_reply: { message_id: 0, action_seq: 0 } } }, false],
   ];
   for (const [profile, over, shown] of cases) {
     act(() => render(<VoiceControls store={profileStore(profile)} conversation={{ ...conv, ...over }} />, root));
@@ -55,7 +58,7 @@ test("Voice starts a session for this conversation, reopens it here and is disab
   const store = profileStore("default");
   act(() => render(<VoiceControls store={store} conversation={conv} />, root));
   act(() => button("Voice")!.click());
-  expect(ctl.startVoice).toHaveBeenCalledWith("default", "c1", "Trip plan");
+  expect(ctl.startVoice).toHaveBeenCalledWith("default", "c1", "Trip plan", 0);
 
   act(() => {
     voice.value = state();
@@ -70,6 +73,13 @@ test("Voice starts a session for this conversation, reopens it here and is disab
     voice.value = state({ conversationID: "c2", title: "Other" });
   });
   expect(button("Voice")!.disabled).toBe(true);
+});
+
+test("a Resident call is bound to the epoch on screen", () => {
+  const resident = { ...conv, resident: { mode: "on" as const, epoch: 7, local_reply: { message_id: 0, action_seq: 0 } } };
+  act(() => render(<VoiceControls store={profileStore("default")} conversation={resident} />, root));
+  act(() => button("Voice")!.click());
+  expect(ctl.startVoice).toHaveBeenCalledWith("default", "c1", "Trip plan", 7);
 });
 
 test("Voice calls toggles this conversation's calls in the side panel", () => {

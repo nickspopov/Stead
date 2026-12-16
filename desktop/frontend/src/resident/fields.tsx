@@ -1,9 +1,9 @@
 // Resident settings fields: voice prompt, communication, Agreement guard,
-// context sizes and Instructions with the exact preview the daemon renders.
+// context sizes, Instructions and voice calls with the exact previews the daemon renders.
 // Name, model, mode and heartbeat belong to the sheet and heartbeat.tsx.
 
 import { useEffect, useState } from "preact/hooks";
-import type { ApiError, ResidentInstructions, ResidentSettings, ResidentSettingsView } from "../bridge/types";
+import type { ApiError, ResidentInstructions, ResidentSettings, ResidentSettingsView, ResidentVoicePreview } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { Button } from "../ui";
 import "../ui/agent.css";
@@ -15,10 +15,13 @@ export interface ResidentFieldsProps {
   settings: ResidentSettings;
   onChange: (next: ResidentSettings) => void;
   disabled: boolean;
+  /** The Resident's conversation; absent before creation, when there is no transcript to preview. */
+  residentId?: string;
 }
 
-/** Mirrors the store limit; the daemon enforces it. */
+/** Mirror the store limits; the daemon enforces them. */
 export const PROMPT_LIMIT = 64 * 1024;
+export const VOICE_INSTRUCTIONS_LIMIT = 8 * 1024;
 
 const sizes: { key: "budgetTokens" | "tailTokens" | "segmentTokens" | "foldTokens" | "mergeFanIn"; label: string }[] = [
   { key: "budgetTokens", label: "Context budget" },
@@ -57,12 +60,13 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 interface Preview {
   key: string;
   text: string;
+  voice: string;
   error: string;
 }
 
 /**
- * usePreview returns the Instructions block for settings. The view's block is
- * exact for the view's settings; any other draft is rendered by a daemon
+ * usePreview returns the Instructions block and the voice call instructions for
+ * settings. The view's texts are exact for the view's settings; any other draft is rendered by a daemon
  * preview, and until that answer arrives no text is shown as current.
  */
 function usePreview(profileId: string, view: ResidentSettingsView, settings: ResidentSettings): Preview | null {
@@ -76,8 +80,8 @@ function usePreview(profileId: string, view: ResidentSettingsView, settings: Res
     let live = true;
     const timer = setTimeout(() => {
       bridge.ResidentSave(profileId, { revision: view.revision, settings, preview: true }).then(
-        (v) => live && setPreview({ key, text: v.instructions, error: "" }),
-        (err: ApiError) => live && !bridge.isStale(err) && setPreview({ key, text: "", error: err?.message ?? String(err) }),
+        (v) => live && setPreview({ key, text: v.instructions, voice: v.voiceCallInstructions, error: "" }),
+        (err: ApiError) => live && !bridge.isStale(err) && setPreview({ key, text: "", voice: "", error: err?.message ?? String(err) }),
       );
     }, 250);
     return () => {
@@ -86,9 +90,112 @@ function usePreview(profileId: string, view: ResidentSettingsView, settings: Res
     };
   }, [profileId, view.revision, key, own]);
   if (own) {
-    return { key, text: view.instructions, error: "" };
+    return { key, text: view.instructions, voice: view.voiceCallInstructions, error: "" };
   }
   return preview?.key === key ? preview : null;
+}
+
+/** Transcript reads the starting transcript of a call started now, each time the preview opens. */
+function Transcript({ profileId, residentId }: { profileId: string; residentId: string }) {
+  const [preview, setPreview] = useState<ResidentVoicePreview | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    bridge.ResidentVoicePreview(profileId, residentId).then(
+      (p) => live && setPreview(p),
+      (err: ApiError) => live && !bridge.isStale(err) && setError(err?.message ?? String(err)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [profileId, residentId]);
+  if (error) {
+    return (
+      <p class="as-note err" role="alert">
+        {error}
+      </p>
+    );
+  }
+  if (!preview) {
+    return (
+      <p class="as-note" role="status">
+        Reading the chat…
+      </p>
+    );
+  }
+  if (!preview.input.length) {
+    return <p class="as-note">A call started now begins with no earlier chat.</p>;
+  }
+  return (
+    <>
+      <p class="as-note">
+        {preview.messages.toLocaleString("en-US")} messages, {preview.bytes.toLocaleString("en-US")} bytes of text, oldest first.
+      </p>
+      <ol class="rf-preview rf-transcript" aria-label="Transcript preview">
+        {preview.input.map((m, i) => (
+          <li key={i}>
+            <b>{m.role === "user" ? "You" : "Resident"}</b> {m.text}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function VoiceCalls({ profileId, residentId, settings, set, preview, disabled }: { profileId: string; residentId?: string; settings: ResidentSettings; set: (patch: Partial<ResidentSettings>) => void; preview: Preview | null; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const used = bytes(settings.voiceInstructions);
+  return (
+    <section class="as-sec" aria-label="Voice calls">
+      <header class="as-sec-h">
+        <h3 class="t1">Voice calls</h3>
+      </header>
+      <p class="as-note">
+        While the Resident is on, you can talk with it by voice. A separate voice model holds the call and hands your requests to the Resident, which may answer later in chat or not at all. Your voice, the
+        instructions and the starting transcript below are sent to OpenAI.
+      </p>
+      <p class="as-note">
+        Ending the call or turning the Resident off closes it from the window that holds it. Stead itself cannot end a connected call: if that window misses the change, the call can go on until you end
+        it, but nothing more from it reaches the Resident. Text already sent to OpenAI cannot be recalled.
+      </p>
+      <label class="as-label" for="rf-voice">
+        Voice instructions
+      </label>
+      <p class="as-note">Personal style for calls, such as pace, tone or language. This is not memory. Applies from the next call; a call in progress keeps the instructions it started with.</p>
+      <textarea
+        id="rf-voice"
+        class="field rf-prompt"
+        rows={4}
+        value={settings.voiceInstructions}
+        disabled={disabled}
+        spellcheck
+        onInput={(e) => set({ voiceInstructions: (e.target as HTMLTextAreaElement).value })}
+      />
+      <p class={used > VOICE_INSTRUCTIONS_LIMIT ? "as-note err" : "as-note"}>
+        {used.toLocaleString("en-US")} of {VOICE_INSTRUCTIONS_LIMIT.toLocaleString("en-US")} bytes
+      </p>
+      <details onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>Preview</summary>
+        <p class="as-note">As of now: what a call started now would send. It can differ when the call starts if the chat or the settings change.</p>
+        <p class="as-label">Instructions</p>
+        {preview === null ? (
+          <p class="as-note" role="status">
+            Updating the preview…
+          </p>
+        ) : preview.error ? (
+          <p class="as-note err" role="alert">
+            {preview.error}
+          </p>
+        ) : (
+          <pre class="rf-preview" aria-label="Voice instructions preview">
+            {preview.voice}
+          </pre>
+        )}
+        <p class="as-label">Starting transcript</p>
+        {!residentId ? <p class="as-note">The first call begins with no earlier chat.</p> : open && <Transcript profileId={profileId} residentId={residentId} />}
+      </details>
+    </section>
+  );
 }
 
 function Check(props: { id: string; label: string; checked: boolean; disabled: boolean; onChange: (v: boolean) => void; help?: string }) {
@@ -245,7 +352,7 @@ function CacheMaintenance({ view, settings, set, disabled }: { view: ResidentSet
   );
 }
 
-export function ResidentFields({ profileId, view, settings, onChange, disabled }: ResidentFieldsProps) {
+export function ResidentFields({ profileId, view, settings, onChange, disabled, residentId }: ResidentFieldsProps) {
   const set = (patch: Partial<ResidentSettings>) => onChange({ ...settings, ...patch });
   const preview = usePreview(profileId, view, settings);
   const promptBytes = bytes(settings.prompt);
@@ -278,6 +385,8 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled }
           {promptBytes.toLocaleString("en-US")} of {PROMPT_LIMIT.toLocaleString("en-US")} bytes
         </p>
       </section>
+
+      <VoiceCalls profileId={profileId} residentId={residentId} settings={settings} set={set} preview={preview} disabled={disabled} />
 
       <section class="as-sec" aria-label="Communication">
         <header class="as-sec-h">

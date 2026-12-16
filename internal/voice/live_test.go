@@ -48,7 +48,7 @@ func liveAnswer(w http.ResponseWriter, _ *http.Request) {
 
 func TestSessionAndPreviewRequests(t *testing.T) {
 	requests := fakeLive(t, liveKeyFor, liveAnswer)
-	if got, err := Session(context.Background(), "/root", "cedar", "be brief", "v=0 offer"); err != nil || got != "v=0 answer" {
+	if got, err := Session(context.Background(), "/root", "cedar", "be brief", nil, "v=0 offer"); err != nil || got != "v=0 answer" {
 		t.Fatalf("session: %q %v", got, err)
 	}
 	if got, err := Preview(context.Background(), "/root", "juni", "v=0 preview"); err != nil || got != "v=0 answer" {
@@ -62,6 +62,19 @@ func TestSessionAndPreviewRequests(t *testing.T) {
 		`"instructions":"` + previewInstructions + `","model":"gpt-live-1.1"},"transport":{"sdp":"v=0 preview","type":"webrtc"}}]`
 	if string(data) != want {
 		t.Fatalf("requests\n got %s\nwant %s", data, want)
+	}
+}
+
+func TestSessionInputTurns(t *testing.T) {
+	requests := fakeLive(t, liveKeyFor, liveAnswer)
+	input := []Turn{{Role: "user", Text: "hi"}, {Role: "assistant", Text: "hello"}}
+	if _, err := Session(context.Background(), "/root", "cedar", "be brief", input, "v=0 offer"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal((*requests)[0]["session"].(map[string]any)["input"])
+	want := `[{"content":[{"text":"hi","type":"input_text"}],"role":"user","type":"message"},{"content":[{"text":"hello","type":"output_text"}],"role":"assistant","type":"message"}]`
+	if string(data) != want {
+		t.Fatalf("input\n got %s\nwant %s", data, want)
 	}
 }
 
@@ -83,9 +96,9 @@ func TestLiveFailuresAreSafe(t *testing.T) {
 		"no sdp": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated); w.Write([]byte(`{}`)) }, false},
 	} {
 		fakeLive(t, liveKeyFor, c.handler)
-		_, err := Session(context.Background(), "/root", "marin", "instructions", "v=0")
+		_, err := Session(context.Background(), "/root", "marin", "instructions", nil, "v=0")
 		var live *LiveError
-		if !errors.As(err, &live) || live.Retryable != c.retryable ||
+		if !errors.As(err, &live) || live.Retryable != c.retryable || (name == "refused") != (live.Status == http.StatusUnauthorized) ||
 			strings.Contains(err.Error(), testLiveKey) || strings.Contains(err.Error(), "instructions") {
 			t.Errorf("%s: %#v", name, err)
 		}

@@ -289,7 +289,7 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
         disabled={!on}
         onApplied={() => void reload()}
       />
-      <ResidentFields profileId={profileId} view={latest} settings={draft} onChange={setDraft} disabled={!on || busy} />
+      <ResidentFields profileId={profileId} view={latest} settings={draft} onChange={setDraft} disabled={!on || busy} residentId={resident.id} />
       {outdated && (
         <div class="resident-stale" role="alert">
           <p>The settings changed elsewhere since you started editing. Keep applies only the settings you changed onto the newest ones.</p>

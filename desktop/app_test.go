@@ -28,7 +28,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemorySearch", "MemoryStats", "MemoryTree",
 		"Model", "Models", "Occurrences", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
 		"Receipt", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
-		"ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
+		"ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
 		"Search", "SetBoardState", "SetModel", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
 		"StageClipboardFile", "StageDropped", "Stop", "Submit", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}

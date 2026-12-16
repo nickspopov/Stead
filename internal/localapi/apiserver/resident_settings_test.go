@@ -18,7 +18,8 @@ func settingsBody(t *testing.T, revision string, preview bool, edit func(setting
 	t.Helper()
 	settings := map[string]any{"slack": map[string]any{"dm": false, "mentions": true}, "autoReply": false, "prompt": "Be brief.", "agreement": true,
 		"budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 6, "prewarmDailyLimit": 24, "prewarmMinutes": 45,
-		"instructions": map[string]any{"communication": true, "folding": false, "recall": true, "memory": false, "heartbeat": false, "selfManagement": true}}
+		"voiceInstructions": "Call me captain.",
+		"instructions":      map[string]any{"communication": true, "folding": false, "recall": true, "memory": false, "heartbeat": false, "selfManagement": true}}
 	body := map[string]any{"revision": revision, "settings": settings, "preview": preview}
 	if edit != nil {
 		edit(body)
@@ -51,7 +52,7 @@ func TestResidentSettingsRoutes(t *testing.T) {
 		t.Fatalf("absent read %d %+v", status, absent)
 	}
 	status, preview, _ := settingsRequest(t, d, http.MethodPost, settingsBody(t, "", true, nil))
-	if status != http.StatusOK || preview.Mode != localapi.ResidentModeAbsent || !preview.Settings.Agreement || preview.Settings.MergeFanIn != 6 ||
+	if status != http.StatusOK || preview.Mode != localapi.ResidentModeAbsent || !preview.Settings.Agreement || preview.Settings.MergeFanIn != 6 || !strings.HasSuffix(preview.VoiceCallInstructions, "Call me captain.") ||
 		!strings.Contains(preview.Instructions, "## Recall") || strings.Contains(preview.Instructions, "## Memory") {
 		t.Fatalf("absent preview %d %+v", status, preview)
 	}
@@ -81,14 +82,18 @@ func TestResidentSettingsRoutes(t *testing.T) {
 		"unknown flag": func(b map[string]any) {
 			b["settings"].(map[string]any)["instructions"].(map[string]any)["weather"] = true
 		},
-		"string boolean":         func(b map[string]any) { b["settings"].(map[string]any)["agreement"] = "yes" },
-		"zero fan-in":            func(b map[string]any) { b["settings"].(map[string]any)["mergeFanIn"] = 0 },
-		"omitted prewarm limit":  func(b map[string]any) { delete(b["settings"].(map[string]any), "prewarmDailyLimit") },
-		"null prewarm minutes":   func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = nil },
-		"prewarm limit over 36":  func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 37 },
-		"prewarm minutes 39":     func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = 39 },
-		"minutes without limit":  func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 0 },
-		"tail over budget":       func(b map[string]any) { b["settings"].(map[string]any)["tailTokens"] = 90000 },
+		"string boolean":        func(b map[string]any) { b["settings"].(map[string]any)["agreement"] = "yes" },
+		"zero fan-in":           func(b map[string]any) { b["settings"].(map[string]any)["mergeFanIn"] = 0 },
+		"omitted prewarm limit": func(b map[string]any) { delete(b["settings"].(map[string]any), "prewarmDailyLimit") },
+		"null prewarm minutes":  func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = nil },
+		"prewarm limit over 36": func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 37 },
+		"prewarm minutes 39":    func(b map[string]any) { b["settings"].(map[string]any)["prewarmMinutes"] = 39 },
+		"minutes without limit": func(b map[string]any) { b["settings"].(map[string]any)["prewarmDailyLimit"] = 0 },
+		"tail over budget":      func(b map[string]any) { b["settings"].(map[string]any)["tailTokens"] = 90000 },
+		"omitted voice":         func(b map[string]any) { delete(b["settings"].(map[string]any), "voiceInstructions") },
+		"voice over 8192 bytes": func(b map[string]any) {
+			b["settings"].(map[string]any)["voiceInstructions"] = strings.Repeat("x", 8193)
+		},
 		"write without revision": func(b map[string]any) { b["revision"] = "" },
 	} {
 		if status, _, apiErr := settingsRequest(t, d, http.MethodPost, settingsBody(t, read.Revision, false, edit)); status != http.StatusBadRequest || apiErr.Code != localapi.CodeInvalidRequest {
@@ -102,8 +107,9 @@ func TestResidentSettingsRoutes(t *testing.T) {
 	if status != http.StatusOK || written.Mode != "on" || written.Epoch != 1 || written.Revision == read.Revision || !written.Settings.Agreement || written.Settings.Slack.DM || !written.Settings.Slack.Mentions {
 		t.Fatalf("write %d %+v", status, written)
 	}
-	if written.Settings.PrewarmDailyLimit != 24 || written.Settings.PrewarmMinutes != 45 {
-		t.Fatalf("write view %+v", written.Settings)
+	if written.Settings.PrewarmDailyLimit != 24 || written.Settings.PrewarmMinutes != 45 || written.Settings.VoiceInstructions != "Call me captain." ||
+		!strings.HasSuffix(written.VoiceCallInstructions, "\n\nVoice instructions:\nCall me captain.") || written.VoiceCallInstructions != d.host.Engine.ResidentVoiceInstructions("Call me captain.") {
+		t.Fatalf("write view %+v", written)
 	}
 	if state, _ := d.host.Store.Resident(ctx, id); !state.Settings.Agreement || state.Settings.MergeFanIn != 6 || state.Settings.Prompt != "Be brief." ||
 		state.Settings.PrewarmDailyLimit != 24 || state.Settings.PrewarmMinutes != 45 {

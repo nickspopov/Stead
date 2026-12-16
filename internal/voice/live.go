@@ -34,6 +34,8 @@ func ValidKey(key string) bool { return keyPattern.MatchString(key) }
 type LiveError struct {
 	Message   string
 	Retryable bool
+	// Status is the HTTP status of OpenAI's refusal, 0 for other failures.
+	Status int
 }
 
 func (e *LiveError) Error() string { return e.Message }
@@ -49,10 +51,17 @@ var (
 	}
 )
 
+// Turn is one message of the conversation a session starts with.
+type Turn struct {
+	Role string `json:"role"` // user or assistant
+	Text string `json:"text"`
+}
+
 // Session starts a GPT-Live session with client delegation and returns the
-// SDP answer to the WebRTC offer sdp.
-func Session(ctx context.Context, root, voice, instructions, sdp string) (string, error) {
-	return startLive(ctx, root, sdp, map[string]any{
+// SDP answer to the WebRTC offer sdp. A session with input starts with those
+// turns as its conversation.
+func Session(ctx context.Context, root, voice, instructions string, input []Turn, sdp string) (string, error) {
+	session := map[string]any{
 		"model":        LiveModel,
 		"instructions": instructions,
 		"audio":        map[string]any{"output": map[string]string{"voice": voice}},
@@ -60,7 +69,19 @@ func Session(ctx context.Context, root, voice, instructions, sdp string) (string
 		"client": map[string]any{"data_channel": map[string]any{
 			"allowed_client_events": []string{"session.close", "session.commentary.append", "session.thinking.append"},
 		}},
-	})
+	}
+	if len(input) > 0 {
+		items := make([]map[string]any, len(input))
+		for i, turn := range input {
+			kind := "input_text"
+			if turn.Role == "assistant" {
+				kind = "output_text"
+			}
+			items[i] = map[string]any{"type": "message", "role": turn.Role, "content": []map[string]string{{"type": kind, "text": turn.Text}}}
+		}
+		session["input"] = items
+	}
+	return startLive(ctx, root, sdp, session)
 }
 
 const (
@@ -111,7 +132,7 @@ func startLive(ctx context.Context, root, sdp string, session map[string]any) (s
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated && response.StatusCode != http.StatusOK {
-		return "", &LiveError{Message: fmt.Sprintf("OpenAI refused the voice session: HTTP %d", response.StatusCode), Retryable: response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests}
+		return "", &LiveError{Message: fmt.Sprintf("OpenAI refused the voice session: HTTP %d", response.StatusCode), Retryable: response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests, Status: response.StatusCode}
 	}
 	var created struct {
 		Transport struct {

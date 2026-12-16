@@ -5,11 +5,14 @@ package localapi
 // conversation. The daemon stamps the call's start; the transcript is never
 // model context. A repeated batch with the same frames answers Appended
 // false; other frames at a stored Seq, a gap, or a call stored as text
-// answers 409 conflict.
+// answers 409 conflict. Epoch is the Resident epoch of the call: the
+// Resident admits frames only while On at Epoch (else 403 read_only); other
+// conversations refuse a nonzero Epoch.
 type VoiceAppend struct {
 	CallID string       `json:"call_id"`
 	Seq    int          `json:"seq"`
 	Frames []VoiceFrame `json:"frames"`
+	Epoch  int64        `json:"epoch,omitempty"`
 }
 
 // VoiceFrame is one utterance with Text by speaker "owner" or "assistant",
@@ -44,4 +47,21 @@ type VoiceCall struct {
 	StartedAt string       `json:"started_at"` // RFC 3339, UTC
 	Text      string       `json:"text,omitempty"`
 	Frames    []VoiceFrame `json:"frames,omitempty"`
+}
+
+// ResidentVoicePreview is GET /v1/profiles/{p}/conversations/{id}/voice/preview
+// for the Resident in any mode: the conversation a Resident voice call started
+// now would begin with, oldest first; Messages is len(Input) and Bytes the
+// UTF-8 bytes of their text. The next call's instructions are
+// ResidentSettingsView.VoiceCallInstructions.
+type ResidentVoicePreview struct {
+	Input    []VoiceTurn `json:"input"`
+	Messages int         `json:"messages"`
+	Bytes    int         `json:"bytes"`
+}
+
+// VoiceTurn is one message of ResidentVoicePreview: Role user or assistant.
+type VoiceTurn struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
 }

@@ -121,19 +121,22 @@ func (s *server) voiceSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// Live voice uses a separate model and cannot participate in the
-	// Resident's stop protocol. Never send its history to that session.
-	if resident, err := s.Engine.Store.IsResident(ctx, conversation); err != nil {
-		return err
-	} else if resident {
-		return apiError(http.StatusForbidden, localapi.CodeReadOnly, "live voice is unavailable for Resident conversations")
-	}
-	var req localapi.VoiceSDP
+	var req localapi.VoiceSessionRequest
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err
 	}
 	if strings.TrimSpace(req.SDP) == "" {
 		return invalid("an SDP offer is required")
+	}
+	resident, err := s.Engine.Store.IsResident(ctx, conversation)
+	if err != nil {
+		return err
+	}
+	if resident {
+		return s.residentVoiceSession(w, ctx, conversation, req)
+	}
+	if req.Epoch != 0 {
+		return invalid("epoch is only for the Resident")
 	}
 	messages, _, err := s.Engine.Store.MessagePage(ctx, conversation, 0, liveRows, liveTurnBytes)
 	if errors.Is(err, store.ErrNotFound) {
@@ -146,7 +149,7 @@ func (s *server) voiceSession(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	answer, err := liveSession(ctx, s.VoiceRoot, name, voiceInstructions(s.VoiceName, messages), req.SDP)
+	answer, err := liveSession(ctx, s.VoiceRoot, name, voiceInstructions(s.Engine.Config.VoiceName, messages), nil, req.SDP)
 	return writeAnswer(w, answer, err)
 }
 

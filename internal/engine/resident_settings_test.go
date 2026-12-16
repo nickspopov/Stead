@@ -28,6 +28,7 @@ func TestResidentSettingsCapability(t *testing.T) {
 	ctx := context.Background()
 	e := taskEngine(t)
 	e.Config.MemoryPrompt = "# Memory and continuity\nMemory body."
+	e.Config.VoiceName = "Kestrel"
 	id, err := e.Store.CreateResident(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,15 @@ func TestResidentSettingsCapability(t *testing.T) {
 		if _, err = settingsCall(e, id, args); err == nil {
 			t.Fatalf("%v accepted", args)
 		}
+	}
+	voiced, err := settingsCall(e, id, map[string]any{"preview": true, "voiceInstructions": "Call me captain."})
+	if err != nil || voiced.Settings.VoiceInstructions != "Call me captain." || !strings.HasPrefix(voiced.VoiceCallInstructions, "You are the voice of Kestrel") ||
+		!strings.HasSuffix(voiced.VoiceCallInstructions, "\n\nVoice instructions:\nCall me captain.") || read.VoiceCallInstructions != e.ResidentVoiceInstructions("") ||
+		strings.Contains(read.VoiceCallInstructions, "Voice instructions:") || !strings.Contains(read.Units["voiceInstructions"], "8192") || !strings.Contains(read.Applies, "next voice call") {
+		t.Fatalf("voice preview %v %+v", err, voiced)
+	}
+	if _, err = settingsCall(e, id, map[string]any{"preview": true, "voiceInstructions": strings.Repeat("x", store.MaxResidentVoiceInstructionsBytes+1)}); err == nil {
+		t.Fatal("oversized voice instructions accepted")
 	}
 	preview, err := settingsCall(e, id, map[string]any{"preview": true, "instructions": map[string]bool{"recall": false, "folding": false}})
 	if err != nil || strings.Contains(preview.Instructions, "## Recall") || strings.Contains(preview.Instructions, "## Folding") || !strings.Contains(preview.Instructions, "## Communication") {

@@ -25,10 +25,18 @@ type VoiceKeyState struct {
 	Configured bool `json:"configured"`
 }
 
-// VoiceSDP is the body of POST /v1/profiles/{p}/conversations/{id}/voice/session
-// (a WebRTC offer) and the answer of it and of /voice/preview.
+// VoiceSDP is the answer of POST .../voice/session and of /voice/preview.
 type VoiceSDP struct {
 	SDP string `json:"sdp"`
+}
+
+// VoiceSessionRequest is the body of POST
+// /v1/profiles/{p}/conversations/{id}/voice/session: a WebRTC offer. Epoch is
+// required for the Resident, whose session starts only while it is On at
+// Epoch (else 403 read_only); it must be 0 or absent elsewhere.
+type VoiceSessionRequest struct {
+	SDP   string `json:"sdp"`
+	Epoch int64  `json:"epoch,omitempty"`
 }
 
 // VoicePreview is the body of POST /v1/profiles/{p}/voice/preview: a

@@ -35,10 +35,11 @@ func (c *Client) RemoveVoiceKey(ctx context.Context) (bool, error) {
 }
 
 // VoiceSession exchanges the WebRTC offer sdp for the answer of a voice
-// session in the local root conversation conv.
-func (c *Client) VoiceSession(ctx context.Context, conv, sdp string) (string, error) {
+// session in the local root conversation conv; epoch is the Resident's epoch
+// for a Resident call, else 0.
+func (c *Client) VoiceSession(ctx context.Context, conv, sdp string, epoch int64) (string, error) {
 	var out localapi.VoiceSDP
-	err := c.do(ctx, http.MethodPost, c.conversationPath(conv, "/voice/session"), nil, localapi.VoiceSDP{SDP: sdp}, &out)
+	err := c.do(ctx, http.MethodPost, c.conversationPath(conv, "/voice/session"), nil, localapi.VoiceSessionRequest{SDP: sdp, Epoch: epoch}, &out)
 	return out.SDP, err
 }
 

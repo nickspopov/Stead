@@ -50,7 +50,7 @@ test("client delegation admits only fresh user speech once; closing flushes orde
   await vi.advanceTimersByTimeAsync(900);
   delta("Checking", "output"); delegate("c");
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(submit).toHaveBeenCalledWith("default", expect.any(String), "root", "Look it up", "Assistant: Welcome");
+  expect(submit).toHaveBeenCalledWith("default", expect.any(String), "root", "Look it up", "Assistant: Welcome", 0);
   expect(voice.value?.tasks[0].status).toBe("Waiting");
   callbacks.event({ type: "session.closed" });
   await tick();
@@ -59,7 +59,7 @@ test("client delegation admits only fresh user speech once; closing flushes orde
     { speaker: "assistant", text: "Welcome", start_ms: 0, end_ms: 200 },
     { speaker: "owner", text: "Look it up", start_ms: 200, end_ms: 600 },
     { speaker: "delegation", request_id: submit.mock.calls[0][1], start_ms: 600, end_ms: 600 },
-  ]], [1, [{ speaker: "assistant", text: "Checking", start_ms: 600, end_ms: 800 }]]]);
+  ], 0], [1, [{ speaker: "assistant", text: "Checking", start_ms: 600, end_ms: 800 }], 0]]);
 });
 
 test("only matching direct and background replies are spoken, once, even with a muted mic or noisy room", async () => {
@@ -152,7 +152,7 @@ test("accepted handoffs checkpoint dialogue, not the transcript or pending work"
   await vi.advanceTimersByTimeAsync(300);
   expect(submit).toHaveBeenCalledTimes(1);
   admit(); await tick();
-  expect(submit.mock.calls.map(c => c.slice(3))).toEqual([["First request", "Assistant: Welcome"], ["Second request", "Assistant: Working"]]);
+  expect(submit.mock.calls.map(c => c.slice(3))).toEqual([["First request", "Assistant: Welcome", 0], ["Second request", "Assistant: Working", 0]]);
   await endVoice();
   expect(JSON.stringify(append.mock.calls)).toContain("Welcome");
 });
@@ -161,7 +161,7 @@ test.each(["pending", "rejected"])("%s handoff retains earlier dialogue only as 
   submit.mockResolvedValueOnce(reply({ status }));
   delta("First"); delegate("one"); await vi.advanceTimersByTimeAsync(300);
   delta("Second"); delegate("two"); await vi.advanceTimersByTimeAsync(300);
-  expect(submit.mock.calls[1].slice(3)).toEqual(["Second", "Owner: First"]);
+  expect(submit.mock.calls[1].slice(3)).toEqual(["Second", "Owner: First", 0]);
   await endVoice();
   const markers = append.mock.calls.flatMap(c => c[4]).filter(f => f.speaker === "delegation");
   expect(markers.map(f => f.request_id)).toEqual([submit.mock.calls[1][1]]);

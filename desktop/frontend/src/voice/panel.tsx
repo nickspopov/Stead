@@ -20,7 +20,7 @@ const phaseLabel: Record<VoiceState["phase"], string> = { connecting: "Connectin
 export const minimized = signal(false);
 
 export function voiceAvailable(profileId: string, c: Conversation): boolean {
-  return !!profileId && c.writable && c.origin === "local" && !c.parent_id;
+  return !!profileId && c.writable && c.origin === "local" && !c.parent_id && (!c.resident || c.resident.mode === "on");
 }
 
 function Elapsed({ started }: { started: number }) {
@@ -55,7 +55,7 @@ export function VoiceControls({ store, conversation }: ConversationProps) {
       return;
     }
     minimized.value = false;
-    startVoice(store.profileId, conversation.id, conversationTitle(conversation));
+    startVoice(store.profileId, conversation.id, conversationTitle(conversation), conversation.resident?.epoch ?? 0);
   };
   return (
     <span class="voice-controls">

@@ -81,4 +81,10 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 	if string(command.Payload) != `{"text":"turn left","mode":"steer","resident_epoch":2}` {
 		t.Fatalf("SubmitResident steer sent %s", command.Payload)
 	}
+	if _, err = app.SubmitVoice("default", "q3", "r1", "what's new", "earlier", 2); err != nil {
+		t.Fatal(err)
+	}
+	if string(command.Payload) != `{"text":"what's new","mode":"follow_up","voice":{"context":"earlier"},"resident_epoch":2}` {
+		t.Fatalf("SubmitVoice sent %s", command.Payload)
+	}
 }

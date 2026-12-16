@@ -295,6 +295,8 @@ export interface ResidentSettings {
   prewarmDailyLimit: number;
   /** Idle minutes before a maintenance request, 0 or 40..50; 0 = paused or off. */
   prewarmMinutes: number;
+  /** The owner's style for Resident voice calls, at most 8,192 UTF-8 bytes; "" for none. */
+  voiceInstructions: string;
 }
 
 /** Cache maintenance on the Resident's current route; "unsupported" also without a selected model. */
@@ -311,8 +313,17 @@ export interface ResidentSettingsView {
   applies: string;
   /** The exact Instructions block the next run would show; "" for none. */
   instructions: string;
+  /** The exact instructions a Resident voice call started now would send. */
+  voiceCallInstructions: string;
   slackEnabled: boolean;
   prewarm: ResidentPrewarmRoute;
+}
+
+/** GET …/conversations/{id}/voice/preview: the starting transcript a Resident voice call started now would send. */
+export interface ResidentVoicePreview {
+  input: { role: "user" | "assistant"; text: string }[];
+  messages: number;
+  bytes: number;
 }
 
 /** POST …/resident/settings; preview renders without writing. */

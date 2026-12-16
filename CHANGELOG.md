@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+Ordinary voice calls are unchanged. Clients must send `settings.voiceInstructions` with every Resident settings write; existing Resident settings read it as empty. Voice input submitted to the Resident must carry the epoch of its call.
+
+### Resident voice
+
+- Live voice is now available in the Resident conversation on desktop and web while it is On. A call belongs to the epoch it started in: Stop, Off or a new epoch refuses its requests and transcript, cancels a session request still in flight, and the client closes the call, as it does when it loses its connection to Stead. Stead cannot end a WebRTC session that is already connected, and text already sent to OpenAI cannot be recalled.
+- A call starts with the recent visible local Chat as conversation history (`session.input`): your local and voice messages, selected replies and explicit local messages, up to 128 messages and 16,000 bytes. Activity, unsent drafts, reactions, Slack, channel and agent messages are never sent.
+- Spoken requests reach the Resident as your direct messages. The voice speaks only local replies addressed to them, including Manual replies sent later during the call. Reactions and no reply are noted quietly.
+- New optional **Voice instructions** setting (up to 8,192 bytes), editable by the owner and by the Resident through `resident.settings`. It applies from the next call. The Resident settings preview shows the exact call instructions and the starting history as of now.
+
 ## v0.2.2-alpha
 
 ### Changes by default

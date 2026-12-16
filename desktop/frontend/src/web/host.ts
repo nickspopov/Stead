@@ -146,12 +146,13 @@ export function createWebHost(deps: WebDeps) {
     VoiceSettings: p => get(`${P(p)}/voice/settings`),
     SetVoice: (p, voice: string) => json(`${P(p)}/voice/settings`, { voice }),
     PreviewVoice: async (p, voice: string, sdp: string) => (await json(`${P(p)}/voice/preview`, { voice, sdp })).sdp,
-    VoiceSession: async (p, c: string, sdp: string) => (await json(`${C(p, c)}/voice/session`, { sdp })).sdp,
+    VoiceSession: async (p, c: string, sdp: string, epoch: number) => (await json(`${C(p, c)}/voice/session`, { sdp, ...(epoch ? { epoch } : {}) })).sdp,
+    ResidentVoicePreview: (p, c: string) => get(`${C(p, c)}/voice/preview`),
     VoiceHistory: (p, c: string, before: number) => get(`${C(p, c)}/voice`, { before }),
-    AppendVoice: async (p, c: string, call_id: string, seq: number, frames: unknown[]) =>
-      (await json(`${C(p, c)}/voice`, { call_id, seq, frames })).appended,
-    SubmitVoice: (p, rid: string, c: string, text: string, context: string) =>
-      command(p, rid, "input.submit", c, { text, mode: "follow_up", voice: { context } }),
+    AppendVoice: async (p, c: string, call_id: string, seq: number, frames: unknown[], epoch: number) =>
+      (await json(`${C(p, c)}/voice`, { call_id, seq, frames, ...(epoch ? { epoch } : {}) })).appended,
+    SubmitVoice: (p, rid: string, c: string, text: string, context: string, epoch: number) =>
+      command(p, rid, "input.submit", c, { text, mode: "follow_up", voice: { context }, ...(epoch ? { resident_epoch: epoch } : {}) }),
     Conversations: (p, origin: string, limit: number, cursor: string) => get(`${P(p)}/conversations`, { origin, limit: opt(limit), cursor }),
     Snapshot: (p, c: string, limit: number) => get(`${C(p, c)}/snapshot`, { limit: opt(limit) }),
     History: (p, c: string, before: number, limit: number) => get(`${C(p, c)}/history`, { before, limit: opt(limit) }),

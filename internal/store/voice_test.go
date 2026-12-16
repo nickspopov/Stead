@@ -59,30 +59,30 @@ func TestVoiceFramesAppendIdempotentlyAndPageNewestFirst(t *testing.T) {
 		{"negative time", "c1", 2, []VoiceFrame{{Speaker: VoiceOwner, StartMS: -1, EndMS: 5, Text: "x"}}, false, ErrVoiceInvalid},
 		{"end before start", "c1", 2, []VoiceFrame{{Speaker: VoiceOwner, StartMS: 5, EndMS: 4, Text: "x"}}, false, ErrVoiceInvalid},
 	} {
-		got, err := s.AppendVoice(ctx, conv, step.call, step.seq, step.frames)
+		got, err := s.AppendVoice(ctx, conv, step.call, step.seq, step.frames, 0)
 		if got != step.want || !errors.Is(err, step.err) {
 			t.Fatalf("%s: %v %v, want %v %v", step.name, got, err, step.want, step.err)
 		}
 	}
-	if _, err = s.AppendVoice(ctx, "missing", "c1", 0, hello); !errors.Is(err, ErrNotFound) {
+	if _, err = s.AppendVoice(ctx, "missing", "c1", 0, hello, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown conversation: %v", err)
 	}
-	if ok, err := s.AppendVoice(ctx, other, "c1", 0, hello); !ok || err != nil {
+	if ok, err := s.AppendVoice(ctx, other, "c1", 0, hello, 0); !ok || err != nil {
 		t.Fatalf("same call id in another conversation: %v %v", ok, err)
 	}
 
 	// The call bounds count frame text and frames, not the stored JSON.
 	full := []VoiceFrame{owner(0, strings.Repeat("y", MaxVoiceChunkBytes))}
 	for seq := 0; seq < MaxVoiceCallBytes/MaxVoiceChunkBytes; seq++ {
-		if _, err = s.AppendVoice(ctx, other, "big", seq, full); err != nil {
+		if _, err = s.AppendVoice(ctx, other, "big", seq, full, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	delegation := []VoiceFrame{{Speaker: VoiceDelegation, RequestID: "r1"}}
-	if _, err = s.AppendVoice(ctx, other, "big", MaxVoiceCallBytes/MaxVoiceChunkBytes, delegation); err != nil {
+	if _, err = s.AppendVoice(ctx, other, "big", MaxVoiceCallBytes/MaxVoiceChunkBytes, delegation, 0); err != nil {
 		t.Fatalf("frame without text in a call of full text: %v", err)
 	}
-	if _, err = s.AppendVoice(ctx, other, "big", MaxVoiceCallBytes/MaxVoiceChunkBytes+1, []VoiceFrame{owner(0, "z")}); !errors.Is(err, ErrVoiceFull) {
+	if _, err = s.AppendVoice(ctx, other, "big", MaxVoiceCallBytes/MaxVoiceChunkBytes+1, []VoiceFrame{owner(0, "z")}, 0); !errors.Is(err, ErrVoiceFull) {
 		t.Fatalf("text over the bound: %v", err)
 	}
 	many := make([]VoiceFrame, MaxVoiceBatchFrames)
@@ -90,22 +90,22 @@ func TestVoiceFramesAppendIdempotentlyAndPageNewestFirst(t *testing.T) {
 		many[i] = delegation[0]
 	}
 	for seq := 0; seq < MaxVoiceCallFrames/MaxVoiceBatchFrames; seq++ {
-		if _, err = s.AppendVoice(ctx, other, "long", seq, many); err != nil {
+		if _, err = s.AppendVoice(ctx, other, "long", seq, many, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err = s.AppendVoice(ctx, other, "long", MaxVoiceCallFrames/MaxVoiceBatchFrames, delegation); !errors.Is(err, ErrVoiceFull) {
+	if _, err = s.AppendVoice(ctx, other, "long", MaxVoiceCallFrames/MaxVoiceBatchFrames, delegation, 0); !errors.Is(err, ErrVoiceFull) {
 		t.Fatalf("frames over the bound: %v", err)
 	}
 
 	for i := 2; i <= MaxVoicePageCalls+1; i++ {
-		if _, err = s.AppendVoice(ctx, conv, fmt.Sprintf("c%d", i), 0, []VoiceFrame{owner(0, fmt.Sprint(i))}); err != nil {
+		if _, err = s.AppendVoice(ctx, conv, fmt.Sprintf("c%d", i), 0, []VoiceFrame{owner(0, fmt.Sprint(i))}, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A batch of an older call arriving late keeps that call's place.
 	bye := []VoiceFrame{owner(1000, "bye")}
-	if _, err = s.AppendVoice(ctx, conv, "c1", 2, bye); err != nil {
+	if _, err = s.AppendVoice(ctx, conv, "c1", 2, bye, 0); err != nil {
 		t.Fatal(err)
 	}
 	page, next, err := s.VoiceCalls(ctx, conv, 0)
@@ -148,7 +148,7 @@ func TestVoicePagesStopAfterTheirByteBudget(t *testing.T) {
 	calls := MaxVoicePageBytes/MaxVoiceCallBytes + 1
 	for c := range calls {
 		for seq := 0; seq < MaxVoiceCallBytes/MaxVoiceChunkBytes; seq++ {
-			if _, err = s.AppendVoice(ctx, conv, fmt.Sprintf("c%d", c), seq, full); err != nil {
+			if _, err = s.AppendVoice(ctx, conv, fmt.Sprintf("c%d", c), seq, full, 0); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -195,14 +195,57 @@ INSERT INTO voice_chunks(conversation_id,call_id,seq,text,created_ns) VALUES (?1
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err = s.AppendVoice(ctx, conv, "old", 2, []VoiceFrame{owner(0, "more")}); !errors.Is(err, ErrInvalidState) {
+	if _, err = s.AppendVoice(ctx, conv, "old", 2, []VoiceFrame{owner(0, "more")}, 0); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("frames into a text call: %v", err)
 	}
-	if ok, err := s.AppendVoice(ctx, conv, "new", 0, []VoiceFrame{owner(0, "hi")}); !ok || err != nil {
+	if ok, err := s.AppendVoice(ctx, conv, "new", 0, []VoiceFrame{owner(0, "hi")}, 0); !ok || err != nil {
 		t.Fatalf("new call next to a text call: %v %v", ok, err)
 	}
 	page, _, err := s.VoiceCalls(ctx, conv, 0)
 	if err != nil || len(page) != 2 || page[0].ID != "new" || len(page[0].Frames) != 1 || page[1].Text == "" {
 		t.Fatalf("mixed page %+v %v", page, err)
+	}
+}
+
+func TestAppendVoiceNeedsTheResidentOnAtTheCallEpoch(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.AppendVoice(ctx, id, "c1", 0, []VoiceFrame{owner(0, "on")}, 1); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err = s.AppendVoice(ctx, id, "c0", 0, []VoiceFrame{owner(0, "no epoch")}, 0); !errors.Is(err, ErrResidentNotOn) {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ from, to string }{{ResidentOn, ResidentStopping}, {ResidentStopping, ResidentOff}} {
+		if err = s.TransitionResident(ctx, id, 1, step.from, step.to); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AppendVoice(ctx, id, "c1", 1, []VoiceFrame{owner(0, step.to)}, 1); !errors.Is(err, ErrResidentNotOn) {
+			t.Fatal(step.to, err)
+		}
+	}
+	if err = s.TransitionResident(ctx, id, 1, ResidentOff, ResidentOn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AppendVoice(ctx, id, "c1", 1, []VoiceFrame{owner(0, "stale")}, 1); !errors.Is(err, ErrResidentNotOn) {
+		t.Fatal(err)
+	}
+	if ok, err := s.AppendVoice(ctx, id, "c2", 0, []VoiceFrame{owner(0, "new")}, 2); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	ordinary, err := s.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AppendVoice(ctx, ordinary, "c1", 0, []VoiceFrame{owner(0, "x")}, 1); !errors.Is(err, ErrVoiceInvalid) {
+		t.Fatal(err)
 	}
 }

@@ -40,7 +40,8 @@ func (e *Engine) ResidentEpochAt(ctx context.Context, id string, scheduledNS int
 	return state.Epoch, nil
 }
 
-func (e *Engine) requireResidentEpoch(ctx context.Context, id string, epoch int64) error {
+// RequireResidentEpoch is ErrResidentOff unless Resident id is On at epoch.
+func (e *Engine) RequireResidentEpoch(ctx context.Context, id string, epoch int64) error {
 	state, err := e.Store.Resident(ctx, id)
 	if err != nil {
 		return err
@@ -95,6 +96,10 @@ func (e *Engine) BeginResidentStop(ctx context.Context, id string, epoch int64) 
 	if err = e.Store.BeginResidentStop(ctx, id, epoch, state.Settings.Slack, backup); err != nil {
 		return err
 	}
+	for _, cancel := range e.residentVoice[id] {
+		cancel()
+	}
+	delete(e.residentVoice, id)
 	e.ObserveResidentChanged(ctx, id)
 	return nil
 }

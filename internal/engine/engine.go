@@ -48,6 +48,8 @@ type Config struct {
 	RequestDumps string
 	// ContextTailTokens is the verbatim tail kept after compaction; 0 is the context default.
 	ContextTailTokens int
+	// VoiceName is the agent's name in the instructions of its voice calls.
+	VoiceName string
 }
 type Engine struct {
 	Context       *contextmanager.Manager
@@ -95,6 +97,9 @@ type Engine struct {
 	residentControl   residentControl
 	residentStopMu    sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
 	residentChangedMu sync.Mutex // order the state read and publication of resident.changed
+	// residentVoice holds the cancel funcs of in-flight Resident voice session
+	// requests by conversation; guarded by residentStopMu.
+	residentVoice map[string]map[*int]context.CancelFunc
 	// stopping fences new run admission during StopConversation; see local_input.go.
 	stopping map[string]int
 }
@@ -380,7 +385,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, err
 		}
 		if resident != nil {
-			if err = e.requireResidentEpoch(ctx, id, resident.Epoch); err != nil {
+			if err = e.RequireResidentEpoch(ctx, id, resident.Epoch); err != nil {
 				return "", started, err
 			}
 		}
@@ -567,7 +572,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		// continuation, and ends at the next step top.
 		stopping := false
 		if resident != nil {
-			if err = e.requireResidentEpoch(ctx, id, resident.Epoch); errors.Is(err, ErrResidentOff) {
+			if err = e.RequireResidentEpoch(ctx, id, resident.Epoch); errors.Is(err, ErrResidentOff) {
 				stopping = true
 			} else if err != nil {
 				return "", started, err

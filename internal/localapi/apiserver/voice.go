@@ -15,6 +15,8 @@ func (s *server) voiceRoutes() map[string]handler {
 	return map[string]handler{
 		"POST /conversations/{id}/voice": s.appendVoice,
 		"GET /conversations/{id}/voice":  s.voiceHistory,
+
+		"GET /conversations/{id}/voice/preview": s.residentVoicePreview,
 	}
 }
 
@@ -36,19 +38,21 @@ func (s *server) appendVoice(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err = s.Engine.RequireSessionAdmission(r.Context(), conversation); err != nil {
-		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
-	}
 	var req localapi.VoiceAppend
 	if err = decodeStrict(r.Body, &req); err != nil {
 		return err
+	}
+	if err = s.Engine.RequireSessionAdmission(r.Context(), conversation); err != nil {
+		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
 	}
 	frames := make([]store.VoiceFrame, len(req.Frames))
 	for i, f := range req.Frames {
 		frames[i] = store.VoiceFrame(f)
 	}
-	appended, err := s.Engine.Store.AppendVoice(r.Context(), conversation, req.CallID, req.Seq, frames)
+	appended, err := s.Engine.Store.AppendVoice(r.Context(), conversation, req.CallID, req.Seq, frames, req.Epoch)
 	switch {
+	case errors.Is(err, store.ErrResidentNotOn):
+		return residentVoiceOff()
 	case errors.Is(err, store.ErrVoiceInvalid):
 		return invalid("%s", err.Error())
 	case errors.Is(err, store.ErrInvalidState):

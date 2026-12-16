@@ -1,11 +1,12 @@
 import { effect, signal } from "@preact/signals";
 import { generation, onUpdate } from "../bridge/events";
 import { HistoryAfter, Receipt, requestID, scoped, Snapshot } from "../bridge/wails";
-import { activeProfileId } from "../state/profile";
+import { activeProfileId, activeStore, connection } from "../state/profile";
 import { pageRows, type TranscriptPage } from "../transcript/completeness";
+import { chatStore, refreshChat } from "../transcript/resident-chat";
 import { collect, Speech } from "./delegation";
 import { savedFrames } from "./history";
-import type { Receipt as Admission } from "../bridge/types";
+import type { Receipt as Admission, ResidentChangedPayload } from "../bridge/types";
 import { stopPreview } from "./preview";
 import { LiveMedia } from "./media";
 
@@ -23,11 +24,12 @@ export interface VoiceState {
 export const voice = signal<VoiceState | null>(null);
 let current: Call | undefined;
 
-export function startVoice(profile: string, conversationID: string, title: string) {
-  if (current || activeProfileId.peek() !== profile) return;
+/** epoch is the Resident epoch the call is bound to; 0 for an ordinary conversation. */
+export function startVoice(profile: string, conversationID: string, title: string, epoch = 0) {
+  if (current || activeProfileId.peek() !== profile || (epoch && connection.peek() === "reconnecting")) return;
   stopPreview();
   voice.value = { title, conversationID, started: Date.now(), phase: "connecting", error: "", muted: false, level: 0, tasks: [] };
-  current = new Call(profile, conversationID);
+  current = new Call(profile, conversationID, epoch);
   void current.start();
 }
 
@@ -52,6 +54,8 @@ class Call {
   private readonly speech = new Speech();
   private readonly requests = new Map<string, string>();
   private readonly delivered = new Set<string>();
+  /** Resident chat input message IDs of this call's delegations. */
+  private readonly inputs = new Map<number, string>();
   private readonly media: LiveMedia;
   private dispose?: () => void;
   private cursor = 0;
@@ -66,14 +70,15 @@ class Call {
   private started = Date.now();
   private saving = Promise.resolve();
   private flushTimer?: ReturnType<typeof setTimeout>;
+  private residentOff = false;
 
-  constructor(private profile: string, private conversation: string) {
+  constructor(private profile: string, private conversation: string, private epoch: number) {
     this.media = new LiveMedia({
       exchange: async sdp => {
         const snap = await Snapshot(profile, conversation, 1);
         if (current !== this) throw new Error("Call ended");
         this.cursor = snap.rows.at(-1)?.id ?? 0;
-        return scoped<string>("VoiceSession", profile, conversation, sdp).catch(e => {
+        return scoped<string>("VoiceSession", profile, conversation, sdp, epoch).catch(e => {
           throw new Error(e.message || "Voice session unavailable");
         });
       },
@@ -86,11 +91,16 @@ class Call {
   async start() {
     const off = onUpdate(({ profile_id, event, state }) => {
       if (profile_id && profile_id !== this.profile) return;
+      // Without the stream a Stop of the Resident could not reach this call.
+      if (this.epoch && state === "reconnecting") { this.close("Lost the connection to Stead. The call ended."); return; }
+      const here = event?.conversation_id === this.conversation;
+      if (here && event.kind === "resident.changed" && this.ended(event.payload as ResidentChangedPayload)) return;
       if (state === "connected" || event?.kind === "resync" ||
-          (event?.conversation_id === this.conversation && event.kind === "run.finished")) void this.refresh();
+          (here && (event.kind === "run.finished" || (this.epoch && event.kind === "resident.reply")))) void this.refresh();
     });
     const stop = effect(() => {
       if (generation.value !== this.generation || activeProfileId.value !== this.profile) endVoice();
+      else this.ended(activeStore.value.conversations.value.find(c => c.id === this.conversation)?.resident);
     });
     window.addEventListener("pagehide", endVoice);
     this.dispose = () => { off(); stop(); window.removeEventListener("pagehide", endVoice); };
@@ -101,6 +111,14 @@ class Call {
     } catch (e) {
       this.close(e instanceof Error ? e.message : "Could not start voice");
     }
+  }
+
+  /** ended closes a Resident call once its Resident is no longer On at the call's epoch. */
+  private ended(resident: ResidentChangedPayload | undefined) {
+    if (!this.epoch || !resident || (resident.mode === "on" && resident.epoch === this.epoch)) return false;
+    this.residentOff = true;
+    this.close("The Resident is no longer on. The call ended.");
+    return true;
   }
 
   close(error = "") {
@@ -187,10 +205,12 @@ class Call {
     this.buffer = [];
     this.saving = this.saving.then(async () => {
       if (generation.peek() !== this.generation) return;
-      await scoped<boolean>("AppendVoice", this.profile, this.conversation, this.id, seq, frames);
+      await scoped<boolean>("AppendVoice", this.profile, this.conversation, this.id, seq, frames, this.epoch);
       this.savedCount += frames.length;
       savedFrames(this.profile, this.conversation, this.id, this.started, frames, this.savedCount);
     }).catch(e => {
+      // The final frames of a call the Resident ended are refused; keep that reason.
+      if (this.residentOff && e?.code === "read_only") return;
       const error = e?.code === "too_large" ? "Transcript limit reached. Start another call." : "Could not save the voice transcript. Check the connection.";
       if (current === this) this.close(error);
       else if (!current && generation.peek() === this.generation) voice.value = { title: "Voice", conversationID: this.conversation, started: Date.now(), phase: "error", error, muted: false, level: 0, tasks: [] };
@@ -213,7 +233,7 @@ class Call {
     this.requests.set(key, id);
     this.update({ tasks: [...voice.peek()!.tasks, { id, text: request.text, status: "Sending" }] });
     try {
-      const receipt = await scoped<Admission>("SubmitVoice", this.profile, key, this.conversation, request.text, request.prior)
+      const receipt = await scoped<Admission>("SubmitVoice", this.profile, key, this.conversation, request.text, request.prior, this.epoch)
         .catch(() => {
           if (current !== this) throw new Error("Call ended");
           return Receipt(this.profile, key);
@@ -250,35 +270,84 @@ class Call {
     try {
       while (this.dirty && current === this) {
         this.dirty = false;
-        const page = await collect(this.cursor, cursor => {
-          if (current !== this) throw new Error("Call ended");
-          return HistoryAfter(this.profile, this.conversation, cursor, pageRows) as Promise<TranscriptPage>;
-        });
-        if (current !== this) return;
-        this.update({ error: "" });
-        this.cursor = page.cursor;
-        for (const [runID, run] of page.runs) {
-          const id = run.request && this.requests.get(run.request);
-          if (!id || !run.status || run.status === "running" || this.delivered.has(runID)) continue;
-          this.delivered.add(runID);
-          if (run.mixed) {
-            this.status(id, "See chat");
-            this.send(id, "The reply also covers another request. Please check the chat.", true);
-            continue;
-          }
-          if (run.status !== "completed") {
-            this.status(id, run.status);
-            this.send(id, `The agent run was ${run.status}. Check chat for details.`, true);
-          } else if (run.answer?.trim()) {
-            this.status(id, "Reply");
-            this.send(id, spokenExcerpt(run.answer), true);
-          } else this.status(id, "No reply");
-        }
+        await (this.epoch ? this.readChat() : this.readRuns());
       }
     } catch {
       this.update({ error: "Could not read agent replies. Check chat." });
     } finally {
       this.reading = false;
+    }
+  }
+
+  private async readRuns() {
+    const page = await collect(this.cursor, cursor => {
+      if (current !== this) throw new Error("Call ended");
+      return HistoryAfter(this.profile, this.conversation, cursor, pageRows) as Promise<TranscriptPage>;
+    });
+    if (current !== this) return;
+    this.update({ error: "" });
+    this.cursor = page.cursor;
+    for (const [runID, run] of page.runs) {
+      const id = run.request && this.requests.get(run.request);
+      if (!id || !run.status || run.status === "running" || this.delivered.has(runID)) continue;
+      this.delivered.add(runID);
+      if (run.mixed) {
+        this.status(id, "See chat");
+        this.send(id, "The reply also covers another request. Please check the chat.", true);
+        continue;
+      }
+      if (run.status !== "completed") {
+        this.status(id, run.status);
+        this.send(id, `The agent run was ${run.status}. Check chat for details.`, true);
+      } else if (run.answer?.trim()) {
+        this.status(id, "Reply");
+        this.send(id, spokenExcerpt(run.answer), true);
+      } else this.status(id, "No reply");
+    }
+  }
+
+  // The Resident answers in its chat, possibly in a later run. Only local
+  // items that target this call's own inputs are relayed, each once.
+  private async readChat() {
+    const chat = chatStore(this.profile, this.conversation);
+    await refreshChat(chat);
+    if (current !== this) return;
+    if (chat.error.value) throw new Error(chat.error.value);
+    this.update({ error: "" });
+    const items = chat.items.value;
+    const answered = new Set(items.filter(i => i.kind !== "input" && i.audience === "local").map(i => i.target_message_id));
+    for (const item of items) {
+      const id = item.kind === "input" && item.source?.request_id && this.requests.get(item.source.request_id);
+      if (id && item.message_id) this.inputs.set(item.message_id, id);
+    }
+    for (const item of items) {
+      const id = item.audience === "local" && this.inputs.get((item.kind === "input" ? item.message_id : item.target_message_id) ?? 0);
+      if (!id || this.delivered.has(item.key)) continue;
+      const text = item.text?.text?.trim() ?? "";
+      if (item.kind === "input") {
+        if (item.outcome === "silent" || item.outcome === "unsent") {
+          this.delivered.add(item.key);
+          this.status(id, "No reply");
+          this.send(id, "The agent chose not to reply.");
+        } else if (item.outcome === "failed" || item.outcome === "cancelled" || item.outcome === "interrupted") {
+          this.delivered.add(item.key);
+          this.status(id, item.outcome);
+          this.send(id, `The agent run was ${item.outcome}. Check chat for details.`, true);
+        } else if (item.outcome === "replied" && !answered.has(item.message_id)) {
+          // The run is over and its reply went to a newer input of the same run.
+          this.delivered.add(item.key);
+          this.status(id, "See chat");
+          this.send(id, "The reply also covers another request. Please check the chat.", true);
+        }
+      } else if (item.kind === "reaction") {
+        this.delivered.add(item.key);
+        this.status(id, "Reacted");
+        this.send(id, `The agent reacted with :${text}: and sent no text.`);
+      } else if (text) {
+        this.delivered.add(item.key);
+        this.status(id, "Reply");
+        this.send(id, spokenExcerpt(text), true);
+      }
     }
   }
 }
