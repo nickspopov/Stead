@@ -14,7 +14,11 @@ import { openPanel } from "../panel/state";
 import { leave } from "../ui/leave";
 import { score } from "../picker/fuzzy";
 import { conversationTitle, info, isArchive, openArchive, selectConversation, selectedRoot, shownConversation, switchProfile } from "../shell/data";
-import { commandContext, openModelPicker } from "../shell/keys";
+import { previousProfile } from "../shell/agents";
+import { commandContext, openModelPicker, residentOnScreen } from "../shell/keys";
+import { pinnable } from "../shell/sidebar";
+import { phone } from "../shell/state";
+import { voice } from "../voice/controller";
 import { relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { activeProfileId, activeStore, profiles, type ProfileStore } from "../state/profile";
@@ -49,7 +53,7 @@ export const sectionOrder = ["Needs you", "Recent", "Conversations", "Actions", 
 const diagnostics = new Set(["kernel", "capabilities", "daemon", "diagnostics", "context-policy", "host-processes"]);
 
 /** Commands that act on a live conversation; imported history (read-only, no runs or context) does not list them. */
-const liveOnly = new Set(["model", "stop", "compact", "context", "cancel-queued", "details", "copy-cwd", "focus-composer", "writing-mode", "panel"]);
+const liveOnly = new Set(["pin", "resident-view", "model", "stop", "compact", "context", "cancel-queued", "details", "copy-cwd", "focus-composer", "writing-mode", "panel"]);
 
 const commandIcons: Record<string, IconName> = {
   new: "compose",
@@ -170,6 +174,14 @@ function commandBlock(command: Command, capabilities: readonly string[], selecte
       return !selected ? "Open a conversation first" : selected.active ? undefined : "No run is active";
     case "copy-cwd":
       return !selected ? "Open a conversation first" : selected.cwd ? undefined : "No working directory";
+    case "pin":
+      return !selected ? "Open a conversation first" : !pinnable(selected) ? "The Resident is always first" : activeStore.value.childPath.value.length ? "Open the conversation, not a subagent" : undefined;
+    case "resident-view":
+      return residentOnScreen() ? undefined : "Open the Resident first";
+    case "open-resident":
+      return activeStore.value.conversations.value.some((c) => c.resident) ? undefined : "This agent has no Resident";
+    case "previous-agent":
+      return !previousProfile() ? "No previous agent" : voice.value ? "End the voice call first" : undefined;
     case "cancel-queued":
     case "compact":
     case "context":
@@ -209,7 +221,7 @@ function conversationEntry(c: Conversation, section: string): Entry {
 }
 
 function conversationEntries(query: string): Entry[] {
-  return ranked(activeStore.value.conversations.value, query, (c) => [conversationTitle(c), c.id], conversationLimit, activity).map((c) => conversationEntry(c, "Conversations"));
+  return ranked(activeStore.value.conversations.value, query, (c) => [conversationTitle(c), c.title, c.id], conversationLimit, activity).map((c) => conversationEntry(c, "Conversations"));
 }
 
 /** startEntries is the empty-query list: conversations that need the owner, then recent ones. */
@@ -255,12 +267,14 @@ function runningEntries(query: string, store: ProfileStore): Entry[] {
 }
 
 function profileEntries(query: string): Entry[] {
-  return ranked(profiles.value, query, (p) => [p.name, p.id], Infinity).map((p) => ({
+  const order = profiles.value;
+  return ranked(order, query, (p) => [p.name, p.id], Infinity).map((p) => ({
     key: `profile:${p.id}`,
     section: "Profiles",
     icon: "bot" as IconName,
     label: p.name,
     detail: p.id,
+    hint: !phone.value && order.indexOf(p) < 9 ? `⌥⌘${order.indexOf(p) + 1}` : undefined,
     disabled: p.id === activeProfileId.value ? "Active profile" : undefined,
     run: () => switchProfile(p.id),
   }));

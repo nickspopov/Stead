@@ -7,6 +7,7 @@ import { signal, type Signal } from "@preact/signals";
 import type { ApiError, Envelope, MemoryEntry, MemoryFile, MemoryListing, MemoryStat, MemoryStats } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { home, isCurrent, profileStore, type ProfileStore } from "../state/profile";
+import { readLocal, writeLocal } from "../state/storage";
 
 export interface MemoryState {
   /** The revision of the tree; "" until the first tree read answers. */
@@ -72,7 +73,7 @@ export const seenKey = "stead.memory.seen.v1";
 
 function readSeen(): Record<string, Seen> {
   try {
-    return JSON.parse(localStorage.getItem(seenKey) ?? "{}");
+    return JSON.parse(readLocal(seenKey) || "{}");
   } catch {
     return {};
   }
@@ -84,7 +85,7 @@ const seenID = (store: ProfileStore) => `${home.value?.home ?? ""}/${store.profi
 
 function writeSeen(store: ProfileStore, next: Seen): void {
   seen.value = { ...seen.value, [seenID(store)]: next };
-  localStorage.setItem(seenKey, JSON.stringify(seen.value));
+  writeLocal(seenKey, JSON.stringify(seen.value));
 }
 
 /** changed: the entry was edited after the owner last opened it (or, never opened, after memory was first shown). */

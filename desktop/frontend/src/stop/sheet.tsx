@@ -9,6 +9,7 @@ import { useState } from "preact/hooks";
 import type { ApiError, Conversation, Receipt } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { keepRequestID, settle } from "../composer/receipts";
+import { conversationTitle } from "../shell/data";
 import { announce, mutationBlock } from "../shell/state";
 import { profileStore } from "../state/profile";
 import { Button } from "../ui/Button";
@@ -95,7 +96,7 @@ export function StopSheet({ sheet }: { sheet: StopSheetState }) {
   return (
     <Sheet title="Stop this conversation?" class="stop-sheet" onClose={close}>
       <p>
-        Stops <strong>{conversation?.title ?? sheet.conversationId}</strong>, run <span class="mono">{sheet.runID}</span>:
+        Stops <strong>{conversation ? conversationTitle(conversation, sheet.profileId) : sheet.conversationId}</strong>, run <span class="mono">{sheet.runID}</span>:
       </p>
       <ul class="stop-scope">
         <li>the current run</li>

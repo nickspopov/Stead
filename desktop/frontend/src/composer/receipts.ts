@@ -36,10 +36,12 @@ function snapshot(requestID: string, text: string, mode: InputMode, attachments:
   return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}) });
 }
 
+export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
 export interface Composer {
   newID: () => string;
   sleep: Sleep;
-  storage: Storage | null;
+  storage: DraftStorage | null;
   profileId: string;
   attachments: AttachmentsFn;
   drafts: Record<string, string>;
@@ -52,7 +54,7 @@ export interface Composer {
 export type SendResult = { receipt: Receipt; pending?: true } | { error: ApiError; keep: boolean };
 
 export interface Options {
-  storage?: Storage | null;
+  storage?: DraftStorage | null;
   profileId?: string;
   attachments?: AttachmentsFn;
 }
@@ -105,18 +107,41 @@ function load(c: Composer, conversationID: string): void {
   }
 }
 
-function save(c: Composer, conversationID: string): void {
+/** save persists the draft and pending snapshot; false when the storage refused the write. */
+function save(c: Composer, conversationID: string): boolean {
   if (!c.storage) {
-    return;
+    return true;
   }
   const draft = c.drafts[conversationID] || "";
   const pending = c.pending[conversationID];
-  if (!draft && !pending) {
-    c.storage.removeItem(storageKey(c, conversationID));
-    return;
+  try {
+    if (!draft && !pending) {
+      c.storage.removeItem(storageKey(c, conversationID));
+    } else {
+      c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, pending }));
+    }
+    return true;
+  } catch {
+    return false;
   }
-  c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, pending }));
 }
+
+/** A request id that could not be saved cannot be retried after a reload, so send and resend never post it and answer "unsaved". */
+/** replace makes p the pending snapshot only if it is saved; otherwise before stays pending. */
+function replace(c: Composer, conversationID: string, p: Pending, before: Pending | undefined): boolean {
+  c.pending[conversationID] = p;
+  if (save(c, conversationID)) {
+    return true;
+  }
+  if (before) {
+    c.pending[conversationID] = before;
+  } else {
+    delete c.pending[conversationID];
+  }
+  return false;
+}
+
+export const unsavedText = "Could not save the message before sending. Free up local storage and try again.";
 
 export function setDraft(c: Composer, conversationID: string, text: string): void {
   load(c, conversationID);
@@ -218,7 +243,7 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * text (the caller has ready attachments). A nonzero epoch fences the input to
  * that Resident epoch.
  */
-export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0): Promise<SendResult> | null {
+export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0): Promise<SendResult> | "unsaved" | null {
   const typed = draft(c, conversationID);
   const body = text ?? typed;
   if ((!allowEmpty && !body.trim()) || c.inFlight[conversationID]) {
@@ -226,11 +251,13 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
   }
   const attachments = c.attachments(conversationID);
   const effective: InputMode = attachments.length ? "follow_up" : mode;
-  let p = c.pending[conversationID];
+  const before = c.pending[conversationID];
+  let p = before;
   if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch) {
     p = snapshot(c.newID(), body, effective, attachments, epoch);
-    c.pending[conversationID] = p;
-    save(c, conversationID);
+    if (!replace(c, conversationID, p, before)) {
+      return "unsaved";
+    }
   }
   return post(c, conversationID, p, typed, submit);
 }
@@ -245,14 +272,15 @@ export function retry(c: Composer, conversationID: string, submit: SubmitFn): Pr
 }
 
 /** resend posts a copy of a failed snapshot under a fresh request id, in failed.epoch (the current one); the draft is never touched. */
-export function resend(c: Composer, conversationID: string, failed: Omit<Pending, "requestID">, submit: SubmitFn): Promise<SendResult> | null {
+export function resend(c: Composer, conversationID: string, failed: Omit<Pending, "requestID">, submit: SubmitFn): Promise<SendResult> | "unsaved" | null {
   if (c.inFlight[conversationID]) {
     return null;
   }
   load(c, conversationID);
   const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0);
-  c.pending[conversationID] = p;
-  save(c, conversationID);
+  if (!replace(c, conversationID, p, c.pending[conversationID])) {
+    return "unsaved";
+  }
   return post(c, conversationID, p, null, submit);
 }
 

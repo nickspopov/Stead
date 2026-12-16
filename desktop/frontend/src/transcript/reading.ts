@@ -6,6 +6,7 @@
 
 import { signal } from "@preact/signals";
 import { home } from "../state/profile";
+import { readLocal, removeLocal, writeLocal } from "../state/storage";
 
 export type Mode = "following" | "reading";
 
@@ -60,11 +61,11 @@ const settleMs = 150;
 
 const saved = new Map<string, Saved>();
 try {
-  for (const [k, v] of JSON.parse(localStorage.getItem(storageKey) ?? "[]") as [string, Saved][]) {
+  for (const [k, v] of JSON.parse(readLocal(storageKey) || "[]") as [string, Saved][]) {
     saved.set(k, v);
   }
 } catch {
-  localStorage.removeItem(storageKey);
+  removeLocal(storageKey);
 }
 
 function remember(key: string, s: Saved): void {
@@ -76,7 +77,7 @@ function remember(key: string, s: Saved): void {
     }
     saved.delete(k);
   }
-  localStorage.setItem(storageKey, JSON.stringify([...saved]));
+  writeLocal(storageKey, JSON.stringify([...saved]));
 }
 
 export function savedReading(key: string): Saved | undefined {
@@ -107,12 +108,36 @@ export class Reading {
   private own = -1;
   private settle = 0;
 
-  constructor(readonly key: string) {
-    const s = saved.get(key);
-    if (s?.state === "reading" && s.anchorKey) {
-      this.mode.value = "reading";
-      this.baseline = s.newest;
-      this.pending = s;
+  constructor(private key: string) {
+    this.load();
+  }
+
+  private load(): void {
+    const s = saved.get(this.key);
+    const read = s?.state === "reading" && !!s.anchorKey;
+    this.mode.value = read ? "reading" : "following";
+    this.baseline = read ? s.newest : 0;
+    this.pending = read ? s : null;
+  }
+
+  /**
+   * persistAs keeps the position under another key from now on (the Resident's Chat and Activity scroll
+   * apart): the position is saved under the old key and the one saved under the new key is restored.
+   * A waiting jump is no view's position and keeps the page.
+   */
+  persistAs(key: string): void {
+    if (key === this.key) {
+      return;
+    }
+    if (!this.target) {
+      this.save();
+    }
+    clearTimeout(this.settle);
+    this.key = key;
+    this.anchors = [];
+    this.fresh.value = noneFresh;
+    if (!this.target) {
+      this.load();
     }
   }
 
@@ -216,7 +241,7 @@ export class Reading {
       return;
     }
     this.baseline = after;
-    this.pending = { state: "reading", anchorKey: row.key, offset: 16, anchorId: row.id, newest: after };
+    this.pending = { state: "reading", anchorKey: row.key, offset: 16 + this.inset(), anchorId: row.id, newest: after };
     this.mode.value = "reading";
   }
 
@@ -236,6 +261,10 @@ export class Reading {
    * saved anchor, a Needs-you start nor the bottom pin moves the page meanwhile; 0 drops a waiting jump.
    */
   revealId(id: number): void {
+    // The position before the jump stays the view's: a Resident jump leaves Chat for Activity.
+    if (id && !this.target) {
+      this.save();
+    }
     this.pending = null;
     this.unseenAfter = null;
     this.target = id;
@@ -268,7 +297,7 @@ export class Reading {
       this.follow();
       return;
     }
-    const delta = this.offsetOf(first) - 16;
+    const delta = this.offsetOf(first) - 16 - this.inset();
     if (delta <= 0) {
       this.follow();
       return;
@@ -358,6 +387,11 @@ export class Reading {
       el.scrollTop = el.scrollHeight - el.clientHeight;
       this.own = el.scrollTop;
     }
+  }
+
+  /** Height of a bar stuck to the top of the scroller ([data-sticky]); rows under it are hidden. */
+  private inset(): number {
+    return this.el?.querySelector<HTMLElement>("[data-sticky]")?.offsetHeight ?? 0;
   }
 
   private row(key: string): HTMLElement | null {

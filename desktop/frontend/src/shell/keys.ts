@@ -7,9 +7,12 @@ import { dispatch } from "../commands/dispatcher";
 import { openPalette, palette, closePalette } from "../palette/state";
 import { closePanel, lastPanel, openPanel, panelStack } from "../panel/state";
 import { prefs, setPref } from "../state/prefs";
-import { activeStore } from "../state/profile";
-import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation } from "./data";
-import { groupConversations } from "./sidebar";
+import { activeProfileId, activeStore, profiles } from "../state/profile";
+import { toggleResidentView } from "../transcript/resident-mode";
+import { voice } from "../voice/controller";
+import { previousProfile } from "./agents";
+import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation, switchProfile } from "./data";
+import { groupConversations, pinnable, togglePinned } from "./sidebar";
 import { agentOpen, announce, createOpen, mutationBlock, section, sections } from "./state";
 
 /** togglePanel closes the side panel, or opens it on the conversation's last object, else its details. An archive has no panel. */
@@ -80,17 +83,77 @@ function recentSwitch(): void {
   }
 }
 
+/** switchAgent is the agent switch of the shortcuts: a live voice call would end, so they leave it alone (D3). */
+function switchAgent(id: string | undefined): void {
+  if (!id || id === activeProfileId.value) {
+    return;
+  }
+  if (voice.value) {
+    announce("End the voice call to switch agents; switching from the agent menu ends the call.");
+    return;
+  }
+  switchProfile(id);
+}
+
+export function switchToPrevious(): void {
+  switchAgent(previousProfile()?.id);
+}
+
+/** showResident selects the active agent's Resident; it never opens the Resident sheet (D4). */
+export function showResident(): void {
+  const resident = activeStore.value.conversations.value.find((c) => c.resident);
+  if (resident) {
+    selectConversation(resident.id);
+  } else {
+    announce(`No Resident for ${profiles.value.find((p) => p.id === activeProfileId.value)?.name ?? "this agent"}`);
+  }
+}
+
+/** pinSelected pins or unpins the selected root conversation; the Resident stays first (D5). */
+export function pinSelected(): void {
+  const store = activeStore.value;
+  const conversation = selectedRoot(store);
+  if (!conversation || store.childPath.value.length || isArchive(conversation.id)) {
+    return;
+  }
+  if (pinnable(conversation)) {
+    togglePinned(store, conversation);
+  } else {
+    announce("The Resident is always first");
+  }
+}
+
+/** residentOnScreen is the Resident when its page is on screen (not one of its subagents). */
+export function residentOnScreen() {
+  const store = activeStore.value;
+  const shown = shownConversation(store);
+  return section.value === "conversations" && !store.childPath.value.length && shown?.resident ? shown : undefined;
+}
+
+/** switchResidentView toggles Chat / Activity while the Resident is on screen (D6). */
+export function switchResidentView(): void {
+  const resident = residentOnScreen();
+  if (resident) {
+    toggleResidentView(activeStore.value.profileId, resident.id);
+  }
+}
+
 function globalAction(e: KeyboardEvent): (() => void) | null {
-  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === "Tab") {
-    return recentSwitch;
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Tab") {
+    return e.shiftKey ? switchToPrevious : recentSwitch;
   }
   if (!e.metaKey || e.ctrlKey) {
     return null;
   }
   const plain = !e.altKey && !e.shiftKey;
-  const digit = /^Digit([1-4])$/.exec(e.code);
-  if (digit && plain) {
-    return () => (section.value = sections[Number(digit[1]) - 1].id);
+  const digit = /^Digit([0-9])$/.exec(e.code);
+  if (digit && !e.shiftKey) {
+    const n = Number(digit[1]);
+    if (e.altKey) {
+      const agent = n ? profiles.value[n - 1] : undefined;
+      return agent ? () => switchAgent(agent.id) : null;
+    }
+    return n === 0 ? showResident : n <= sections.length ? () => (section.value = sections[n - 1].id) : null;
   }
   switch (true) {
     case e.code === "KeyK" && plain:
@@ -109,6 +172,10 @@ function globalAction(e: KeyboardEvent): (() => void) | null {
       return stop;
     case e.code === "KeyM" && e.shiftKey && !e.altKey:
       return openModelPicker;
+    case e.code === "KeyP" && e.shiftKey && !e.altKey:
+      return pinSelected;
+    case e.code === "KeyA" && e.shiftKey && !e.altKey:
+      return residentOnScreen() ? switchResidentView : null;
     case e.code === "KeyS" && e.altKey && !e.shiftKey:
       return toggleSidebar;
     case e.code === "ArrowUp" && e.altKey && !e.shiftKey:
@@ -149,8 +216,10 @@ export function onKey(e: KeyboardEvent): void {
   if (e.defaultPrevented || e.isComposing) {
     return;
   }
-  // A modal sheet owns the keyboard: no global shortcut (⌘K included) acts behind it; Esc closes it first.
-  if (document.querySelector(".sheet")) {
+  // An open modal dialog owns the keyboard: no global shortcut acts behind it (Esc closes it first),
+  // except the palette's own ⌘K (close) and ⌘F (Find). Closing copies (src/ui/leave.ts) are inert and do not count.
+  const modal = Array.from(document.querySelectorAll('[aria-modal="true"]')).find((m) => !m.closest("[inert]"));
+  if (modal && !(modal.classList.contains("palette") && (e.code === "KeyK" || e.code === "KeyF") && e.metaKey && !e.altKey && !e.shiftKey && !e.ctrlKey)) {
     return;
   }
   const act = globalAction(e) ?? rowAction(e);

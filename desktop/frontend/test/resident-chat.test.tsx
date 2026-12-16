@@ -14,6 +14,7 @@ import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/compl
 import { reading, readingKey, sourceJump } from "../src/transcript/reading";
 import { ResidentChat } from "../src/transcript/resident";
 import { catchUpPages, chatStore, refreshChat } from "../src/transcript/resident-chat";
+import { setResidentView } from "../src/transcript/resident-mode";
 
 const fsModule = "node:fs";
 const { readFileSync } = (await import(fsModule)) as { readFileSync(path: string, encoding: "utf8"): string };
@@ -63,6 +64,7 @@ beforeEach(() => {
   listeners = [];
   gate = null;
   attentionState.value = {};
+  setResidentView("default", id, "chat");
   info.value = fixture("info") as Info;
   profiles.value = [{ id: "default", name: "Stead" }];
   window.runtime = { EventsOn: (_: string, f: (e: Envelope) => void) => (listeners.push(f), () => (listeners = listeners.filter((l) => l !== f))) };

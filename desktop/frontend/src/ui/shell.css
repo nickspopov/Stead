@@ -32,6 +32,10 @@
 .conv.sel .conv-row,.conv.unread .conv-row{color:var(--text)}
 .conv.unread .lbl{font-weight:600}
 .conv-row .lead{display:grid;place-items:center;flex:none;width:var(--icon);height:var(--icon)}
+/* the Resident leads the list with the agent's mark; a needs-you dot sits on its corner */
+.conv.resident .conv-row{color:var(--text);font-weight:500}
+.conv.resident .lead{position:relative}
+.conv.resident .lead .dot{position:absolute;top:calc(-1 * var(--s0));right:calc(-1 * var(--s0));box-shadow:0 0 0 var(--s0) var(--bg-chrome)}
 /* the time column; hover swaps it for the … button in the same box */
 .conv-trail{display:grid;align-items:center;justify-items:end;flex:none;min-width:var(--s5);margin-right:var(--s1)}
 .conv-time,.conv-trail .conv-more{grid-area:1 / 1}

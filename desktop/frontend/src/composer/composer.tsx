@@ -149,7 +149,11 @@ export function Composer(props: ComposerProps) {
   useEffect(() => () => clearTimeout(fade.current), []);
 
   // track shows the request as a pending message at once; a message from the textarea (no `sent`) also leaves it.
-  const track = (p: Promise<receipts.SendResult> | null, sent?: Sent) => {
+  const track = (p: Promise<receipts.SendResult> | "unsaved" | null, sent?: Sent) => {
+    if (p === "unsaved") {
+      show({ tone: "error", text: receipts.unsavedText });
+      return;
+    }
     if (!p) {
       return;
     }
@@ -183,10 +187,10 @@ export function Composer(props: ComposerProps) {
       follow();
       if (s.state === "failed") {
         const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch }, submit);
-        if (p) {
+        if (p && p !== "unsaved") {
           drop(key, s.requestID);
-          track(p, s);
         }
+        track(p, s);
       } else {
         track(receipts.retry(c, id, submit), s);
       }
@@ -233,15 +237,18 @@ export function Composer(props: ComposerProps) {
     if (mutating.has(name) && paused()) {
       return;
     }
-    setText("");
+    if (name !== "queue") {
+      setText("");
+    }
     switch (name) {
       case "help":
         setText("/");
         return;
-      case "queue":
+      case "queue": {
         follow();
         track(receipts.send(c, id, "follow_up", submit, args, false, epoch));
         return;
+      }
       case "cwd":
         if (conversation.cwd) {
           void navigator.clipboard?.writeText(conversation.cwd);

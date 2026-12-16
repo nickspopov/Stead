@@ -6,7 +6,8 @@ import { generation } from "../bridge/events";
 import * as lifecycle from "../bridge/profiles";
 import type { ApiError, Profile } from "../bridge/types";
 import * as bridge from "../bridge/wails";
-import { activeProfileId, profiles } from "../state/profile";
+import { activeProfileId, home, profiles } from "../state/profile";
+import { readLocal, writeLocal } from "../state/storage";
 import { Button } from "../ui/Button";
 import { Dot } from "../ui/labels";
 import { announce } from "./state";
@@ -14,14 +15,31 @@ import { announce } from "./state";
 /** The New agent sheet. */
 export const newAgentOpen = signal(false);
 
-const activeKey = "stead.activeProfile";
+const agentsKey = "stead.agents.v1";
+// Per home path: the agent last active and the one before it (⌃⇧Tab).
+const remembered: Record<string, { active: string; previous: string }> = (() => {
+  try {
+    return JSON.parse(readLocal(agentsKey) || "{}");
+  } catch {
+    return {};
+  }
+})();
+const here = () => home.value?.home ?? "";
 
 export function rememberedProfile(): string {
-  return localStorage.getItem(activeKey) ?? "";
+  return remembered[here()]?.active ?? "";
 }
 
-export function rememberProfile(id: string): void {
-  localStorage.setItem(activeKey, id);
+/** rememberProfile records the switch to id; the profile active before it becomes the previous one (⌃⇧Tab). */
+export function rememberProfile(id: string, from: string): void {
+  remembered[here()] = { active: id, previous: from };
+  writeLocal(agentsKey, JSON.stringify(remembered));
+}
+
+/** previousProfile is the agent active before the current one, if it still exists. */
+export function previousProfile(): Profile | undefined {
+  const previous = remembered[here()]?.previous;
+  return previous === activeProfileId.value ? undefined : profiles.value.find((p) => p.id === previous);
 }
 
 export const stateOf = (p: Profile) => p.state ?? "running";

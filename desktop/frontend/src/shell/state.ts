@@ -9,6 +9,7 @@ import { ingest, type Foreground } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profileStore } from "../state/profile";
 import type { IconName } from "../ui/icons";
+import { conversationTitle } from "./data";
 
 /** The destinations under the agent tile (spec §2), in ⌘1–⌘4 order. */
 export const sections = [
@@ -131,7 +132,8 @@ export function handleEnvelope(envelope: Envelope): void {
     setRunning(profileId, event.conversation_id, false);
     if (profileId === activeProfileId.value) {
       const status = String((event.payload as { status?: string } | undefined)?.status ?? "finished");
-      const title = profileStore(profileId).conversations.value.find((c) => c.id === event.conversation_id)?.title ?? "Conversation";
+      const c = profileStore(profileId).conversations.value.find((x) => x.id === event.conversation_id);
+      const title = c ? conversationTitle(c, profileId) : "Conversation";
       announce(`${title}: run ${status}`);
     }
   }

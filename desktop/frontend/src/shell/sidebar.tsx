@@ -16,11 +16,12 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
-import { conversationTitle, info, listKey, listsLoaded, loadArchives, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
+import { togglePin, pinned } from "../state/pins";
+import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
 import { slots } from "./slots";
-import { agentOpen, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
+import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
 
@@ -46,11 +47,13 @@ export function AgentTile() {
     { id: "settings", label: "Settings", onSelect: () => (settingsOpen.value = true) },
     ...((info.value?.capabilities ?? []).includes("resident.manage") ? [{ id: "resident", label: "Resident…", onSelect: () => void openResident() }] : []),
     // The switcher lists every profile, also a single one, with its state (spec §4.6).
-    ...list.map((p) => ({
+    ...list.map((p, i) => ({
       id: `profile:${p.id}`,
       label: p.name,
       checked: p.id === activeProfileId.value,
-      hint: [stateHint(p), p.id !== activeProfileId.value && profileAttention(p.id).total > 0 ? "needs you" : ""].filter(Boolean).join(" · ") || undefined,
+      hint:
+        [stateHint(p), p.id !== activeProfileId.value && profileAttention(p.id).total > 0 ? "needs you" : "", !phone.value && i < 9 ? `⌥⌘${i + 1}` : ""].filter(Boolean).join(" · ") ||
+        undefined,
       onSelect: () => switchProfile(p.id),
     })),
     ...(home.value?.root ? [{ id: "new-agent", label: "New agent…", onSelect: () => (newAgentOpen.value = true) }] : []),
@@ -102,12 +105,17 @@ interface Group {
 }
 
 /**
- * groupConversations splits the list into Needs you · Active · Today · Earlier · Slack.
- * A conversation that needs attention and is not running goes to Needs you, except
- * the selected one, which keeps its place so it never jumps under the pointer.
+ * groupConversations splits the list into Resident · Pinned (in pin order) and
+ * then Needs you · Active · Today · Earlier · Slack. A conversation that needs
+ * attention and is not running goes to Needs you, except the selected one, which
+ * keeps its place so it never jumps under the pointer.
  */
 export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
+  const resident = list.filter((c) => c.resident);
+  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident) ?? []);
   const groups: Group[] = [
+    { label: "Resident", rows: resident },
+    { label: "Pinned", rows: pins },
     { label: "Needs you", rows: [] },
     { label: "Active", rows: [] },
     { label: "Today", rows: [] },
@@ -115,10 +123,28 @@ export function groupConversations(profileId: string, list: Conversation[], sele
     { label: "Slack", rows: [] },
   ];
   for (const c of list) {
-    const g = c.active ? 1 : c.id !== selected && attention(profileId, c.id) ? 0 : c.origin === "slack" ? 4 : sameLocalDay(c.last_activity_at, now) ? 2 : 3;
+    if (c.resident || pins.includes(c)) {
+      continue;
+    }
+    const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : c.origin === "slack" ? 6 : sameLocalDay(c.last_activity_at, now) ? 4 : 5;
     groups[g].rows.push(c);
   }
   return groups.filter((g) => g.rows.length > 0);
+}
+
+/** pinnable: a root conversation of the list; the Resident is always first, imported history and subagents are not in the list. */
+export const pinnable = (c: Conversation) => !c.resident && !isArchive(c.id) && c.origin !== "child";
+
+export function togglePinned(store: ProfileStore, c: Conversation): void {
+  announce(`${togglePin(store.profileId, c.id) ? "Pinned" : "Unpinned"} ${conversationTitle(c)}`);
+}
+
+export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
+  if (!pinnable(c)) {
+    return [];
+  }
+  const on = pinned(store.profileId).includes(c.id);
+  return [{ id: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
 }
 
 /** The lead dot: running, needs you, or the last run's outcome when it happened today. */
@@ -156,6 +182,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
         openPanel({ kind: "details", conversationId: conversation.id });
       },
     },
+    ...pinItems(store, conversation),
     ...renameItems(store, conversation),
     ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
     { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
@@ -185,13 +212,20 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       }}
     >
       <span class="lead">
-        <span class={tone ? `dot ${tone}` : "dot"} aria-hidden="true" />
+        {conversation.resident ? (
+          <>
+            <Mark state={conversation.active ? "running" : "idle"} />
+            {kind && <span class={`dot ${tone}`} aria-hidden="true" />}
+          </>
+        ) : (
+          <span class={tone ? `dot ${tone}` : "dot"} aria-hidden="true" />
+        )}
       </span>
       <span class="lbl t1">{title}</span>
     </button>
   );
   return (
-    <div class={`conv${shown ? " sel" : ""}${kind ? " unread" : ""}`}>
+    <div class={`conv${shown ? " sel" : ""}${kind ? " unread" : ""}${conversation.resident ? " resident" : ""}`}>
       {title.length > 28 ? <Tooltip text={title} side="right">{button}</Tooltip> : button}
       <span class="conv-trail" ref={more}>
         <span class="conv-time num">{relative(conversation.last_activity_at)}</span>
@@ -223,7 +257,7 @@ export function ConversationList({ store }: { store: ProfileStore }) {
                 <Count n={g.rows.length} />
               </button>
             ) : (
-              <div class="sect">{g.label}</div>
+              g.label !== "Resident" && <div class="sect">{g.label}</div>
             )}
             {(!slack || slackOpen.value) && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} />)}
           </div>

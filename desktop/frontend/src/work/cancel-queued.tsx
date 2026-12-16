@@ -7,6 +7,7 @@ import { useState } from "preact/hooks";
 import type { ApiError } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { keepRequestID, settle } from "../composer/receipts";
+import { conversationTitle } from "../shell/data";
 import { announce, mutationBlock } from "../shell/state";
 import { relative } from "../shell/time";
 import { Button } from "../ui/Button";
@@ -41,7 +42,7 @@ export function openQueueCancel(profileId: string, conversationId: string, title
 export async function openQueueCancelFresh(profileId: string, conversationId: string): Promise<void> {
   try {
     const snapshot = await QueueSnapshot(profileId, conversationId);
-    openQueueCancel(profileId, conversationId, snapshot.conversation.title, snapshot.queue.items);
+    openQueueCancel(profileId, conversationId, conversationTitle(snapshot.conversation, profileId), snapshot.queue.items);
   } catch (err) {
     if (!bridge.isStale(err)) {
       announce((err as ApiError).message ?? String(err));

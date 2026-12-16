@@ -2,6 +2,7 @@
 // stays in the desktop config file; drafts are not preferences.
 
 import { effect, signal } from "@preact/signals";
+import { readLocal, writeLocal } from "./storage";
 
 export type Appearance = "system" | "light" | "dark";
 export type Disclosure = "collapsed" | "expanded";
@@ -41,7 +42,7 @@ const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, M
 function load(): Prefs {
   let stored: Partial<Prefs> = {};
   try {
-    stored = JSON.parse(localStorage.getItem(prefsKey) ?? "{}");
+    stored = JSON.parse(readLocal(prefsKey) || "{}");
   } catch {
     // a corrupt entry falls back to the defaults
   }
@@ -57,7 +58,7 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void {
     v = clamp(value as number, limits[key as keyof typeof limits]) as Prefs[K];
   }
   prefs.value = { ...prefs.value, [key]: v };
-  localStorage.setItem(prefsKey, JSON.stringify(prefs.value));
+  writeLocal(prefsKey, JSON.stringify(prefs.value));
 }
 
 /** applyPrefs mirrors theme, text size and the side-panel width onto the document; returns the disposer.

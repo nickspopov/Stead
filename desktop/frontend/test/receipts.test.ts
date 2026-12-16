@@ -176,3 +176,33 @@ test("check status resolves a pending receipt from the daemon", async () => {
   expect(receipts.pendingFor(c, "c1")).toBe(undefined);
   expect(receipts.draft(c, "c1")).toBe("");
 });
+
+test("a pending request id that cannot be saved is never posted and the draft stays", async () => {
+  const store = new Map<string, string>();
+  let full = false;
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { if (full) throw new DOMException("full", "QuotaExceededError"); store.set(k, v); }, removeItem: (k: string) => void store.delete(k) };
+  const c = receipts.create(ids(), noSleep, { storage, profileId: "default" });
+  receipts.setDraft(c, "c1", "hello");
+  full = true;
+  const seen: string[] = [];
+  const submit = (id: string) => (seen.push(id), Promise.resolve(accepted(id)));
+  expect(receipts.send(c, "c1", "follow_up", submit)).toBe("unsaved");
+  expect(receipts.send(c, "c1", "follow_up", submit)).toBe("unsaved");
+  expect(receipts.resend(c, "c1", { text: "hello", mode: "follow_up", attachments: [] }, submit)).toBe("unsaved");
+  expect(seen).toEqual([]);
+  expect(receipts.pendingFor(c, "c1")).toBe(undefined);
+  expect(receipts.draft(c, "c1")).toBe("hello");
+  expect(store.get("stead.composer.v1/default/c1")).toBe(JSON.stringify({ draft: "hello" }));
+});
+
+test("a refused new send keeps the earlier unknown-outcome request", async () => {
+  const store = new Map<string, string>();
+  let full = false;
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { if (full) throw new DOMException("full", "QuotaExceededError"); store.set(k, v); }, removeItem: (k: string) => void store.delete(k) };
+  const c = receipts.create(ids(), noSleep, { storage, profileId: "default" });
+  receipts.setDraft(c, "c1", "first");
+  await receipts.send(c, "c1", "follow_up", () => Promise.reject({ code: "unavailable", message: "socket closed", retryable: true }));
+  full = true;
+  expect(receipts.send(c, "c1", "follow_up", () => Promise.resolve(accepted("x")), "second")).toBe("unsaved");
+  expect(receipts.pendingFor(c, "c1")).toMatchObject({ requestID: "req-1", text: "first" });
+});

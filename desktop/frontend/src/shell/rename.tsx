@@ -14,7 +14,7 @@ import { conversationTitle, info, refreshList } from "./data";
 import { announce, mutationBlock, renameTarget } from "./state";
 
 function renamable(c: Conversation): boolean {
-  return c.origin === "local" && c.writable && !!c.name && (info.value?.capabilities ?? []).includes("conversation.rename");
+  return !c.resident && c.origin === "local" && c.writable && !!c.name && (info.value?.capabilities ?? []).includes("conversation.rename");
 }
 
 /** Why a rename cannot run now, or "": no daemon connection, or the active profile is not running. */

@@ -6,6 +6,7 @@ import { useEffect } from "preact/hooks";
 import type { Conversation } from "../bridge/types";
 import { runActive } from "../composer/live";
 import { actions, bubbles, inHistory, outboxKey, put, reconcile, sentFor, type Bubble } from "../composer/outbox";
+import { conversationTitle } from "../shell/data";
 import { profileStore } from "../state/profile";
 import { transcript } from "../state/transcript";
 import { Button, IconButton } from "../ui";
@@ -57,7 +58,7 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
           <span class="cap pending-cap" role="status">
             <span class={b.state === "failed" ? "err" : b.state === "unknown" ? "warn" : ""}>{marker(b)}</span>
             {b.state === "queued" && b.item && (
-              <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, conversation.id, conversation.title, [b.item!])} />
+              <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, conversation.id, conversationTitle(conversation, profileId), [b.item!])} />
             )}
             {b.state === "unknown" && b.sent && act && (
               <>

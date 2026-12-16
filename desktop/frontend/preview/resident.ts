@@ -124,13 +124,18 @@ const residentRuns: { id: string; rows: Spec[] }[] = [
 ];
 
 /** residentConversation adds the Resident and returns its chat: direct inputs, selected finals and explicit actions. */
-function residentConversation(d: Daemon, mode: ResidentMode, epoch: number): ChatItem[] {
+function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, history = 0): ChatItem[] {
+  const earlier = Array.from({ length: history }, (_, i) => ({ id: `run-h${i}`, rows: [
+    { t: "owner", text: `Checkpoint ${i + 1}: what changed since the last one?` },
+    { t: "step", code: "print(stead.call(\"jobs.list\"))", stdout: "no changes" },
+    { t: "assistant", text: `Checkpoint ${i + 1}: the onboarding draft gained a section, the invoice reminder is still set for 14:00, and nothing new arrived in the inbox. The weekly review stays on Friday; I will prepare the agenda the evening before.` },
+  ] as Spec[] }));
   const meta: Conversation = {
     id: residentId, name: "Resident", title: "Resident", origin: "local", writable: mode === "on", model, active: false, cwd: repo,
     last_activity_at: minutes(3), last_run: { id: "run-r5", status: "completed" },
     resident: { mode, epoch, local_reply: { message_id: 0, action_seq: 0 } },
   };
-  const data = d.addConversation(meta, residentRuns.map((r) => ({ ...r, status: "completed" as const })), Date.now() - 4 * 3600_000, 9 * 60_000);
+  const data = d.addConversation(meta, [...earlier, ...residentRuns].map((r) => ({ ...r, status: "completed" as const })), Date.now() - 4 * 3600_000 - history * 27 * 60_000, 9 * 60_000);
   const runRows = (run: string) => data.rows.filter((r) => r.run_id === run);
   const input = (run: string, outcome: string): ChatItem => {
     const row = runRows(run)[0];
@@ -148,6 +153,7 @@ function residentConversation(d: Daemon, mode: ResidentMode, epoch: number): Cha
     key: `a:${seq}`, kind, audience: "slack", run_id: "run-r5", action_seq: seq, action_id: `act-${seq}`, target_message_id: last.id, text: bt(text), delivery, created_at: last.created_at,
   });
   const chat = [
+    ...earlier.flatMap((r) => [input(r.id, "replied"), final(r.id)]),
     input("run-r1", "replied"), final("run-r1"),
     input("run-r2", "replied"), final("run-r2", "delivered"),
     input("run-r4", "silent"),
@@ -394,12 +400,12 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
 const capabilities = ["resident.manage", "resident.inspection", "resident.chat"];
 
 /** residentScenario builds the everyday list, and the Resident unless absent. */
-function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute): Scenario {
+function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute, history = 0): Scenario {
   const d = new Daemon();
   const settings = { ...defaults(), prompt, voiceInstructions, slack: { dm: true, mentions: true }, ...(prewarm === "available" ? { prewarmDailyLimit: 8, prewarmMinutes: 45 } : {}) };
   const fixture: ResidentFixture = state === "absent"
     ? { resident: null, settings: defaults(), revision: 0, chat: [] }
-    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3), prewarm };
+    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3, history), prewarm };
   sidebar(d);
   const jobs: Job[] = state === "absent" ? [] : [{ id: "j-resident-heartbeat", name: "heartbeat", kind: "heartbeat", conversation_id: residentId, interval_seconds: 3 * 3600, next_at: minutes(-70), enabled: state === "on", cancelled: false, delivery_mode: "conversation", source: "owner" }];
   return {
@@ -411,7 +417,7 @@ function residentScenario(state: "absent" | "on" | "off", open: string, sidebar:
 /**
  * residentScenarios: open=resident is the sheet, resident-off its Off confirmation, resident-board the Board tab.
  * resident-prewarm is the sheet on an available cache maintenance route with an allowance granted,
- * resident-board-prewarm the Board tab on that route.
+ * resident-board-prewarm the Board tab on that route. resident-long is the Resident page with a long history.
  */
 export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, () => Scenario> => ({
   "resident-create": () => residentScenario("absent", "resident", sidebar),
@@ -421,4 +427,5 @@ export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, 
   "resident-board": () => residentScenario("on", "resident-board", sidebar),
   "resident-prewarm": () => residentScenario("on", "resident", sidebar, "available"),
   "resident-board-prewarm": () => residentScenario("on", "resident-board", sidebar, "available"),
+  "resident-long": () => residentScenario("on", "", sidebar, undefined, 30),
 });

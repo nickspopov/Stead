@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+The conversation list now starts with the agent's Resident, shown under the agent's name, followed by pinned conversations; the other groups follow as before. After a restart the desktop opens each agent's last conversation instead of the empty start page, unless that conversation needs you. The remembered agent is now stored per agent home; the first start after the update opens on the host's default agent.
+
+### Everyday navigation (desktop)
+
+- New shortcuts: ⌃⇧Tab returns to the previous agent, ⌥⌘1…⌥⌘9 open an agent by its place in the agent list, ⌘0 opens the agent's existing Resident (it never creates one), ⇧⌘P pins or unpins the open conversation and ⇧⌘A switches the Resident between Chat and Activity. ⌃Tab, ⌥⌘↑/↓ and the other shortcuts are unchanged; ⌥⌘↑/↓ follow the new list order.
+- The agent menu, conversation menus and ⌘K show these shortcuts; ⌘K lists the new commands.
+- Pinned conversations keep their order regardless of activity. Pins are stored on this machine, per agent home and profile, and are not shared with other browsers or the web page.
+- Switching agents returns to that agent's last conversation with its draft and scroll position.
+- While a voice call is live, the agent shortcuts do not switch agents; switching from the agent menu ends the call.
+- The Resident's Chat / Activity switch stays visible while scrolling, and each view keeps its own scroll position and the chosen view while you visit other conversations.
+- Find, search and voice-history jumps into the Resident open Activity at the message and leave Chat's position as it was.
+- Shortcuts no longer act behind the open command palette (except ⌘K, which closes it).
+- The window keeps working when local storage is full or unavailable; positions, pins and drafts then last until it closes.
+- On the web page, ⌘0 opens the Resident instead of resetting the browser zoom; on a phone the page still opens on the conversation list.
+
 ## v0.2.3-alpha
 
 ### Changes by default

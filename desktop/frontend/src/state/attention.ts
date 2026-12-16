@@ -6,6 +6,7 @@
 
 import { signal } from "@preact/signals";
 import type { ApiEvent, Conversation, RunStatus } from "../bridge/types";
+import { readLocal, writeLocal } from "./storage";
 
 export type AttentionKind = "failed" | "finished" | "unread";
 
@@ -43,7 +44,7 @@ const childResults = new Set(["completed", "failed", "cancelled", "interrupted"]
 
 function load(): State {
   try {
-    return JSON.parse(localStorage.getItem(attentionKey) ?? "{}");
+    return JSON.parse(readLocal(attentionKey) || "{}");
   } catch {
     return {};
   }
@@ -71,7 +72,7 @@ function update(profileId: string, conversationId: string, change: (e: Entry) =>
     return;
   }
   attentionState.value = { ...state, [profileId]: { ...profile, [conversationId]: entry } };
-  localStorage.setItem(attentionKey, JSON.stringify(attentionState.value));
+  writeLocal(attentionKey, JSON.stringify(attentionState.value));
 }
 
 /**

@@ -125,7 +125,7 @@ test("the switcher shows states and Slack errors; a failed profile says why and 
   const notice = await until(() => root.querySelector(".profile-notice"));
   expect(notice.textContent).toContain("Scout failed: compose: bridge exited 1");
   expect(root.querySelector(".tile")!.textContent).toContain("Failed");
-  expect(localStorage.getItem("stead.activeProfile")).toBe("scout");
+  expect(JSON.parse(localStorage.getItem("stead.agents.v1")!)[home.home].active).toBe("scout");
   (await button("Start Scout")).click();
   await until(() => !root.querySelector(".profile-notice"));
   expect(calls).toContainEqual(["ProfileLifecycle", "scout", "start"]);

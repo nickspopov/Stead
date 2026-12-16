@@ -24,6 +24,7 @@ import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../
 import { fullDate } from "../shell/time";
 import { PhoneBack } from "../shell/phone";
 import { renameItems, RenameTitle } from "../shell/rename";
+import { pinItems } from "../shell/sidebar";
 import { slots } from "../shell/slots";
 import { announce, phone } from "../shell/state";
 import { prefs } from "../state/prefs";
@@ -138,6 +139,7 @@ function ConversationMenu({ store, conversation, onClose, anchor }: { store: Pro
   const caps = info.value?.capabilities ?? [];
   const items: MenuItem[] = [
     { id: "details", label: "Conversation details", hint: phone.value ? undefined : "⌘I", onSelect: () => openPanel({ kind: "details", conversationId: conversation.id }) },
+    ...pinItems(store, conversation),
     ...renameItems(store, conversation),
     { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
     { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },

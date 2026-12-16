@@ -6,10 +6,12 @@ import { signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
-import { observe, seen } from "../state/attention";
+import { attention, observe, seen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
+import { homeScope } from "../state/pins";
+import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, foreground, handleEnvelope, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -68,6 +70,11 @@ async function readList(store: ProfileStore): Promise<void> {
     observe(store.profileId, conversations);
     seedRunning(store.profileId, conversations);
     if (!listsLoaded.value.includes(listKey(store))) {
+      const last = lastSelected[homeScope(store.profileId)];
+      // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
+      if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !attention(store.profileId, last)) {
+        store.selected.value = last;
+      }
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
     markForegroundSeen();
@@ -160,6 +167,16 @@ export const attachHome = (path: string) => switchHome(() => bridge.AttachHome(p
 
 let previous: { profileId: string; id: string } | null = null;
 
+const lastKey = "stead.lastConversation.v1";
+// The last selected root per home and profile, restored when a profile's list first loads.
+const lastSelected: Record<string, string> = (() => {
+  try {
+    return JSON.parse(readLocal(lastKey) || "{}");
+  } catch {
+    return {};
+  }
+})();
+
 /** previousConversation is the root selected before the current one in this profile (⌃Tab). */
 export function previousConversation(): string | null {
   const store = activeStore.value;
@@ -175,6 +192,10 @@ export function selectConversation(id: string): void {
   store.childPath.value = [];
   section.value = "conversations";
   markForegroundSeen();
+  if (!isArchive(id)) {
+    lastSelected[homeScope(store.profileId)] = id;
+    writeLocal(lastKey, JSON.stringify(lastSelected));
+  }
 }
 
 /** selectedRoot is the selected live conversation or the open archive. */
@@ -248,7 +269,12 @@ export async function openArchive(id: string): Promise<boolean> {
 }
 
 /** conversationTitle never shows an id: an unnamed conversation is "Untitled · Nov 26" (spec §4.2). */
-export function conversationTitle(c: Conversation): string {
+export function conversationTitle(c: Conversation, profileId = activeProfileId.value): string {
+  // The Resident is the agent itself: it carries the name of the agent that owns it (D7).
+  const agent = c.resident && profiles.value.find((p) => p.id === profileId)?.name;
+  if (agent) {
+    return agent;
+  }
   // Slack titles start with raw mentions (<@U0123456789>); the ids say nothing to the owner.
   const title = c.origin === "slack" ? c.title.replace(/<@[A-Z0-9]+>\s*|<@[A-Z0-9]*…?$/g, "").trim() : c.title;
   if (title && c.title !== c.id) {
@@ -332,12 +358,13 @@ function childChanged(store: ProfileStore, envelope: Envelope): boolean {
 }
 
 export function switchProfile(id: string): void {
-  if (id === activeProfileId.value) {
+  const from = activeProfileId.value;
+  if (id === from) {
     return;
   }
   activeProfileId.value = id;
   renameTarget.value = null;
-  rememberProfile(id);
+  rememberProfile(id, from);
   void refreshList(activeStore.value);
 }
 

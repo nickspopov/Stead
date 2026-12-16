@@ -4,7 +4,7 @@
 // reports. Everything else (steps, host events, silent runs, unsent finals) is the
 // ordinary transcript behind the Activity switch.
 
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect } from "preact/hooks";
 import { onUpdate } from "../bridge/events";
 import type { ChatItem, Source } from "../bridge/types";
 import type { ConversationProps } from "../shell/slots";
@@ -17,6 +17,7 @@ import { DayDivider, hhmm, LoadEarlier } from "./markers";
 import { PendingMessages } from "./pending";
 import { reading, readingKey, sourceJump } from "./reading";
 import { chatStore, loadEarlierChat, refreshChat, type ChatStore } from "./resident-chat";
+import { residentView, setResidentView, type ResidentView } from "./resident-mode";
 import { Transcript } from "./rows";
 import "../ui/resident.css";
 
@@ -123,7 +124,7 @@ function ChatRow({ item, items, at, agentName }: { item: ChatItem; items: readon
     );
   }
   return (
-    <div class="item" data-key={item.key} data-id={item.message_id ?? 0} data-kind={item.kind}>
+    <div class="item" data-key={item.key} data-kind={item.kind}>
       {item.kind === "reaction" && <Reference item={item} items={items} at={at} />}
       {body}
     </div>
@@ -203,33 +204,41 @@ function ChatView({ store, conversation }: ConversationProps) {
   );
 }
 
-type Mode = "chat" | "activity";
+/** viewKey is where a view's scroll position is saved: Chat keeps the conversation's key, Activity its own. */
+function viewKey(profileId: string, conversationId: string, view: ResidentView): string {
+  const key = readingKey(profileId, conversationId);
+  return view === "chat" ? key : `${key}#activity`;
+}
 
 /** ResidentChat is the transcript slot of a Resident: Chat by default, the ordinary transcript under Activity. */
 export function ResidentChat(props: ConversationProps) {
-  const jumping = sourceJump.value === reading(readingKey(props.store.profileId, props.conversation.id));
-  const [selected, setMode] = useState<Mode>("chat");
-  const mode = jumping ? "activity" : selected;
+  const { profileId } = props.store;
+  const id = props.conversation.id;
+  const r = reading(readingKey(profileId, id));
+  const jumping = sourceJump.value === r;
+  const view = jumping ? "activity" : residentView(profileId, id);
+  // Before the view's rows mount, so their first sync restores this view's position.
+  r.persistAs(viewKey(profileId, id, view));
   useLayoutEffect(() => {
-    if (jumping) setMode("activity");
+    if (jumping) setResidentView(profileId, id, "activity");
   }, [jumping]);
   return (
     <>
-      <div class="chat-mode">
-        {mode === "chat" && (
-          <IconButton icon="refresh" label="Refresh chat and delivery states" dense onClick={() => void refreshChat(chatStore(props.store.profileId, props.conversation.id))} />
+      <div class="chat-mode" data-sticky>
+        {view === "chat" && (
+          <IconButton icon="refresh" label="Refresh chat and delivery states" dense onClick={() => void refreshChat(chatStore(profileId, id))} />
         )}
-        <Segmented<Mode>
+        <Segmented<ResidentView>
           label="Resident view"
           options={[
             { value: "chat", label: "Chat" },
             { value: "activity", label: "Activity" },
           ]}
-          value={mode}
-          onChange={setMode}
+          value={view}
+          onChange={(v) => setResidentView(profileId, id, v)}
         />
       </div>
-      {mode === "chat" ? <ChatView {...props} /> : <Transcript {...props} />}
+      {view === "chat" ? <ChatView {...props} /> : <Transcript {...props} />}
     </>
   );
 }

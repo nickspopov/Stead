@@ -3,7 +3,7 @@
 import { Fragment, type JSX } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { conversationTitle, selectConversation } from "../shell/data";
+import { conversationTitle, selectConversation, switchProfile } from "../shell/data";
 import { activeProfileId, profileStore } from "../state/profile";
 import "../ui/resources.css";
 import { Dot, formatBytes, formatPercent, Meter, Popover, Sparkline, Tooltip } from "../ui";
@@ -13,18 +13,19 @@ import { rssScale } from "./thresholds";
 
 const links: Links = {
   title(profileId, conversationId) {
-    const c = profileStore(profileId || activeProfileId.value).conversations.value.find((x) => x.id === conversationId);
-    return c ? conversationTitle(c) : undefined;
+    const owner = profileId || activeProfileId.value;
+    const c = profileStore(owner).conversations.value.find((x) => x.id === conversationId);
+    return c ? conversationTitle(c, owner) : undefined;
   },
   openConversation(profileId, conversationId) {
     if (profileId) {
-      activeProfileId.value = profileId;
+      switchProfile(profileId);
     }
     selectConversation(conversationId);
   },
   openShell(profileId, conversationId, shellId) {
     if (profileId) {
-      activeProfileId.value = profileId;
+      switchProfile(profileId);
     }
     openShell(profileStore(activeProfileId.value), conversationId, shellId);
   },

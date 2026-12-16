@@ -3,7 +3,8 @@
 
 import type { Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
 import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
-import { bt, Daemon, type Spec } from "./fixture";
+import { bt, Daemon, profileId, type Spec } from "./fixture";
+import { togglePin } from "../src/state/pins";
 import type { Phase } from "./host";
 import type { QueueItem } from "../src/work/api";
 import type { Board, BoardData } from "../src/board/api";
@@ -370,7 +371,24 @@ function agentsScenario(): Scenario {
   return { daemon: d, selected: "c-release", interval: 0, tick: () => {}, work: [], profiles };
 }
 
+/** navigation: the Resident first under its agent's name, two pinned rows in pin order, two agents (⌥⌘1, ⌥⌘2). */
+function navigationScenario(): Scenario {
+  const s = residentScenarios(sidebar)["resident-on"]();
+  const profiles: Profile[] = [
+    { id: profileId, name: "Atlas", mode: "harness", state: "running", model: "anthropic/claude-opus-5-5" },
+    { id: "juniper", name: "Juniper", mode: "harness", state: "running", model: "openai-codex/gpt-6-astra" },
+  ];
+  return {
+    ...s,
+    selected: "c-release",
+    open: "",
+    profiles,
+    after: () => ["c-yesterday", "c-slack-dm"].forEach((id) => togglePin(profileId, id)),
+  };
+}
+
 export const scenarios: Record<string, () => Scenario> = {
+  navigation: navigationScenario,
   agents: agentsScenario,
   "long-run": longRunScenario,
   running: runningScenario,
