@@ -15,6 +15,12 @@
 - Voice context is unchanged: reactions, attachment details and Slack messages stay out of it.
 - The emoji table comes from emojibase-data 16.0.3 and emoji-data (both MIT); see `internal/emoji/LICENSE-DATA`.
 
+### Smaller release backups
+
+- `stead-service switch --root` accepts `--backup-exclude NAME` (repeatable) to leave a directory of the host root, such as a folder of your own reports, out of the pre-switch backup. Without it the backup still copies the whole root except `backups/`.
+- NAME must be a directory listed directly in the root under exactly that name (not a path, a symlink or another case); `agents`, `archive`, `auth`, `backups`, `service` and `skills` are refused in any case. Directories of the same name deeper in the root, including inside agent homes, are still copied. If NAME is replaced by a file or symlink before the copy, it is copied.
+- `--dry-run` shows the names, and the receipt lists what was actually left out in `backup_excluded`. Existing backups are not touched.
+
 ## v0.2.4-alpha
 
 ### Changes by default

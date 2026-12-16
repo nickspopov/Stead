@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import traceback
+import unicodedata
 import http.client
 from xml.parsers.expat import ExpatError
 
@@ -321,10 +322,39 @@ def digests(home, original=None):
     return out
 
 
-def backup(home, destination, root=False):
-    """Copy home, or a whole root except its backups/ (~/.stead/backups holds destination), and check every SQLite copy."""
+# Root entries the host owns; --backup-exclude never skips them, in any case or Unicode form.
+HOST_ENTRIES = {"agents", "archive", "auth", "backups", "service", "skills"}
+
+
+def folded(name):
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
+def check_backup_exclude(root, names):
+    """Each name must be listed in root exactly as given, be a real directory there and not a host entry."""
+    listing = os.listdir(root)
+    for name in names:
+        if folded(name) in HOST_ENTRIES:
+            raise RuntimeError(f"--backup-exclude {name!r}: the host owns this root entry")
+        if name not in listing or not stat.S_ISDIR(os.lstat(root / name).st_mode):
+            raise RuntimeError(f"--backup-exclude {name!r}: not a directory listed in {root} under this exact name")
+
+
+def backup(home, destination, root=False, exclude=()):
+    """Copy home, or a whole root except its backups/ (~/.stead/backups holds destination) and the root directories in exclude,
+    and check every SQLite copy. Returns the integrity checks and the names actually excluded."""
     destination.mkdir(mode=0o700, parents=True)
-    shutil.copytree(home, destination / "home", symlinks=True, ignore=lambda directory, names: ["backups"] if root and Path(directory) == home else [])
+    excluded = []
+
+    def ignore(directory, names):
+        if not root or Path(directory) != home:
+            return []
+        # Decided at copy time: a name replaced by a file or symlink since the check is copied.
+        skipped = [name for name in names if name in exclude and stat.S_ISDIR(os.lstat(home / name).st_mode)]
+        excluded.extend(skipped)
+        return ["backups", *skipped]
+
+    shutil.copytree(home, destination / "home", symlinks=True, ignore=ignore)
     integrity = {}
     for target in sorted((destination / "home").rglob("*.sqlite")):
         relative = target.relative_to(destination / "home")
@@ -342,7 +372,7 @@ def backup(home, destination, root=False):
         finally:
             source_db.close()
             target_db.close()
-    return integrity
+    return integrity, excluded
 
 
 def replace_text(path, text):
@@ -431,9 +461,12 @@ def install_entry_points(release):
 class Switch:
     """Cutover of a stopped home (or host root) from the configured bundle to a new one, reverting on any failure."""
 
-    def __init__(self, home, new, launcher=None, set_config=(), delay=15, wait=60, bin_sha256=None, root=False):
+    def __init__(self, home, new, launcher=None, set_config=(), delay=15, wait=60, bin_sha256=None, root=False, backup_exclude=()):
         self.home, self.new, self.launcher, self.delay, self.wait, self.bin_sha256 = home, new, launcher, delay, wait, bin_sha256
         self.root = root
+        if backup_exclude and not root:
+            raise ValueError("--backup-exclude needs --root")
+        self.backup_exclude = list(dict.fromkeys(backup_exclude))
         self.edits = {}
         for item in set_config:
             key, separator, value = item.partition("=")
@@ -464,6 +497,7 @@ class Switch:
             raise RuntimeError("bin/stead SHA256 differs from --bin-sha256")
         if os.path.lexists(self.current) and not self.current.is_symlink():
             raise RuntimeError(f"{self.current} exists and is not a symlink")
+        check_backup_exclude(self.home, self.backup_exclude)
 
     def log(self, *parts):
         print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), *parts, flush=True)
@@ -589,8 +623,8 @@ class Switch:
                 pre = self.digests()
                 self.receipt["pre_digests"] = pre
                 destination = Path.home() / ".stead/backups" / f"pre-{self.tag}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
-                integrity = backup(self.home, destination, self.root)
-                self.receipt.update(backup=str(destination), sqlite_backup_integrity=integrity)
+                integrity, excluded = backup(self.home, destination, self.root, self.backup_exclude)
+                self.receipt.update(backup=str(destination), backup_excluded=excluded, sqlite_backup_integrity=integrity)
                 self.log("backup", destination, json.dumps(integrity))
                 if not all(value["integrity"] == "ok" and value["fk_violations"] == 0 for value in integrity.values()):
                     raise RuntimeError(f"backup integrity check failed: {integrity}")
@@ -783,11 +817,11 @@ def switch_command(args):
     """Validate, then detach so the cutover survives the service that launched it."""
     home = (args.root or args.home).expanduser().resolve()
     job = Switch(home, args.to.expanduser().resolve(), args.launcher and args.launcher.expanduser().resolve(),
-                 args.set_config, args.delay, args.wait, args.bin_sha256, root=args.root is not None)
+                 args.set_config, args.delay, args.wait, args.bin_sha256, root=args.root is not None, backup_exclude=args.backup_exclude)
     job.check()
     if args.dry_run:
         print(json.dumps({"ok": True, "tag": job.tag, "old": str(job.old), "new": str(job.new), "set_config": sorted(job.edits),
-                          "log": str(job.log_path), "receipt": str(job.receipt_path)}, indent=2))
+                          "backup_exclude": job.backup_exclude, "log": str(job.log_path), "receipt": str(job.receipt_path)}, indent=2))
         return
     if os.fork():
         print(f"Switch to {job.tag} detached; log {job.log_path}; receipt {job.receipt_path} when done.")
@@ -819,10 +853,14 @@ def main():
     parser.add_argument("--delay", type=float, default=15, help="switch: seconds before stopping (default 15)")
     parser.add_argument("--wait", type=float, default=60, help="switch: seconds to wait for the new service (default 60)")
     parser.add_argument("--bin-sha256", help="switch: expected build digest of bin/stead")
+    parser.add_argument("--backup-exclude", action="append", default=[], metavar="NAME",
+                        help="switch --root: leave this directory of the root out of the backup (exact name, repeatable)")
     parser.add_argument("--dry-run", action="store_true", help="switch: validate preconditions only")
     args = parser.parse_args()
     if sys.platform != "darwin" and (sys.platform != "linux" or args.command == "switch"):
         parser.error("switch requires macOS" if sys.platform == "linux" else "this wrapper requires macOS launchd or Linux systemd")
+    if args.backup_exclude and args.command != "switch":
+        parser.error("--backup-exclude is a switch option")
     if args.command == "switch":
         if args.to is None:
             parser.error("switch requires --to")

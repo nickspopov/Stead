@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -503,6 +504,104 @@ class SwitchTest(unittest.TestCase):
         self.assertTrue((backup / "home/agents/default/state.sqlite").is_file())
         self.assertFalse((backup / "home/backups").exists())
         self.assertEqual(receipt["expected_profiles"], {"default": "running", "fresh": "running"})
+
+    def snapshot(self, top):
+        """Relative path -> kind and content; SQLite files are compared by digests instead."""
+        out = {}
+        for path in sorted(top.rglob("*")):
+            relative = str(path.relative_to(top))
+            if path.is_symlink():
+                out[relative] = ("link", os.readlink(path))
+            elif path.is_dir():
+                out[relative] = ("dir",)
+            elif not path.name.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm")):
+                out[relative] = ("file", path.read_bytes())
+        return out
+
+    def test_root_backup_exclude_restores_both_profiles(self):
+        root, launcher = self.host_root()
+        second = root / "agents/second"
+        shutil.copytree(root / "agents/default", second, symlinks=True)
+        db = sqlite3.connect(second / "state.sqlite")
+        db.execute("insert into messages(body) values ('c')")
+        db.commit()
+        db.close()
+        outside = self.root / "outside.txt"
+        outside.write_text("outside")
+        (root / "agents/default/files").mkdir()
+        (root / "agents/default/files/a.txt").write_text("a")
+        (root / "agents/default/files/rel").symlink_to("a.txt")
+        (root / "agents/default/files/abs").symlink_to(outside)
+        (root / "agents/default/files/dangling").symlink_to(root / "audits/report.md")
+        for keep in ("agents/default/audits", "notes/audits"):
+            (root / keep).mkdir(parents=True)
+            (root / keep / "keep.md").write_text("keep")
+        (root / "audits/build").mkdir(parents=True)
+        (root / "audits/report.md").write_text("report")
+        (root / "audits/build/big.bin").write_bytes(b"x" * 4096)
+        before = {top: self.snapshot(root / top) for top in ("agents", "notes")}
+        with contextlib.redirect_stdout(io.StringIO()):
+            service.Switch(root, self.new, launcher=launcher, delay=0, wait=3, root=True, backup_exclude=["audits", "audits"]).run()
+        receipt = json.loads((root / "service/v0.0.2-release.json").read_text())
+        self.assertEqual(receipt["result"], "ok")
+        self.assertEqual(receipt["backup_excluded"], ["audits"])
+        self.assertTrue((root / "audits/build/big.bin").is_file())
+        restored = self.root / "restored"
+        shutil.copytree(Path(receipt["backup"]) / "home", restored, symlinks=True)
+        self.assertFalse(os.path.lexists(restored / "audits"))
+        self.assertEqual(sorted(p.name for p in restored.iterdir()), ["agents", "calls.log", "host.json", "notes", "run-host.zsh", "service"])
+        self.assertEqual({top: self.snapshot(restored / top) for top in ("agents", "notes")}, before)
+        self.assertEqual((restored / "agents/default/files/rel").read_text(), "a")
+        for profile in ("default", "second"):
+            home = restored / "agents" / profile
+            restored_digests = {f"{profile}/{key}": value for key, value in service.digests(home).items()}
+            self.assertEqual(restored_digests, {key: value for key, value in receipt["pre_digests"].items() if key.startswith(profile + "/")})
+            subprocess.run(["git", "-C", str(home / "memory"), "fsck", "--strict", "--no-progress"], check=True, capture_output=True)
+        self.assertEqual(receipt["pre_digests"]["second/state.sqlite:messages"]["rows"], 3)
+
+    def test_backup_exclude_is_exact_and_never_host_owned(self):
+        root, launcher = self.host_root()
+        (root / "audits").mkdir()
+        (root / "notes.txt").write_text("n")
+        (root / "linked").symlink_to(root / "audits")
+        for names, error in ((["Audits"], "exact name"), (["missing"], "exact name"), (["notes.txt"], "exact name"),
+                             (["linked"], "exact name"), (["audits/x"], "exact name"), ([".."], "exact name"),
+                             (["agents"], "host owns"), (["AGENTS"], "host owns"), (["Service"], "host owns"), (["backups"], "host owns"), (["skills"], "host owns"),
+                             (["\uff21\uff27\uff25\uff2e\uff34\uff33"], "host owns")):
+            with self.subTest(names=names), self.assertRaisesRegex(RuntimeError, error):
+                service.Switch(root, self.new, launcher=launcher, root=True, backup_exclude=names).check()
+        with self.assertRaisesRegex(ValueError, "needs --root"):
+            service.Switch(self.home / "agents/default", self.new, backup_exclude=["audits"])
+        self.assertFalse((root / "calls.log").exists())
+        output = io.StringIO()
+        args = ["stead-service", "switch", "--root", str(root), "--to", str(self.new), "--backup-exclude", "audits", "--dry-run"]
+        with mock.patch.object(service.sys, "argv", args), contextlib.redirect_stdout(output):
+            service.main()
+        self.assertEqual(json.loads(output.getvalue())["backup_exclude"], ["audits"])
+        args = ["stead-service", "footprint", "--root", str(root), "--backup-exclude", "audits"]
+        with mock.patch.object(service.sys, "argv", args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            service.main()
+
+    def test_backup_exclude_is_decided_at_copy_time(self):
+        """A directory checked and then replaced by a file or symlink is copied, not excluded."""
+        root, _ = self.host_root()
+        for replacement in ("file", "link"):
+            with self.subTest(replacement=replacement):
+                shutil.rmtree(root / "audits", ignore_errors=True)
+                (root / "audits").unlink(missing_ok=True)
+                (root / "audits").mkdir()
+                service.check_backup_exclude(root, ["audits"])
+                (root / "audits").rmdir()
+                if replacement == "file":
+                    (root / "audits").write_text("now a file")
+                else:
+                    (root / "audits").symlink_to(root / "agents")
+                destination = self.root / f"copy-{replacement}"
+                integrity, excluded = service.backup(root, destination, root=True, exclude=["audits"])
+                self.assertEqual(excluded, [])
+                self.assertTrue(os.path.lexists(destination / "home/audits"))
+                self.assertEqual((destination / "home/audits").is_symlink(), replacement == "link")
+                self.assertTrue(all(value["integrity"] == "ok" for value in integrity.values()))
 
     def test_root_switch_reverts_when_a_profile_is_missing_or_failed(self):
         root, launcher = self.host_root()
