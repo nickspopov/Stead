@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // residentChatCandidate is the partial-index predicate of owner and channel
@@ -28,20 +31,25 @@ CREATE INDEX IF NOT EXISTS resident_actions_time ON resident_actions(conversatio
 CREATE INDEX IF NOT EXISTS resident_actions_local ON resident_actions(conversation_id, seq) WHERE audience='local';`
 
 // The Chat queries; arguments are conversation, time bound twice, id bound
-// and limit (localFinalQuery: conversation only).
+// and limit (localFinalQuery: conversation only). Each source reads strictly
+// before a keyset bound, newest first, and with the After query strictly
+// after it, oldest first, through the same index.
 const (
-	chatInputsQuery = `SELECT m.id,m.text,m.source,m.created_ns,COALESCE(i.input_key,''),COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.reply,''),
+	chatInputsSelect = `SELECT m.id,m.text,m.source,m.created_ns,COALESCE(i.input_key,''),COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.reply,''),
     COALESCE(r.input_message_id=m.id OR i.message_id IS NOT NULL,0),r.final_target_id IS NOT NULL,COALESCE(f.text,''),
     EXISTS(SELECT 1 FROM resident_actions a WHERE a.target_message_id=m.id),m.files IS NOT NULL
 FROM messages m LEFT JOIN run_inputs i ON i.message_id=m.id LEFT JOIN runs r ON r.id=COALESCE(i.run_id,m.run_id) LEFT JOIN messages f ON f.id=r.final_message_id
-WHERE m.conversation_id=? AND ` + residentChatCandidate + ` AND m.created_ns<=? AND (m.created_ns<? OR m.id<?)
-ORDER BY m.created_ns DESC,m.id DESC LIMIT ?`
-	chatFinalsQuery = `SELECT r.id,r.final_message_id,r.final_target_id,r.finished_ns,r.final_audience,COALESCE(i.input_key,''),m.text,COALESCE(m.created_ns,r.finished_ns)
+WHERE m.conversation_id=? AND ` + residentChatCandidate
+	chatInputsQuery      = chatInputsSelect + ` AND m.created_ns<=? AND (m.created_ns<? OR m.id<?) ORDER BY m.created_ns DESC,m.id DESC LIMIT ?`
+	chatInputsAfterQuery = chatInputsSelect + ` AND m.created_ns>=? AND (m.created_ns>? OR m.id>?) ORDER BY m.created_ns,m.id LIMIT ?`
+	chatFinalsSelect     = `SELECT r.id,r.final_message_id,r.final_target_id,r.finished_ns,r.final_audience,COALESCE(i.input_key,''),m.text,COALESCE(m.created_ns,r.finished_ns)
 FROM runs r JOIN messages m ON m.id=r.final_message_id LEFT JOIN run_inputs i ON i.message_id=r.final_target_id
-WHERE r.conversation_id=? AND r.final_target_id IS NOT NULL AND r.finished_ns<=? AND (r.finished_ns<? OR r.final_message_id<?)
-ORDER BY r.finished_ns DESC,r.final_message_id DESC LIMIT ?`
-	localFinalQuery  = "SELECT COALESCE(MAX(final_message_id),0) FROM runs WHERE conversation_id=? AND final_audience='local'"
-	chatActionsQuery = residentActionColumns + " WHERE conversation_id=? AND created_ns<=? AND (created_ns<? OR seq<?) ORDER BY created_ns DESC,seq DESC LIMIT ?"
+WHERE r.conversation_id=? AND r.final_target_id IS NOT NULL`
+	chatFinalsQuery       = chatFinalsSelect + ` AND r.finished_ns<=? AND (r.finished_ns<? OR r.final_message_id<?) ORDER BY r.finished_ns DESC,r.final_message_id DESC LIMIT ?`
+	chatFinalsAfterQuery  = chatFinalsSelect + ` AND r.finished_ns>=? AND (r.finished_ns>? OR r.final_message_id>?) ORDER BY r.finished_ns,r.final_message_id LIMIT ?`
+	localFinalQuery       = "SELECT COALESCE(MAX(final_message_id),0) FROM runs WHERE conversation_id=? AND final_audience='local'"
+	chatActionsQuery      = residentActionColumns + " WHERE conversation_id=? AND created_ns<=? AND (created_ns<? OR seq<?) ORDER BY created_ns DESC,seq DESC LIMIT ?"
+	chatActionsAfterQuery = residentActionColumns + " WHERE conversation_id=? AND created_ns>=? AND (created_ns>? OR seq>?) ORDER BY created_ns,seq LIMIT ?"
 )
 
 // ensureResidentChat adds runs.final_audience, the audience of
@@ -99,12 +107,31 @@ type ResidentChatEntry struct {
 	// its whole text is lines the host appended.
 	Attached  bool
 	CreatedNS int64
+	// Quote and Artifacts are filled by ResidentChatDetails.
+	Quote     *ResidentChatQuote
+	Artifacts []Artifact
 	position  ResidentChatCursor
 	skip      bool
 }
 
+// ResidentChatQuote is the Chat item an entry answers or replies to: the
+// input a final or message action answers (Author owner, or peer for a
+// Slack peer's input), or the agent message an owner input replies to
+// (Author agent). Text is its Chat text as
+// an Excerpt of QuoteRunes; Missing marks a target that no longer resolves.
+type ResidentChatQuote struct {
+	Key     string
+	Author  string
+	Text    string
+	Missing bool
+}
+
+// QuoteRunes bounds the text of a ResidentChatQuote.
+const QuoteRunes = 200
+
 // keyset returns the bounds of source src strictly before cursor c: every
-// row with time < ns, or time == ns and id < id.
+// row with time < ns, or time == ns and id < id. The same bounds select the
+// rows strictly after a nonzero c with the reversed comparisons.
 func (c ResidentChatCursor) keyset(src int) (int64, int64) {
 	if c == (ResidentChatCursor{}) {
 		return math.MaxInt64, math.MaxInt64
@@ -127,26 +154,272 @@ func (s *Store) ResidentChat(ctx context.Context, id string, before ResidentChat
 	if limit < 1 || limit > 100 {
 		return nil, next, false, errors.New("store: chat limit must be 1..100")
 	}
+	all, more, err := s.chatRange(ctx, id, before, limit, false)
+	if err != nil {
+		return nil, next, false, err
+	}
+	if more {
+		next = all[limit-1].position
+	}
+	slices.Reverse(all)
+	return kept(all), next, more, nil
+}
+
+// ResidentChatWindow is a Chat page read after a cursor or around an item,
+// oldest first. Older is the oldest position it read (continue with
+// ResidentChat when HasOlder), Newer the newest (continue with
+// ResidentChatAfter when HasNewer), zero when it read none.
+type ResidentChatWindow struct {
+	Entries  []ResidentChatEntry
+	Older    ResidentChatCursor
+	HasOlder bool
+	Newer    ResidentChatCursor
+	HasNewer bool
+}
+
+// ResidentChatAfter pages the Chat of id strictly after nonzero cursor
+// after, the oldest limit positions, oldest first. The cursor's own item is
+// older, so HasOlder is true.
+func (s *Store) ResidentChatAfter(ctx context.Context, id string, after ResidentChatCursor, limit int) (ResidentChatWindow, error) {
+	if limit < 1 || limit > 100 || after == (ResidentChatCursor{}) {
+		return ResidentChatWindow{}, errors.New("store: chat limit must be 1..100 after a position")
+	}
+	all, more, err := s.chatRange(ctx, id, after, limit, true)
+	if err != nil {
+		return ResidentChatWindow{}, err
+	}
+	w := ResidentChatWindow{Entries: kept(all), Older: after, HasOlder: true, HasNewer: more}
+	if len(all) > 0 {
+		w.Older, w.Newer = all[0].position, all[len(all)-1].position
+	}
+	return w, nil
+}
+
+// ResidentChatAround reads the Chat of id around the item with Chat key key
+// (m:<message id> input, f:<message id> final, a:<seq> message action):
+// (limit-1)/2 positions strictly before it, the item, and the rest after it,
+// oldest first. ErrNotFound when key names no Chat item of id; a reaction is
+// none. The item is found by point lookups.
+func (s *Store) ResidentChatAround(ctx context.Context, id, key string, limit int) (ResidentChatWindow, error) {
+	if limit < 1 || limit > 100 {
+		return ResidentChatWindow{}, errors.New("store: chat limit must be 1..100")
+	}
+	at, err := s.chatPosition(ctx, id, key)
+	if err != nil {
+		return ResidentChatWindow{}, err
+	}
+	older := (limit - 1) / 2
+	before, hasOlder, err := s.chatRange(ctx, id, at, older, false)
+	if err != nil {
+		return ResidentChatWindow{}, err
+	}
+	// Nothing of the item's source lies between ID-1 and ID at its time, so
+	// the positions after this bound start with the item itself.
+	after, hasNewer, err := s.chatRange(ctx, id, ResidentChatCursor{NS: at.NS, Source: at.Source, ID: at.ID - 1}, limit-older, true)
+	if err != nil {
+		return ResidentChatWindow{}, err
+	}
+	if len(after) == 0 || after[0].position != at || after[0].skip || after[0].Kind == "reaction" {
+		return ResidentChatWindow{}, fmt.Errorf("chat item %s: %w", key, ErrNotFound)
+	}
+	w := ResidentChatWindow{Older: at, HasOlder: hasOlder, Newer: after[len(after)-1].position, HasNewer: hasNewer}
+	if len(before) > 0 {
+		w.Older = before[len(before)-1].position
+	}
+	slices.Reverse(before)
+	w.Entries = append(kept(before), kept(after)...)
+	return w, nil
+}
+
+// chatKey splits a Chat key, m:<message id>, f:<message id> or a:<action
+// seq>, into its kind and id; ok only for a positive id in canonical decimal.
+func chatKey(key string) (kind string, id int64, ok bool) {
+	kind, n, _ := strings.Cut(key, ":")
+	id, err := strconv.ParseInt(n, 10, 64)
+	ok = err == nil && id > 0 && strconv.FormatInt(id, 10) == n && (kind == "m" || kind == "f" || kind == "a")
+	return kind, id, ok
+}
+
+// chatPosition resolves a Chat key of conversation id to its position.
+func (s *Store) chatPosition(ctx context.Context, id, key string) (ResidentChatCursor, error) {
+	kind, n, ok := chatKey(key)
+	at := ResidentChatCursor{ID: n}
+	if !ok {
+		return at, fmt.Errorf("chat key %q: %w", key, ErrNotFound)
+	}
+	var err error
+	var ns sql.Null[int64]
+	switch kind {
+	case "m":
+		at.Source = chatInput
+		err = s.db.QueryRowContext(ctx, "SELECT created_ns FROM messages WHERE id=? AND conversation_id=?", at.ID, id).Scan(&ns)
+	case "f":
+		at.Source = chatFinal
+		err = s.db.QueryRowContext(ctx, `SELECT r.finished_ns FROM messages m JOIN runs r ON r.id=m.run_id
+WHERE m.id=? AND m.conversation_id=? AND r.final_message_id=m.id AND r.final_target_id IS NOT NULL`, at.ID, id).Scan(&ns)
+	case "a":
+		at.Source = chatAction
+		err = s.db.QueryRowContext(ctx, "SELECT created_ns FROM resident_actions WHERE seq=? AND conversation_id=?", at.ID, id).Scan(&ns)
+	}
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !ns.Valid {
+		return at, fmt.Errorf("chat key %q: %w", key, ErrNotFound)
+	}
+	if err != nil {
+		return at, fmt.Errorf("resident chat: %w", err)
+	}
+	at.NS = ns.V
+	return at, nil
+}
+
+// chatRange reads up to n positions of the Chat of id next to cursor:
+// strictly before it, newest first, or with after strictly after it, oldest
+// first. Skipped positions are included; more reports further ones. Each
+// source reads at most n+1 indexed rows.
+func (s *Store) chatRange(ctx context.Context, id string, cursor ResidentChatCursor, n int, after bool) ([]ResidentChatEntry, bool, error) {
 	var all []ResidentChatEntry
-	for _, read := range []func(context.Context, string, ResidentChatCursor, int) ([]ResidentChatEntry, error){s.chatInputs, s.chatFinals, s.chatActions} {
-		part, err := read(ctx, id, before, limit+1)
+	for _, read := range []func(context.Context, string, ResidentChatCursor, int, bool) ([]ResidentChatEntry, error){s.chatInputs, s.chatFinals, s.chatActions} {
+		part, err := read(ctx, id, cursor, n+1, after)
 		if err != nil {
-			return nil, next, false, fmt.Errorf("resident chat: %w", err)
+			return nil, false, fmt.Errorf("resident chat: %w", err)
 		}
 		all = append(all, part...)
 	}
-	sort.Slice(all, func(i, j int) bool { return all[j].position.less(all[i].position) })
-	if more = len(all) > limit; more {
-		all = all[:limit]
-		next = all[limit-1].position
+	sort.Slice(all, func(i, j int) bool {
+		if after {
+			return all[i].position.less(all[j].position)
+		}
+		return all[j].position.less(all[i].position)
+	})
+	if len(all) > n {
+		return all[:n], true, nil
 	}
-	entries = []ResidentChatEntry{}
-	for i := len(all) - 1; i >= 0; i-- {
-		if !all[i].skip {
-			entries = append(entries, all[i])
+	return all, false, nil
+}
+
+// kept drops the skipped positions of entries.
+func kept(entries []ResidentChatEntry) []ResidentChatEntry {
+	out := []ResidentChatEntry{}
+	for _, e := range entries {
+		if !e.skip {
+			out = append(out, e)
 		}
 	}
-	return entries, next, more, nil
+	return out
+}
+
+// ResidentChatDetails fills the quotes of entries, a page of the Chat of
+// id, and the artifacts of its message actions, by point lookups.
+func (s *Store) ResidentChatDetails(ctx context.Context, id string, entries []ResidentChatEntry) (err error) {
+	quotes := map[string]*ResidentChatQuote{}
+	for i := range entries {
+		e := &entries[i]
+		var key string
+		switch {
+		case (e.Kind == "final" || e.Kind == "message") && e.TargetMessageID != 0:
+			key = "m:" + strconv.FormatInt(e.TargetMessageID, 10)
+		case e.Kind == "input" && e.Source != nil && e.Source.ReplyTo != "":
+			key = e.Source.ReplyTo
+		}
+		if key != "" {
+			if quotes[key] == nil {
+				q, err := s.chatQuote(ctx, id, key)
+				if err != nil {
+					return fmt.Errorf("resident chat quote: %w", err)
+				}
+				quotes[key] = &q
+			}
+			e.Quote = quotes[key]
+		}
+		if e.Kind == "message" {
+			if e.Artifacts, err = s.actionArtifacts(ctx, e.ActionSeq); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) chatQuote(ctx context.Context, id, key string) (ResidentChatQuote, error) {
+	q := ResidentChatQuote{Key: key, Author: "agent"}
+	if kind, messageID, _ := chatKey(key); kind == "m" {
+		var text, source string
+		var attached bool
+		err := s.db.QueryRowContext(ctx, "SELECT text,source,files IS NOT NULL FROM messages WHERE id=? AND conversation_id=?", messageID, id).Scan(&text, &source, &attached)
+		if errors.Is(err, sql.ErrNoRows) {
+			q.Author, q.Missing = "owner", true
+			return q, nil
+		}
+		var src Source
+		if err == nil && source != "" {
+			err = json.Unmarshal([]byte(source), &src)
+		}
+		q.Author, q.Text = quoteAuthor(src), Excerpt(chatText(text, src, attached), QuoteRunes)
+		return q, err
+	}
+	target, err := replyTarget(ctx, s.db, id, key)
+	if q.Missing = errors.Is(err, ErrNotFound); q.Missing {
+		return q, nil
+	}
+	q.Text = Excerpt(target.Text, QuoteRunes)
+	return q, err
+}
+
+// quoteAuthor is who wrote a direct input: owner, or peer for any other
+// sender (a Slack channel peer).
+func quoteAuthor(src Source) string {
+	if src.Kind == "owner" {
+		return "owner"
+	}
+	return "peer"
+}
+
+// ReplyTarget is the agent message an owner input replies to
+// (Source.ReplyTo): a final selected for an input (MessageID) or an explicit
+// message action (ActionID). Text is the agent's whole text.
+type ReplyTarget struct {
+	MessageID int64
+	ActionID  string
+	Text      string
+}
+
+// ResidentReplyTarget resolves key, f:<message id> or a:<action seq>, to an
+// agent message of the Chat of conversation id by a point lookup; ErrNotFound
+// when it names none.
+func (s *Store) ResidentReplyTarget(ctx context.Context, id, key string) (ReplyTarget, error) {
+	return replyTarget(ctx, s.db, id, key)
+}
+
+func replyTarget(ctx context.Context, q queryer, id, key string) (ReplyTarget, error) {
+	var t ReplyTarget
+	kind, seq, ok := chatKey(key)
+	var err error
+	switch {
+	case ok && kind == "f":
+		t.MessageID = seq
+		err = q.QueryRowContext(ctx, `SELECT m.text FROM messages m JOIN runs r ON r.id=m.run_id
+WHERE m.id=? AND m.conversation_id=? AND r.final_message_id=m.id AND r.final_target_id IS NOT NULL`, seq, id).Scan(&t.Text)
+	case ok && kind == "a":
+		err = q.QueryRowContext(ctx, "SELECT id,text FROM resident_actions WHERE seq=? AND conversation_id=? AND kind='message'", seq, id).Scan(&t.ActionID, &t.Text)
+	default:
+		err = sql.ErrNoRows
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReplyTarget{}, fmt.Errorf("reply target %q: %w", key, ErrNotFound)
+	}
+	if err != nil {
+		return ReplyTarget{}, fmt.Errorf("reply target: %w", err)
+	}
+	return t, nil
+}
+
+// Excerpt is text on one line, whitespace runs as single spaces, cut to its
+// first n runes with "…" when longer.
+func Excerpt(text string, n int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(text) <= n {
+		return text
+	}
+	return string([]rune(text)[:n]) + "…"
 }
 
 // SlackBody returns what the Slack sender wrote in the text of a Slack input
@@ -220,9 +493,13 @@ func (c ResidentChatCursor) less(o ResidentChatCursor) bool {
 	return c.ID < o.ID
 }
 
-func (s *Store) chatInputs(ctx context.Context, id string, before ResidentChatCursor, n int) ([]ResidentChatEntry, error) {
-	ns, below := before.keyset(chatInput)
-	rows, err := s.db.QueryContext(ctx, chatInputsQuery, id, ns, ns, below, n)
+func (s *Store) chatInputs(ctx context.Context, id string, cursor ResidentChatCursor, n int, after bool) ([]ResidentChatEntry, error) {
+	ns, bound := cursor.keyset(chatInput)
+	query := chatInputsQuery
+	if after {
+		query = chatInputsAfterQuery
+	}
+	rows, err := s.db.QueryContext(ctx, query, id, ns, ns, bound, n)
 	if err != nil {
 		return nil, err
 	}
@@ -264,9 +541,13 @@ func (s *Store) chatInputs(ctx context.Context, id string, before ResidentChatCu
 	return out, rows.Err()
 }
 
-func (s *Store) chatFinals(ctx context.Context, id string, before ResidentChatCursor, n int) ([]ResidentChatEntry, error) {
-	ns, below := before.keyset(chatFinal)
-	rows, err := s.db.QueryContext(ctx, chatFinalsQuery, id, ns, ns, below, n)
+func (s *Store) chatFinals(ctx context.Context, id string, cursor ResidentChatCursor, n int, after bool) ([]ResidentChatEntry, error) {
+	ns, bound := cursor.keyset(chatFinal)
+	query := chatFinalsQuery
+	if after {
+		query = chatFinalsAfterQuery
+	}
+	rows, err := s.db.QueryContext(ctx, query, id, ns, ns, bound, n)
 	if err != nil {
 		return nil, err
 	}
@@ -287,9 +568,13 @@ func (s *Store) chatFinals(ctx context.Context, id string, before ResidentChatCu
 	return out, rows.Err()
 }
 
-func (s *Store) chatActions(ctx context.Context, id string, before ResidentChatCursor, n int) ([]ResidentChatEntry, error) {
-	ns, below := before.keyset(chatAction)
-	actions, err := scanActions(s.db.QueryContext(ctx, chatActionsQuery, id, ns, ns, below, n))
+func (s *Store) chatActions(ctx context.Context, id string, cursor ResidentChatCursor, n int, after bool) ([]ResidentChatEntry, error) {
+	ns, bound := cursor.keyset(chatAction)
+	query := chatActionsQuery
+	if after {
+		query = chatActionsAfterQuery
+	}
+	actions, err := scanActions(s.db.QueryContext(ctx, query, id, ns, ns, bound, n))
 	if err != nil {
 		return nil, err
 	}

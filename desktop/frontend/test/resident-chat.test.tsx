@@ -128,8 +128,8 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
     input(3, "Thanks, no answer needed", "silent", "slack"),
     input(4, "Draft it", "unsent"),
     input(5, "Come back with the result", "replied", "slack"),
-    action(1, "message", "Working on it.", "slack", { target_message_id: 5 }),
-    action(2, "message", "Done: report attached.", "slack", { target_message_id: 3, delivery: "queued" }),
+    action(1, "message", "Working on it.", "slack", { target_message_id: 5, quote: { key: "m:5", author: "owner", text: "Come back with the result" } }),
+    action(2, "message", "Done: report attached.", "slack", { target_message_id: 3, delivery: "queued", quote: { key: "m:3", author: "owner", text: "Thanks, no answer needed" } }),
     action(3, "reaction", "eyes", "slack", { target_message_id: 5, delivery: "delivered" }),
     input(9, "Long one", "running", "local", { text: txt("Long", true) }),
   ];
@@ -142,8 +142,8 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
   // A Slack message without a reported state claims nothing; a reported one says exactly that.
   expect([...row("a:1").querySelectorAll(".badge")].map(text)).toEqual(["Slack"]);
   expect([...row("a:2").querySelectorAll(".badge")].map(text)).toEqual(["Slack", "Queued"]);
-  expect(text(row("a:2").querySelector(".chat-note"))).toBe("In reply to “Thanks, no answer needed”");
-  expect(row("a:1").querySelector(".chat-note")).toBeNull();
+  expect(text(row("a:2").querySelector("button.chat-quote .chat-quote-text"))).toBe("Thanks, no answer needed");
+  expect(row("a:1").querySelector(".chat-quote")).toBeNull();
   expect(row("m:5").querySelector(".chat-chip")!.getAttribute("aria-label")).toBe("Reaction :eyes: · Slack · Delivered");
   expect(text(row("m:9"))).toContain("Shortened here · the full text is in Activity");
   expect(text(row("m:9").querySelector(".cap"))).toMatch(/· Working…$/);

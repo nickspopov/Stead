@@ -2,10 +2,14 @@
 // On and Off, the Off confirmation and the Resident tab of the Board page. All
 // content is synthetic. residentBindings answers the Resident methods of the
 // bridge for these scenarios only; ordinary scenarios install none of them.
+// resident-quote-jump opens a quote whose original is outside the loaded page,
+// resident-reply-compose quotes a Slack message in the composer, resident-video
+// plays a video the agent attached to its message.
 
 import type { Board } from "../src/board/api";
+import { excerpt } from "../src/composer/reply";
 import type {
-  ChatItem, ChatPage, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
+  ChatItem, ChatPage, ChatQuote, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
   ResidentInspectionFold, ResidentInspectionRun, ResidentMode, ResidentModeRequest, ResidentPrewarmRoute, ResidentSettings, ResidentSettingsRequest, ResidentSettingsView,
 } from "../src/bridge/types";
 import type { Row } from "../src/transcript/body";
@@ -93,6 +97,15 @@ function view(f: ResidentFixture, settings = f.settings): ResidentSettingsView {
   };
 }
 
+function chatPage(f: ResidentFixture, start: number, end: number): ChatPage {
+  return { conversation_id: residentId, items: f.chat.slice(start, end), has_more: start > 0, ...(start > 0 ? { next_before: String(start) } : {}), local_reply: localMark(f.chat) };
+}
+
+/** quoteOf is the single-line quote of a Chat item as the route excerpts it. */
+function quoteOf(i: ChatItem, author: ChatQuote["author"]): ChatQuote {
+  return { key: i.key, author, text: excerpt(i.text?.text ?? "") };
+}
+
 /** localMark is the newest local final and action: the chat is read up to it. */
 function localMark(items: ChatItem[]) {
   const local = items.filter((i) => i.audience === "local");
@@ -134,8 +147,23 @@ const residentRuns: { id: string; rows: Spec[] }[] = [
   { id: "run-r5", rows: [{ t: "owner", via: "slack", text: "Is the onboarding draft ready for review?" }] },
 ];
 
+/** A variant adds the newest items of one scenario: a quote of an old input, an owner reply, an attached video. */
+type Variant = "quote" | "reply" | "video";
+
+const variantRuns: Record<Variant, { id: string; rows: Spec[] }[]> = {
+  quote: [],
+  reply: [{ id: "run-r9", rows: [
+    { t: "owner", text: "Start with the invoice, then the draft." },
+    { t: "assistant", text: "Will do: the invoice goes out at 14:00, the draft review follows." },
+  ] }],
+  video: [{ id: "run-r8", rows: [
+    { t: "owner", text: "Show me the new onboarding screen." },
+    { t: "step", code: "stead.artifacts.publish(\"/tmp/onboarding.mp4\")", stdout: "{\"id\": 41}" },
+  ] }],
+};
+
 /** residentConversation adds the Resident and returns its chat: direct inputs, selected finals and explicit actions. */
-function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, history = 0): ChatItem[] {
+function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, history = 0, variant?: Variant): ChatItem[] {
   const earlier = Array.from({ length: history }, (_, i) => ({ id: `run-h${i}`, rows: [
     { t: "owner", text: `Checkpoint ${i + 1}: what changed since the last one?` },
     { t: "step", code: "print(stead.call(\"jobs.list\"))", stdout: "no changes" },
@@ -146,22 +174,26 @@ function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, hist
     last_activity_at: minutes(3), last_run: { id: "run-r5", status: "completed" },
     resident: { mode, epoch, local_reply: { message_id: 0, action_seq: 0 } },
   };
-  const data = d.addConversation(meta, [...earlier, ...residentRuns].map((r) => ({ ...r, status: "completed" as const })), Date.now() - 4 * 3600_000 - history * 27 * 60_000, 9 * 60_000);
+  const runs = [...earlier, ...residentRuns, ...(variant ? variantRuns[variant] : [])];
+  const data = d.addConversation(meta, runs.map((r) => ({ ...r, status: "completed" as const })), Date.now() - 4 * 3600_000 - history * 27 * 60_000, 9 * 60_000);
   const runRows = (run: string) => data.rows.filter((r) => r.run_id === run);
-  const input = (run: string, outcome: string): ChatItem => {
+  const input = (run: string, outcome: string, extra: Partial<ChatItem> = {}): ChatItem => {
     const row: Row = runRows(run)[0];
     const slack = row.source?.via === "slack";
-    return { key: `m:${row.id}`, kind: "input", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, text: row.text, source: row.source, outcome, created_at: row.created_at, ...(row.attachments ? { attachments: row.attachments } : {}) };
+    return { key: `m:${row.id}`, kind: "input", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, text: row.text, source: row.source, outcome, created_at: row.created_at, ...(row.attachments ? { attachments: row.attachments } : {}), ...extra };
   };
   const final = (run: string, delivery?: string): ChatItem => {
     const rows = runRows(run);
     const row = rows.at(-1)!;
     const slack = rows[0].source?.via === "slack";
-    return { key: `m:${row.id}`, kind: "final", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, target_message_id: rows[0].id, text: row.text, created_at: row.created_at, ...(delivery ? { delivery } : {}) };
+    return { key: `f:${row.id}`, kind: "final", audience: slack ? "slack" : "local", run_id: run, message_id: row.id, target_message_id: rows[0].id, quote: quoteOf(input(run, ""), "owner"), text: row.text, created_at: row.created_at, ...(delivery ? { delivery } : {}) };
   };
   const action = (seq: number, run: string, kind: "message" | "reaction", text: string, extra: Partial<ChatItem>): ChatItem => {
     const target = runRows(run)[0];
-    return { key: `a:${seq}`, kind, audience: "slack", run_id: run, action_seq: seq, action_id: `act-${seq}`, target_message_id: target.id, text: bt(text), created_at: target.created_at, ...extra };
+    return {
+      key: `a:${seq}`, kind, audience: "slack", run_id: run, action_seq: seq, action_id: `act-${seq}`, target_message_id: target.id, text: bt(text), created_at: target.created_at,
+      ...(kind === "message" ? { quote: quoteOf(input(run, ""), "owner") } : {}), ...extra,
+    };
   };
   const chat = [
     ...earlier.flatMap((r) => [input(r.id, "replied"), final(r.id)]),
@@ -174,6 +206,23 @@ function residentConversation(d: Daemon, mode: ResidentMode, epoch: number, hist
     input("run-r5", "replied"), action(1, "run-r5", "reaction", "eyes", { emoji: "👀", delivery: "delivered" }),
     action(2, "run-r5", "message", "Almost: the draft is in notes/onboarding.md. Two open questions are at the top; I need your call on the second one.", { delivery: "unknown" }),
   ];
+  if (variant === "quote" && history) {
+    const first = chat[0];
+    chat.push({ ...action(6, "run-h0", "message", "Back to checkpoint 1: the onboarding section you asked about there is merged now, and the invoice went out on time.", { audience: "local" }), created_at: minutes(2) });
+    chat[chat.length - 1].quote = quoteOf(first, "owner");
+  }
+  if (variant === "reply") {
+    const answered = chat.find((i) => i.key === final("run-r1").key)!;
+    chat.push(input("run-r9", "replied", { quote: quoteOf(answered, "agent") }), final("run-r9"));
+  }
+  if (variant === "video") {
+    const at = runRows("run-r8")[1].created_at ?? minutes(1);
+    chat.push(input("run-r8", "replied"), {
+      ...action(6, "run-r8", "message", "Here is a short recording of the new onboarding screen: the welcome step and the first prompt.", { audience: "local" }),
+      created_at: at,
+      artifacts: [{ id: 41, name: "onboarding.mp4", mime: "video/mp4", bytes: 2_400_000, caption: "Onboarding, first run", created_at: at }],
+    });
+  }
   meta.resident!.local_reply = localMark(chat);
   return chat;
 }
@@ -391,8 +440,20 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
     ResidentInspection: (_p: string, runsBefore: number, foldsBefore: number) => inspection(f, runsBefore, foldsBefore),
     Chat: (_p: string, _id: string, before: string, limit: number): ChatPage => {
       const end = before ? Number(before) : f.chat.length;
-      const start = Math.max(0, end - limit);
-      return { conversation_id: residentId, items: f.chat.slice(start, end), has_more: start > 0, ...(start > 0 ? { next_before: String(start) } : {}), local_reply: localMark(f.chat) };
+      return chatPage(f, Math.max(0, end - limit), end);
+    },
+    ChatAround: (_p: string, _id: string, key: string, limit: number): ChatPage => {
+      const at = f.chat.findIndex((i) => i.key === key && i.kind !== "reaction");
+      if (at < 0) {
+        throw failure("not_found", "not a Chat item of this conversation", { reason: "not_in_chat" });
+      }
+      const start = Math.max(0, at - Math.floor(limit / 2));
+      return { ...chatPage(f, start, Math.min(f.chat.length, start + limit)), has_newer: start + limit < f.chat.length, next_after: String(Math.min(f.chat.length, start + limit)) };
+    },
+    ChatAfter: (_p: string, _id: string, after: string, limit: number): ChatPage => {
+      const start = Number(after);
+      const end = Math.min(f.chat.length, start + limit);
+      return { ...chatPage(f, start, end), has_newer: end < f.chat.length, next_after: String(end) };
     },
     ResidentVoicePreview: () => {
       const input = f.chat
@@ -400,12 +461,17 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
         .map((i) => ({ role: i.kind === "input" ? ("user" as const) : ("assistant" as const), text: i.text!.text }));
       return { input, messages: input.length, bytes: input.reduce((n, m) => n + new TextEncoder().encode(m.text).length, 0) };
     },
-    SubmitResident: (_p: string, requestID: string, id: string, text: string, _mode: string, _ids: string[], epoch: number) => {
+    SubmitResident: (_p: string, requestID: string, id: string, text: string, _mode: string, _ids: string[], epoch: number, replyTo: string) => {
       const r = current();
       if (r.mode !== "on" || epoch !== r.epoch) {
         throw failure("read_only", "the Resident is not On");
       }
-      daemon.append(id, { t: "owner", text });
+      const target = f.chat.find((i) => i.key === replyTo);
+      const row = daemon.append(id, { t: "owner", text });
+      f.chat.push({
+        key: `m:${row.id}`, kind: "input", audience: "local", run_id: row.run_id ?? "", message_id: row.id, text: row.text, source: row.source, outcome: "running", created_at: row.created_at,
+        ...(target ? { quote: quoteOf(target, "agent") } : {}),
+      });
       return receipt(requestID, id, "input.submit");
     },
   };
@@ -414,12 +480,12 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
 const capabilities = ["resident.manage", "resident.inspection", "resident.chat"];
 
 /** residentScenario builds the everyday list, and the Resident unless absent. */
-function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute, history = 0): Scenario {
+function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute, history = 0, variant?: Variant): Scenario {
   const d = new Daemon();
   const settings = { ...defaults(), prompt, voiceInstructions, slack: { dm: true, mentions: true }, ...(prewarm === "available" ? { prewarmDailyLimit: 8, prewarmMinutes: 45 } : {}) };
   const fixture: ResidentFixture = state === "absent"
     ? { resident: null, settings: defaults(), revision: 0, chat: [] }
-    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3, history), prewarm };
+    : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3, history, variant), prewarm };
   sidebar(d);
   const jobs: Job[] = state === "absent" ? [] : [{ id: "j-resident-heartbeat", name: "heartbeat", kind: "heartbeat", conversation_id: residentId, interval_seconds: 3 * 3600, next_at: minutes(-70), enabled: state === "on", cancelled: false, delivery_mode: "conversation", source: "owner" }];
   return {
@@ -432,6 +498,8 @@ function residentScenario(state: "absent" | "on" | "off", open: string, sidebar:
  * residentScenarios: open=resident is the sheet, resident-off its Off confirmation, resident-board the Board tab.
  * resident-prewarm is the sheet on an available cache maintenance route with an allowance granted,
  * resident-board-prewarm the Board tab on that route. resident-long is the Resident page with a long history.
+ * resident-quote-jump opens a quote of an input outside the loaded page (a detached window and Back),
+ * resident-reply-compose quotes a Slack message in the composer, resident-video plays an attached video.
  */
 export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, () => Scenario> => ({
   "resident-create": () => residentScenario("absent", "resident", sidebar),
@@ -442,4 +510,7 @@ export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, 
   "resident-prewarm": () => residentScenario("on", "resident", sidebar, "available"),
   "resident-board-prewarm": () => residentScenario("on", "resident-board", sidebar, "available"),
   "resident-long": () => residentScenario("on", "", sidebar, undefined, 30),
+  "resident-quote-jump": () => residentScenario("on", "quote-jump", sidebar, undefined, 30, "quote"),
+  "resident-reply-compose": () => residentScenario("on", "reply", sidebar, undefined, 0, "reply"),
+  "resident-video": () => residentScenario("on", "", sidebar, undefined, 0, "video"),
 });

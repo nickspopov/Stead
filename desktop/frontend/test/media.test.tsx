@@ -325,8 +325,8 @@ test("a Resident input with attachments goes to SubmitResident as follow_up with
   await receipts.send(c, conv, "steer", submitWithAttachments("default"), "see", false, 3);
   await receipts.retry(reload(), conv, submitWithAttachments("default"));
   expect(app.SubmitResident.mock.calls).toEqual([
-    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3],
-    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3],
+    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3, ""],
+    ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3, ""],
   ]);
   expect(app.Submit).not.toHaveBeenCalled();
 });
@@ -343,7 +343,7 @@ test("whitespace-only text is sent only when the caller allows it", async () => 
   const submit = vi.fn<receipts.SubmitFn>((rid, cid) => Promise.resolve({ request_id: rid, command_id: "x", type: "input.submit", conversation_id: cid, status: "accepted" }));
   expect(receipts.send(c, conv, "follow_up", submit)).toBeNull();
   await receipts.send(c, conv, "follow_up", submit, undefined, true);
-  expect(submit).toHaveBeenCalledWith("req-e", conv, "", "follow_up", [], 0);
+  expect(submit).toHaveBeenCalledWith("req-e", conv, "", "follow_up", [], 0, "");
 });
 
 test("non-image files get tiles in the tray, count toward eight but not toward the image bytes", async () => {

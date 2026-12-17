@@ -1,0 +1,48 @@
+{
+  "conversation_id": "7e51de0000000000000000000000000a",
+  "items": [
+    {
+      "key": "m:201",
+      "kind": "input",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000020",
+      "message_id": 201,
+      "text": {
+        "text": "What is on my calendar today?",
+        "bytes": 29
+      },
+      "source": {
+        "kind": "owner",
+        "via": "local"
+      },
+      "outcome": "replied",
+      "created_at": "2026-12-15T09:00:00Z"
+    },
+    {
+      "key": "f:205",
+      "kind": "final",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000020",
+      "message_id": 205,
+      "target_message_id": 201,
+      "text": {
+        "text": "Two meetings: 10:00 and 15:30.",
+        "bytes": 30
+      },
+      "quote": {
+        "key": "m:201",
+        "author": "owner",
+        "text": "What is on my calendar today?"
+      },
+      "created_at": "2026-12-15T09:00:06Z"
+    }
+  ],
+  "has_more": true,
+  "next_before": "MTc2NTc4OTIwMDAwMDAwMDAwMDowOjIwMQ",
+  "has_newer": true,
+  "next_after": "MTc2NTc4OTIwNjAwMDAwMDAwMDoxOjIwNQ",
+  "local_reply": {
+    "message_id": 205,
+    "action_seq": 9
+  }
+}

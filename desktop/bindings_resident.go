@@ -56,10 +56,11 @@ func (a *App) ResidentInspection(profile string, runsBefore, foldsBefore int64) 
 }
 
 // SubmitResident is Submit with attachments, admitted only while the Resident
-// is On at epoch.
-func (a *App) SubmitResident(profile, requestID, conversationID, text, mode string, attachmentIDs []string, epoch int64) (Reply[localapi.Receipt], error) {
+// is On at epoch. replyTo is the Chat key of the agent message the input
+// replies to, "" for none.
+func (a *App) SubmitResident(profile, requestID, conversationID, text, mode string, attachmentIDs []string, epoch int64, replyTo string) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
-		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: mode, AttachmentIDs: attachmentIDs, ResidentEpoch: epoch})
+		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: mode, AttachmentIDs: attachmentIDs, ResidentEpoch: epoch, ReplyTo: replyTo})
 		if err != nil {
 			return localapi.Receipt{}, err
 		}

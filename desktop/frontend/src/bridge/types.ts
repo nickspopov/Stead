@@ -205,6 +205,19 @@ export interface Source {
   work_id?: string;
   request_id?: string;
   origin_request_id?: string;
+  /** Resident owner inputs only: the Chat key (f:… or a:…) of the agent message the input replies to. */
+  reply_to?: string;
+}
+
+/** Artifact descriptor of API-7 (localapi.Artifact): playback only, on steps and on Resident Chat messages. */
+export interface Artifact {
+  id: number;
+  name: string;
+  mime: string;
+  bytes: number;
+  caption?: string;
+  created_at: string;
+  evicted?: boolean;
 }
 
 export type ChatKind = "input" | "final" | "message" | "reaction";
@@ -232,6 +245,20 @@ export interface ChatItem {
   attachments?: Attachment[];
   /** Reactions only: the Unicode glyph of text when known; absent for custom names. */
   emoji?: string;
+  /** The Chat item this one answers: the owner input of a final or message, the agent message an owner input replies to. */
+  quote?: ChatQuote;
+  /** Messages only: the published artifacts the agent attached, in attach order. */
+  artifacts?: Artifact[];
+}
+
+/** ChatQuote is a single-line excerpt (at most 200 runes) of a quoted Chat item; text is "" for an attachment-only input. */
+export interface ChatQuote {
+  key: string;
+  /** peer: a Slack peer's input. */
+  author: "owner" | "peer" | "agent";
+  text: string;
+  /** The quoted row no longer resolves. */
+  missing?: boolean;
 }
 
 /** GET …/conversations/{id}/chat (capability "resident.chat"); items oldest first. */
@@ -241,6 +268,9 @@ export interface ChatPage {
   has_more: boolean;
   /** The before cursor of the next older page; present when has_more. */
   next_before?: string;
+  /** Around and after reads only: newer items exist, from the cursor next_after. */
+  has_newer?: boolean;
+  next_after?: string;
   local_reply: ReplyMark;
 }
 

@@ -111,6 +111,12 @@ export const HistoryAfter = (p: string, conversationID: string, afterMessageID: 
 /** Chat reads the Resident's chat; before "" is the newest page, else a page's next_before. */
 export const Chat = (p: string, conversationID: string, before: string, limit: number) =>
   scoped<api.ChatPage>("Chat", p, conversationID, before, limit);
+/** ChatAround reads the Chat items around the item with this key; not_in_chat when it is no Chat item. */
+export const ChatAround = (p: string, conversationID: string, key: string, limit: number) =>
+  scoped<api.ChatPage>("ChatAround", p, conversationID, key, limit);
+/** ChatAfter reads the Chat items after a page's next_after, oldest first. */
+export const ChatAfter = (p: string, conversationID: string, after: string, limit: number) =>
+  scoped<api.ChatPage>("ChatAfter", p, conversationID, after, limit);
 export const Work = (p: string, rootID: string) => scoped<api.WorkTree>("Work", p, rootID);
 export const Jobs = (p: string) => scoped<api.JobList>("Jobs", p);
 export const Shells = (p: string, conversationID: string) => scoped<api.ShellList>("Shells", p, conversationID);
@@ -149,9 +155,9 @@ export const ResidentHeartbeat = (p: string, payload: api.ResidentHeartbeatReque
 /** ResidentInspection reads the overview, or with runsBefore or foldsBefore (0 omits) one older page. */
 export const ResidentInspection = (p: string, runsBefore = 0, foldsBefore = 0) =>
   scoped<api.ResidentInspection>("ResidentInspection", p, runsBefore, foldsBefore);
-/** SubmitResident is Submit with attachments, admitted only while the Resident is On at epoch. */
-export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[], epoch: number) =>
-  scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, mode, attachmentIDs, epoch);
+/** SubmitResident is Submit with attachments and a reply link (a Chat key, "" for none), admitted only while the Resident is On at epoch. */
+export const SubmitResident = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[], epoch: number, replyTo = "") =>
+  scoped<api.Receipt>("SubmitResident", p, requestID, conversationID, text, mode, attachmentIDs, epoch, replyTo);
 
 /** ResidentVoicePreview reads the starting transcript of a Resident voice call. */
 export const ResidentVoicePreview = (p: string, conversationID: string) => scoped<api.ResidentVoicePreview>("ResidentVoicePreview", p, conversationID);

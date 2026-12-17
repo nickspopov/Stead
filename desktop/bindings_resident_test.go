@@ -42,6 +42,11 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(localapi.Resident{ID: "r1", Mode: "off", Epoch: 2})
 	})
+	var chatQuery string
+	mux.HandleFunc("GET /v1/profiles/default/conversations/r1/chat", func(w http.ResponseWriter, r *http.Request) {
+		chatQuery = r.URL.RawQuery
+		json.NewEncoder(w).Encode(localapi.ChatPage{ConversationID: "r1", Items: []localapi.ChatItem{}})
+	})
 	mux.HandleFunc("POST /v1/profiles/default/commands", func(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&command)
 		json.NewEncoder(w).Encode(localapi.Receipt{RequestID: command.RequestID, Status: "accepted"})
@@ -68,17 +73,17 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 	if got, err := app.Resident("default"); err != nil || *got.Data != (localapi.Resident{ID: "r1", Mode: "off", Epoch: 2}) {
 		t.Fatalf("Resident = %+v, %v", got, err)
 	}
-	if _, err = app.SubmitResident("default", "q1", "r1", "hello", "follow_up", []string{"s1"}, 2); err != nil {
+	if _, err = app.SubmitResident("default", "q1", "r1", "hello", "follow_up", []string{"s1"}, 2, ""); err != nil {
 		t.Fatal(err)
 	}
 	if command.Type != localapi.CommandInputSubmit || command.ConversationID != "r1" ||
 		string(command.Payload) != `{"text":"hello","mode":"follow_up","attachment_ids":["s1"],"resident_epoch":2}` {
 		t.Fatalf("SubmitResident sent %+v (%s)", command, command.Payload)
 	}
-	if _, err = app.SubmitResident("default", "q2", "r1", "turn left", "steer", nil, 2); err != nil {
+	if _, err = app.SubmitResident("default", "q2", "r1", "turn left", "steer", nil, 2, "a:7"); err != nil {
 		t.Fatal(err)
 	}
-	if string(command.Payload) != `{"text":"turn left","mode":"steer","resident_epoch":2}` {
+	if string(command.Payload) != `{"text":"turn left","mode":"steer","resident_epoch":2,"reply_to":"a:7"}` {
 		t.Fatalf("SubmitResident steer sent %s", command.Payload)
 	}
 	if _, err = app.SubmitVoice("default", "q3", "r1", "what's new", "earlier", 2); err != nil {
@@ -86,5 +91,11 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 	}
 	if string(command.Payload) != `{"text":"what's new","mode":"follow_up","voice":{"context":"earlier"},"resident_epoch":2}` {
 		t.Fatalf("SubmitVoice sent %s", command.Payload)
+	}
+	if _, err = app.ChatAround("default", "r1", "m:12", 40); err != nil || chatQuery != "around=m%3A12&limit=40" {
+		t.Fatalf("ChatAround queried %q: %v", chatQuery, err)
+	}
+	if _, err = app.ChatAfter("default", "r1", "MTox", 40); err != nil || chatQuery != "after=MTox&limit=40" {
+		t.Fatalf("ChatAfter queried %q: %v", chatQuery, err)
 	}
 }

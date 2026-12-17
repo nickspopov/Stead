@@ -106,7 +106,7 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 		"agents.broadcast":  {"text", "dedup_key"},
 		"agents.send":       {"recipient_id", "dedup_key", "text"},
 		"resident.settings": {"autoReply", "slack", "prompt", "budgetTokens", "tailTokens", "segmentTokens", "foldTokens", "mergeFanIn", "instructions", "prewarmMinutes", "voiceInstructions", "revision", "preview"},
-		"resident.reply":    {"text", "to"}, "resident.react": {"emoji", "to"}, "resident.restore_routing": {}, "resident.turn_off": {},
+		"resident.reply":    {"text", "to", "artifacts"}, "resident.react": {"emoji", "to"}, "resident.action": {"id"}, "resident.restore_routing": {}, "resident.turn_off": {},
 	}
 	for method, keys := range cases {
 		t.Run(method, func(t *testing.T) {

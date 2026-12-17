@@ -244,9 +244,13 @@ func (h *Host) writeStaged(a StagedAttachment) error {
 	return os.WriteFile(filepath.Join(h.attachmentDir(), a.ID+".json"), data, 0o600)
 }
 
+func validAttachmentID(id string) bool {
+	return validRequestID(id) && !strings.ContainsAny(id, ".:")
+}
+
 func (h *Host) readStaged(id string) (StagedAttachment, error) {
 	var a StagedAttachment
-	if !validRequestID(id) || strings.ContainsAny(id, ".:") {
+	if !validAttachmentID(id) {
 		return a, fmt.Errorf("%w: attachment %q", ErrInvalid, id)
 	}
 	data, err := os.ReadFile(filepath.Join(h.attachmentDir(), id+".json"))

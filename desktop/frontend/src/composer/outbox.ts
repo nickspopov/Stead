@@ -10,6 +10,7 @@ import { signal } from "@preact/signals";
 import type { InputMode } from "../bridge/types";
 import type { Item } from "../transcript/completeness";
 import type { QueueItem } from "../work/api";
+import type { ReplyTo } from "./reply";
 
 export interface Sent {
   readonly requestID: string;
@@ -17,6 +18,7 @@ export interface Sent {
   readonly mode: InputMode;
   readonly attachments: readonly string[];
   readonly epoch?: number;
+  readonly replyTo?: ReplyTo;
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;
@@ -32,6 +34,7 @@ export interface Bubble {
   readonly mode: string;
   readonly state: "sending" | "queued" | "unknown" | "failed";
   readonly error?: string;
+  readonly replyTo?: ReplyTo;
   readonly sent?: Sent;
   readonly item?: QueueItem;
 }
@@ -160,11 +163,12 @@ export function bubbles(list: readonly Sent[], queue: readonly QueueItem[], hist
     mode: s.mode,
     state: s.state === "accepted" ? "sending" : s.state,
     error: s.error,
+    replyTo: s.replyTo,
     sent: s,
   });
   const fromQueue = waiting.map((q): Bubble => {
     const s = byWork.get(q.work_id);
-    return { key: s?.requestID ?? q.work_id, text: s?.text ?? q.preview.text, mode: q.mode, state: "queued", sent: s, item: q };
+    return { key: s?.requestID ?? q.work_id, text: s?.text ?? q.preview.text, mode: q.mode, state: "queued", replyTo: s?.replyTo, sent: s, item: q };
   });
   return [...fromQueue, ...list.filter((s) => !s.workID || !queued.has(s.workID)).map(local)];
 }

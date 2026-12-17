@@ -6,3 +6,10 @@
 .chat-glyph{font:var(--t-body)}
 .owner>.attachments{justify-content:flex-end;max-width:min(85%,var(--bubble-max));margin:var(--s1) 0 0}
 .owner>.bubble+.attachments{margin-top:var(--s2)}
+.chat-back{display:flex;align-items:center;gap:var(--s1);height:var(--row-xs);margin-right:auto;padding:0 var(--s2);border:0;border-radius:var(--r-full);background:var(--bg-overlay);box-shadow:var(--shadow-pop);font:var(--t-small);font-weight:500;color:var(--text);white-space:nowrap}
+.chat-back:focus-visible{box-shadow:var(--focus)}
+.transcript .item[data-hit]{border-radius:var(--r-md);background:var(--fill-accent);box-shadow:0 0 0 var(--s1) var(--fill-accent)}
+.transcript .item[data-kind]{transition:opacity var(--d-med) var(--ease-out),background-color var(--d-slow) var(--ease),box-shadow var(--d-slow) var(--ease)}
+.chat-reply{margin-left:auto;opacity:0;transition:opacity var(--d-fast) var(--ease)}
+.item:hover .chat-reply,.chat-reply:focus-visible{opacity:1}
+@media (hover:none){.chat-reply{opacity:1}}

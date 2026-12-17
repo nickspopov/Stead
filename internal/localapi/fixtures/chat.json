@@ -29,6 +29,11 @@
         "text": "Two meetings: 10:00 and 15:30.",
         "bytes": 30
       },
+      "quote": {
+        "key": "m:201",
+        "author": "owner",
+        "text": "What is on my calendar today?"
+      },
       "created_at": "2026-12-15T09:00:06Z"
     },
     {
@@ -62,6 +67,11 @@
         "bytes": 17
       },
       "delivery": "queued",
+      "quote": {
+        "key": "m:230",
+        "author": "owner",
+        "text": "Please come back with the build result."
+      },
       "created_at": "2026-12-15T11:30:00Z"
     },
     {
@@ -76,12 +86,111 @@
         "bytes": 8
       },
       "created_at": "2026-12-15T12:00:00Z"
+    },
+    {
+      "key": "m:250",
+      "kind": "input",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000025",
+      "message_id": 250,
+      "text": {
+        "text": "Move the 15:30 one to tomorrow.",
+        "bytes": 31
+      },
+      "source": {
+        "kind": "owner",
+        "via": "local",
+        "request_id": "desk-0003",
+        "reply_to": "f:205"
+      },
+      "outcome": "replied",
+      "quote": {
+        "key": "f:205",
+        "author": "agent",
+        "text": "Two meetings: 10:00 and 15:30."
+      },
+      "created_at": "2026-12-15T13:00:00Z"
+    },
+    {
+      "key": "a:9",
+      "kind": "message",
+      "audience": "local",
+      "run_id": "a11ce000000000000000000000000025",
+      "action_seq": 9,
+      "action_id": "resident/a11ce000000000000000000000000025/call_2/89abcdef01234567",
+      "target_message_id": 250,
+      "text": {
+        "text": "Moved. Here is the new week.",
+        "bytes": 28
+      },
+      "quote": {
+        "key": "m:250",
+        "author": "owner",
+        "text": "Move the 15:30 one to tomorrow."
+      },
+      "artifacts": [
+        {
+          "id": 12,
+          "name": "week.mp4",
+          "mime": "video/mp4",
+          "bytes": 48213,
+          "caption": "The new week",
+          "created_at": "2026-12-15T13:00:20Z"
+        },
+        {
+          "id": 11,
+          "name": "old-week.png",
+          "mime": "image/png",
+          "bytes": 9120,
+          "created_at": "2026-12-15T12:59:00Z",
+          "evicted": true
+        }
+      ],
+      "created_at": "2026-12-15T13:00:30Z"
+    },
+    {
+      "key": "m:260",
+      "kind": "input",
+      "audience": "slack",
+      "run_id": "a11ce000000000000000000000000026",
+      "message_id": 260,
+      "text": {
+        "text": "Is the deploy window still free?",
+        "bytes": 32
+      },
+      "source": {
+        "kind": "channel",
+        "via": "slack",
+        "relation": "peer"
+      },
+      "outcome": "replied",
+      "created_at": "2026-12-15T14:00:00Z"
+    },
+    {
+      "key": "f:262",
+      "kind": "final",
+      "audience": "slack",
+      "run_id": "a11ce000000000000000000000000026",
+      "message_id": 262,
+      "target_message_id": 260,
+      "text": {
+        "text": "Yes, until 16:00.",
+        "bytes": 17
+      },
+      "delivery": "delivered",
+      "quote": {
+        "key": "m:260",
+        "author": "peer",
+        "text": "Is the deploy window still free?"
+      },
+      "created_at": "2026-12-15T14:00:05Z"
     }
   ],
   "has_more": true,
   "next_before": "MTc2NTc4OTIwMDAwMDAwMDAwMDowOjIwMQ",
+  "has_newer": false,
   "local_reply": {
     "message_id": 205,
-    "action_seq": 8
+    "action_seq": 9
   }
 }

@@ -120,3 +120,11 @@ button.event:hover{color:var(--text-2)}
 @starting-style{.transcript-host[data-settled] :is(.transcript>*,.rg>.item,.card>.well,.card>.attachments,.ledger-body,.event-body,.excerpt-full){opacity:0}}
 .conversation-pane:has(.transcript-host[data-settled]) .latest-pill{transition:opacity var(--d-med) var(--ease-out),transform var(--d-med) var(--ease-out),background-color var(--d-fast) var(--ease)}
 @starting-style{.conversation-pane:has(.transcript-host[data-settled]) .latest-pill{opacity:0;transform:translateX(-50%) translateY(var(--rise))}}
+
+/* quotes in the Resident Chat (transcript/resident.tsx) and on pending replies: one line, the original a click away */
+.chat-quote{display:flex;align-items:baseline;gap:var(--s1-5);max-width:min(85%,var(--bubble-max));min-width:0;margin:0 0 var(--s1);padding:var(--s0) var(--s2);border:0;border-left:var(--s0) solid var(--line-strong);border-radius:var(--r-xs);background:none;font:var(--t-small);color:var(--text-2);text-align:left}
+.chat-quote-who{flex:none;font-weight:500;color:var(--text-2)}
+.chat-quote-text,span.chat-quote{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+button.chat-quote{cursor:pointer;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
+button.chat-quote:hover{background:var(--fill-hover);color:var(--text)}
+button.chat-quote:focus-visible{box-shadow:var(--focus)}

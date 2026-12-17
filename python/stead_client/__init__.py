@@ -5,7 +5,7 @@ from types import SimpleNamespace
 POSITIONAL = {"slack.reply": "text", "memory.read": "path", "memory.list": "dir", "memory.log": "path",
               "memory.search": "query", "memory.delete": "path", "recall.search": "query", "recall.read": "message_id",
               "skills.read": "name", "files.read": "path", "agents.progress": "text",
-              "resident.reply": "text", "resident.react": "emoji"}
+              "resident.reply": "text", "resident.react": "emoji", "resident.action": "id"}
 
 def _arguments(method, args, arguments):
     if args:
@@ -52,7 +52,7 @@ Namespaces are shortcuts with snake_case keyword arguments: stead.memory.read(pa
 stead.call("memory.read", path=...). These take their main argument positionally:
 slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
 recall.search(query), recall.read(message_id), skills.read(name), files.read(path),
-agents.progress(text), resident.reply(text), resident.react(emoji). Namespaces: agents, memory, recall, reflection, resident, runtime, skills, models,
+agents.progress(text), resident.reply(text), resident.react(emoji), resident.action(id). Namespaces: agents, memory, recall, reflection, resident, runtime, skills, models,
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
 cache, kernel, board, slack, files, mcp, audio, video.
 
@@ -77,7 +77,7 @@ def install(module):
         "memory": ("read", "write", "search", "delete", "log", "list", "stats"),
         "recall": ("search", "read", "summaries"),
         "reflection": ("settings", "run"),
-        "resident": ("settings", "reply", "react", "restore_routing", "turn_off"),
+        "resident": ("settings", "reply", "react", "action", "restore_routing", "turn_off"),
         "runtime": ("info",),
         "skills": ("list", "read", "create", "update", "delete", "scaffold", "python_modules"),
         "models": ("list", "search"),

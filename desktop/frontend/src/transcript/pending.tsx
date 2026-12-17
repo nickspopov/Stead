@@ -54,6 +54,7 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
       {shown.map((b) => (
         <div key={b.key} class="item pending" data-pending={b.state}>
           <div class="owner">
+          {b.replyTo && <span class="chat-quote">{b.replyTo.text || "Attachment"}</span>}
           <div class="bubble">{b.text || "Attachments"}</div>
           <span class="cap pending-cap" role="status">
             <span class={b.state === "failed" ? "err" : b.state === "unknown" ? "warn" : ""}>{marker(b)}</span>

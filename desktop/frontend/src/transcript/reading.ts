@@ -49,6 +49,8 @@ export interface View {
    * an intent (the reader scrolling up, restoring a saved anchor) pages past it.
    */
   loadEarlier: (intent: boolean) => void;
+  /** Replaces the way to the latest rows (Latest pill, End): a Chat that shows a quoted original leaves it first. */
+  latest?: () => void;
 }
 
 export const storageKey = "stead.reading.v1";
@@ -100,6 +102,8 @@ export class Reading {
   private el: HTMLElement | null = null;
   private anchors: Anchor[] = [];
   private pending: Saved | null = null;
+  /** The pending position waits for its row even when the loaded rows lack it (restorePosition). */
+  private strict = false;
   private gesture = 0;
   private drag: number | null = null;
   private touchY = 0;
@@ -112,12 +116,38 @@ export class Reading {
     this.load();
   }
 
-  private load(): void {
-    const s = saved.get(this.key);
+  private load(s = saved.get(this.key)): void {
     const read = s?.state === "reading" && !!s.anchorKey;
     this.mode.value = read ? "reading" : "following";
     this.baseline = read ? s.newest : 0;
     this.pending = read ? s : null;
+    this.strict = false;
+  }
+
+  /** position is where the page is now: the anchor still being restored, else the first visible rows. */
+  position(): Saved {
+    if (this.pending) {
+      return this.pending;
+    }
+    this.capture();
+    const a = this.anchors[0];
+    return { state: this.mode.value, anchorKey: a?.key ?? "", offset: a?.offset ?? 0, anchorId: this.anchors.find((x) => x.id)?.id ?? 0, newest: this.baseline };
+  }
+
+  /**
+   * restorePosition returns to a position(), dropping a waiting jump; a following one pins to the bottom. A
+   * reading one waits for its anchor row, so the view syncs once the rows it returns to render; the caller
+   * follows if they never come.
+   */
+  restorePosition(s: Saved): void {
+    this.target = "";
+    this.unseenAfter = null;
+    this.load(s);
+    if (this.pending) {
+      this.strict = true;
+    } else {
+      this.follow();
+    }
   }
 
   /**
@@ -242,6 +272,7 @@ export class Reading {
     }
     this.baseline = after;
     this.pending = { state: "reading", anchorKey: row.key, offset: 16 + this.inset(), anchorId: row.id, newest: after };
+    this.strict = false;
     this.mode.value = "reading";
   }
 
@@ -253,8 +284,8 @@ export class Reading {
     this.capture();
   }
 
-  /** Message id of a row a jump waits for; sync reveals it once it renders. 0 when none. */
-  private target = 0;
+  /** Selector of the row a jump waits for; sync reveals it once it renders. "" when none. */
+  private target = "";
 
   /**
    * revealId is a jump to a message row that may still be loading: READING at once, so neither a
@@ -265,10 +296,19 @@ export class Reading {
     if (id && !this.target) {
       this.save();
     }
+    this.wait(id ? `[data-key][data-id="${id}"]` : "");
+  }
+
+  /** revealKey is a jump to the keyed row (a Resident Chat item) that may still be loading. */
+  revealKey(key: string): void {
+    this.wait(`[data-key=${JSON.stringify(key)}]`);
+  }
+
+  private wait(target: string): void {
     this.pending = null;
     this.unseenAfter = null;
-    this.target = id;
-    if (id) {
+    this.target = target;
+    if (target) {
       this.read();
       this.sync();
     }
@@ -282,7 +322,7 @@ export class Reading {
   /** follow pins to the bottom and enters FOLLOWING (sending, Latest pill, reaching the bottom). */
   follow(): void {
     this.pending = null;
-    this.target = 0;
+    this.target = "";
     this.mode.value = "following";
     this.fresh.value = noneFresh;
     this.pin();
@@ -291,6 +331,10 @@ export class Reading {
 
   /** toLatest: the first unseen word row near the top if it is below the view, else the bottom. */
   toLatest(): void {
+    if (this.view.latest) {
+      this.view.latest();
+      return;
+    }
     const el = this.el;
     const first = this.fresh.value.first && this.row(this.fresh.value.first);
     if (!el || !first || this.mode.value === "following") {
@@ -312,9 +356,9 @@ export class Reading {
     if (!el) {
       return;
     }
-    const target = this.target && el.querySelector<HTMLElement>(`[data-key][data-id="${this.target}"]`);
+    const target = this.target && el.querySelector<HTMLElement>(this.target);
     if (target) {
-      this.target = 0;
+      this.target = "";
       this.reveal(target);
     }
     const p = this.pending;
@@ -322,7 +366,7 @@ export class Reading {
       if (this.row(p.anchorKey)) {
         this.anchors = [{ key: p.anchorKey, offset: p.offset, id: p.anchorId }];
         this.pending = null;
-      } else if (!this.view.loaded) {
+      } else if (this.strict || !this.view.loaded) {
         return;
       } else if (p.anchorId > 0 && this.view.olderMore && this.view.oldest > p.anchorId) {
         // The anchor is older than the loaded rows: page back to it; a failed page keeps the anchor pending.

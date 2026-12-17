@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,8 @@ func voicePreview(t *testing.T, d *daemon, id string) localapi.ResidentVoicePrev
 }
 
 // Input rows of channels, agents and jobs stay out; an explicit local message
-// from such a run is in the local Chat and is included (D4).
+// from such a run is in the local Chat and is included (D4). Quotes never
+// reach voice.
 func TestResidentVoiceInputIsTheLocalChatOnly(t *testing.T) {
 	d := startDaemon(t)
 	f := stubVoice(t)
@@ -54,7 +56,11 @@ func TestResidentVoiceInputIsTheLocalChatOnly(t *testing.T) {
 	attached, _ := json.Marshal(files)
 	owner := func(via string) store.Source { return store.Source{Kind: "owner", Via: via} }
 
-	residentTurn(t, db, id, 1, true, "local:1", store.Message{Text: "first question", Source: owner("local")}, "first answer")
+	first, _ := residentTurn(t, db, id, 1, true, "local:1", store.Message{Text: "first question", Source: owner("local")}, "first answer")
+	firstRun, err := db.ResidentRun(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
 	spoken := "spoken words"
 	captioned := owner("voice")
 	captioned.HostTextAt = len(spoken)
@@ -78,7 +84,10 @@ func TestResidentVoiceInputIsTheLocalChatOnly(t *testing.T) {
 	if err = db.FinishRun(ctx, job, "completed", &store.Message{Role: "assistant", Text: "job final"}); err != nil {
 		t.Fatal(err)
 	}
-	run, manual := residentTurn(t, db, id, 1, false, "local:4", store.Message{Text: "manual question", Source: owner("local")}, "-")
+	// A reply to an agent message reaches voice as the owner's words only.
+	replying := owner("local")
+	replying.ReplyTo = "f:" + strconv.FormatInt(firstRun.FinalMessageID, 10)
+	run, manual := residentTurn(t, db, id, 1, false, "local:4", store.Message{Text: "manual question", Source: replying}, "-")
 	for _, action := range []store.ResidentAction{
 		{ID: "react", RunID: run, Kind: "reaction", Text: "eyes", TargetMessageID: manual},
 		{ID: "msg", RunID: run, Kind: "message", Text: "explicit reply", TargetMessageID: manual},

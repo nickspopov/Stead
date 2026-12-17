@@ -69,8 +69,9 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 function serve(out) {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
-    // __preview.attachMixed/sendMixed: staged ids carry the file name; a sent row's video is index 1, its .ts index 3.
-    if (path.startsWith("/media/") && /(\.mp4|messages\/\d+\/attachments\/1)$/.test(path)) {
+    // __preview.attachMixed/sendMixed: staged ids carry the file name; a sent row's video is index 1, its .ts index 3;
+    // a published artifact is the video too.
+    if (path.startsWith("/media/") && /(\.mp4|messages\/\d+\/attachments\/1|artifacts\/\d+)$/.test(path)) {
       // A one-second test pattern (ffmpeg testsrc, H.264) for video attachments.
       const video = Buffer.from(previewVideo, "base64");
       res.writeHead(200, { "content-type": "video/mp4", "content-length": video.length, "accept-ranges": "none" });

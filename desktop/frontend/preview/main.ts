@@ -4,7 +4,7 @@
 // Query: scenario, theme=dark|light, inspector=0|1, stream=<ms> (0 = off),
 // appends=<n>, section=<id>, panel=<kind>[:<id>], select=<id>|none,
 // resources=<phase>, keep=1 (keep localStorage), memory=<path> (open a memory file),
-// open=palette|host|agent|resident|resident-off|resident-board[,…] (named surfaces, after panel=; none = no scenario default).
+// open=palette|host|agent|resident|resident-off|resident-board|quote-jump|reply[,…] (named surfaces, after panel=; none = no scenario default).
 // window.__preview holds the helpers probes drive.
 
 import { prefsStorageKey } from "./storage";
@@ -98,6 +98,10 @@ const surfaces: Record<string, () => void> = {
     button.click();
   },
   "resident-board": () => openResidentBoard(profileId),
+  /** quote-jump presses the newest quote of the Resident Chat. */
+  "quote-jump": () => [...document.querySelectorAll<HTMLButtonElement>("button.chat-quote")].at(-1)!.click(),
+  /** reply presses Reply on the newest agent message of the Resident Chat that went to Slack. */
+  reply: () => [...document.querySelectorAll<HTMLElement>(".item")].filter((i) => i.querySelector(".msg-head .badge")?.textContent === "Slack").at(-1)!.querySelector<HTMLButtonElement>(".chat-reply")!.click(),
   host: () => {
     const button = document.querySelector<HTMLButtonElement>("button.res");
     if (!button) {

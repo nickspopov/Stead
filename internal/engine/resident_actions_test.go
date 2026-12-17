@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -331,5 +332,96 @@ func TestResidentRestoreRoutingFromPython(t *testing.T) {
 	}
 	if state, err := e.Store.Resident(ctx, id); err != nil || state.Epoch != 2 || state.Settings.Slack != (store.ResidentSlack{DM: true}) {
 		t.Fatal(state, err)
+	}
+}
+
+type artifactActionOut struct {
+	actionOut
+	Kind      string  `json:"kind"`
+	Text      string  `json:"text"`
+	Artifacts []int64 `json:"artifacts"`
+}
+
+// resident.reply shows published artifacts only in the local Chat, and
+// resident.action reads the Resident's own actions in full, never another
+// conversation's.
+func TestResidentReplyArtifactsAndActionRead(t *testing.T) {
+	ctx := context.Background()
+	var results []provider.Result
+	var requests []provider.Request
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, scriptProvider(&results, &requests), nil)
+	transport := &fakeTransport{}
+	transport.wire(e)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clip := filepath.Join(t.TempDir(), "clip.mp4")
+	if err = os.WriteFile(clip, mp4Fixture("reply-clip"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cell := func(id, code string) provider.Result {
+		return provider.Result{ToolCalls: []provider.ToolCall{reviewCell(id, actionCellPrelude+code)}}
+	}
+	results = []provider.Result{cell("show", `v = stead.artifacts.publish(path=`+strconvQuote(clip)+`)["id"]
+out = {
+ "show": t(stead.resident.reply, "the clip", artifacts=[v]),
+ "again": t(stead.resident.reply, "the clip", artifacts=[v]),
+ "plain": t(stead.resident.reply, "the clip"),
+ "twice": t(stead.resident.reply, "x", artifacts=[v, v]),
+ "empty": t(stead.resident.reply, "x", artifacts=[]),
+ "many": t(stead.resident.reply, "x", artifacts=[v, v + 1, v + 2, v + 3, v + 4]),
+ "unknown": t(stead.resident.reply, "x", artifacts=[v + 100]),
+ "react": t(stead.resident.react, "eyes", artifacts=[v]),
+ "long": t(stead.resident.reply, "word " * 100),
+}
+out["read"] = t(stead.resident.action, out["long"]["id"])
+out["shown"] = t(stead.resident.action, out["show"]["id"])
+out["missing"] = t(stead.resident.action, "resident/none")
+print(json.dumps(out))`), {Text: ""}}
+	if _, err = e.Respond(ctx, id, "show me"); err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]artifactActionOut
+	decodeCell(t, requests[len(requests)-1], "show", &out)
+	show := out["show"]
+	if show.Status != "recorded" || show.Audience != "local" || len(show.Artifacts) != 1 {
+		t.Fatalf("reply with artifacts %+v", show)
+	}
+	if out["again"].Status != "duplicate" || out["again"].ID != show.ID || out["plain"].Status != "recorded" || out["plain"].ID == show.ID {
+		t.Fatalf("idempotency again %+v plain %+v", out["again"], out["plain"])
+	}
+	for _, name := range []string{"twice", "empty", "many", "unknown", "react", "missing"} {
+		if out[name].Error == "" || out[name].Status != "" {
+			t.Fatalf("%s accepted: %+v", name, out[name])
+		}
+	}
+	if read := out["read"]; read.Text != strings.Repeat("word ", 100) || read.Kind != "message" || read.ID != out["long"].ID || read.Artifacts == nil || len(read.Artifacts) != 0 {
+		t.Fatalf("read long action %+v", read)
+	}
+	if shown := out["shown"]; len(shown.Artifacts) != 1 || shown.Artifacts[0] != show.Artifacts[0] || shown.Text != "the clip" {
+		t.Fatalf("read action with artifacts %+v", shown)
+	}
+
+	results = []provider.Result{cell("slack", fmt.Sprintf(`print(json.dumps({"reply": t(stead.resident.reply, "the clip", artifacts=[%d])}))`, show.Artifacts[0])), {Text: ""}}
+	if _, err = e.RespondInput(ctx, id, "slack:A:1", "send it here"); err != nil {
+		t.Fatal(err)
+	}
+	var slack map[string]artifactActionOut
+	decodeCell(t, requests[len(requests)-1], "slack", &slack)
+	if !strings.Contains(slack["reply"].Error, "resident.reply: artifacts play only in the local Chat; Slack replies carry text only") || len(transport.sent) != 0 {
+		t.Fatalf("Slack reply with artifacts %+v, sent %+v", slack["reply"], transport.sent)
+	}
+
+	args, _ := json.Marshal(map[string]string{"id": show.ID})
+	if raw, err := e.capability(ctx, id, "resident.action", args); err != nil || !strings.Contains(string(raw), `"text":"the clip"`) {
+		t.Fatalf("read outside a cell %s %v", raw, err)
+	}
+	ordinary, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.capability(ctx, ordinary, "resident.action", args); err == nil {
+		t.Fatal("another conversation read the Resident's action")
 	}
 }

@@ -40,6 +40,8 @@ var (
 	ErrUnsupported = errors.New("host: operation unsupported for this conversation")
 	ErrConflict    = errors.New("host: request conflicts with existing state")
 	ErrStaleRun    = errors.New("host: expected run is not the active run")
+	// ErrInvalidReplyTo: reply_to names no agent message of the Resident's Chat.
+	ErrInvalidReplyTo = fmt.Errorf("%w: reply_to must name a final or resident.reply message in this Resident's Chat", ErrInvalid)
 	// ErrUnknown means admission may have committed: resolve or retry the same request ID.
 	ErrUnknown = errors.New("host: admission outcome unknown; retry with the same request_id")
 	// ErrChanging: the stores kept changing during every observation; nothing was done, retry.
@@ -537,6 +539,9 @@ type InputRequest struct {
 	// ResidentEpoch, when set, admits the input only while ConversationID is
 	// the Resident On at this epoch.
 	ResidentEpoch int64
+	// ReplyTo is the Chat key of the Resident's agent message the input
+	// replies to (store.Source.ReplyTo); not with Voice.
+	ReplyTo string
 }
 
 func inputKey(requestID string) string { return "local:" + requestID }
@@ -568,6 +573,13 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	if len(req.AttachmentIDs) > MaxInputAttachments {
 		return Receipt{}, fmt.Errorf("%w: at most %d attachments per input", ErrInvalid, MaxInputAttachments)
 	}
+	// Checked before the digest, whose attachment tail could otherwise spell
+	// a reply_to pair (no attachment ID has a colon).
+	for _, id := range req.AttachmentIDs {
+		if !validAttachmentID(id) {
+			return Receipt{}, fmt.Errorf("%w: attachment %q", ErrInvalid, id)
+		}
+	}
 	// A steered row is appended inside the task transaction, where the
 	// attachment binding cannot be resolved; images always start a turn.
 	if len(req.AttachmentIDs) > 0 && req.Mode != ModeFollowUp {
@@ -587,6 +599,23 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 	}
 	if req.ResidentEpoch != 0 {
 		parts = append(parts, "epoch", strconv.FormatInt(req.ResidentEpoch, 10))
+	}
+	if req.ReplyTo != "" {
+		if req.Voice {
+			return Receipt{}, fmt.Errorf("%w: voice input carries no reply_to", ErrInvalidReplyTo)
+		}
+		resident, err := h.Engine.Store.IsResident(ctx, req.ConversationID)
+		if err == nil && resident {
+			_, err = h.Engine.Store.ResidentReplyTarget(ctx, req.ConversationID, req.ReplyTo)
+		}
+		if err == nil && !resident || errors.Is(err, store.ErrNotFound) {
+			return Receipt{}, ErrInvalidReplyTo
+		}
+		if err != nil {
+			return Receipt{}, err
+		}
+		parts = append(parts, "reply_to", req.ReplyTo)
+		source.ReplyTo = req.ReplyTo
 	}
 	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode, Digest: digest(parts...)}
 	return h.admit(ctx, r, req.Text, req.AttachmentIDs, source, req.ResidentEpoch)

@@ -55,6 +55,9 @@ func transcript(messages []store.Message) (string, error) {
 					}
 					text = rendered
 				}
+				if note := ReplyNote(m); note != "" {
+					text += "\n(added by the host, not " + who + "'s words:)\n" + strings.TrimPrefix(note, "\n\n")
+				}
 			}
 		}
 		if m.ToolCallID != "" {

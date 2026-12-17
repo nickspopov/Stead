@@ -313,6 +313,9 @@ type Source struct {
 	WorkID          string `json:"work_id,omitempty"`
 	RequestID       string `json:"request_id,omitempty"`
 	OriginRequestID string `json:"origin_request_id,omitempty"`
+	// ReplyTo is the Chat key of the agent message an owner input replies
+	// to (InputPayload.ReplyTo).
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 // Step is one python_repl cell. Code comes from the call Arguments {"code"};
@@ -427,6 +430,13 @@ type InputPayload struct {
 	// is the Resident On at this epoch; otherwise 403 read_only and nothing
 	// is admitted.
 	ResidentEpoch int64 `json:"resident_epoch,omitempty"`
+	// ReplyTo links an owner input in a Resident conversation to the agent
+	// message it replies to: the Chat key f:<message id> of a final selected
+	// for an input or a:<action seq> of a message action. The model sees the
+	// link as a host note quoting that message, never as the owner's words.
+	// Not with Voice; refused with details.reason invalid_reply_to when the
+	// key names no agent message of this Resident's Chat.
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 // VoiceInput is InputPayload.Voice. Context is the earlier voice dialogue, at

@@ -7,6 +7,7 @@ import type { Conversation, ConversationResident, Receipt } from "../src/bridge/
 import { Composer } from "../src/composer/composer";
 import { outbox } from "../src/composer/outbox";
 import * as receipts from "../src/composer/receipts";
+import { replyRequest } from "../src/composer/reply";
 import { running } from "../src/shell/state";
 import { connection, home, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI, transcript } from "../src/state/transcript";
@@ -30,11 +31,13 @@ const resident = (mode: ConversationResident["mode"], epoch: number): Conversati
 
 let root: HTMLElement;
 let posted: string[];
+/** The reply link of each post. */
+let links: string[];
 let answer: (id: string, epoch: number) => Promise<Receipt>;
 let c: receipts.Composer;
 
 async function show(conversation: Conversation) {
-  const submit: receipts.SubmitFn = (id, _conv, text, mode, _attachments, epoch) => (posted.push(`${id}:${text}:${mode}:${epoch}`), answer(id, epoch));
+  const submit: receipts.SubmitFn = (id, _conv, text, mode, _attachments, epoch, replyTo) => (posted.push(`${id}:${text}:${mode}:${epoch}`), links.push(replyTo), answer(id, epoch));
   await act(() =>
     render(
       h("div", null, h(PendingMessages, { profileId: "default", conversation }), h(Composer, { profileId: "default", conversation, composer: c, capabilities: [], submit })),
@@ -48,6 +51,7 @@ beforeEach(() => {
   root = document.createElement("div");
   document.body.appendChild(root);
   posted = [];
+  links = [];
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}` } as Receipt);
   outbox.value = {};
   running.value = { default: ["r1"] };
@@ -130,4 +134,107 @@ test("the same text in a new epoch is a new request", async () => {
   await receipts.send(c, "r1", "follow_up", submit, undefined, false, 2);
   expect(posted).toEqual(["req-1", "req-1", "req-2"]);
   expect(receipts.pendingFor(c, "r1")).toEqual({ requestID: "req-2", text: "hi", mode: "follow_up", attachments: [], epoch: 2 });
+});
+
+const chip = () => root.querySelector(".composer-reply");
+const quoted = (text: string, audience: "local" | "slack" = "local") =>
+  act(() => {
+    replyRequest.value = { profileId: "default", conversationId: "r1", reply: { key: "a:7", text, audience } };
+  });
+
+test("a reply quote is chosen from Chat, kept with the draft, cancelled with ×, and a Slack message gets a local reply", async () => {
+  const storage = { getItem: (k: string) => localStorage.getItem(k), setItem: (k: string, v: string) => localStorage.setItem(k, v), removeItem: (k: string) => localStorage.removeItem(k) };
+  c = receipts.create(() => "req-x", () => Promise.resolve(), { storage, profileId: "default" });
+  await show(resident("on", 1));
+  expect(chip()).toBeNull();
+  await quoted("The draft is in notes.", "slack");
+  expect(replyRequest.value).toBeNull();
+  expect(chip()!.querySelector(".composer-reply-text")!.textContent).toBe("The draft is in notes.");
+  expect(chip()!.querySelector(".composer-reply-note")!.textContent).toBe("Local reply · not sent to Slack");
+  // Persisted with the draft per conversation: a composer read from storage has it.
+  const reloaded = receipts.create(() => "req-y", () => Promise.resolve(), { storage, profileId: "default" });
+  expect(receipts.replyFor(reloaded, "r1")).toEqual({ key: "a:7", text: "The draft is in notes.", audience: "slack" });
+  expect(receipts.replyFor(reloaded, "r2")).toBeUndefined();
+  await act(() => (chip()!.querySelector('[aria-label="Cancel reply"]') as HTMLElement).click());
+  expect(chip()).toBeNull();
+  expect(localStorage.getItem("stead.composer.v1/default/r1")).toBeNull();
+  await quoted("Local one.");
+  expect(chip()!.querySelector(".composer-reply-note")).toBeNull();
+});
+
+test("a reply is sent with its link, shows on the pending message, and Retry and Edit carry it", async () => {
+  running.value = {};
+  answer = (id) => Promise.resolve({ request_id: id, status: "rejected", detail: "offline" } as Receipt);
+  await show(resident("on", 1));
+  await quoted("Two open questions are at the top.");
+  await send("Go with the second option.");
+  await flush();
+  expect(posted).toEqual(["req-1:Go with the second option.:follow_up:1"]);
+  expect(links).toEqual(["a:7"]);
+  expect(chip()).toBeNull();
+  const bubble = root.querySelector(".pending-msgs .item")!;
+  expect(bubble.querySelector(".chat-quote")!.textContent).toBe("Two open questions are at the top.");
+  await click("Retry");
+  await flush();
+  expect(posted.at(-1)).toBe("req-2:Go with the second option.:follow_up:1");
+  expect(links).toEqual(["a:7", "a:7"]);
+  await click("Edit");
+  expect(area()!.value).toBe("Go with the second option.");
+  expect(chip()!.querySelector(".composer-reply-text")!.textContent).toBe("Two open questions are at the top.");
+  // Accepted now: the draft and its quote go.
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}` } as Receipt);
+  await act(() => void area()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await flush();
+  expect(links).toEqual(["a:7", "a:7", "a:7"]);
+  expect(chip()).toBeNull();
+  expect(receipts.replyFor(c, "r1")).toBeUndefined();
+});
+
+test("a retried snapshot keeps its reply link; another quote is a new request", async () => {
+  const submit: receipts.SubmitFn = (id, _c, _t, _m, _a, _e, replyTo) => (posted.push(`${id}:${replyTo}`), Promise.reject({ code: "unavailable", message: "offline", retryable: true }));
+  receipts.setDraft(c, "r1", "ok");
+  receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
+  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
+  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
+  await receipts.retry(c, "r1", submit);
+  receipts.setReply(c, "r1", { key: "a:3", text: "Later.", audience: "local" });
+  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
+  expect(posted).toEqual(["req-1:f:9", "req-1:f:9", "req-1:f:9", "req-2:a:3"]);
+  expect(receipts.pendingFor(c, "r1")!.replyTo).toEqual({ key: "a:3", text: "Later.", audience: "local" });
+});
+
+test("without an epoch a draft quote is neither shown, sent nor put on the pending message", async () => {
+  running.value = {};
+  answer = never;
+  receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
+  await show({ ...resident("on", 1), resident: undefined });
+  expect(chip()).toBeNull();
+  await send("plain");
+  await flush();
+  expect(links).toEqual([""]);
+  expect(receipts.pendingFor(c, "r1")!.replyTo).toBeUndefined();
+  expect(shown()).toEqual(["sending:plain"]);
+  expect(root.querySelector(".pending-msgs .chat-quote")).toBeNull();
+});
+
+test("Edit does not merge a failed message into a draft that replies to another message", async () => {
+  running.value = {};
+  answer = (id) => Promise.resolve({ request_id: id, status: "rejected", detail: "offline" } as Receipt);
+  await show(resident("on", 1));
+  await quoted("First answer.");
+  await send("About the first.");
+  await flush();
+  await act(() => {
+    area()!.value = "Unrelated draft";
+    area()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Edit");
+  expect([area()!.value, chip(), shown()]).toEqual(["Unrelated draft", null, ["failed:About the first."]]);
+  expect(root.querySelector(".composer-hint.error")!.textContent).toBe("The draft replies to another message; send or clear it first.");
+  await act(() => {
+    area()!.value = "";
+    area()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Edit");
+  expect([area()!.value, chip()!.querySelector(".composer-reply-text")!.textContent, shown()]).toEqual(["About the first.", "First answer.", []]);
 });

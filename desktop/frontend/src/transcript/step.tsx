@@ -6,7 +6,7 @@
 import type { ComponentChildren, ComponentType } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { generation } from "../bridge/events";
-import type { BoundedText, Reply, Step } from "../bridge/types";
+import type { Artifact, BoundedText, Reply, Step } from "../bridge/types";
 import { staleGeneration, toError } from "../bridge/wails";
 import { highlight } from "../markdown/render";
 import { openPanel } from "../panel/state";
@@ -36,16 +36,7 @@ export interface AttachmentProps {
   label: string;
 }
 
-/** Artifact descriptor of API-7 on Step.artifacts. */
-export interface Artifact {
-  id: number;
-  name: string;
-  mime: string;
-  bytes: number;
-  caption?: string;
-  created_at: string;
-  evicted?: boolean;
-}
+export type { Artifact };
 
 export interface ArtifactsProps {
   profileId: string;

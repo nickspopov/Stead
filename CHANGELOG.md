@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+In the Resident's Chat, the quote above a reply is now a button that opens the quoted message directly in Chat. Chat pages accept `around=<key>` and `after=<cursor>` and carry `has_newer`, `next_after` and, on replies, `quote`. Owner input accepts `reply_to` (`f:<message id>` or `a:<action seq>`) in a Resident conversation only. `resident.reply` accepts `artifacts`, and the Resident gains a read-only `resident.action(id)`.
+
+### Resident Chat: replies and video
+
+- Clicking the quote on a reply opens the original message in Chat, even when it is far older than the loaded pages. Only a window around that message is loaded, not the whole history. The message is highlighted. Back, or Escape, returns one step at a time and finally to where you were reading. Activity and its position are not touched. A message that is not part of Chat says so instead of jumping.
+- Reply on an agent message puts a quote above the composer, which you can cancel. The quote is kept with the draft and sent with Send, Steer or Queue, with or without attachments, and is kept on retry. Your message then shows the quote. A reply to a message the agent sent to Slack is a local message and is marked as not sent to Slack.
+- The agent learns which of its messages you replied to from a host note that stays visible after older history is summarized. The note names a message ID or, for an explicit reply, its action ID, and is never shown as your words. `resident.action(id)` returns the full text of the agent's explicit replies.
+- When the agent passes a published video or image in `resident.reply(text, artifacts=[id])`, it plays inside that message in Chat. Only media published in the same conversation is accepted, and up to four items. Other publications stay in Activity. Removed media shows as unavailable. A reply to Slack with media is refused before anything is sent, so Slack messages remain text only. Voice context is unchanged.
+
 ## v0.2.5-alpha
 
 ### Changes by default

@@ -15,15 +15,17 @@ import { pickerRequest } from "../commands/registry";
 import { ModelChips, Picker } from "../picker/picker";
 import { commit, loadCatalog, pickerQuery } from "../picker/state";
 import { mutationBlock, softKeys } from "../shell/state";
-import { profileStore, type ProfileStore } from "../state/profile";
+import { profiles, profileStore, type ProfileStore } from "../state/profile";
 import { reading, readingKey } from "../transcript/reading";
-import { Tooltip } from "../ui";
+import { chatStore, leaveChatJumps } from "../transcript/resident-chat";
+import { Icon, IconButton, Tooltip } from "../ui";
 import "../ui/composer.css";
 import { ContextGauge } from "./gauge";
 import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
 import { LiveLine, runActive } from "./live";
 import { actions, drop, outboxKey, sentFor, settled, upsert, type Sent } from "./outbox";
 import * as receipts from "./receipts";
+import { replyRequest, type ReplyTo } from "./reply";
 import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
 
 const FADE_MS = 5000;
@@ -75,8 +77,8 @@ export function Composer(props: ComposerProps) {
   const steers = running && conversation.origin !== "slack";
   const submit: receipts.SubmitFn =
     props.submit ??
-    ((requestID, conversationID, text, mode, attachments, epoch) =>
-      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch) : bridge.Submit(profileId, requestID, conversationID, text, mode));
+    ((requestID, conversationID, text, mode, attachments, epoch, replyTo) =>
+      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo) : bridge.Submit(profileId, requestID, conversationID, text, mode));
   const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
 
   const area = useRef<HTMLTextAreaElement>(null);
@@ -89,6 +91,21 @@ export function Composer(props: ComposerProps) {
   const [literal, setLiteral] = useState(false);
   const [writing, setWriting] = useState(false);
   const [inFlight, setInFlight] = useState(false);
+  const [, setQuoted] = useState(0);
+  const reply = receipts.replyFor(c, id);
+  const setReply = (r: ReplyTo | null) => {
+    receipts.setReply(c, id, r);
+    setQuoted((n) => n + 1);
+  };
+  const request = replyRequest.value;
+  useEffect(() => {
+    if (!request || request.profileId !== profileId || request.conversationId !== id) {
+      return;
+    }
+    replyRequest.value = null;
+    setReply(request.reply);
+    area.current?.focus();
+  }, [request]);
 
   const visible = () => slashCommands.filter((s) => builtins.has(s.name) || available(s.name, capabilities));
   const recognised = (text: string) => {
@@ -162,6 +179,7 @@ export function Composer(props: ComposerProps) {
     upsert(key, base);
     if (!sent) {
       setText("");
+      setReply(null);
     }
     setInFlight(true);
     void p.then((result) => {
@@ -186,7 +204,7 @@ export function Composer(props: ComposerProps) {
       }
       follow();
       if (s.state === "failed") {
-        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch }, submit);
+        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch, replyTo: s.replyTo }, submit);
         if (p && p !== "unsaved") {
           drop(key, s.requestID);
         }
@@ -202,9 +220,18 @@ export function Composer(props: ComposerProps) {
       drop(key, s.requestID);
     },
     edit: (s) => {
-      drop(key, s.requestID);
       const el = area.current!;
+      const quoted = epoch ? receipts.replyFor(c, id) : undefined;
+      // A draft is merged with the failed message only when both reply to the same message (or neither does).
+      if ((el.value || quoted || c.attachments(id).length > 0) && quoted?.key !== s.replyTo?.key) {
+        show({ tone: "error", text: "The draft replies to another message; send or clear it first." });
+        return;
+      }
+      drop(key, s.requestID);
       setText(el.value ? `${el.value}\n${s.text}` : s.text);
+      if (s.replyTo) {
+        setReply(s.replyTo);
+      }
       el.focus();
     },
     confirmed: (s) => receipts.confirmed(c, id, s.requestID),
@@ -220,8 +247,13 @@ export function Composer(props: ComposerProps) {
   });
   useEffect(() => () => void actions.delete(key), [key]);
 
-  // Every submission returns the page to the bottom and FOLLOWING (spec §5.4 decision 5).
-  const follow = () => reading(readingKey(profileId, id)).follow();
+  // Every submission returns the page to the bottom and FOLLOWING (spec §5.4 decision 5), in a Resident's main Chat window.
+  const follow = () => {
+    if (resident) {
+      leaveChatJumps(chatStore(profileId, id));
+    }
+    reading(readingKey(profileId, id)).follow();
+  };
 
   // Mutating submissions are refused while commands are paused, before the draft or reading state changes.
   const mutating = new Set(["new", "model", "thinking", "stop", "queue", "cancel-queued", "compact", "rename"]);
@@ -391,6 +423,15 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <LiveLine profileId={profileId} conversation={conversation} />
+      {reply && !!epoch && (
+        <div class="composer-reply" data-probe="composer-reply">
+          <Icon name="reply" size={14} />
+          <span class="composer-reply-to">{`Replying to ${profiles.value.find((p) => p.id === profileId)?.name ?? "Stead"}`}</span>
+          <span class="composer-reply-text">{reply.text || "Attachment"}</span>
+          {reply.audience === "slack" && <span class="composer-reply-note">Local reply · not sent to Slack</span>}
+          <IconButton icon="x" dense label="Cancel reply" onClick={() => setReply(null)} />
+        </div>
+      )}
       <textarea
         ref={area}
         rows={1}

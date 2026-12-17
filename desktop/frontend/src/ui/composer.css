@@ -48,3 +48,7 @@
 .context-big,.context-basis{margin:0}
 .context-basis{color:var(--text-2)}
 .context-acts{display:flex;justify-content:flex-end}
+.composer-reply{display:flex;align-items:center;gap:var(--s1-5);min-width:0;margin:var(--s2) var(--s3) 0;padding:var(--s0) 0 var(--s0) var(--s2);border-left:var(--s0) solid var(--accent);font:var(--t-small);color:var(--text-2)}
+.composer-reply-to{flex:none;font-weight:500}
+.composer-reply-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-3)}
+.composer-reply-note{flex:none;white-space:nowrap;color:var(--warn)}

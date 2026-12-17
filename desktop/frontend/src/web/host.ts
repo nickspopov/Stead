@@ -158,6 +158,8 @@ export function createWebHost(deps: WebDeps) {
     History: (p, c: string, before: number, limit: number) => get(`${C(p, c)}/history`, { before, limit: opt(limit) }),
     HistoryAfter: (p, c: string, after: number, limit: number) => get(`${C(p, c)}/history`, { after, limit: opt(limit) }),
     Chat: (p, c: string, before: string, limit: number) => get(`${C(p, c)}/chat`, { before, limit: opt(limit) }),
+    ChatAround: (p, c: string, around: string, limit: number) => get(`${C(p, c)}/chat`, { around, limit: opt(limit) }),
+    ChatAfter: (p, c: string, after: string, limit: number) => get(`${C(p, c)}/chat`, { after, limit: opt(limit) }),
     Resident: (p) =>
       get(`${P(p)}/resident`).catch((err) => {
         if (typeof err !== "string") throw err;
@@ -177,8 +179,8 @@ export function createWebHost(deps: WebDeps) {
     ResidentHeartbeat: (p, payload: unknown) => json(`${P(p)}/resident/heartbeat`, payload),
     ResidentInspection: (p, runsBefore: number, foldsBefore: number) =>
       get(`${P(p)}/resident/inspection`, { runs_before: opt(runsBefore), folds_before: opt(foldsBefore) }),
-    SubmitResident: (p, rid: string, c: string, text: string, mode: string, ids: string[], epoch: number) =>
-      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), resident_epoch: epoch }),
+    SubmitResident: (p, rid: string, c: string, text: string, mode: string, ids: string[], epoch: number, replyTo: string) =>
+      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), resident_epoch: epoch, ...(replyTo ? { reply_to: replyTo } : {}) }),
     Work: (p, root: string) => get(`${C(p, root)}/work`),
     Jobs: (p) => get(`${P(p)}/jobs`),
     Shells: (p, c: string) => get(`${C(p, c)}/shells`),

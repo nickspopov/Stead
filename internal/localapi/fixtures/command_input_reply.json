@@ -1,0 +1,11 @@
+{
+  "request_id": "desk-0003",
+  "type": "input.submit",
+  "conversation_id": "7e51de0000000000000000000000000a",
+  "payload": {
+    "text": "Move the 15:30 one to tomorrow.",
+    "mode": "follow_up",
+    "resident_epoch": 1,
+    "reply_to": "f:205"
+  }
+}

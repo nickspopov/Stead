@@ -1,11 +1,12 @@
 // Composer admission logic, free of DOM. One pending record per conversation
-// holds the immutable snapshot {requestID, text, mode, attachments} that was
+// holds the immutable snapshot {requestID, text, mode, attachments, replyTo} that was
 // sent. It is written before posting, so a double click or a retry after an
 // unknown outcome (also after a reload) re-posts the same payload under the
-// same id and the daemon deduplicates it. With a storage, drafts and pending
-// records persist per (profile, conversation) across reloads.
+// same id and the daemon deduplicates it. With a storage, drafts, their reply
+// quotes and pending records persist per (profile, conversation) across reloads.
 
 import type { ApiError, InputMode, Receipt } from "../bridge/types";
+import type { ReplyTo } from "./reply";
 
 // A "pending" receipt is bound but not yet admitted. The client re-posts the
 // same request id, which the daemon admits idempotently, until the receipt
@@ -15,8 +16,8 @@ const PENDING_DELAY_MS = 500;
 const STORAGE_PREFIX = "stead.composer.v1";
 
 export type Sleep = (ms: number) => Promise<void>;
-/** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation. */
-export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number) => Promise<Receipt>;
+/** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation; replyTo is the Chat key the input replies to, "" for none. */
+export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: string) => Promise<Receipt>;
 /** AttachmentsFn returns the attachment ids ready to go with the next input. */
 export type AttachmentsFn = (conversationID: string) => string[];
 export type LookupFn = (requestID: string) => Promise<Receipt>;
@@ -30,10 +31,13 @@ export interface Pending {
   readonly attachments: readonly string[];
   /** The Resident epoch the snapshot was sent in; a retry re-posts it unchanged, so it never lands in a later epoch. */
   readonly epoch?: number;
+  /** The agent message the input replies to. */
+  readonly replyTo?: ReplyTo;
 }
 
-function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number): Pending {
-  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}) });
+/** snapshot is what one request posts; only a Resident input (epoch) carries a quote. */
+function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: ReplyTo | undefined): Pending {
+  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(epoch && replyTo ? { replyTo } : {}) });
 }
 
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -45,6 +49,8 @@ export interface Composer {
   profileId: string;
   attachments: AttachmentsFn;
   drafts: Record<string, string>;
+  /** The quote of the draft: the agent message it replies to. */
+  replies: Record<string, ReplyTo>;
   pending: Record<string, Pending>;
   inFlight: Record<string, boolean>;
   lastSent: Record<string, string>;
@@ -78,6 +84,7 @@ export function create(newID: () => string, sleep: Sleep = delay, options: Optio
     profileId: options.profileId ?? "",
     attachments: options.attachments ?? (() => []),
     drafts: {},
+    replies: {},
     pending: {},
     inFlight: {},
     lastSent: {},
@@ -98,9 +105,12 @@ function load(c: Composer, conversationID: string): void {
   if (!raw) {
     return;
   }
-  const saved = JSON.parse(raw) as { draft?: string; pending?: Pending };
+  const saved = JSON.parse(raw) as { draft?: string; reply?: ReplyTo; pending?: Pending };
   if (saved.draft) {
     c.drafts[conversationID] = saved.draft;
+  }
+  if (saved.reply) {
+    c.replies[conversationID] = saved.reply;
   }
   if (saved.pending) {
     c.pending[conversationID] = Object.freeze(saved.pending);
@@ -113,12 +123,13 @@ function save(c: Composer, conversationID: string): boolean {
     return true;
   }
   const draft = c.drafts[conversationID] || "";
+  const reply = c.replies[conversationID];
   const pending = c.pending[conversationID];
   try {
-    if (!draft && !pending) {
+    if (!draft && !reply && !pending) {
       c.storage.removeItem(storageKey(c, conversationID));
     } else {
-      c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, pending }));
+      c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, reply, pending }));
     }
     return true;
   } catch {
@@ -152,6 +163,22 @@ export function setDraft(c: Composer, conversationID: string, text: string): voi
 export function draft(c: Composer, conversationID: string): string {
   load(c, conversationID);
   return c.drafts[conversationID] || "";
+}
+
+/** setReply quotes the agent message the draft replies to; null cancels the quote. */
+export function setReply(c: Composer, conversationID: string, reply: ReplyTo | null): void {
+  load(c, conversationID);
+  if (reply) {
+    c.replies[conversationID] = reply;
+  } else {
+    delete c.replies[conversationID];
+  }
+  save(c, conversationID);
+}
+
+export function replyFor(c: Composer, conversationID: string): ReplyTo | undefined {
+  load(c, conversationID);
+  return c.replies[conversationID];
 }
 
 export function busy(c: Composer, conversationID: string): boolean {
@@ -210,7 +237,7 @@ function finish(c: Composer, conversationID: string, sent: Pending, typed: strin
 
 function post(c: Composer, conversationID: string, sent: Pending, typed: string | null, submit: SubmitFn): Promise<SendResult> {
   c.inFlight[conversationID] = true;
-  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0), c.sleep).then(
+  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0, sent.replyTo?.key ?? ""), c.sleep).then(
     (receipt): SendResult => {
       c.inFlight[conversationID] = false;
       if (receipt?.status === "pending") {
@@ -233,7 +260,7 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
 }
 
 /**
- * send admits text (default: the current draft) with the ready attachments.
+ * send admits text (default: the current draft) with the ready attachments and the draft's quote.
  * It returns null when nothing was sent (empty text or a request already in
  * flight), else a promise of {receipt}, {receipt, pending: true} or
  * {error, keep}. pending and keep=true mean the outcome is unknown; the id
@@ -251,10 +278,11 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
   }
   const attachments = c.attachments(conversationID);
   const effective: InputMode = attachments.length ? "follow_up" : mode;
+  const reply = epoch ? c.replies[conversationID] : undefined;
   const before = c.pending[conversationID];
   let p = before;
-  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch) {
-    p = snapshot(c.newID(), body, effective, attachments, epoch);
+  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch || p.replyTo?.key !== reply?.key) {
+    p = snapshot(c.newID(), body, effective, attachments, epoch, reply);
     if (!replace(c, conversationID, p, before)) {
       return "unsaved";
     }
@@ -277,7 +305,7 @@ export function resend(c: Composer, conversationID: string, failed: Omit<Pending
     return null;
   }
   load(c, conversationID);
-  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0);
+  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0, failed.replyTo);
   if (!replace(c, conversationID, p, c.pending[conversationID])) {
     return "unsaved";
   }

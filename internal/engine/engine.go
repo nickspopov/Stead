@@ -486,7 +486,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				return "", started, mediaErr
 			}
 			if m.Role == "user" {
-				text += contextmanager.VoiceNote(m.Source)
+				text += contextmanager.VoiceNote(m.Source) + contextmanager.ReplyNote(m)
 			}
 			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
 		}
@@ -971,6 +971,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	}
 	if method == "resident.reply" || method == "resident.react" || method == "resident.restore_routing" {
 		return e.residentActionCall(ctx, id, method, args)
+	}
+	if method == "resident.action" {
+		return e.residentActionRead(ctx, id, args)
 	}
 	if method == "resident.turn_off" {
 		return e.residentTurnOffCall(ctx, id, args)

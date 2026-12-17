@@ -293,3 +293,111 @@ func TestResidentChatAttachmentsAndReactions(t *testing.T) {
 		t.Fatalf("inputs %d of %d, reactions %q: %s", seen, len(inputs), reactions, body)
 	}
 }
+
+// Around and after reads window the Chat, quotes name what an item answers or
+// replies to, message actions carry their artifacts, and reply_to must name
+// an agent message of this Resident's Chat.
+func TestResidentChatWindowsQuotesAndReplyTo(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	db := d.host.Store
+	id, err := db.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, local, err := db.StartResidentRunMessage(ctx, id, store.Message{Role: "user", Text: "plan the week", Source: store.Source{Kind: "owner", Via: "local"}}, "local:1", 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.FinishRun(ctx, run, "completed", &store.Message{Role: "assistant", Text: "Week planned."}); err != nil {
+		t.Fatal(err)
+	}
+	job, _, err := db.StartResidentRunMessage(ctx, id, store.Message{Role: "user", Text: "pulse", Source: store.Source{Kind: "job", Name: "pulse", JobKind: "heartbeat"}}, "task:job", 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	video, err := db.PublishArtifact(ctx, store.Artifact{ConversationID: id, ToolCallID: "c1", RunID: job, Name: "week.mp4"}, bytes.NewReader(append([]byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"), make([]byte, 64)...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, _, err := db.RecordResidentAction(ctx, store.ResidentAction{ID: "act-1", RunID: job, Kind: "message", Text: "Here it is.", TargetMessageID: local, Artifacts: []int64{video.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaction, _, err := db.RecordResidentAction(ctx, store.ResidentAction{ID: "act-2", RunID: job, Kind: "reaction", Text: "eyes", TargetMessageID: local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.FinishRun(ctx, job, "completed", &store.Message{Role: "assistant", Text: ""}); err != nil {
+		t.Fatal(err)
+	}
+	actionKey := "a:" + strconv.FormatInt(action.Seq, 10)
+	reply, _, err := db.StartResidentRunMessage(ctx, id, store.Message{Role: "user", Text: "thanks", Source: store.Source{Kind: "owner", Via: "local", ReplyTo: actionKey}}, "local:2", 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.FinishRun(ctx, reply, "completed", &store.Message{Role: "assistant", Text: ""}); err != nil {
+		t.Fatal(err)
+	}
+	_, newest, _ := chatPage(t, d, id, "")
+	keys := func(page localapi.ChatPage) string {
+		var out []string
+		for _, item := range page.Items {
+			out = append(out, item.Key)
+		}
+		return strings.Join(out, " ")
+	}
+	if len(newest.Items) != 5 || newest.HasNewer || newest.NextAfter != "" {
+		t.Fatalf("newest %s newer %v %q", keys(newest), newest.HasNewer, newest.NextAfter)
+	}
+	final := newest.Items[1]
+	if q := final.Quote; q == nil || *q != (localapi.ChatQuote{Key: "m:" + strconv.FormatInt(local, 10), Author: "owner", Text: "plan the week"}) {
+		t.Fatalf("final quote %+v", q)
+	}
+	shown := newest.Items[2]
+	if shown.Key != actionKey || len(shown.Artifacts) != 1 || shown.Artifacts[0].ID != video.ID || shown.Artifacts[0].MIME != "video/mp4" || shown.Quote == nil || shown.Quote.Key != final.Quote.Key {
+		t.Fatalf("message action %+v", shown)
+	}
+	if q := newest.Items[4].Quote; q == nil || *q != (localapi.ChatQuote{Key: actionKey, Author: "agent", Text: "Here it is."}) || newest.Items[4].Source.ReplyTo != actionKey {
+		t.Fatalf("reply quote %+v source %+v", q, newest.Items[4].Source)
+	}
+
+	status, around, body := chatPage(t, d, id, "?limit=3&around="+actionKey)
+	if status != http.StatusOK || keys(around) != keys(localapi.ChatPage{Items: newest.Items[1:4]}) || !around.HasMore || !around.HasNewer || around.NextBefore == "" || around.NextAfter == "" {
+		t.Fatalf("around %d %s %+v", status, body, around)
+	}
+	_, later, _ := chatPage(t, d, id, "?limit=3&after="+around.NextAfter)
+	_, earlier, _ := chatPage(t, d, id, "?limit=3&before="+around.NextBefore)
+	if keys(later) != newest.Items[4].Key || later.HasNewer || !later.HasMore || keys(earlier) != newest.Items[0].Key || earlier.HasMore {
+		t.Fatalf("after %s (newer %v) before %s", keys(later), later.HasNewer, keys(earlier))
+	}
+	ordinary, err := db.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"m:999999", "a:" + strconv.FormatInt(reaction.Seq, 10), "x:1"} {
+		status, _, body := chatPage(t, d, id, "?around="+key)
+		var apiErr localapi.Error
+		_ = json.Unmarshal(body, &apiErr)
+		if status != http.StatusNotFound || apiErr.Details["reason"] != localapi.ReasonNotInChat {
+			t.Fatalf("around %s: %d %s", key, status, body)
+		}
+	}
+	for _, q := range []string{"?around=" + actionKey + "&before=" + around.NextBefore, "?after=" + around.NextAfter + "&around=" + actionKey, "?after=x"} {
+		if status, _, body := chatPage(t, d, id, q); status != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", q, status, body)
+		}
+	}
+
+	submit := func(request, conversation, replyTo string) (int, localapi.Error) {
+		return post(t, d, fmt.Sprintf(`{"request_id":%q,"type":"input.submit","conversation_id":%q,"payload":{"text":"yes","mode":"follow_up","reply_to":%q}}`, request, conversation, replyTo))
+	}
+	for i, target := range []string{"m:" + strconv.FormatInt(local, 10), "a:" + strconv.FormatInt(reaction.Seq, 10), "f:999999", "f:x"} {
+		if status, apiErr := submit("bad-"+strconv.Itoa(i), id, target); status != http.StatusBadRequest || apiErr.Details["reason"] != localapi.ReasonInvalidReplyTo {
+			t.Fatalf("reply_to %s: %d %+v", target, status, apiErr)
+		}
+	}
+	if status, apiErr := submit("elsewhere", ordinary, final.Key); status != http.StatusBadRequest || apiErr.Details["reason"] != localapi.ReasonInvalidReplyTo {
+		t.Fatalf("reply_to outside the Resident: %d %+v", status, apiErr)
+	}
+}

@@ -405,6 +405,11 @@ func TestResidentActionsTargetTheExactInput(t *testing.T) {
 	if n := deliveryRows(t, s); n != 4 {
 		t.Fatalf("outbox rows %d", n)
 	}
+	// Resident actions carry text only: no outbox row uploads a file.
+	var files int
+	if err := s.ledger.db.QueryRow(`SELECT count(*) FROM outbox WHERE COALESCE(file_path,'')<>''`).Scan(&files); err != nil || files != 0 {
+		t.Fatalf("outbox rows with a file: %d %v", files, err)
+	}
 }
 
 func TestResidentActionsRefuseStaleTargets(t *testing.T) {

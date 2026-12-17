@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,9 @@ type Message struct {
 	Source    Source `json:"-"`
 	CreatedNS int64  `json:"-"`
 	RunID     string `json:"-"`
+	// Reply is Source.ReplyTo resolved when the row is read for a model
+	// request; nil without one or when it no longer resolves.
+	Reply *ReplyTarget `json:"-"`
 }
 
 // Source records who or what produced a history row (kinds in
@@ -78,6 +82,10 @@ type Source struct {
 	// Only the engine's model request shows it; reads for clients and recall
 	// leave it out.
 	VoiceContext string `json:"voice_context,omitempty"`
+	// ReplyTo is the Chat key of the agent message an owner input replies
+	// to: f:<final message id> or a:<action seq>. Only the key is kept; its
+	// text is resolved from the target (Message.Reply).
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 type Store struct {
@@ -875,22 +883,31 @@ const residentActionsSchema = `CREATE TABLE IF NOT EXISTS resident_actions (
 );
 CREATE INDEX IF NOT EXISTS resident_actions_run ON resident_actions(run_id);
 CREATE INDEX IF NOT EXISTS resident_actions_target ON resident_actions(target_message_id);
-CREATE INDEX IF NOT EXISTS resident_actions_conversation ON resident_actions(conversation_id,seq);`
+CREATE INDEX IF NOT EXISTS resident_actions_conversation ON resident_actions(conversation_id,seq);
+CREATE TABLE IF NOT EXISTS resident_action_artifacts (
+    action_seq INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    artifact_id INTEGER NOT NULL,
+    PRIMARY KEY(action_seq, position)
+);`
 
 // ResidentAction is an explicit Resident reply (Kind message) or reaction
 // (Kind reaction, Text the emoji name). TargetMessageID 0 with Audience local
-// is a local message that answers no input.
+// is a local message that answers no input. Artifacts are the ids of the
+// published artifacts a local message shows, in order (ResidentActionByID
+// and RecordResidentAction fill them).
 type ResidentAction struct {
-	Seq             int64  `json:"seq"`
-	ID              string `json:"id"`
-	ConversationID  string `json:"conversationId"`
-	RunID           string `json:"runId"`
-	Kind            string `json:"kind"`
-	Text            string `json:"text"`
-	TargetMessageID int64  `json:"targetMessageId,omitempty"`
-	InputKey        string `json:"inputKey,omitempty"`
-	Audience        string `json:"audience"`
-	CreatedNS       int64  `json:"createdNs"`
+	Seq             int64   `json:"seq"`
+	ID              string  `json:"id"`
+	ConversationID  string  `json:"conversationId"`
+	RunID           string  `json:"runId"`
+	Kind            string  `json:"kind"`
+	Text            string  `json:"text"`
+	TargetMessageID int64   `json:"targetMessageId,omitempty"`
+	InputKey        string  `json:"inputKey,omitempty"`
+	Audience        string  `json:"audience"`
+	CreatedNS       int64   `json:"createdNs"`
+	Artifacts       []int64 `json:"artifacts,omitempty"`
 }
 
 // ResidentInput is a direct input row of a Resident run. Outcome is the run
@@ -1068,9 +1085,11 @@ func (s *Store) ResidentFailureNotice(ctx context.Context, inputKey string) (boo
 // RecordResidentAction durably decides an explicit action of the running
 // Resident run a.RunID while the Resident is On. Target 0 means the run's
 // target; a run without one may only send a local message. Otherwise the
-// target must be a direct input row of the same conversation. Repeating an
-// ID with the same run, kind, text and (when given) target returns the
-// stored action with created false; any other repeat is refused.
+// target must be a direct input row of the same conversation. Artifacts, only
+// on a local message, must be live published images or videos of the same
+// conversation. Repeating an ID with the same run, kind, text, artifacts and
+// (when given) target returns the stored action with created false, also
+// after its artifacts were evicted; any other repeat is refused.
 func (s *Store) RecordResidentAction(ctx context.Context, a ResidentAction) (ResidentAction, bool, error) {
 	switch {
 	case a.ID == "" || a.RunID == "":
@@ -1081,6 +1100,8 @@ func (s *Store) RecordResidentAction(ctx context.Context, a ResidentAction) (Res
 		return ResidentAction{}, false, fmt.Errorf("resident action: invalid reaction: %w", ErrInvalidState)
 	case a.Kind != "message" && a.Kind != "reaction":
 		return ResidentAction{}, false, fmt.Errorf("resident action: kind %q: %w", a.Kind, ErrInvalidState)
+	case a.Kind == "reaction" && len(a.Artifacts) > 0:
+		return ResidentAction{}, false, fmt.Errorf("resident action: a reaction carries no artifacts: %w", ErrInvalidState)
 	}
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -1095,7 +1116,10 @@ func (s *Store) RecordResidentAction(ctx context.Context, a ResidentAction) (Res
 	}
 	if len(stored) == 1 {
 		old := stored[0]
-		if old.RunID != a.RunID || old.Kind != a.Kind || old.Text != a.Text || a.TargetMessageID != 0 && a.TargetMessageID != old.TargetMessageID {
+		if old.Artifacts, err = artifactIDs(ctx, tx, old.Seq); err != nil {
+			return ResidentAction{}, false, fmt.Errorf("resident action: %w", err)
+		}
+		if old.RunID != a.RunID || old.Kind != a.Kind || old.Text != a.Text || !slices.Equal(old.Artifacts, a.Artifacts) || a.TargetMessageID != 0 && a.TargetMessageID != old.TargetMessageID {
 			return ResidentAction{}, false, fmt.Errorf("resident action %q already recorded differently: %w", a.ID, ErrInvalidState)
 		}
 		return old, false, nil
@@ -1136,11 +1160,22 @@ func (s *Store) RecordResidentAction(ctx context.Context, a ResidentAction) (Res
 	} else if target, err = targetInput(ctx, tx, a.ConversationID, a.TargetMessageID); err != nil {
 		return ResidentAction{}, false, err
 	}
+	if len(a.Artifacts) > 0 {
+		if target.Audience == "slack" {
+			return ResidentAction{}, false, fmt.Errorf("resident.reply: artifacts play only in the local Chat; Slack replies carry text only: %w", ErrInvalidState)
+		}
+		if err = actionArtifactsLive(ctx, tx, a.ConversationID, a.Artifacts); err != nil {
+			return ResidentAction{}, false, err
+		}
+	}
 	a.TargetMessageID, a.InputKey, a.Audience, a.CreatedNS = target.MessageID, target.InputKey, target.Audience, time.Now().UnixNano()
 	result, err := tx.ExecContext(ctx, "INSERT INTO resident_actions(id,conversation_id,run_id,kind,text,target_message_id,input_key,audience,created_ns) VALUES (?,?,?,?,?,?,?,?,?)",
 		a.ID, a.ConversationID, a.RunID, a.Kind, a.Text, sql.Null[int64]{V: a.TargetMessageID, Valid: a.TargetMessageID != 0}, a.InputKey, a.Audience, a.CreatedNS)
 	if err == nil {
 		a.Seq, err = result.LastInsertId()
+	}
+	for i := 0; err == nil && i < len(a.Artifacts); i++ {
+		_, err = tx.ExecContext(ctx, "INSERT INTO resident_action_artifacts(action_seq,position,artifact_id) VALUES (?,?,?)", a.Seq, i, a.Artifacts[i])
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -1169,6 +1204,80 @@ FROM messages m LEFT JOIN run_inputs i ON i.message_id=m.id WHERE m.id=? AND m.c
 		return ResidentInput{}, fmt.Errorf("resident action: message %d is not a direct input: %w", messageID, ErrInvalidState)
 	}
 	return ResidentInput{MessageID: messageID, InputKey: key, Audience: audience}, nil
+}
+
+// actionArtifactsLive checks that each id is a live published image or video
+// of conversation.
+func actionArtifactsLive(ctx context.Context, tx *sql.Tx, conversationID string, ids []int64) error {
+	for _, id := range ids {
+		var conversation, mime string
+		var evicted bool
+		err := tx.QueryRowContext(ctx, "SELECT conversation_id,mime,evicted FROM artifacts WHERE id=?", id).Scan(&conversation, &mime, &evicted)
+		switch {
+		case errors.Is(err, sql.ErrNoRows) || err == nil && conversation != conversationID:
+			return fmt.Errorf("resident.reply: artifact %d is not published in this conversation: %w", id, ErrInvalidState)
+		case err != nil:
+			return fmt.Errorf("resident action: %w", err)
+		case evicted:
+			return fmt.Errorf("resident.reply: artifact %d was evicted: %w", id, ErrInvalidState)
+		case !strings.HasPrefix(mime, "video/") && (!strings.HasPrefix(mime, "image/") || mime == "image/svg+xml"):
+			return fmt.Errorf("resident.reply: artifact %d is %s, not a video or image: %w", id, mime, ErrInvalidState)
+		}
+	}
+	return nil
+}
+
+// artifactIDs returns the artifact ids of action seq in order.
+func artifactIDs(ctx context.Context, q queryer, seq int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, "SELECT artifact_id FROM resident_action_artifacts WHERE action_seq=? ORDER BY position", seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// actionArtifacts returns the artifacts of action seq in order, evicted
+// included.
+func (s *Store) actionArtifacts(ctx context.Context, seq int64) ([]Artifact, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+artifactColumns+" FROM resident_action_artifacts JOIN artifacts ON id=artifact_id WHERE action_seq=? ORDER BY position", seq)
+	if err != nil {
+		return nil, fmt.Errorf("resident action artifacts: %w", err)
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, fmt.Errorf("resident action artifacts: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ResidentActionByID reads action id of conversation with its artifact ids;
+// ErrNotFound when the conversation has no such action.
+func (s *Store) ResidentActionByID(ctx context.Context, conversationID, id string) (ResidentAction, error) {
+	actions, err := scanActions(s.db.QueryContext(ctx, residentActionColumns+" WHERE id=? AND conversation_id=?", id, conversationID))
+	if err == nil && len(actions) == 1 {
+		actions[0].Artifacts, err = artifactIDs(ctx, s.db, actions[0].Seq)
+	}
+	if err != nil {
+		return ResidentAction{}, fmt.Errorf("resident action: %w", err)
+	}
+	if len(actions) == 0 {
+		return ResidentAction{}, fmt.Errorf("resident action %q: %w", id, ErrNotFound)
+	}
+	return actions[0], nil
 }
 
 const residentActionColumns = "SELECT seq,id,conversation_id,run_id,kind,text,COALESCE(target_message_id,0),input_key,audience,created_ns FROM resident_actions"

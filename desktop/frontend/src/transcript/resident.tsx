@@ -2,22 +2,26 @@
 // inputs, the finals the host selected for them, and explicit messages and
 // reactions, each labelled with its audience and the delivery state the daemon
 // reports. Everything else (steps, host events, silent runs, unsent finals) is the
-// ordinary transcript behind the Activity switch.
+// ordinary transcript behind the Activity switch. A quote opens its original in
+// Chat itself (resident-chat.ts jumps); a final or message can be replied to.
 
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { onUpdate } from "../bridge/events";
-import type { ChatItem, Source } from "../bridge/types";
+import type { ChatItem, ChatQuote, Source } from "../bridge/types";
+import { excerpt, replyRequest } from "../composer/reply";
 import type { ConversationProps } from "../shell/slots";
 import { seenResident, type ReplyMark } from "../state/attention";
 import { profiles, targets } from "../state/profile";
 import { load, transcript } from "../state/transcript";
-import { Badge, IconButton, Mark, Segmented, type Tone } from "../ui";
-import { firstLine, Markdown, Time } from "./body";
+import { Badge, Button, Icon, IconButton, Mark, Segmented, type Tone } from "../ui";
+import { Markdown, Time } from "./body";
 import { DayDivider, hhmm, LoadEarlier } from "./markers";
 import { PendingMessages } from "./pending";
 import { reading, readingKey, sourceJump } from "./reading";
-import { Attachments } from "./step";
-import { chatStore, loadEarlierChat, refreshChat, type ChatStore } from "./resident-chat";
+import { Attachments, media } from "./step";
+import {
+  cancelChatJump, chatBack, chatStore, chatViewKey, jumpChat, leaveChatJumps, loadEarlierChat, loadNewerChat, loadOlderChat, refreshChat, type ChatStore,
+} from "./resident-chat";
 import { residentView, setResidentView, type ResidentView } from "./resident-mode";
 import { Transcript } from "./rows";
 import "../ui/resident.css";
@@ -108,15 +112,30 @@ function Chips({ reactions }: { reactions?: ChatItem[] }) {
   );
 }
 
-/** Reference names the input a reply answers when it is not the input right above it. */
-function Reference({ item, items, at }: { item: ChatItem; items: readonly ChatItem[]; at: number }) {
-  const target = item.target_message_id;
-  if (!target) return null;
+/** Quote shows the item an item answers or replies to; a click opens it in Chat. */
+function Quote({ chat, quote, agentName }: { chat: ChatStore; quote: ChatQuote; agentName: string }) {
+  if (quote.missing) {
+    return <p class="chat-note">In reply to an earlier message</p>;
+  }
+  return (
+    <>
+      <button type="button" class="chat-quote" onClick={() => void jumpChat(chat, quote.key)}>
+        <span class="chat-quote-who">{quote.author === "owner" ? "You" : quote.author === "peer" ? "Peer" : agentName}</span>
+        <span class="chat-quote-text">{quote.text || "Attachment"}</span>
+      </button>
+      {chat.notInChat.value === quote.key && (
+        <p class="chat-note" role="status">
+          Original is not in Chat
+        </p>
+      )}
+    </>
+  );
+}
+
+/** answered is the quote of the input a final or message answers, unless that input is right above it. */
+function answered(item: ChatItem, items: readonly ChatItem[], at: number): ChatQuote | undefined {
   const above = items.slice(0, at).filter((i) => i.kind === "input").at(-1);
-  if (above?.message_id === target) return null;
-  const input = items.find((i) => i.kind === "input" && i.message_id === target);
-  const line = firstLine(input?.text?.text ?? "");
-  return <p class="chat-note">{line ? `In reply to “${line.length > 60 ? line.slice(0, 60) + "…" : line}”` : "In reply to an earlier message"}</p>;
+  return item.quote && above?.key !== item.quote.key ? item.quote : undefined;
 }
 
 function Cut({ item }: { item: ChatItem }) {
@@ -124,23 +143,27 @@ function Cut({ item }: { item: ChatItem }) {
 }
 
 interface RowProps {
+  chat: ChatStore;
   item: ChatItem;
   items: readonly ChatItem[];
   at: number;
   agentName: string;
-  profileId: string;
-  conversationId: string;
+  /** Finals and messages offer Reply. */
+  replies: boolean;
   reactions?: ChatItem[];
 }
 
-function ChatRow({ item, items, at, agentName, profileId, conversationId, reactions }: RowProps) {
+function ChatRow({ chat, item, items, at, agentName, replies, reactions }: RowProps) {
+  const { profileId, conversationId } = chat;
   const text = item.text?.text ?? "";
   const files = <Attachments items={item.attachments} profileId={profileId} conversationId={conversationId} messageId={item.message_id} />;
+  const Artifacts = media.Artifacts;
   let body;
   if (item.kind === "input") {
     const outcome = outcomes[item.outcome ?? ""];
     body = (
       <div class="owner">
+        {item.quote && <Quote chat={chat} quote={item.quote} agentName={agentName} />}
         {text && (
           <div class="bubble">
             <Markdown text={text} breaks />
@@ -164,6 +187,8 @@ function ChatRow({ item, items, at, agentName, profileId, conversationId, reacti
       </div>
     );
   } else {
+    const quote = answered(item, items, at);
+    const reply = () => (replyRequest.value = { profileId, conversationId, reply: { key: item.key, text: excerpt(text), audience: item.audience } });
     body = (
       <div class="agent-msg">
         <div class="msg-head">
@@ -171,16 +196,18 @@ function ChatRow({ item, items, at, agentName, profileId, conversationId, reacti
           <b class="t1">{agentName}</b>
           <Time iso={item.created_at} />
           <Audience item={item} />
+          {replies && <IconButton icon="reply" dense class="chat-reply" label="Reply" onClick={reply} />}
         </div>
-        <Reference item={item} items={items} at={at} />
+        {quote && <Quote chat={chat} quote={quote} agentName={agentName} />}
         <Markdown text={text} />
         <Cut item={item} />
         {files}
+        {Artifacts && !!item.artifacts?.length && <Artifacts profileId={profileId} artifacts={item.artifacts} />}
       </div>
     );
   }
   return (
-    <div class="item" data-key={item.key} data-kind={item.kind}>
+    <div class="item" data-key={item.key} data-kind={item.kind} data-hit={chat.hit.value === item.key || undefined}>
       {body}
     </div>
   );
@@ -195,13 +222,14 @@ function onInputs(items: readonly ChatItem[]): Map<number, ChatItem[]> {
   return out;
 }
 
-function ChatList({ chat, agentName }: { chat: ChatStore; agentName: string }) {
-  const items = chat.items.value;
+function ChatList({ chat, agentName, replies }: { chat: ChatStore; agentName: string; replies: boolean }) {
+  const detached = chat.detached.value;
+  const items = detached?.items ?? chat.items.value;
   const reactions = onInputs(items);
   let day = "";
   return (
     <div class="transcript" aria-live="off">
-      {chat.olderMore.value && <LoadEarlier onLoad={() => void loadEarlierChat(chat)} />}
+      {(detached ? detached.olderMore : chat.olderMore.value) && <LoadEarlier onLoad={() => void (detached ? loadOlderChat(chat) : loadEarlierChat(chat))} />}
       {chat.loaded.value && !items.length && (
         <div class="event" role="note">
           <span class="t1">No messages yet</span>
@@ -213,10 +241,26 @@ function ChatList({ chat, agentName }: { chat: ChatStore; agentName: string }) {
         const divider = d !== day && item.created_at ? <DayDivider key={`day:${d}`} iso={item.created_at} /> : null;
         day = d;
         const row = (
-          <ChatRow key={item.key} item={item} items={items} at={at} agentName={agentName} profileId={chat.profileId} conversationId={chat.conversationId} reactions={reactions.get(item.message_id ?? 0)} />
+          <ChatRow
+            key={item.key}
+            chat={chat}
+            item={item}
+            items={items}
+            at={at}
+            agentName={agentName}
+            replies={replies && (item.kind === "final" || item.kind === "message")}
+            reactions={reactions.get(item.message_id ?? 0)}
+          />
         );
         return [divider, row];
       })}
+      {detached?.newerMore && (
+        <div class="load-earlier">
+          <Button variant="ghost" size="sm" onClick={() => void loadNewerChat(chat)}>
+            Load later
+          </Button>
+        </div>
+      )}
       {chat.error.value && <p class="error transcript-error">{chat.error.value}</p>}
     </div>
   );
@@ -231,6 +275,7 @@ function ChatView({ store, conversation }: ConversationProps) {
     void refreshChat(chat);
     // Pending composer bubbles reconcile against the ordinary rows.
     if (!raw.loaded.value) void load(raw);
+    return () => cancelChatJump(chat);
   }, [chat]);
   useEffect(
     () =>
@@ -247,36 +292,52 @@ function ChatView({ store, conversation }: ConversationProps) {
       }),
     [store, chat],
   );
+  useEffect(() => {
+    const back = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (e.key !== "Escape" || e.defaultPrevented || !chat.jumps.value.length || (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      e.preventDefault();
+      chatBack(chat);
+    };
+    document.addEventListener("keydown", back);
+    return () => document.removeEventListener("keydown", back);
+  }, [chat]);
   const items = chat.items.value;
-  // The chat on screen has seen what its newest page says is known, and every local reply it rendered.
+  const detached = chat.detached.value;
+  // The main window on screen has seen what its newest page says is known, and every local reply in it; a detached window sees nothing.
   const listed = chat.localReply.value;
   const shown = localMark(items);
   const mark = { message_id: Math.max(shown.message_id, listed?.message_id ?? 0), action_seq: Math.max(shown.action_seq, listed?.action_seq ?? 0) };
   useEffect(() => {
-    if (listed && (mark.message_id || mark.action_seq)) seenResident(store.profileId, conversation.id, mark);
-  }, [chat, listed, mark.message_id, mark.action_seq]);
+    if (!detached && listed && (mark.message_id || mark.action_seq)) seenResident(store.profileId, conversation.id, mark);
+  }, [chat, detached, listed, mark.message_id, mark.action_seq]);
   r.view = {
     newest: Math.max(0, ...items.map((i) => i.message_id ?? 0)),
     runRows: new Map(),
     loaded: chat.loaded.value,
     oldest: 0,
-    olderMore: chat.olderMore.value,
-    loadEarlier: () => chat.olderMore.value && !chat.error.value && void loadEarlierChat(chat),
+    olderMore: detached ? detached.olderMore : chat.olderMore.value,
+    loadEarlier: () => !chat.error.value && (detached ? detached.olderMore && void loadOlderChat(chat) : chat.olderMore.value && void loadEarlierChat(chat)),
+    latest: () => {
+      leaveChatJumps(chat);
+      r.follow();
+    },
   };
-  useLayoutEffect(() => r.sync(), [items]);
+  const jumps = chat.jumps.value;
+  // After the rows render, also on a Back within the same window.
+  useLayoutEffect(() => r.sync(), [items, detached, jumps]);
   const agentName = profiles.value.find((p) => p.id === store.profileId)?.name ?? "Stead";
   return (
     <div class="transcript-host">
-      <ChatList chat={chat} agentName={agentName} />
+      <ChatList chat={chat} agentName={agentName} replies={conversation.resident?.mode === "on"} />
       <PendingMessages profileId={store.profileId} conversation={conversation} />
     </div>
   );
 }
 
-/** viewKey is where a view's scroll position is saved: Chat keeps the conversation's key, Activity its own. */
+/** viewKey is where a view's scroll position is saved: Chat keeps the conversation's key (its jump key during jumps), Activity its own. */
 function viewKey(profileId: string, conversationId: string, view: ResidentView): string {
-  const key = readingKey(profileId, conversationId);
-  return view === "chat" ? key : `${key}#activity`;
+  return view === "chat" ? chatViewKey(chatStore(profileId, conversationId)) : `${readingKey(profileId, conversationId)}#activity`;
 }
 
 /** ResidentChat is the transcript slot of a Resident: Chat by default, the ordinary transcript under Activity. */
@@ -291,11 +352,18 @@ export function ResidentChat(props: ConversationProps) {
   useLayoutEffect(() => {
     if (jumping) setResidentView(profileId, id, "activity");
   }, [jumping]);
+  const chat = chatStore(profileId, id);
   return (
     <>
       <div class="chat-mode" data-sticky>
+        {view === "chat" && chat.jumps.value.length > 0 && (
+          <button type="button" class="chat-back" data-probe="chat-back" onClick={() => chatBack(chat)}>
+            <Icon name="chevronLeft" size={14} />
+            Back
+          </button>
+        )}
         {view === "chat" && (
-          <IconButton icon="refresh" label="Refresh chat and delivery states" dense onClick={() => void refreshChat(chatStore(profileId, id))} />
+          <IconButton icon="refresh" label="Refresh chat and delivery states" dense onClick={() => void refreshChat(chat)} />
         )}
         <Segmented<ResidentView>
           label="Resident view"

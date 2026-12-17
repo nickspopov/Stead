@@ -553,7 +553,7 @@ func row(m store.MessageView, kind string, text *localapi.BoundedText, step *loc
 	r := localapi.Row{ID: m.ID, Kind: kind, Text: text, Step: step, CreatedAt: nsTime(m.CreatedNS), RunID: m.RunID}
 	if m.Source != nil {
 		s := m.Source
-		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID, OriginRequestID: s.OriginRequestID}
+		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID, OriginRequestID: s.OriginRequestID, ReplyTo: s.ReplyTo}
 	}
 	return r
 }
@@ -694,21 +694,23 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var before store.ResidentChatCursor
-	if cursor := r.URL.Query().Get("before"); cursor != "" {
-		raw, decodeErr := base64.RawURLEncoding.DecodeString(cursor)
-		parts := strings.Split(string(raw), ":")
-		var parseErr error
-		if decodeErr == nil && len(parts) == 3 {
-			if before.NS, parseErr = strconv.ParseInt(parts[0], 10, 64); parseErr == nil {
-				if before.Source, parseErr = strconv.Atoi(parts[1]); parseErr == nil {
-					before.ID, parseErr = strconv.ParseInt(parts[2], 10, 64)
-				}
-			}
+	query := r.URL.Query()
+	reads := 0
+	for _, name := range []string{"before", "after", "around"} {
+		if query.Get(name) != "" {
+			reads++
 		}
-		if decodeErr != nil || len(parts) != 3 || parseErr != nil || before == (store.ResidentChatCursor{}) {
-			return invalid("invalid cursor")
-		}
+	}
+	if reads > 1 {
+		return invalid("before, after and around exclude each other")
+	}
+	before, err := chatCursor(query.Get("before"))
+	if err != nil {
+		return err
+	}
+	after, err := chatCursor(query.Get("after"))
+	if err != nil {
+		return err
 	}
 	if _, err = s.conversationView(ctx, id); err != nil {
 		return err
@@ -726,13 +728,33 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 	if page.LocalReply.MessageID, page.LocalReply.ActionSeq, err = s.Engine.Store.ResidentLocalReply(ctx, id); err != nil {
 		return err
 	}
-	entries, next, more, err := s.Engine.Store.ResidentChat(ctx, id, before, limit)
+	var window store.ResidentChatWindow
+	switch {
+	case query.Get("around") != "":
+		window, err = s.Engine.Store.ResidentChatAround(ctx, id, query.Get("around"), limit)
+		if errors.Is(err, store.ErrNotFound) {
+			e := notFound("Chat item")
+			e.Body.Details = map[string]string{"reason": localapi.ReasonNotInChat}
+			return e
+		}
+	case after != (store.ResidentChatCursor{}):
+		window, err = s.Engine.Store.ResidentChatAfter(ctx, id, after, limit)
+	default:
+		window.Entries, window.Older, window.HasOlder, err = s.Engine.Store.ResidentChat(ctx, id, before, limit)
+	}
 	if err != nil {
 		return err
 	}
-	page.HasMore = more
-	if more {
-		page.NextBefore = base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%d:%d", next.NS, next.Source, next.ID))
+	entries := window.Entries
+	if err = s.Engine.Store.ResidentChatDetails(ctx, id, entries); err != nil {
+		return err
+	}
+	page.HasMore, page.HasNewer = window.HasOlder, window.HasNewer
+	if window.HasOlder {
+		page.NextBefore = encodeChatCursor(window.Older)
+	}
+	if window.Newer != (store.ResidentChatCursor{}) {
+		page.NextAfter = encodeChatCursor(window.Newer)
 	}
 	var ids []int64
 	for _, e := range entries {
@@ -752,6 +774,12 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 		text := bounded(e.Text, len(e.Text), limits.MaxTextBytes)
 		item := localapi.ChatItem{Kind: e.Kind, Audience: e.Audience, RunID: e.RunID, MessageID: e.MessageID, ActionSeq: e.ActionSeq, ActionID: e.ActionID,
 			TargetMessageID: e.TargetMessageID, Text: &text, Outcome: e.Outcome, CreatedAt: nsTime(e.CreatedNS), InputKey: e.InputKey}
+		if q := e.Quote; q != nil {
+			item.Quote = &localapi.ChatQuote{Key: q.Key, Author: q.Author, Text: q.Text, Missing: q.Missing}
+		}
+		for _, a := range e.Artifacts {
+			item.Artifacts = append(item.Artifacts, localapi.Artifact{ID: a.ID, Name: a.Name, MIME: a.MIME, Bytes: a.Bytes, Caption: a.Caption, CreatedAt: time.Unix(0, a.CreatedNS).UTC(), Evicted: a.Evicted})
+		}
 		switch e.Kind {
 		case localapi.ChatInput:
 			item.Key = "m:" + strconv.FormatInt(e.MessageID, 10)
@@ -774,6 +802,32 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	return writeJSON(w, http.StatusOK, page)
+}
+
+// chatCursor parses an opaque Chat cursor, zero for none.
+func chatCursor(cursor string) (store.ResidentChatCursor, error) {
+	var c store.ResidentChatCursor
+	if cursor == "" {
+		return c, nil
+	}
+	raw, decodeErr := base64.RawURLEncoding.DecodeString(cursor)
+	parts := strings.Split(string(raw), ":")
+	var parseErr error
+	if decodeErr == nil && len(parts) == 3 {
+		if c.NS, parseErr = strconv.ParseInt(parts[0], 10, 64); parseErr == nil {
+			if c.Source, parseErr = strconv.Atoi(parts[1]); parseErr == nil {
+				c.ID, parseErr = strconv.ParseInt(parts[2], 10, 64)
+			}
+		}
+	}
+	if decodeErr != nil || len(parts) != 3 || parseErr != nil || c == (store.ResidentChatCursor{}) {
+		return store.ResidentChatCursor{}, invalid("invalid cursor")
+	}
+	return c, nil
+}
+
+func encodeChatCursor(c store.ResidentChatCursor) string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%d:%d", c.NS, c.Source, c.ID))
 }
 
 func (s *server) work(w http.ResponseWriter, r *http.Request) error {

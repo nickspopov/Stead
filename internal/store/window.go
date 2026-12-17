@@ -70,7 +70,28 @@ func (s *Store) messagesFrom(ctx context.Context, conversationID string, first i
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
+	rows.Close()
+	for i := range messages {
+		if err := s.resolveReply(ctx, conversationID, &messages[i]); err != nil {
+			return nil, fmt.Errorf("read messages: %w", err)
+		}
+	}
 	return messages, nil
+}
+
+// resolveReply sets m.Reply from an owner row's Source.ReplyTo.
+func (s *Store) resolveReply(ctx context.Context, conversationID string, m *Message) error {
+	if m.Role != "user" || m.Source.ReplyTo == "" {
+		return nil
+	}
+	target, err := replyTarget(ctx, s.db, conversationID, m.Source.ReplyTo)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err == nil {
+		m.Reply = &target
+	}
+	return err
 }
 
 // ConversationMessage reads one message of a conversation.
@@ -78,6 +99,9 @@ func (s *Store) ConversationMessage(ctx context.Context, conversationID string, 
 	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageColumns+` FROM messages WHERE conversation_id = ? AND id = ?`, conversationID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = fmt.Errorf("message %d in conversation %q: %w", id, conversationID, ErrNotFound)
+	}
+	if err == nil {
+		err = s.resolveReply(ctx, conversationID, &m)
 	}
 	if err != nil {
 		return Message{}, fmt.Errorf("read message: %w", err)

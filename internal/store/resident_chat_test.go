@@ -1,7 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -194,10 +199,13 @@ func TestResidentChatQueriesUseIndexes(t *testing.T) {
 		return strings.Join(details, "\n")
 	}
 	for query, index := range map[string]string{
-		chatInputsQuery:  "messages_resident_chat",
-		chatFinalsQuery:  "runs_resident_final",
-		localFinalQuery:  "runs_resident_local",
-		chatActionsQuery: "resident_actions_time",
+		chatInputsQuery:       "messages_resident_chat",
+		chatInputsAfterQuery:  "messages_resident_chat",
+		chatFinalsQuery:       "runs_resident_final",
+		chatFinalsAfterQuery:  "runs_resident_final",
+		localFinalQuery:       "runs_resident_local",
+		chatActionsQuery:      "resident_actions_time",
+		chatActionsAfterQuery: "resident_actions_time",
 		"SELECT COALESCE(MAX(seq),0) FROM resident_actions WHERE conversation_id=? AND audience='local'": "resident_actions_local",
 	} {
 		if got := plan(query); !strings.Contains(got, "INDEX "+index) {
@@ -262,5 +270,277 @@ func TestResidentFinalAudienceMigration(t *testing.T) {
 	}
 	if got := chatKinds(chatAll(t, reopened, id, 50)); got != before {
 		t.Fatalf("migrated chat %s, want %s", got, before)
+	}
+}
+
+func chatKeys(entries []ResidentChatEntry) []string {
+	var keys []string
+	for _, e := range entries {
+		switch e.Kind {
+		case "input":
+			keys = append(keys, "m:"+strconv.FormatInt(e.MessageID, 10))
+		case "final":
+			keys = append(keys, "f:"+strconv.FormatInt(e.MessageID, 10))
+		default:
+			keys = append(keys, "a:"+strconv.FormatInt(e.ActionSeq, 10))
+		}
+	}
+	return keys
+}
+
+// Around and after windows are slices of the full Chat order: around any
+// item it is in the window, after-paging walks every position once, and
+// keys that are no Chat item of the conversation are not found.
+func TestResidentChatAroundAndAfter(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, input := residentRun(t, s, id, true, "", localOwner)
+	finish(t, s, run, "a")
+	beat, beatInput := residentRun(t, s, id, false, "task:beat", heartbeat)
+	for i := range 5 {
+		if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: "x" + strconv.Itoa(i), RunID: beat, Kind: "message", Text: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish(t, s, beat, "")
+	manual, _ := residentRun(t, s, id, false, "", localOwner)
+	reaction, _, err := s.RecordResidentAction(ctx, ResidentAction{ID: "r", RunID: manual, Kind: "reaction", Text: "eyes", TargetMessageID: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(t, s, manual, "draft")
+	var unsent int64
+	if err = s.db.QueryRow("SELECT final_message_id FROM runs WHERE id=?", manual).Scan(&unsent); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = residentRun(t, s, id, true, "", localOwner)
+	finish(t, s, run, "b")
+	all := chatAll(t, s, id, 50)
+	keys := chatKeys(all)
+	for _, limit := range []int{1, 2, 3, 50} {
+		for i, key := range keys {
+			if key == "a:"+strconv.FormatInt(reaction.Seq, 10) {
+				continue
+			}
+			w, err := s.ResidentChatAround(ctx, id, key, limit)
+			if err != nil {
+				t.Fatalf("around %s: %v", key, err)
+			}
+			got := chatKeys(w.Entries)
+			at := slices.Index(got, key)
+			if at < 0 || len(got) > limit || !slices.Equal(got, keys[i-at:i-at+len(got)]) {
+				t.Fatalf("around %s limit %d: %v of %v", key, limit, got, keys)
+			}
+			if w.HasOlder != (i-at > 0) || w.HasNewer != (i-at+len(got) < len(keys)) {
+				t.Fatalf("around %s limit %d: older %v newer %v", key, limit, w.HasOlder, w.HasNewer)
+			}
+		}
+		w, err := s.ResidentChatAround(ctx, id, keys[0], 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walked := chatKeys(w.Entries)
+		for w.HasNewer {
+			if w, err = s.ResidentChatAfter(ctx, id, w.Newer, limit); err != nil {
+				t.Fatal(err)
+			}
+			walked = append(walked, chatKeys(w.Entries)...)
+		}
+		if !slices.Equal(walked, keys) {
+			t.Fatalf("after limit %d: %v, want %v", limit, walked, keys)
+		}
+	}
+	ordinary := conversation(t, s)
+	for _, key := range []string{"m:" + strconv.FormatInt(beatInput, 10), "f:" + strconv.FormatInt(unsent, 10), "a:" + strconv.FormatInt(reaction.Seq, 10), "m:999999", "f:x", "q:1", "", "f:0", strings.Replace(keys[0], ":", ":0", 1), strings.Replace(keys[0], ":", ":+", 1)} {
+		if _, err := s.ResidentChatAround(ctx, id, key, 10); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("around %q: %v", key, err)
+		}
+	}
+	if _, err := s.ResidentChatAround(ctx, ordinary, keys[0], 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("around in another conversation: %v", err)
+	}
+}
+
+// Quotes name the answered input or the replied-to agent message by point
+// lookups; message actions carry their artifacts in order, evicted included.
+func TestResidentChatDetails(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("é", 250)
+	run, input, err := s.StartResidentRunMessage(ctx, id, Message{Role: "user", Text: "first line\nsecond " + long, Source: localOwner}, "", 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	video, err := s.PublishArtifact(ctx, Artifact{ConversationID: id, ToolCallID: "c1", RunID: run, Name: "clip.mp4"}, bytes.NewReader(mp4(100, 'v')))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture, err := s.PublishArtifact(ctx, Artifact{ConversationID: id, ToolCallID: "c1", RunID: run, Name: "p.png"}, bytes.NewReader([]byte("\x89PNG\r\n\x1a\n0000")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(t, s, run, "final answer")
+	job, _ := residentRun(t, s, id, false, "task:job", heartbeat)
+	action, _, err := s.RecordResidentAction(ctx, ResidentAction{ID: "a1", RunID: job, Kind: "message", Text: "look", TargetMessageID: input, Artifacts: []int64{picture.ID, video.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(t, s, job, "")
+	peerRun, peer := residentRun(t, s, id, true, "slack:l:9", slackPeer)
+	finish(t, s, peerRun, "to the peer")
+	execTestSQL(t, s, "UPDATE artifacts SET evicted=1 WHERE id="+strconv.FormatInt(video.ID, 10))
+	var final int64
+	if err = s.db.QueryRow("SELECT final_message_id FROM runs WHERE id=?", run).Scan(&final); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"a:" + strconv.FormatInt(action.Seq, 10), "f:" + strconv.FormatInt(final, 10)} {
+		next, _ := residentRun(t, s, id, true, "", Source{Kind: "owner", Via: "local", ReplyTo: target})
+		finish(t, s, next, "ok")
+	}
+	entries := chatAll(t, s, id, 50)
+	if err = s.ResidentChatDetails(ctx, id, entries); err != nil {
+		t.Fatal(err)
+	}
+	excerpt := "first line second " + strings.Repeat("é", 200-len([]rune("first line second "))) + "…"
+	want := map[string]ResidentChatQuote{
+		"message": {Key: "m:" + strconv.FormatInt(input, 10), Author: "owner", Text: excerpt},
+		"final":   {Key: "m:" + strconv.FormatInt(input, 10), Author: "owner", Text: excerpt},
+	}
+	var replies []ResidentChatQuote
+	for _, e := range entries {
+		switch {
+		case e.TargetMessageID == peer:
+			if e.Quote == nil || e.Quote.Author != "peer" {
+				t.Fatalf("peer quote %+v", e.Quote)
+			}
+		case e.Kind == "input" && e.MessageID != input && e.MessageID != peer:
+			replies = append(replies, *e.Quote)
+		case e.Kind == "input":
+			if e.Quote != nil {
+				t.Fatalf("plain input quote %+v", e.Quote)
+			}
+		case e.TargetMessageID == input:
+			if *e.Quote != want[e.Kind] {
+				t.Fatalf("%s quote %+v", e.Kind, *e.Quote)
+			}
+		}
+		if e.Kind == "message" && (len(e.Artifacts) != 2 || e.Artifacts[0].ID != picture.ID || e.Artifacts[1].ID != video.ID || e.Artifacts[0].Evicted || !e.Artifacts[1].Evicted) {
+			t.Fatalf("artifacts %+v", e.Artifacts)
+		}
+	}
+	if !slices.Equal(replies, []ResidentChatQuote{{Key: "a:" + strconv.FormatInt(action.Seq, 10), Author: "agent", Text: "look"}, {Key: "f:" + strconv.FormatInt(final, 10), Author: "agent", Text: "final answer"}}) {
+		t.Fatalf("reply quotes %+v", replies)
+	}
+}
+
+// Artifacts of an action are live images or videos of its conversation, only
+// on a local message; a repeat of a recorded action returns it even after
+// its artifacts were evicted.
+func TestResidentActionArtifacts(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := residentRun(t, s, id, true, "", localOwner)
+	publish := func(conversation string) int64 {
+		t.Helper()
+		a, err := s.PublishArtifact(ctx, Artifact{ConversationID: conversation, ToolCallID: "c", RunID: run, Name: "v.mp4"}, bytes.NewReader(mp4(100, byte(len(conversation)))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	own, foreign, gone := publish(id), publish(conversation(t, s)), publish(id+"x")
+	execTestSQL(t, s, "UPDATE artifacts SET conversation_id='"+id+"', evicted=1 WHERE id="+strconv.FormatInt(gone, 10))
+	for name, artifacts := range map[string][]int64{"foreign": {foreign}, "evicted": {gone}, "unknown": {999}} {
+		if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: name, RunID: run, Kind: "message", Text: "x", Artifacts: artifacts}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("%s artifact: %v", name, err)
+		}
+	}
+	if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: "react", RunID: run, Kind: "reaction", Text: "eyes", Artifacts: []int64{own}}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("reaction with artifacts: %v", err)
+	}
+	recorded, created, err := s.RecordResidentAction(ctx, ResidentAction{ID: "show", RunID: run, Kind: "message", Text: "look", Artifacts: []int64{own}})
+	if err != nil || !created || !slices.Equal(recorded.Artifacts, []int64{own}) {
+		t.Fatalf("record %+v %v %v", recorded, created, err)
+	}
+	execTestSQL(t, s, "UPDATE artifacts SET evicted=1 WHERE id="+strconv.FormatInt(own, 10))
+	if again, created, err := s.RecordResidentAction(ctx, ResidentAction{ID: "show", RunID: run, Kind: "message", Text: "look", Artifacts: []int64{own}}); err != nil || created || again.Seq != recorded.Seq || !slices.Equal(again.Artifacts, []int64{own}) {
+		t.Fatalf("repeat after eviction %+v %v %v", again, created, err)
+	}
+	if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: "show", RunID: run, Kind: "message", Text: "look"}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("repeat without artifacts: %v", err)
+	}
+	slackRun, slackInput := residentRun(t, s, id, true, "slack:l:1", slackOwner)
+	live := publish(id)
+	if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: "slack", RunID: slackRun, Kind: "message", Text: "x", TargetMessageID: slackInput, Artifacts: []int64{live}}); !errors.Is(err, ErrInvalidState) || !strings.Contains(err.Error(), "artifacts play only in the local Chat; Slack replies carry text only") {
+		t.Fatalf("Slack reply with artifacts: %v", err)
+	}
+	if got, err := s.ResidentActionByID(ctx, id, "show"); err != nil || got.Text != "look" || !slices.Equal(got.Artifacts, []int64{own}) {
+		t.Fatalf("read action %+v %v", got, err)
+	}
+	if _, err := s.ResidentActionByID(ctx, conversation(t, s), "show"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("action read from another conversation: %v", err)
+	}
+}
+
+// An owner row's reply link resolves to the agent's text when history is
+// read; a stale link reads as none.
+func TestMessagesResolveReplyLinks(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+	id, err := s.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := residentRun(t, s, id, true, "", localOwner)
+	finish(t, s, run, "final")
+	job, _ := residentRun(t, s, id, false, "task:job", heartbeat)
+	action, _, err := s.RecordResidentAction(ctx, ResidentAction{ID: "a1", RunID: job, Kind: "message", Text: "explicit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(t, s, job, "")
+	var final int64
+	if err = s.db.QueryRow("SELECT final_message_id FROM runs WHERE id=?", run).Scan(&final); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]*ReplyTarget{
+		"a:" + strconv.FormatInt(action.Seq, 10): {ActionID: "a1", Text: "explicit"},
+		"f:" + strconv.FormatInt(final, 10):      {MessageID: final, Text: "final"},
+		"f:999999":                               nil,
+	}
+	rows := map[int64]string{}
+	for key := range want {
+		next, message := residentRun(t, s, id, true, "", Source{Kind: "owner", Via: "local", ReplyTo: key})
+		finish(t, s, next, "")
+		rows[message] = key
+	}
+	messages, err := s.Messages(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range messages {
+		if key, ok := rows[m.ID]; ok {
+			if !reflect.DeepEqual(m.Reply, want[key]) {
+				t.Fatalf("%s resolved to %+v", key, m.Reply)
+			}
+			one, err := s.ConversationMessage(ctx, id, m.ID)
+			if err != nil || !reflect.DeepEqual(one.Reply, want[key]) {
+				t.Fatalf("%s read alone %+v %v", key, one.Reply, err)
+			}
+		} else if m.Reply != nil {
+			t.Fatalf("row %d resolved %+v", m.ID, m.Reply)
+		}
 	}
 }

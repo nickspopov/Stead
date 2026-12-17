@@ -44,7 +44,7 @@ test("Resident bindings pass the profile first and their arguments in order", as
   await ReadSettings("p1");
   await ResidentSave("p1", { revision: "abc", settings, preview: true });
   await ResidentHeartbeat("p1", { id: "r1", epoch: 2, request_id: "q2", name: "beat", prompt: "check in", interval_seconds: 3600, confirm: true });
-  await SubmitResident("p1", "q3", "r1", "hello", "follow_up", ["s1"], 2);
+  await SubmitResident("p1", "q3", "r1", "hello", "follow_up", ["s1"], 2, "f:7");
   await ResidentInspection("p1");
   await ResidentInspection("p1", 0, 9);
   await ResidentVoicePreview("p1", "r1");
@@ -55,12 +55,12 @@ test("Resident bindings pass the profile first and their arguments in order", as
     ["ResidentSettings", 1],
     ["ResidentSave", 2],
     ["ResidentHeartbeat", 2],
-    ["SubmitResident", 7],
+    ["SubmitResident", 8],
     ["ResidentInspection", 3],
     ["ResidentInspection", 3],
     ["ResidentVoicePreview", 2],
   ]);
-  expect(calls[6][1]).toEqual(["p1", "q3", "r1", "hello", "follow_up", ["s1"], 2]);
+  expect(calls[6][1]).toEqual(["p1", "q3", "r1", "hello", "follow_up", ["s1"], 2, "f:7"]);
   expect(calls[7][1]).toEqual(["p1", 0, 0]);
   expect(calls[8][1]).toEqual(["p1", 0, 9]);
 });
@@ -94,8 +94,8 @@ test("web Resident calls use the contract routes and bodies", async () => {
   await App.ResidentSave("p 1", save);
   await App.ResidentHeartbeat("p 1", beat);
   await App.ResidentCreate("p 1", "q1", create);
-  await App.SubmitResident("p 1", "q3", "r/1", "hello", "follow_up", ["s1"], 2);
-  await App.SubmitResident("p 1", "q4", "r/1", "again", "steer", [], 2);
+  await App.SubmitResident("p 1", "q3", "r/1", "hello", "follow_up", ["s1"], 2, "");
+  await App.SubmitResident("p 1", "q4", "r/1", "again", "steer", [], 2, "a:5");
   await App.ResidentInspection("p 1", 0, 0);
   await App.ResidentInspection("p 1", 7, 0);
   await App.ResidentInspection("p 1", 0, 9);
@@ -108,7 +108,7 @@ test("web Resident calls use the contract routes and bodies", async () => {
     ["POST", `${P}/resident/heartbeat`, beat],
     ["POST", `${P}/commands`, { request_id: "q1", type: "resident.create", payload: create }],
     ["POST", `${P}/commands`, { request_id: "q3", type: "input.submit", conversation_id: "r/1", payload: { text: "hello", mode: "follow_up", attachment_ids: ["s1"], resident_epoch: 2 } }],
-    ["POST", `${P}/commands`, { request_id: "q4", type: "input.submit", conversation_id: "r/1", payload: { text: "again", mode: "steer", resident_epoch: 2 } }],
+    ["POST", `${P}/commands`, { request_id: "q4", type: "input.submit", conversation_id: "r/1", payload: { text: "again", mode: "steer", resident_epoch: 2, reply_to: "a:5" } }],
     ["GET", `${P}/resident/inspection`, undefined],
     ["GET", `${P}/resident/inspection?runs_before=7`, undefined],
     ["GET", `${P}/resident/inspection?folds_before=9`, undefined],

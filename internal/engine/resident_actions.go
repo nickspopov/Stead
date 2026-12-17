@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nickspopov/stead/internal/emoji"
 	"github.com/nickspopov/stead/internal/store"
@@ -20,13 +22,16 @@ import (
 // again), and otherwise the Slack transport's answer: queued, rejected,
 // not_queued or unknown. Recorded or queued is not delivered.
 type ResidentActionResult struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Audience string `json:"audience"`
-	To       int64  `json:"to,omitempty"`
-	Status   string `json:"status"`
-	Error    string `json:"error,omitempty"`
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	Audience  string  `json:"audience"`
+	To        int64   `json:"to,omitempty"`
+	Status    string  `json:"status"`
+	Error     string  `json:"error,omitempty"`
+	Artifacts []int64 `json:"artifacts,omitempty"`
 }
+
+const maxReplyArtifacts = 4
 
 // residentCell authenticates an explicit Resident action: caller is the
 // Resident, it is On, and the calling cell belongs to a running run of
@@ -72,9 +77,10 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 		return json.Marshal(map[string]store.ResidentSlack{"slack": slack})
 	}
 	var a struct {
-		Text  *string `json:"text"`
-		Emoji *string `json:"emoji"`
-		To    *int64  `json:"to"`
+		Text      *string `json:"text"`
+		Emoji     *string `json:"emoji"`
+		To        *int64  `json:"to"`
+		Artifacts []int64 `json:"artifacts"`
 	}
 	if err := strictHarnessJSON(args, &a); err != nil {
 		return nil, argumentError{err}
@@ -83,8 +89,8 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 	payload := a.Text
 	if method == "resident.react" {
 		action.Kind, payload = "reaction", a.Emoji
-		if a.Text != nil {
-			return nil, argumentError{errors.New("resident.react takes emoji, not text")}
+		if a.Text != nil || a.Artifacts != nil {
+			return nil, argumentError{errors.New("resident.react takes emoji, not text or artifacts")}
 		}
 	} else if a.Emoji != nil {
 		return nil, argumentError{errors.New("resident.reply takes text, not emoji")}
@@ -94,7 +100,15 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 		return nil, argumentError{fmt.Errorf("%s requires non-empty %s", method, map[string]string{"message": "text", "reaction": "emoji"}[action.Kind])}
 	case a.To != nil && *a.To <= 0:
 		return nil, argumentError{fmt.Errorf("%s: to must be a positive message ID", method)}
+	case a.Artifacts != nil && (len(a.Artifacts) == 0 || len(a.Artifacts) > maxReplyArtifacts):
+		return nil, fmt.Errorf("%s: artifacts must list 1 to %d artifact ids", method, maxReplyArtifacts)
 	}
+	for i, id := range a.Artifacts {
+		if id <= 0 || slices.Contains(a.Artifacts[:i], id) {
+			return nil, fmt.Errorf("%s: artifacts must be distinct positive artifact ids from artifacts.publish", method)
+		}
+	}
+	action.Artifacts = a.Artifacts
 	action.Text = *payload
 	if action.Kind == "reaction" {
 		name, ok := emoji.Normalize(*payload)
@@ -110,7 +124,13 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(action.Kind + "\x00" + strconv.FormatInt(action.TargetMessageID, 10) + "\x00" + action.Text))
+	// Artifact ids extend the kind field, before the unrestricted text.
+	identity := action.Kind
+	for _, id := range action.Artifacts {
+		identity += " " + strconv.FormatInt(id, 10)
+	}
+	identity += "\x00" + strconv.FormatInt(action.TargetMessageID, 10) + "\x00" + action.Text
+	sum := sha256.Sum256([]byte(identity))
 	action.ID = "resident/" + cell.runID + "/" + cell.toolCallID + "/" + hex.EncodeToString(sum[:8])
 	action.RunID = cell.runID
 	recorded, created, err := e.Store.RecordResidentAction(ctx, action)
@@ -120,7 +140,7 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 	if created {
 		e.observeResidentAction(recorded)
 	}
-	result := ResidentActionResult{ID: recorded.ID, Kind: recorded.Kind, Audience: recorded.Audience, To: recorded.TargetMessageID}
+	result := ResidentActionResult{ID: recorded.ID, Kind: recorded.Kind, Audience: recorded.Audience, To: recorded.TargetMessageID, Artifacts: recorded.Artifacts}
 	switch {
 	case !created:
 		result.Status = "duplicate"
@@ -138,6 +158,34 @@ func (e *Engine) residentActionCall(ctx context.Context, caller, method string, 
 		}
 	}
 	return json.Marshal(result)
+}
+
+// residentActionRead is resident.action: the Resident reads one of its own
+// explicit actions by ID in any mode.
+func (e *Engine) residentActionRead(ctx context.Context, caller string, args json.RawMessage) (json.RawMessage, error) {
+	var a struct {
+		ID string `json:"id"`
+	}
+	if err := strictHarnessJSON(args, &a); err != nil {
+		return nil, argumentError{err}
+	}
+	if a.ID == "" {
+		return nil, argumentError{errors.New("resident.action requires id")}
+	}
+	if resident, err := e.Store.IsResident(ctx, caller); err != nil {
+		return nil, err
+	} else if !resident {
+		return nil, errors.New("resident.action: only the Resident conversation can use it")
+	}
+	action, err := e.Store.ResidentActionByID(ctx, caller, a.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("resident.action: no action %q in this conversation", a.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"id": action.ID, "kind": action.Kind, "audience": action.Audience, "text": action.Text, "to": action.TargetMessageID,
+		"artifacts": append([]int64{}, action.Artifacts...), "created_at": time.Unix(0, action.CreatedNS).UTC().Format(time.RFC3339Nano)})
 }
 
 // refuseResidentSlackReply keeps the Resident off slack.reply, whose

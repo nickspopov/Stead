@@ -28,6 +28,10 @@ func hostError(err error) error {
 		e := apiError(http.StatusConflict, localapi.CodeConflict, err.Error())
 		e.Body.Details = map[string]string{"reason": localapi.ReasonResidentExists, "resident_id": exists.ID}
 		return e
+	case errors.Is(err, host.ErrInvalidReplyTo):
+		e := apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
+		e.Body.Details = map[string]string{"reason": localapi.ReasonInvalidReplyTo}
+		return e
 	case errors.Is(err, host.ErrInvalid):
 		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 	case errors.Is(err, host.ErrReadOnly), errors.Is(err, engine.ErrResidentOff), errors.Is(err, store.ErrResidentNotOn), errors.Is(err, sessions.ErrResident), errors.Is(err, tasks.ErrFenced):
@@ -84,7 +88,7 @@ func (s *server) createResident(ctx context.Context, requestID string, p localap
 }
 
 func (s *server) submit(ctx context.Context, requestID, conversation string, p localapi.InputPayload) (localapi.Receipt, error) {
-	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs, ResidentEpoch: p.ResidentEpoch}
+	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs, ResidentEpoch: p.ResidentEpoch, ReplyTo: p.ReplyTo}
 	if p.Voice != nil {
 		req.Voice, req.VoiceContext = true, p.Voice.Context
 	}

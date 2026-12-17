@@ -26,5 +26,12 @@ test("web Chat reads the profile-scoped chat route with the opaque cursor", asyn
   const { App } = createWebHost({ fetch } as WebDeps);
   expect(await App.Chat("p 1", "r/1", "", 0)).toEqual({ generation: webGeneration, profile_id: "p 1", data: page });
   await App.Chat("p 1", "r/1", "k:9&x", 20);
-  expect(urls).toEqual(["/v1/profiles/p%201/conversations/r%2F1/chat", "/v1/profiles/p%201/conversations/r%2F1/chat?before=k%3A9%26x&limit=20"]);
+  await App.ChatAround("p 1", "r/1", "m:12", 50);
+  await App.ChatAfter("p 1", "r/1", "k:9", 50);
+  expect(urls).toEqual([
+    "/v1/profiles/p%201/conversations/r%2F1/chat",
+    "/v1/profiles/p%201/conversations/r%2F1/chat?before=k%3A9%26x&limit=20",
+    "/v1/profiles/p%201/conversations/r%2F1/chat?around=m%3A12&limit=50",
+    "/v1/profiles/p%201/conversations/r%2F1/chat?after=k%3A9&limit=50",
+  ]);
 });

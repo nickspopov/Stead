@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -176,7 +177,7 @@ func TestResidentActionTargets(t *testing.T) {
 	if err != nil || !created || back.Audience != "slack" || back.InputKey != "slack:l:1" {
 		t.Fatalf("come back to thread %+v %v", back, err)
 	}
-	if again, created, err := s.RecordResidentAction(ctx, ResidentAction{ID: "a5", RunID: beat, Kind: "message", Text: "result"}); err != nil || created || again != back {
+	if again, created, err := s.RecordResidentAction(ctx, ResidentAction{ID: "a5", RunID: beat, Kind: "message", Text: "result"}); err != nil || created || !reflect.DeepEqual(again, back) {
 		t.Fatalf("idempotent repeat %+v %v %v", again, created, err)
 	}
 	if _, _, err = s.RecordResidentAction(ctx, ResidentAction{ID: "a5", RunID: beat, Kind: "message", Text: "changed"}); !errors.Is(err, ErrInvalidState) {
