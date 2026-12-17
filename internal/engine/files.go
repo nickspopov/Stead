@@ -1,13 +1,11 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"strings"
 	"sync"
 
@@ -122,14 +120,12 @@ func fitHistoryImages(text string, raw json.RawMessage) (string, json.RawMessage
 	for _, item := range images {
 		data, err := base64.StdEncoding.DecodeString(item["data"])
 		if err == nil {
-			// Rows were validated on entry; only an image over the side is decoded again.
-			if cfg, _, configErr := image.DecodeConfig(bytes.NewReader(data)); configErr == nil && max(cfg.Width, cfg.Height) <= hostfiles.MaxImageSide {
+			fitted, mime, resized := hostfiles.HistoryImage(data, item["mimeType"])
+			if !resized {
 				kept = append(kept, item)
 				continue
 			}
-			// A fitted image larger than the stored one could push a history
-			// that fits the request byte limit over it.
-			if fitted, mime, fitErr := hostfiles.FitImage(data, ""); fitErr == nil && len(fitted) <= len(data) {
+			if fitted != nil {
 				kept = append(kept, map[string]string{"mimeType": mime, "data": base64.StdEncoding.EncodeToString(fitted)})
 				changed = true
 				continue

@@ -8,6 +8,8 @@ Resident conversations now choose which parts of history to show verbatim and wh
 
 ### Resident context
 
+- Resident planning estimates individual images and video frames from their fitted pixel dimensions on GPT-6.3 Astra and Claude Opus 5.5. This is a planning estimate, not a billing rate. Other models retain the fixed allowance. The decoded media limit remains 10 MiB. Fold calls sample across each video's timeline, share slots with ordinary photos and identify omitted frames by original message, index and time. No video is fetched again.
+
 - New Residents start with a budget of up to 300,000 tokens fitted to the chosen model, a recent window of 40%, a 3,000-token text segment, a 2,000-token fold target and six folds per merge. Existing settings are not converted. Set `foldTargetTokens` to 0 to use `foldTokens` as a hard UTF-8 byte limit. Edit the byte limit separately while the target is off. Clients sending complete settings must include the target.
 - Preparation uses the conversation model, its system context, committed memory, notes, opening and up to 40,000 estimated tokens of earlier context. It has no tools. The first merge revisits original messages; higher merges revisit the sources of their children. Up to ten images can accompany a request, subject to byte and context limits; audio is described by metadata only. This extra context can increase provider usage.
 - Media no longer closes text segments. Background preparation holds back the newest complete segment. The opening gets its own record when a new tree first needs a fold, but stays verbatim. Under hard pressure shorter segments are possible.

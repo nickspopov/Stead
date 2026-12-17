@@ -20,6 +20,7 @@ type sourceMetric struct {
 
 type residentIndex struct {
 	conversation string
+	model        string
 	imageTokens  int
 	rows         []sourceMetric
 	pending      map[string]bool
@@ -65,8 +66,8 @@ func (m *Manager) sourceIndex(ctx context.Context, id string, cfg Config) (*resi
 	m.mu.Lock()
 	x := m.indexes[id]
 	m.mu.Unlock()
-	if x == nil || x.imageTokens != cfg.ImageTokens {
-		x = &residentIndex{conversation: id, imageTokens: cfg.ImageTokens, pending: map[string]bool{}}
+	if x == nil || x.imageTokens != cfg.ImageTokens || x.model != cfg.Model {
+		x = &residentIndex{conversation: id, model: cfg.Model, imageTokens: cfg.ImageTokens, pending: map[string]bool{}}
 	}
 	var first int64
 	if len(x.rows) > 0 {

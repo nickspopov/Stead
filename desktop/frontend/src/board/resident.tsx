@@ -274,6 +274,7 @@ function Overview({ data }: { data: ResidentInspection }) {
                 <span>
                   <Num value={ctx.budget.estimated_input_tokens} kind="tokens" /> of <Num value={ctx.budget.input_limit} kind="tokens" />{" "}
                   <span class="t3">estimate from {ctx.budget.estimate_basis}</span>
+                  {ctx.budget.media_tokens > 0 && <span class="t3"> · media estimate: <Num value={ctx.budget.media_tokens} kind="tokens" /></span>}
                 </span>
               ),
             },

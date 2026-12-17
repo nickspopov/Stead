@@ -69,6 +69,10 @@ func (e *SummaryFailure) Error() string { return e.Err.Error() }
 func (e *SummaryFailure) Unwrap() error { return e.Err }
 
 type Config struct {
+	// ProjectMedia mirrors the foreground transport. The original decoded
+	// byte wall is independent of model-specific resizing and omissions.
+	ProjectMedia func(store.Message) (store.Message, error)
+
 	Thinking             string
 	FoldImages           bool
 	ContextTokens        int

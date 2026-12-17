@@ -420,24 +420,25 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	return a, nil
 }
 
-// mediaTokens is the part of historyTokens and residentWeight that allows for images and audio.
-func mediaTokens(messages []store.Message, cfg Config) (int, error) {
-	_, images, audio, err := textHistory(messages)
-	return images*cfg.ImageTokens + audio, err
-}
-
-// residentWeight is the Resident's portable estimate of history in the units
-// of historyTokens, and the media allowances it includes: the UTF-8 bytes of
-// text and tool arguments counted once, 16 bytes of framing per message and
-// the allowances in tokens. It counts no provider data or row metadata, so it
-// is the same under every model and grows by what a message says, not by how
-// a provider wraps it.
+// residentWeight counts projected text and arguments in UTF-8 bytes,
+// 16 bytes of framing per row, and model-specific media in tokens.
+// Native provider metadata is excluded. The byte wall uses original rows.
 func residentWeight(messages []store.Message, cfg Config) (weight, media int, err error) {
-	if media, err = mediaTokens(messages, cfg); err != nil {
-		return 0, 0, err
-	}
-	weight = media
 	for _, msg := range messages {
+		if len(msg.Images)+len(msg.Audio) > 0 {
+			if cfg.ProjectMedia != nil {
+				msg, err = cfg.ProjectMedia(msg)
+				if err != nil {
+					return 0, 0, err
+				}
+			}
+			n, err := residentMediaTokens(msg, cfg)
+			if err != nil {
+				return 0, 0, err
+			}
+			media += n
+			weight += n
+		}
 		weight += len(msg.Text) + len(msg.Arguments) + 16
 		if msg.Role == "user" {
 			weight += len(VoiceNote(msg.Source)) + len(ReplyNote(msg))

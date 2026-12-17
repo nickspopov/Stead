@@ -49,6 +49,7 @@ type resolutionChange struct {
 }
 
 type residentChoice struct {
+	anchored            bool
 	index               *residentIndex
 	records             map[int64]resolution.Summary
 	times               map[int64]int64
@@ -71,15 +72,27 @@ func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, re
 			head = i + 1
 		}
 	}
+	// Even cheap frames consume transport capacity. Reserve the opening
+	// and requester once, then extend the recent window by whole groups.
+	reserved := 0
+	for i := 0; i < head; i++ {
+		reserved += x.rows[i].decoded
+	}
+	if request >= head {
+		reserved += x.rows[request].decoded
+	}
 	tail = len(x.rows)
 	used = 0
 	for i := len(x.rows) - 1; i >= 0; i-- {
 		r := x.rows[i]
 		used += r.window + 3*r.media
+		if i >= head && i != request {
+			reserved += r.decoded
+		}
 		if !r.groupStart {
 			continue
 		}
-		if tail < len(x.rows) && textTokens(used) > settings.TailTokens {
+		if tail < len(x.rows) && (textTokens(used) > settings.TailTokens || reserved > MaxImageBytes) {
 			break
 		}
 		tail = i
@@ -235,7 +248,16 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	}
 	// Calibrate the old raw portion only. Newly appended messages still cost
 	// their full estimate, as do newly exposed sources and recall wrappers.
-	if in.Prior != nil && usage.Model == cfg.Model && usage.PromptTokens > 0 && last.Resolution != nil {
+	// A previous build may have used a different image price. Its byte
+	// baseline cannot be subtracted from today's estimate in that case.
+	if in.Prior != nil && last.Resolution != nil && usage.Model == cfg.Model && usage.PromptTokens > 0 {
+		media := 0
+		for _, id := range last.HistoryIDs {
+			media += x.rows[x.position(id)].media
+		}
+		c.anchored = media == last.Budget.MediaTokens
+	}
+	if c.anchored {
 		old := last.Budget
 		estimated := textTokens(old.ByteInputTokens-old.MediaTokens) + old.MediaTokens
 		raw := 0
@@ -352,11 +374,11 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	threshold := min(settings.BudgetTokens, limit)
 	b := Budget{ContextTokens: cfg.ContextTokens, ReservedOutputTokens: cfg.ReservedOutputTokens, SafetyTokens: cfg.SafetyTokens, InputLimit: limit, CompactAt: threshold, WarnAt: threshold, EstimateBasis: "bytes", ByteInputTokens: len(system) + size, MediaTokens: media, ImageTokens: cfg.ImageTokens, ImageBytes: decoded, ImageBytesLimit: MaxImageBytes}
 	b.EstimatedInputTokens = b.ByteInputTokens
-	if c.input.Prior != nil && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) && usage.Model == cfg.Model && usage.PromptTokens > 0 && last.Resolution != nil {
+	if c.anchored && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) {
 		old := last.Budget
 		b.EstimatedInputTokens = usage.PromptTokens + max(0, b.Level()-textTokens(old.ByteInputTokens-old.MediaTokens)-old.MediaTokens)
 		b.EstimateBasis = "usage"
-	} else if c.input.Prior != nil && usage.Model == cfg.Model && usage.PromptTokens > 0 && last.Resolution != nil {
+	} else if c.anchored {
 		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens
 		b.EstimateBasis = "calibrated"
 	}

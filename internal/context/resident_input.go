@@ -135,7 +135,7 @@ func (w *writer) authorRequest(ctx context.Context, call *foldCall, rows []store
 	if w.cfg.FoldImages {
 		maxBytes = MaxImageBytes
 	}
-	images, legend, _, err := foldImages(rows, maxBytes, room, w.cfg.ImageTokens)
+	images, legend, _, err := foldImages(rows, maxBytes, room, w.cfg)
 	if err != nil {
 		return "", err
 	}

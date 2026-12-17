@@ -478,14 +478,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if projectionErr != nil {
 				return "", started, projectionErr
 			}
-			text, images, fitErr := fitHistoryImages(m.Text, m.Images)
-			if fitErr != nil {
-				return "", started, fitErr
-			}
-			text, images, audio, mediaErr := projectMedia(config, m.Role, text, images, m.Audio)
+			projected, mediaErr := projectHistoryMedia(config, m)
 			if mediaErr != nil {
 				return "", started, mediaErr
 			}
+			text, images, audio := projected.Text, projected.Images, projected.Audio
 			if m.Role == "user" {
 				text += contextmanager.VoiceNote(m.Source) + contextmanager.ReplyNote(m)
 			}
@@ -1313,4 +1310,13 @@ func (e *Engine) Catalog() []provider.Model {
 		return e.Models
 	}
 	return append(slices.Clone(e.Models), e.LoadedModels()...)
+}
+
+func projectHistoryMedia(config Config, m store.Message) (store.Message, error) {
+	text, images, err := fitHistoryImages(m.Text, m.Images)
+	if err != nil {
+		return store.Message{}, err
+	}
+	m.Text, m.Images, m.Audio, err = projectMedia(config, m.Role, text, images, m.Audio)
+	return m, err
 }

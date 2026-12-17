@@ -119,9 +119,10 @@ type ContextBudget struct {
 	InputLimit           int    `json:"input_limit"`
 	EstimatedInputTokens int    `json:"estimated_input_tokens"`
 	EstimateBasis        string `json:"estimate_basis"`
-	ImageTokensPerImage  int    `json:"image_tokens_per_image"`
-	ImageBytes           int    `json:"image_bytes"`
-	ImageBytesLimit      int    `json:"image_bytes_limit"`
+	// ImageTokensPerImage is the reserve for images without a fitted estimate.
+	ImageTokensPerImage int `json:"image_tokens_per_image"`
+	ImageBytes          int `json:"image_bytes"`
+	ImageBytesLimit     int `json:"image_bytes_limit"`
 }
 
 // ContextManifest is the projection a model request built now would use; for

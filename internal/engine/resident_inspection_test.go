@@ -140,3 +140,31 @@ func TestResidentSpansKeepVerbatimMessagesBetweenFolds(t *testing.T) {
 		t.Fatalf("spans %+v, want %+v", spans, want)
 	}
 }
+
+func TestResidentInspectionUsesTokenUnits(t *testing.T) {
+	ctx := t.Context()
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "a"}, nil, nil)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		policy int
+		basis  string
+		want   int
+	}{{0, "bytes", 1229}, {1, "bytes", 1229}, {1, "usage", 3229}, {1, "calibrated", 3229}} {
+		m := contextmanager.Manifest{BuiltNS: 1, LayoutPolicy: tc.policy, Budget: contextmanager.Budget{EstimateBasis: tc.basis, EstimatedInputTokens: 3229, ByteInputTokens: 3229, MediaTokens: 229}}
+		value, _ := json.Marshal(map[string]any{"manifest": m})
+		if err = e.Store.PutState(ctx, "context:projection:"+id, value); err != nil {
+			t.Fatal(err)
+		}
+		view, err := e.ContextInspection(ctx, id)
+		if err != nil || view.Current.Budget.EstimatedInputTokens != tc.want || view.LastManifest.Budget.EstimatedInputTokens != tc.want {
+			t.Fatalf("%+v: %v %+v", tc, err, view)
+		}
+		original, err := e.Context.LastManifest(ctx, id)
+		if err != nil || original.Budget != m.Budget {
+			t.Fatal("inspection altered anchor")
+		}
+	}
+}

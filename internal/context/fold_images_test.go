@@ -47,7 +47,7 @@ func TestFoldImagesMapsAttachedImagesInTranscriptOrder(t *testing.T) {
 		{ID: 4, Role: "assistant", Text: "seen"},
 		{ID: 7, Role: "tool", Text: "frame", Images: imagesJSON('c', 300), Audio: wav},
 	}
-	images, legend, cost, err := foldImages(messages, MaxImageBytes, 100_000, 1000)
+	images, legend, cost, err := foldImages(messages, MaxImageBytes, 100_000, Config{ImageTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestFoldImagesKeepsNewestThatFitAndNamesTheRest(t *testing.T) {
 		{ID: 2, Role: "user", Images: imagesJSON('b', 5000)},
 		{ID: 3, Role: "user", Images: imagesJSON('c', 3000, 1500)},
 	}
-	images, legend, _, err := foldImages(messages, 5600, 100_000, 10)
+	images, legend, _, err := foldImages(messages, 5600, 100_000, Config{ImageTokens: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestFoldImagesKeepsNewestThatFitAndNamesTheRest(t *testing.T) {
 	for i := range 12 {
 		many = append(many, store.Message{ID: int64(i + 1), Role: "user", Images: imagesJSON('a', 10)})
 	}
-	images, legend, _, err = foldImages(many, MaxImageBytes, 100_000, 10)
+	images, legend, _, err = foldImages(many, MaxImageBytes, 100_000, Config{ImageTokens: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestFoldImagesByteCaps(t *testing.T) {
 		// 9.9 MB decoded fit MaxImageBytes; their 13.2 MB of base64 do not fit 12 MiB.
 		{"encoded 12 MiB under the decoded cap", 3_300_000, MaxImageBytes},
 	} {
-		images, legend, _, err := foldImages([]store.Message{{ID: 1, Role: "user", Images: imagesJSON('a', tc.size, tc.size, tc.size)}}, tc.bytes, 1_000_000, 10)
+		images, legend, _, err := foldImages([]store.Message{{ID: 1, Role: "user", Images: imagesJSON('a', tc.size, tc.size, tc.size)}}, tc.bytes, 1_000_000, Config{ImageTokens: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,34 +129,64 @@ func TestFoldImagesChargesLegend(t *testing.T) {
 		{ID: 1, Role: "user", Images: imagesJSON('a', 10)},
 		{ID: 2, Role: "user", Images: imagesJSON('b', 10)},
 	}
-	_, all, _, err := foldImages(messages, MaxImageBytes, 100_000, 1000)
+	_, all, _, err := foldImages(messages, MaxImageBytes, 100_000, Config{ImageTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
-	images, legend, cost, err := foldImages(messages, MaxImageBytes, 2000+textTokens(len(all))-1, 1000)
+	images, legend, cost, err := foldImages(messages, MaxImageBytes, 2000+textTokens(len(all))-1, Config{ImageTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(decodedImages(t, images), " "); got != "b10" || cost != textTokens(len(legend))+1000 || !strings.Contains(legend, "[m1] image 1 of 1 (image/png): not shown\n") {
 		t.Fatalf("attached %s, cost %d:\n%s", got, cost, legend)
 	}
-	if _, _, _, err := foldImages(messages, MaxImageBytes, 10, 1000); !errors.Is(err, ErrBudget) {
+	if _, _, _, err := foldImages(messages, MaxImageBytes, 10, Config{ImageTokens: 1000}); !errors.Is(err, ErrBudget) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestFoldImagesWithoutImagesAndInvalid(t *testing.T) {
-	images, legend, cost, err := foldImages([]store.Message{{ID: 1, Role: "user", Text: "hi"}}, MaxImageBytes, 100, 10)
+	images, legend, cost, err := foldImages([]store.Message{{ID: 1, Role: "user", Text: "hi"}}, MaxImageBytes, 100, Config{ImageTokens: 10})
 	if images != nil || legend != "" || cost != 0 || err != nil {
 		t.Fatalf("%s %q %d %v", images, legend, cost, err)
 	}
-	images, legend, _, err = foldImages([]store.Message{{ID: 1, Role: "user", Images: imagesJSON('a', 10)}}, 0, 100_000, 10)
+	images, legend, _, err = foldImages([]store.Message{{ID: 1, Role: "user", Images: imagesJSON('a', 10)}}, 0, 100_000, Config{ImageTokens: 10})
 	if images != nil || err != nil || !strings.Contains(legend, "None of the 1 images of the transcript is attached") {
 		t.Fatalf("%s %v:\n%s", images, err, legend)
 	}
 	for _, raw := range []string{`[{"mimeType":"image/svg+xml","data":"AA=="}]`, `[{"mimeType":"image/png","data":"AA"}]`, `[{"mimeType":"image/png","data":""}]`} {
-		if _, _, _, err := foldImages([]store.Message{{ID: 1, Role: "user", Images: json.RawMessage(raw)}}, MaxImageBytes, 100_000, 10); err == nil {
+		if _, _, _, err := foldImages([]store.Message{{ID: 1, Role: "user", Images: json.RawMessage(raw)}}, MaxImageBytes, 100_000, Config{ImageTokens: 10}); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
+	}
+}
+
+func TestFoldSamplesVideoPagesAlongsidePhotos(t *testing.T) {
+	rows := []store.Message{{ID: 1, Role: "user", Images: imagesJSON('p', 25, 26)}}
+	for page := 0; page < 10; page++ {
+		var stamps []float64
+		var sizes []int
+		for frame := 0; frame < 10; frame++ {
+			stamps = append(stamps, float64(page*10+frame)/2)
+			sizes = append(sizes, 100+page*10+frame)
+		}
+		text, _ := json.Marshal(map[string]any{"media": map[string]any{"kind": "video", "source_ref": "sediment://file_fixture", "frame_timestamps": stamps}})
+		rows = append(rows, store.Message{ID: int64(page + 2), Role: "tool", ToolName: "python_repl", ToolCallID: fmt.Sprint(page), Text: string(text), Images: imagesJSON('a', sizes...)})
+	}
+	images, legend, _, err := foldImages(rows, MaxImageBytes, 10000, Config{ImageTokens: 100, FoldImages: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := decodedImages(t, images)
+	if len(attached) != 10 || attached[0] != "p25" || attached[1] != "q26" || attached[2] != "a100" || attached[9] != "j199" || strings.Count(legend, "not shown\n") != 92 {
+		t.Fatalf("attachment order %v", attached)
+	}
+	for _, s := range []string{"[m1] image 2 of 2 (image/png): attached image 2", "[m2] frame index 0 of 10 (zero-based), 0s (image/png): attached image 3", "[m6] frame index 9 of 10 (zero-based), 24.5s (image/png): attached image", "[m11] frame index 9 of 10 (zero-based), 49.5s (image/png): attached image 10", "[m2] frame index 1 of 10 (zero-based), 0.5s (image/png): not shown"} {
+		if !strings.Contains(legend, s) {
+			t.Fatalf("missing %s", s)
+		}
+	}
+	if strings.Contains(legend, "sediment://") {
+		t.Fatal("source reference escaped into legend")
 	}
 }

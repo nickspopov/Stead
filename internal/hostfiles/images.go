@@ -153,3 +153,18 @@ func FitImage(data []byte, claimedMIME string) ([]byte, string, error) {
 	}
 	return out.Bytes(), mime, nil
 }
+
+// HistoryImage returns a stored image ready for replay. Images are validated
+// on entry. Only oversized legacy rows need a pixel decode. Never expand a
+// payload beyond the original byte allowance; nil means omit the image.
+func HistoryImage(data []byte, mime string) ([]byte, string, bool) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err == nil && max(cfg.Width, cfg.Height) <= MaxImageSide {
+		return data, mime, false
+	}
+	fitted, kind, err := FitImage(data, "")
+	if err != nil || len(fitted) > len(data) {
+		return nil, "", true
+	}
+	return fitted, kind, true
+}
