@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -49,13 +48,14 @@ type resolutionChange struct {
 }
 
 type residentChoice struct {
-	anchored            bool
-	index               *residentIndex
-	records             map[int64]resolution.Summary
-	times               map[int64]int64
-	input               resolution.Input
-	prefix              string
-	head, tail, request int
+	system                          *systemMeasure
+	prompt, extra, priorSystemBytes int
+	index                           *residentIndex
+	records                         map[int64]resolution.Summary
+	times                           map[int64]int64
+	input                           resolution.Input
+	prefix                          string
+	head, tail, request             int
 }
 
 func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, request int) {
@@ -206,12 +206,12 @@ func (c *residentChoice) previous(last Manifest, policy int) error {
 	return nil
 }
 
-func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, last Manifest, usage store.ModelUsage) (*residentChoice, error) {
+func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, p projection) (*residentChoice, error) {
 	x, err := m.sourceIndex(ctx, id, cfg)
 	if err != nil {
 		return nil, err
 	}
-	c := &residentChoice{index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system)}
+	c := &residentChoice{index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system), system: measureSystem(cfg, system)}
 	c.head, c.tail, c.request = x.windows(settings)
 	limit, _, _ := thresholds(cfg)
 	in := &c.input
@@ -239,47 +239,17 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	for _, s := range x.folds {
 		c.include(s)
 	}
-	if err = c.previous(last, residentLayoutPolicy); err != nil {
+	if err = c.previous(p.Manifest, residentLayoutPolicy); err != nil {
 		return nil, err
 	}
 	in.Leaves = make([]resolution.Leaf, len(x.rows))
 	for i, r := range x.rows {
 		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes+2) + r.media, MediaBytes: int64(r.decoded), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
 	}
-	// Calibrate the old raw portion only. Newly appended messages still cost
-	// their full estimate, as do newly exposed sources and recall wrappers.
-	// A previous build may have used a different image price. Its byte
-	// baseline cannot be subtracted from today's estimate in that case.
-	if in.Prior != nil && last.Resolution != nil && usage.Model == cfg.Model && usage.PromptTokens > 0 {
-		media := 0
-		for _, id := range last.HistoryIDs {
-			media += x.rows[x.position(id)].media
-		}
-		c.anchored = media == last.Budget.MediaTokens
-	}
-	if c.anchored {
-		old := last.Budget
-		estimated := textTokens(old.ByteInputTokens-old.MediaTokens) + old.MediaTokens
-		raw := 0
-		for i, l := range in.Leaves {
-			if i >= len(in.Prior.Leaves) {
-				break
-			}
-			if in.Prior.Leaves[l.ID].Level == 0 {
-				raw += l.Tokens
-			}
-		}
-		if raw > 0 {
-			scale := float64(max(1, raw+usage.PromptTokens-estimated)) / float64(raw)
-			for i, l := range in.Leaves {
-				if i >= len(in.Prior.Leaves) {
-					break
-				}
-				if in.Prior.Leaves[l.ID].Level == 0 {
-					in.Leaves[i].Tokens = max(1, int(math.Round(float64(l.Tokens)*scale)))
-				}
-			}
-		}
+	if p.Measure != nil && p.Measure.Mode != c.system.Mode {
+		in.Cache = nil
+	} else {
+		c.calibrate(p, cfg, system)
 	}
 	return c, nil
 }
@@ -309,7 +279,7 @@ func (c *residentChoice) receipt(result resolution.Result) *ResolutionState {
 
 // render reads only the selected raw runs, never replaying provider data from
 // a folded exchange. Event times still refer to the full source timeline.
-func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, usage store.ModelUsage) (Assembly, error) {
+func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest) (Assembly, error) {
 	x := c.index
 	rows := x.rows
 	manifest := Manifest{LayoutPolicy: residentLayoutPolicy, PromptVersion: cfg.PromptVersion, Resolution: c.receipt(result), BuiltNS: time.Now().UnixNano()}
@@ -374,11 +344,13 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	threshold := min(settings.BudgetTokens, limit)
 	b := Budget{ContextTokens: cfg.ContextTokens, ReservedOutputTokens: cfg.ReservedOutputTokens, SafetyTokens: cfg.SafetyTokens, InputLimit: limit, CompactAt: threshold, WarnAt: threshold, EstimateBasis: "bytes", ByteInputTokens: len(system) + size, MediaTokens: media, ImageTokens: cfg.ImageTokens, ImageBytes: decoded, ImageBytesLimit: MaxImageBytes}
 	b.EstimatedInputTokens = b.ByteInputTokens
-	if c.anchored && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) {
+	if c.prompt > 0 && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) {
+		// Price the append separately: removing system text must not hide growth.
 		old := last.Budget
-		b.EstimatedInputTokens = usage.PromptTokens + max(0, b.Level()-textTokens(old.ByteInputTokens-old.MediaTokens)-old.MediaTokens)
+		added := size - media - (old.ByteInputTokens - old.MediaTokens - c.priorSystemBytes)
+		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-old.MediaTokens)
 		b.EstimateBasis = "usage"
-	} else if c.anchored {
+	} else if c.prompt > 0 {
 		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens
 		b.EstimateBasis = "calibrated"
 	}
@@ -386,7 +358,7 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 		return Assembly{}, fmt.Errorf("selected history requires %d of %d tokens and %d of %d media bytes: %w", b.Level(), limit, decoded, MaxImageBytes, ErrBudget)
 	}
 	manifest.Budget = b
-	return Assembly{System: system, History: shown, Manifest: manifest}, nil
+	return Assembly{measure: c.system, System: system, History: shown, Manifest: manifest}, nil
 }
 
 func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, p projection, w *writer, rejected int) (Assembly, error) {
@@ -402,12 +374,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			return Assembly{}, err
 		}
 	}
-	var usage store.ModelUsage
-	if last.Resolution != nil && last.Resolution.Prefix == residentPrefix(cfg, system) {
-		usage.Model = last.Resolution.Model
-		usage.PromptTokens = last.Resolution.PromptTokens
-	}
-	c, err := m.choice(ctx, id, system, cfg, settings, last, usage)
+	c, err := m.choice(ctx, id, system, cfg, settings, p)
 	if err != nil {
 		return Assembly{}, err
 	}
@@ -448,7 +415,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			if rejected > 0 && result.Diagnostics.Selected.Tokens >= rejected {
 				return Assembly{}, fmt.Errorf("no smaller retry fits: %w", ErrBudget)
 			}
-			return m.render(ctx, id, system, c, result, cfg, settings, last, usage)
+			return m.render(ctx, id, system, c, result, cfg, settings, last)
 		}
 		if production == nil {
 			l, err := m.productionLayout(ctx, id, c.headID(), c.index, c.tail)
@@ -484,8 +451,21 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		if rejected != 0 || score.MediaBytes > MaxImageBytes || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
-		return m.render(ctx, id, system, c, result, cfg, settings, last, usage)
+		return m.render(ctx, id, system, c, result, cfg, settings, last)
 	}
+}
+
+// InspectionBudget returns the accepted Resident input in token units. Keep
+// the planning estimate and portable weight intact on the stored manifest.
+func (m Manifest) InspectionBudget() Budget {
+	b := m.Budget
+	if r := m.Resolution; r != nil && r.PromptTokens > 0 {
+		b.EstimatedInputTokens = r.PromptTokens
+		b.EstimateBasis = "reported"
+	} else {
+		b.EstimatedInputTokens = b.Level()
+	}
+	return b
 }
 
 // RecordResidentUsage binds the provider count to this draft, never to the
@@ -497,7 +477,7 @@ func (a *Assembly) RecordResidentUsage(id, model string, tokens int) error {
 	}
 	a.Manifest.Resolution.Model = model
 	a.Manifest.Resolution.PromptTokens = tokens
-	data, err := json.Marshal(projection{Manifest: a.Manifest})
+	data, err := json.Marshal(projection{Manifest: a.Manifest, Measure: a.measure})
 	if err != nil {
 		return err
 	}

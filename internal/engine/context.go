@@ -76,7 +76,7 @@ func (e *Engine) ConfigureContext() error {
 			return result.Text, nil
 		}
 		projection := func(m store.Message) (store.Message, error) { return projectHistoryMedia(config, m) }
-		return contextmanager.Config{ProjectMedia: projection, Thinking: config.Thinking, FoldImages: slices.Contains(model.Input, "image"), ContextTokens: contextTokens, Model: config.Provider + "/" + config.Model, NoCompaction: model.OwnsContext, SummaryOutputTokens: summaryOutput, TailTokens: e.Config.ContextTailTokens, ProviderData: projectData, HostState: hostState}, summarize, nil
+		return contextmanager.Config{ToolDescription: provider.ToolDescription, ProjectMedia: projection, Thinking: config.Thinking, FoldImages: slices.Contains(model.Input, "image"), ContextTokens: contextTokens, Model: config.Provider + "/" + config.Model, NoCompaction: model.OwnsContext, SummaryOutputTokens: summaryOutput, TailTokens: e.Config.ContextTailTokens, ProviderData: projectData, HostState: hostState}, summarize, nil
 	})
 	if err != nil {
 		return err

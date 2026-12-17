@@ -78,7 +78,7 @@ func TestResidentReconsidersLegacyProjectionOnlyOnAccept(t *testing.T) {
 	// A policy-only change uses the same receipt format. Validate the
 	// previous cut as usual, then drop its inertia exactly once.
 	m := residentManager(t, s, noCall)
-	c, err := m.choice(ctx, id, b.System, residentConfig(), settings, b.Manifest, store.ModelUsage{})
+	c, err := m.choice(ctx, id, b.System, residentConfig(), settings, projection{Manifest: b.Manifest, Measure: b.measure})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestResidentRawCutSurvivesPolicyChange(t *testing.T) {
 		if version == 0 {
 			old.Resolution = nil
 		}
-		c, err := m.choice(ctx, id, a.System, residentConfig(), settings, old, store.ModelUsage{})
+		c, err := m.choice(ctx, id, a.System, residentConfig(), settings, projection{Manifest: old})
 		if err != nil {
 			t.Fatal(err)
 		}

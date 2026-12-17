@@ -412,7 +412,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	a.Manifest.MemorySHA = snapshot.Revision
 	a.Notes = notes
 	a.MemoryChanged = p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision
-	data, err := json.Marshal(projection{Manifest: a.Manifest})
+	data, err := json.Marshal(projection{Manifest: a.Manifest, Measure: a.measure})
 	if err != nil {
 		return Assembly{}, err
 	}

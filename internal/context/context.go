@@ -73,6 +73,7 @@ type Config struct {
 	// byte wall is independent of model-specific resizing and omissions.
 	ProjectMedia func(store.Message) (store.Message, error)
 
+	ToolDescription      string // Resident foreground tool; included in calibration identity.
 	Thinking             string
 	FoldImages           bool
 	ContextTokens        int
@@ -141,7 +142,8 @@ type Budget struct {
 	CompactAt            int `json:"compactAt"`
 	WarnAt               int `json:"warnAt"`
 	EstimatedInputTokens int `json:"estimatedInputTokens"`
-	// EstimateBasis is "usage" when EstimatedInputTokens is the last reported
+	// EstimateBasis is "reported" for the accepted Resident prompt on inspection,
+	// "usage" when EstimatedInputTokens is the last reported
 	// provider prompt size plus the estimate of what changed since, and
 	// "calibrated" for a different cut priced from that report, or
 	// "bytes" for the pure byte estimate ByteInputTokens. The
@@ -189,6 +191,7 @@ type Manifest struct {
 }
 
 type Assembly struct {
+	measure *systemMeasure
 	// Resident-only inputs for checking whether the accepted prefix is reusable.
 	MemoryChanged bool
 	Notes         string
@@ -220,7 +223,9 @@ type summary = Summary
 // text shows besides memory and notes is fixed at compaction, so the prompt
 // prefix stays cacheable until the next one.
 type projection struct {
-	SummaryID int64 `json:"summaryId,omitempty"`
+	// Keep block fingerprints private, outside the inspectable manifest.
+	Measure   *systemMeasure `json:"systemMeasure,omitempty"`
+	SummaryID int64          `json:"summaryId,omitempty"`
 	// Request is the latest owner or parent request the summary covers,
 	// shown verbatim from history.
 	Request int64 `json:"request,omitempty"`
