@@ -1,7 +1,9 @@
 import { isAbsolute } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+// Requests carry whole conversations; responses only one turn. Lengths exclude the newline.
+export const MAX_REQUEST_FRAME_BYTES = 64 * 1024 * 1024;
+export const MAX_RESPONSE_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGES_BYTES = 10 * 1024 * 1024;
 // Images per history row: owner input (user) up to 10, a tool result up to 2.

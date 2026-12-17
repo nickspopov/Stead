@@ -151,9 +151,23 @@ var modelWaitWarn, modelWaitTimeout = 60 * time.Second, 5 * time.Minute
 
 var ErrFirstOutputTimeout = errors.New("provider failed (first_output_timeout): no model output before the first-output deadline")
 
+// MaxRequestFrameBytes is the bridge's bound on one inbound JSON frame, newline excluded.
+const MaxRequestFrameBytes = 64 << 20
+
+// ErrRequestTooLarge wraps a request whose frame exceeds MaxRequestFrameBytes; it is never sent.
+var ErrRequestTooLarge = errors.New("provider failed (request_too_large)")
+
 func (b *Bridge) exchange(ctx context.Context, frame bridgeRequest) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	frame.ID = "request-1"
+	encoded := new(bytes.Buffer)
+	if err := json.NewEncoder(encoded).Encode(frame); err != nil {
+		return nil, fmt.Errorf("encode provider request: %w", err)
+	}
+	if size := encoded.Len() - 1; size > MaxRequestFrameBytes {
+		return nil, fmt.Errorf("%w: request frame is %d bytes, limit %d bytes", ErrRequestTooLarge, size, MaxRequestFrameBytes)
 	}
 	args := []string{b.Script}
 	if b.AuthFile != "" {
@@ -201,8 +215,10 @@ func (b *Bridge) exchange(ctx context.Context, frame bridgeRequest) (json.RawMes
 	}()
 	go func() {
 		defer close(readDone)
-		frame.ID = "request-1"
-		if err := json.NewEncoder(stdin).Encode(frame); err != nil {
+		_, err := encoded.WriteTo(stdin)
+		// The frame can be 64 MiB; do not hold it while the response streams.
+		encoded = nil
+		if err != nil {
 			readErr = fmt.Errorf("write provider request: %w", err)
 			return
 		}
@@ -391,8 +407,11 @@ func FailureClass(err error) string {
 	return ""
 }
 
-// ContextOverflow reports a provider rejecting a request as longer than the model's window.
+// ContextOverflow reports a request longer than the model's window or the bridge frame.
 func ContextOverflow(err error) bool {
+	if errors.Is(err, ErrRequestTooLarge) {
+		return true
+	}
 	var failure *bridgeFailure
 	if errors.As(err, &failure) {
 		return strings.Contains(failure.message, "context_overflow")

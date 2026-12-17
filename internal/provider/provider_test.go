@@ -359,6 +359,43 @@ func TestBridgeFrameLimitAndSanitizedStderr(t *testing.T) {
 	}
 }
 
+// The preflight sends the entire frame at the limit and nothing above it.
+func TestBridgeRequestFrameBoundary(t *testing.T) {
+	if MaxRequestFrameBytes != 64<<20 {
+		t.Fatal("check the wire limit against MAX_REQUEST_FRAME_BYTES in provider/core.mjs")
+	}
+	sized := func(frameBytes int) Request {
+		req := requestFixture()
+		req.System = ""
+		base, err := json.Marshal(bridgeRequest{ID: "request-1", Method: "complete", Request: &req})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.System = strings.Repeat("s", frameBytes-len(base))
+		return req
+	}
+	capture := filepath.Join(t.TempDir(), "request.json")
+	b := fakeBridge(t, resultFrame(t, map[string]any{"text": "ok", "toolCalls": []any{}}), "FAKE_MODE=capture", "FAKE_CAPTURE="+capture)
+	if _, err := b.Complete(context.Background(), sized(MaxRequestFrameBytes)); err != nil {
+		t.Fatalf("request at the frame limit failed: %v", err)
+	}
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Request Request }
+	if err = json.Unmarshal(raw, &got); err != nil || len(got.Request.System) != len(sized(MaxRequestFrameBytes).System) {
+		t.Fatalf("request at the frame limit arrived incomplete: %v", err)
+	}
+	// A process that cannot start proves the oversized request fails before any write.
+	unstarted := &Bridge{Node: "/nonexistent/interpreter", Script: "/nonexistent/script"}
+	_, err = unstarted.Complete(context.Background(), sized(MaxRequestFrameBytes+1))
+	want := fmt.Sprintf("provider failed (request_too_large): request frame is %d bytes, limit %d bytes", MaxRequestFrameBytes+1, MaxRequestFrameBytes)
+	if !errors.Is(err, ErrRequestTooLarge) || !ContextOverflow(err) || err.Error() != want {
+		t.Fatalf("oversized request error %v, want %q", err, want)
+	}
+}
+
 func TestBridgeSendsDumpFileForConversationRequestsOnly(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "capture.json")
 	bridge := fakeBridge(t, resultFrame(t, map[string]any{"text": "ok", "toolCalls": []any{}}), "FAKE_MODE=capture", "FAKE_CAPTURE="+capture)

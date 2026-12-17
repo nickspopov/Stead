@@ -340,7 +340,8 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	}
 
 	requests = nil
-	answers = []error{errors.New("provider failed (context_overflow): too long")}
+	// The local bridge byte limit must take the same path as a model token overflow.
+	answers = []error{fmt.Errorf("preflight: %w", provider.ErrRequestTooLarge)}
 	if _, err = e.Respond(ctx, id, "second"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.10-alpha
+
+### Changes by default
+
+- The local provider bridge accepts requests up to 64 MiB instead of 16 MiB. Response, attachment and model token limits are unchanged.
+
+### Fixed
+
+- Large histories with images or provider metadata could fail before reaching the model with a misleading response correlation error. Stead now checks the encoded request size before sending it. An oversized chat request triggers the existing one-time compaction retry. If the retry is still too large, the error reports the request size and limit.
+
 ## v0.2.9-alpha
 
 ### Changes by default

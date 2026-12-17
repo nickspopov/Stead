@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withAuthFile } from "../auth.mjs";
 import { serve } from "../bridge.mjs";
-import { MAX_FRAME_BYTES } from "../core.mjs";
+import { MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES } from "../core.mjs";
 const model = { id: "kimi-for-coding", api: "openai-completions", provider: "kimi-coding" };
 const req = { id: "1", method: "complete", provider: model.provider, model: model.id, system: "test", messages: [{ role: "user", text: "hi" }] };
 const terminal = { role: "assistant", model: model.id, api: model.api, provider: model.provider, content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: {}, timestamp: 0 };
@@ -49,12 +49,24 @@ test("busy requests rejected while full terminal output is pending", async () =>
 test("malformed, truncated and oversized frames fail explicitly", async () => {
   const f = fixture({}); f.input.end("bad\n{\"id\":"); await f.running;
   assert.deepEqual(f.frames().map((r) => r.error.code), ["invalid_json", "truncated_frame"]);
-  const large = fixture({}); large.input.end(Buffer.alloc(MAX_FRAME_BYTES + 1, 32));
+  const large = fixture({}); large.input.end(Buffer.alloc(MAX_REQUEST_FRAME_BYTES + 1, 32));
   await assert.rejects(large.running, { code: "frame_too_large" });
   assert.equal(large.frames()[0].ok, false);
 });
+test("request frame limit is exact: 64 MiB succeeds, one byte more is rejected", async () => {
+  assert.equal(MAX_REQUEST_FRAME_BYTES, 64 * 1024 * 1024);
+  let system;
+  const sized = (bytes) => JSON.stringify({ ...req, system: "s".repeat(bytes - JSON.stringify({ ...req, system: "" }).length) });
+  const f = fixture({ getModel: () => model, async *stream(_, context) {
+    system = context.messages[0].content; yield { type: "done", reason: "stop", message: terminal }; } });
+  f.input.end(sized(MAX_REQUEST_FRAME_BYTES) + "\n"); await f.running;
+  assert.equal(f.frames()[0].ok, true);
+  assert.ok(system.length > MAX_RESPONSE_FRAME_BYTES);
+  const large = fixture({}); large.input.end(sized(MAX_REQUEST_FRAME_BYTES + 1) + "\n");
+  await assert.rejects(large.running, { code: "frame_too_large" });
+});
 test("oversized terminal output fails without returning partial content", async () => {
-  const tooLarge = { ...terminal, content: [{ type: "text", text: "x".repeat(MAX_FRAME_BYTES) }] };
+  const tooLarge = { ...terminal, content: [{ type: "text", text: "x".repeat(MAX_RESPONSE_FRAME_BYTES) }] };
   const f = fixture({ getModel: () => model, async *stream() { yield { type: "done", reason: "stop", message: tooLarge }; } });
   f.input.end(JSON.stringify(req) + "\n"); await f.running;
   assert.equal(f.frames().length, 1);
@@ -107,7 +119,7 @@ test("catalog response uses normal correlation, validation and frame bound", asy
   invalid.input.end(JSON.stringify({ method: "models" }) + "\n");
   await invalid.running;
   assert.equal(invalid.frames()[0].error.code, "invalid_request");
-  const large = fixture({ getModels: () => [{ ...model, name: "x".repeat(MAX_FRAME_BYTES) }] });
+  const large = fixture({ getModels: () => [{ ...model, name: "x".repeat(MAX_RESPONSE_FRAME_BYTES) }] });
   large.input.end(JSON.stringify({ id: "large", method: "models" }) + "\n");
   await large.running;
   assert.equal(large.frames()[0].error.code, "frame_too_large");
