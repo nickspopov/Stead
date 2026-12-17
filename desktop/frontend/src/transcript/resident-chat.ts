@@ -333,7 +333,7 @@ async function jump(s: Internal, key: string, token: number): Promise<void> {
 /**
  * chatBack undoes the last jump: its window and position; after the last one Chat is where it was before the
  * jumps. The position applies once its rows render; a main window the refresh replaced meanwhile is read again
- * around the saved row.
+ * around the saved row, and the level pops only once that read succeeds.
  */
 export function chatBack(store: ChatStore): void {
   const s = store as Internal;
@@ -342,20 +342,24 @@ export function chatBack(store: ChatStore): void {
     return;
   }
   const token = intent(s);
-  s.jumps.value = s.jumps.value.slice(0, -1);
   s.notInChat.value = "";
   s.hit.value = "";
   const r = chatReading(s);
-  if (residentView(s.profileId, s.conversationId) === "chat") r.persistAs(chatViewKey(s));
-  r.restorePosition(last.at);
+  const pop = (window: ChatWindow | null) => {
+    s.jumps.value = s.jumps.value.slice(0, -1);
+    if (residentView(s.profileId, s.conversationId) === "chat") r.persistAs(chatViewKey(s));
+    r.restorePosition(last.at);
+    s.detached.value = window;
+  };
   const { anchorKey, state } = last.at;
   if (last.window || state !== "reading" || !anchorKey || shownIn(s.items.value, anchorKey)) {
-    s.detached.value = last.window;
+    pop(last.window);
     return;
   }
+  // The level stays until its window is read: a cancelled or failed read leaves the window and position on screen.
   void around(s, anchorKey, token).then((read) => {
-    if (!live(s, token)) return;
-    s.detached.value = read ? joined(s, read) : null;
+    if (read === undefined || !live(s, token)) return;
+    pop(read && joined(s, read));
     if (!read) r.follow();
   });
 }

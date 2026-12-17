@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt, generation } from "../src/bridge/events";
 import type { ApiEvent, ChatItem, ChatPage, Conversation, Envelope, Info } from "../src/bridge/types";
 import { replyRequest } from "../src/composer/reply";
-import { leaveChatJumps } from "../src/transcript/resident-chat";
+import { cancelChatJump, leaveChatJumps } from "../src/transcript/resident-chat";
 import { ArtifactCards } from "../src/media/thumbnail";
 import { info } from "../src/shell/data";
 import { attention, attentionState, ingest, observe } from "../src/state/attention";
@@ -17,7 +17,7 @@ import { configureTranscriptAPI } from "../src/state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/completeness";
 import { closeReading, reading, readingKey, savedReading } from "../src/transcript/reading";
 import { ResidentChat } from "../src/transcript/resident";
-import { chatStore } from "../src/transcript/resident-chat";
+import { chatPageRows, chatStore } from "../src/transcript/resident-chat";
 import { residentView, setResidentView } from "../src/transcript/resident-mode";
 import { media } from "../src/transcript/step";
 
@@ -346,6 +346,45 @@ test("Back reads the main window again around the saved row when a refresh repla
   expect(calls.at(-1)).toBe("around:m:9");
   expect([keys(), geo.top, mode(), store.jumps.value.length]).toEqual([["m:8", "m:9", "f:10"], 100, "reading", 0]);
   off();
+});
+
+test("a Back whose re-read of a replaced main window is cancelled or fails keeps its level and the detached window", async () => {
+  for (const outcome of ["cancelled", "failed"]) {
+    all = [input(1), input(3), input(4), input(5), input(6), input(7), input(8), input(9), final(10, 3)];
+    size = 4;
+    adopt(++gen);
+    attentionState.value = {};
+    setResidentView("default", id, "chat");
+    observe("default", [conv()]);
+    const off = await mount();
+    readAt(2);
+    await quote("f:10");
+    const store = chatStore("default", id);
+    const level = store.jumps.value[0];
+    for (let n = 20; n < 40; n++) all.push(input(n));
+    all.push(final(40, 39));
+    send("resident.reply", { run_id: "r39", kind: "final", audience: "local", message_id: 40 });
+    await flush();
+    expect(store.items.value.some((i) => i.key === "m:9")).toBe(false);
+    const app = window.go!.main.App;
+    const read = app.ChatAround;
+    let release!: () => void;
+    app.ChatAround = () => new Promise((ok, fail) => (release = () => (outcome === "failed" ? fail(JSON.stringify({ code: "internal", message: "read failed", retryable: true })) : ok(read("default", id, "m:9", chatPageRows)))));
+    await act(() => back()!.click());
+    if (outcome === "cancelled") cancelChatJump(store);
+    release();
+    await flush();
+    const pending = (reading(readingKey("default", id)) as unknown as { pending: { anchorKey: string } | null }).pending;
+    expect([outcome, keys(), store.jumps.value, back() !== null, pending === null || keys().includes(pending.anchorKey)]).toEqual([outcome, ["m:1", "m:3", "m:4"], [level], true, true]);
+    expect(attention("default", id)).toBe("unread");
+    app.ChatAround = read;
+    await act(() => back()!.click());
+    await flush();
+    expect([outcome, keys(), geo.top, mode(), store.jumps.value.length]).toEqual([outcome, ["m:8", "m:9", "f:10"], 100, "reading", 0]);
+    off();
+    await act(() => render(null, root));
+    closeReading(readingKey("default", id));
+  }
 });
 
 test("replies arriving behind a detached window stay unread until the main window shows them", async () => {
