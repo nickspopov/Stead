@@ -184,7 +184,7 @@ function commandBlock(command: Command, capabilities: readonly string[], selecte
     case "previous-agent":
       return !previousProfile() ? "No previous agent" : voice.value ? "End the voice call first" : undefined;
     case "compact":
-      return selected ? compactBlock(selected) : "Open a conversation first";
+      return selected ? compactBlock(selected, activeStore.value) : "Open a conversation first";
     case "cancel-queued":
     case "context":
     case "details":
@@ -404,9 +404,10 @@ export function Palette({ mode }: { mode: "all" | "find" }) {
   useLayoutEffect(() => input.current?.focus(), []);
 
   const work = workData(store).value;
+  const compactReason = selected && compactBlock(selected, store);
   const local = useMemo(
     () => (mode === "find" ? findEntries(query) : localEntries(query, store, selected)),
-    [mode, query, store, selected, commands.value, info.value, profiles.value, work],
+    [mode, query, store, selected, compactReason, commands.value, info.value, profiles.value, work],
   );
   const entries = [...local, ...(remote?.entries ?? [])].sort((a, b) => sectionOrder.indexOf(a.section) - sectionOrder.indexOf(b.section));
   const enabled = entries.filter((e) => !e.disabled);

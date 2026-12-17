@@ -378,7 +378,7 @@ function listChanged(envelope: Envelope): boolean {
       return true;
     case "snapshot.invalidate": {
       const sections = (event.payload as { sections?: string[] } | undefined)?.sections ?? [];
-      return sections.length === 0 || sections.includes("conversations");
+      return sections.length === 0 || sections.includes("conversations") || sections.includes("model");
     }
     default:
       return false;

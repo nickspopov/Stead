@@ -69,10 +69,13 @@ export interface Outcome {
   selection: ModelSelection;
   status: "sending" | "unknown" | "failed";
   message: string;
+  /** The request id a retry of this same selection reuses; absent when the daemon settled it. */
+  requestID?: string;
 }
 
 const outcomes: ByConversation<Signal<Outcome | null>> = new Map();
-const attempts: ByConversation<Attempt> = new Map();
+/** Per conversation: changes sent and the newest one accepted, so a late acceptance never overrides a newer one. */
+const sequence: ByConversation<{ sent: number; accepted: number }> = new Map();
 
 /** outcomeOf is the conversation's unaccepted model change, null when there is none. */
 export function outcomeOf(store: ProfileStore, conversationID: string): Signal<Outcome | null> {
@@ -82,21 +85,43 @@ export function outcomeOf(store: ProfileStore, conversationID: string): Signal<O
 export const unknownOutcome = "Outcome unknown. Press Enter to try again; the same request id will not apply twice.";
 
 /**
- * change sends model.set for the picker under the conversation's attempt
- * (one request id per selection, kept across picker openings) and records the
- * result in outcomeOf. A stale error leaves nothing: its profile is gone.
+ * change sends model.set for one conversation and records the result in
+ * outcomeOf; every model change of a conversation goes through it.
+ *
+ * Request ids: a change reuses a request id only to retry the same selection
+ * whose outcome is still unresolved (unknown, or a failure that kept its id).
+ * Any newer change replaces that outcome, so a spent or abandoned id is never
+ * sent for a later change: the daemon answers a known id with its old receipt
+ * without applying anything.
+ *
+ * Ordering: only the newest change sent owns the outcome; an older one that
+ * settles later neither shows its result nor replaces the pending selection of
+ * a newer accepted change. A stale error leaves nothing: its profile is gone.
  */
 export async function change(store: ProfileStore, conversationID: string, selection: ModelSelection): Promise<CommitResult> {
   const outcome = outcomeOf(store, conversationID);
+  const order = keyed(sequence, store, conversationID, () => ({ sent: 0, accepted: 0 }));
+  const prior = outcome.peek();
+  const key = keyOf(selection);
+  const retry = prior && prior.status !== "sending" && prior.requestID && keyOf(prior.selection) === key;
+  const attempt: Attempt = retry ? { key, requestID: prior.requestID! } : { key: "", requestID: "" };
+  const seq = ++order.sent;
   outcome.value = { selection, status: "sending", message: "" };
-  const result = await commit(store, conversationID, selection, keyed(attempts, store, conversationID, () => ({ key: "", requestID: "" })));
-  if (outcome.value?.selection !== selection) {
-    return result; // superseded
+  const result = await commit(store, conversationID, selection, attempt, () => {
+    if (seq < order.accepted) {
+      return false;
+    }
+    order.accepted = seq;
+    return true;
+  });
+  if (seq !== order.sent || outcome.peek()?.status !== "sending") {
+    return result; // a newer change owns the outcome
   }
+  const requestID = attempt.key ? attempt.requestID : undefined;
   if ("unknown" in result) {
-    outcome.value = { selection, status: "unknown", message: unknownOutcome };
+    outcome.value = { selection, status: "unknown", message: unknownOutcome, requestID };
   } else if ("error" in result && !bridge.isStale(result.error)) {
-    outcome.value = { selection, status: "failed", message: result.error.message };
+    outcome.value = { selection, status: "failed", message: result.error.message, requestID };
   } else {
     outcome.value = null;
   }
@@ -128,7 +153,7 @@ export function resetPicker(): void {
   catalog = null;
   pending.clear();
   outcomes.clear();
-  attempts.clear();
+  sequence.clear();
   unsubscribe?.();
   unsubscribe = null;
 }
@@ -148,9 +173,10 @@ const keyOf = (s: ModelSelection) => `${s.provider}/${s.model}/${s.thinking ?? "
 
 /**
  * commit sends model.set. Only an accepted or settled receipt becomes the
- * pending selection; an error or an unknown outcome leaves the previous one.
+ * pending selection, and only when accept (if given) agrees; an error or an
+ * unknown outcome leaves the previous one.
  */
-export async function commit(store: ProfileStore, conversationID: string, selection: ModelSelection, attempt: Attempt): Promise<CommitResult> {
+export async function commit(store: ProfileStore, conversationID: string, selection: ModelSelection, attempt: Attempt, accept: () => boolean = () => true): Promise<CommitResult> {
   const key = keyOf(selection);
   if (attempt.key !== key) {
     attempt.key = key;
@@ -175,7 +201,7 @@ export async function commit(store: ProfileStore, conversationID: string, select
     }
     return { error };
   }
-  if (isCurrent(store)) {
+  if (isCurrent(store) && accept()) {
     watch();
     pendingSelection(store, conversationID).value = selection;
   }

@@ -146,16 +146,25 @@ export function Picker(props: PickerProps) {
   const current = shownSelection(props.current, pending);
   const currentEffort = current.thinking ?? "";
   const outcome = outcomeOf(store, conversationID);
-  // An unaccepted change from an earlier opening comes back highlighted with its result, so Enter retries it.
-  const [earlier] = useState(() => (outcome.value && outcome.value.status !== "sending" ? outcome.value : null));
+  // The conversation's unaccepted change, live: one sent from an earlier
+  // opening (even one still sending) is highlighted with its effort until the
+  // owner moves, so Enter retries it; its result shows here once it settles.
+  const live = outcome.value;
+  const final = live && live.status !== "sending" ? live : null;
+  const [touched, setTouched] = useState(false);
+  const shown = useRef<typeof live>(null);
   const id = useId();
   const [catalog, setCatalog] = useState<CatalogModel[]>([]);
   const [catalogError, setCatalogError] = useState("");
   const [query, setQuery] = useState(props.initialQuery ?? "");
   const [active, setActive] = useState(-1);
-  const [effort, setEffort] = useState(earlier?.selection.thinking || currentEffort);
-  const [note, setNote] = useState(earlier?.message ?? "");
-  const busy = outcome.value?.status === "sending";
+  const [chosenEffort, setEffort] = useState<string | null>(null);
+  const effort = chosenEffort ?? ((!touched && live?.selection.thinking) || currentEffort);
+  const [note, setNote] = useState("");
+  const busy = live?.status === "sending";
+  // A refusal of this picker's own choice comes first; otherwise the settled result of the unaccepted change.
+  const message = note || final?.message || "";
+  shown.current = note ? null : final;
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const segment = useRef<HTMLDivElement>(null);
@@ -171,8 +180,9 @@ export function Picker(props: PickerProps) {
       return;
     }
     open.current = false;
-    // A result already shown in this picker has been seen; one still on its way stays for the chips.
-    if (outcome.peek()?.status !== "sending") {
+    // A result this picker showed has been seen; one still on its way, or
+    // one that arrived unseen, stays for the chips.
+    if (shown.current && outcome.peek() === shown.current) {
       outcome.value = null;
     }
     onClose.current(refocus);
@@ -233,7 +243,7 @@ export function Picker(props: PickerProps) {
 
   const groups = useMemo(() => withCurrent(filterModels(catalog, query), catalog, current, query), [catalog, query, current.provider, current.model]);
   const entries = useMemo(() => groups.flatMap((g) => g.models), [groups]);
-  const target = earlier?.selection ?? current;
+  const target = !touched && live ? live.selection : current;
   const currentIndex = entries.findIndex((m) => same(target, m));
   // Before any move: the current model, or the best match of a query.
   const index = entries.length === 0 ? -1 : active < 0 ? (query.trim() ? 0 : Math.max(0, currentIndex)) : Math.min(active, entries.length - 1);
@@ -258,6 +268,7 @@ export function Picker(props: PickerProps) {
 
   const move = (to: number) => {
     setActive(to);
+    setTouched(true);
     setNote("");
   };
 
@@ -273,8 +284,8 @@ export function Picker(props: PickerProps) {
       }
       return;
     }
-    if (same(current, model) && (decided.thinking === "" || decided.thinking === currentEffort)) {
-      finish(); // nothing changes
+    if (!live && same(current, model) && (decided.thinking === "" || decided.thinking === currentEffort)) {
+      finish(); // nothing changes, and no earlier change is unresolved
       return;
     }
     setNote("");
@@ -284,9 +295,7 @@ export function Picker(props: PickerProps) {
     }
     if ("ok" in result) {
       finish();
-    } else {
-      setNote(outcome.peek()?.message ?? "");
-    }
+    } // otherwise the live outcome shows the result
   }
 
   function onSearchKey(e: KeyboardEvent) {
@@ -442,9 +451,14 @@ export function Picker(props: PickerProps) {
           />
         )}
       </div>
-      {note && (
+      {busy && (
+        <p class="picker-note" role="status">
+          {`Changing to ${live!.selection.model}${live!.selection.thinking ? ` · ${live!.selection.thinking}` : ""}…`}
+        </p>
+      )}
+      {message && (
         <p class="picker-error" role="alert">
-          {note}
+          {message}
         </p>
       )}
       <p class="picker-footer">{footer}</p>
@@ -476,7 +490,7 @@ export function ModelChips(props: ModelChipsProps) {
   const opener = useRef<HTMLButtonElement | null>(null);
   const target = outcome && `${outcome.selection.model}${outcome.selection.thinking ? ` · ${outcome.selection.thinking}` : ""}`;
   // A change the picker sent and no longer shows: sending, or a result to open the picker for.
-  const status = !outcome || open ? null : outcome.status === "sending" ? `Changing to ${target}…` : `Not changed to ${target}: ${outcome.message}`;
+  const status = !outcome || open ? null : outcome.status === "sending" ? `Changing to ${target}…` : outcome.status === "unknown" ? `Unconfirmed change to ${target}: ${outcome.message}` : `Not changed to ${target}: ${outcome.message}`;
   const chip = (focus: "model" | "thinking", label: string, tip: string) => (
     <Chip
       label={label}

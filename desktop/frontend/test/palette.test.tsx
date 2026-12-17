@@ -343,6 +343,14 @@ test("every hidden surface has an entry: kernel, capabilities, host processes, c
   const { commandEntries } = await import("../src/palette/palette");
   const { activeStore } = await import("../src/state/profile");
   const selected = activeStore.value.conversations.value[0];
+  const { pendingSelection } = await import("../src/picker/state");
+  const pending = pendingSelection(activeStore.value, selected.id);
+  const compact = (c: Conversation) => commandEntries("", c).find((e) => e.key === "cmd:compact")?.disabled;
+  pending.value = { provider: "agy", model: "managed" };
+  expect(compact(selected)).toMatch(/provider manages/i);
+  pending.value = { provider: "anthropic", model: "standard" };
+  expect(compact({ ...selected, model: { provider: "agy", model: "managed" } })).toBeUndefined();
+  pending.value = null;
   const sections = Object.fromEntries(commandEntries("", selected).map((e) => [e.key.slice(4), { section: e.section, disabled: e.disabled }]));
   const want: [string, string][] = [
     ["kernel", "Diagnostics"],

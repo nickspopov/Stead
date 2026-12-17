@@ -149,7 +149,7 @@ function ConversationMenu({ store, conversation, onClose, anchor }: { store: Pro
     ...(conversation.resident && caps.includes("resident.manage") ? [{ id: "resident-settings", icon: "sliders" as const, label: "Resident settings…", onSelect: openResidentSettings }] : []),
     ...(conversation.resident && caps.includes("resident.inspection") ? [{ id: "resident-board", icon: "home" as const, label: "Resident board", onSelect: () => openResidentBoard(store.profileId) }] : []),
     ...(conversation.cwd ? [{ id: "cwd", icon: "folder" as const, label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
-    ...(!compactBlock(conversation) && available("compact", caps) ? [{ id: "compact", icon: "layers" as const, label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
+    ...(!compactBlock(conversation, store) && available("compact", caps) ? [{ id: "compact", icon: "layers" as const, label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
     { id: "id", icon: "copy" as const, label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
   ];
   return <Menu label="Conversation" items={items} anchor={anchor} align="end" onClose={onClose} />;

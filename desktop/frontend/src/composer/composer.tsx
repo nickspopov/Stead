@@ -14,7 +14,7 @@ import { compactBlock } from "../conversation/compact";
 import { available, register } from "../commands/dispatcher";
 import { pickerRequest } from "../commands/registry";
 import { ModelChips, Picker } from "../picker/picker";
-import { commit, loadCatalog, pickerQuery } from "../picker/state";
+import { change, loadCatalog, pickerQuery } from "../picker/state";
 import { mutationBlock, softKeys } from "../shell/state";
 import { profiles, profileStore, type ProfileStore } from "../state/profile";
 import { reading, readingKey } from "../transcript/reading";
@@ -269,7 +269,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const runCommand = (name: string, args: string) => {
-    const blocked = name === "compact" && compactBlock(conversation);
+    const blocked = name === "compact" && compactBlock(conversation, profileStore(profileId));
     if (blocked) {
       show({ tone: "error", text: blocked });
       return;
@@ -514,7 +514,7 @@ export function ModelControls({ store, conversation, profileDefault, capabilitie
       const exact = models.filter((m) => `${m.provider}/${m.id}` === q || m.id === q);
       if (exact.length === 1) {
         const selection = { provider: exact[0].provider, model: exact[0].id, thinking: "" };
-        if ("ok" in (await commit(store, conversation.id, selection, { key: "", requestID: "" }))) {
+        if ("ok" in (await change(store, conversation.id, selection))) {
           return;
         }
       }

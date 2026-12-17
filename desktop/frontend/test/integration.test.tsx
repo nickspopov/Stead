@@ -159,6 +159,40 @@ test("/model opens the picker prefilled; an exact id sets the model directly", a
   expect(picker(root)).toBeNull();
 });
 
+test("picker A, exact /model B, picker A again: no spent request id is reused, so A ends active", async () => {
+  // Like the host: a request id seen before returns its old receipt and applies nothing.
+  const seen = new Set<unknown>();
+  let actual = "claude-opus-5-5";
+  setModel.mockImplementation((_p, rid, conv, _provider, model) => {
+    if (!seen.has(rid)) {
+      seen.add(rid);
+      actual = model as string;
+    }
+    return Promise.resolve({ generation: 1, profile_id: "default", data: { request_id: rid, command_id: "m", type: "model.set", conversation_id: conv, status: "settled" } });
+  });
+  const root = await mount();
+  await openConversation(root, "c1");
+  const area = await until(() => root.querySelector<HTMLTextAreaElement>(".composer textarea"));
+  const viaPicker = async (n: number) => {
+    typeInto(area, "/model astra");
+    enter(area);
+    const input = await until(() => search(root));
+    await until(() => root.querySelector("[role=option][aria-selected=true] .picker-name")?.textContent === "Astra 6");
+    enter(input);
+    await until(() => setModel.mock.calls.length === n && !picker(root));
+  };
+  await viaPicker(1);
+  typeInto(area, "/model anthropic/claude-opus-5-5");
+  enter(area);
+  await until(() => setModel.mock.calls.length === 2);
+  await until(() => root.querySelector(".chip-model")?.textContent === "claude-opus-5-5");
+  await viaPicker(3);
+  expect(setModel.mock.calls.map((c) => c[4])).toEqual(["gpt-6-astra", "claude-opus-5-5", "gpt-6-astra"]);
+  expect(new Set(setModel.mock.calls.map((c) => c[1])).size).toBe(3);
+  expect(actual).toBe("gpt-6-astra");
+  await until(() => root.querySelector(".chip-model")?.textContent === "gpt-6-astra");
+});
+
 test("a Slack conversation is writable here and says its replies stay local", async () => {
   const root = await mount();
   root.querySelector<HTMLButtonElement>(".sect.fold")!.click(); // Slack starts folded

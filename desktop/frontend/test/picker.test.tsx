@@ -10,7 +10,7 @@ import { adopt } from "../src/bridge/events";
 import type { CatalogModel, Envelope, ModelSelection } from "../src/bridge/types";
 import { filterModels } from "../src/picker/fuzzy";
 import { contextLabel, footer, ModelChips, Picker } from "../src/picker/picker";
-import { resetPicker } from "../src/picker/state";
+import { change, outcomeOf, pendingSelection, resetPicker } from "../src/picker/state";
 import { profileStore } from "../src/state/profile";
 
 const models: CatalogModel[] = [
@@ -453,4 +453,142 @@ test("a change accepted after the picker closed becomes the pending selection; a
   expect(chip("model").classList.contains("unresolved")).toBe(false); // already seen
   await open("model");
   expect(alert()).toBeUndefined();
+});
+
+// A daemon that, like the host, answers a request id it has seen with its old receipt and applies nothing.
+function deduplicatingDaemon() {
+  const seen = new Map<string, string>();
+  let actual = "claude-opus-5-5";
+  setModel.mockImplementation((_p, rid: string, conv: string, _provider: string, model: string) => {
+    if (!seen.has(rid)) {
+      seen.set(rid, model);
+      actual = model;
+    }
+    return Promise.resolve({ generation: 1, profile_id: "default", data: { request_id: rid, command_id: "c", type: "model.set", conversation_id: conv, status: "settled" } });
+  });
+  return { actual: () => actual };
+}
+
+const A: ModelSelection = { provider: "anthropic", model: "claude-fable-5-1", thinking: "medium" };
+const B: ModelSelection = { provider: "openai-codex", model: "gpt-6-astra", thinking: "medium" };
+
+test("A, then /model B, then A again: each accepted change gets its own request id and A ends active", async () => {
+  const daemon = deduplicatingDaemon();
+  await mount();
+  await open("model");
+  await type(search(), "fable");
+  await key(search(), "Enter"); // A from the picker
+  await act(async () => void (await change(profileStore("default"), "c1", B))); // the exact /model path
+  expect(chip("model").textContent).toBe("gpt-6-astra");
+  await open("model");
+  await type(search(), "fable");
+  await key(search(), "Enter"); // A again
+  const ids = setModel.mock.calls.map((c) => c[1]);
+  expect(new Set(ids).size).toBe(3);
+  expect(setModel.mock.calls.map((c) => c[4])).toEqual(["claude-fable-5-1", "gpt-6-astra", "claude-fable-5-1"]);
+  expect(daemon.actual()).toBe("claude-fable-5-1");
+  expect(chip("model").textContent).toBe("claude-fable-5-1");
+});
+
+test("a request id is reused only to retry the same unresolved change", async () => {
+  const store = profileStore("default");
+  const retryable = () => Promise.reject(JSON.stringify({ code: "unavailable", message: "daemon unavailable", retryable: true }));
+  setModel.mockImplementationOnce(retryable).mockImplementationOnce(retryable);
+  await act(async () => void (await change(store, "c1", A)));
+  expect(outcomeOf(store, "c1").value).toMatchObject({ status: "failed", requestID: setModel.mock.calls[0][1] });
+  await act(async () => void (await change(store, "c1", A))); // same change, still unresolved: same id
+  expect(setModel.mock.calls[1][1]).toBe(setModel.mock.calls[0][1]);
+  await act(async () => void (await change(store, "c1", { ...A, thinking: "high" }))); // a different change: new id
+  expect(setModel.mock.calls[2][1]).not.toBe(setModel.mock.calls[0][1]);
+  expect(outcomeOf(store, "c1").value).toBeNull();
+  await act(async () => void (await change(store, "c1", A))); // the abandoned retry is not revived
+  expect(setModel.mock.calls[3][1]).not.toBe(setModel.mock.calls[0][1]);
+  expect(new Set(setModel.mock.calls.map((c) => c[1])).size).toBe(3);
+
+  // A rejection keeps no id either.
+  setModel.mockImplementationOnce(() => Promise.reject(JSON.stringify({ code: "invalid_argument", message: "no", retryable: false })));
+  await act(async () => void (await change(store, "c1", B)));
+  expect(outcomeOf(store, "c1").value).toMatchObject({ status: "failed", requestID: undefined });
+  await act(async () => void (await change(store, "c1", B)));
+  expect(setModel.mock.calls[5][1]).not.toBe(setModel.mock.calls[4][1]);
+});
+
+test("an older change that settles late neither shows its result nor replaces a newer accepted one", async () => {
+  const store = profileStore("default");
+  const late = deferred();
+  setModel.mockImplementationOnce(() => late.promise);
+  let first!: Promise<unknown>;
+  await act(async () => {
+    first = change(store, "c1", A);
+  });
+  await act(async () => void (await change(store, "c1", B)));
+  expect(pendingSelection(store, "c1").value).toEqual(B);
+  await act(async () => {
+    late.resolve({ generation: 1, profile_id: "default", data: { request_id: "x", command_id: "c", type: "model.set", conversation_id: "c1", status: "settled" } });
+    await first;
+  });
+  expect(pendingSelection(store, "c1").value).toEqual(B);
+  expect(outcomeOf(store, "c1").value).toBeNull();
+
+  const failing = deferred();
+  setModel.mockImplementationOnce(() => failing.promise);
+  await act(async () => {
+    first = change(store, "c1", A);
+  });
+  await act(async () => void (await change(store, "c1", B)));
+  await act(async () => {
+    failing.reject(JSON.stringify({ code: "unavailable", message: "late failure", retryable: true }));
+    await first;
+  });
+  expect(outcomeOf(store, "c1").value).toBeNull();
+});
+
+test("reopened while the change is still sending: the picker shows it, then its late result, and clears only what it showed", async () => {
+  await mount();
+  const first = deferred();
+  setModel.mockImplementationOnce(() => first.promise);
+  await open("model");
+  await type(search(), "fable");
+  await key(search(), "Enter");
+  await key(search(), "Escape");
+  await open("model"); // before the daemon answers
+  expect(root.querySelector(".picker [role=status]")!.textContent).toBe("Changing to claude-fable-5-1 · medium…");
+  expect(activeName()).toBe("Claude Fable 5.1");
+  await key(search(), "Enter"); // no second request while the first is unresolved
+  expect(setModel).toHaveBeenCalledTimes(1);
+  await act(async () => first.reject(JSON.stringify({ code: "unavailable", message: "daemon unavailable", retryable: true })));
+  await flush();
+  expect(alert()).toBe("daemon unavailable"); // the late result reaches the open picker
+  expect(root.querySelector(".picker [role=status]")).toBeNull();
+  await key(search(), "Escape");
+  expect(chip("model").classList.contains("unresolved")).toBe(false); // seen
+
+  // Closed again before the answer: an unseen result stays for the chip.
+  const second = deferred();
+  setModel.mockImplementationOnce(() => second.promise);
+  await open("model");
+  await type(search(), "astra");
+  await key(search(), "Enter");
+  await key(search(), "Escape");
+  await open("model");
+  await key(search(), "Escape"); // closed while still sending: nothing to clear
+  await act(async () => second.reject(JSON.stringify({ code: "unavailable", message: "still down", retryable: true })));
+  await flush();
+  expect(chip("model").classList.contains("unresolved")).toBe(true);
+  expect(chip("model").getAttribute("aria-description")).toBe("Not changed to gpt-6-astra · medium: still down");
+});
+
+test("an unknown outcome is labelled unconfirmed, not as a failure", async () => {
+  await mount();
+  await act(() => {
+    outcomeOf(profileStore("default"), "c1").value = { selection: A, status: "unknown", message: "Outcome unknown. Press Enter to try again; the same request id will not apply twice.", requestID: "r1" };
+  });
+  expect(chip("model").getAttribute("aria-description")).toBe(
+    "Unconfirmed change to claude-fable-5-1 · medium: Outcome unknown. Press Enter to try again; the same request id will not apply twice.",
+  );
+  await open("model");
+  expect(activeName()).toBe("Claude Fable 5.1");
+  await key(search(), "Enter");
+  expect(setModel.mock.calls[0][1]).toBe("r1"); // the retry of that same change reuses its id
+  expect(outcomeOf(profileStore("default"), "c1").value).toBeNull();
 });
