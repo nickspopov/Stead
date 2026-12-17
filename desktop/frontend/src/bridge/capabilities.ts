@@ -93,7 +93,7 @@ export interface ContextBudget {
   safety_tokens: number;
   input_limit: number;
   estimated_input_tokens: number;
-  estimate_basis: "usage" | "bytes" | "calibrated";
+  estimate_basis: "reported" | "usage" | "calibrated" | "bytes";
   image_tokens_per_image: number;
   image_bytes: number;
   image_bytes_limit: number;

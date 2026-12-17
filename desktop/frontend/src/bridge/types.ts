@@ -529,14 +529,14 @@ export interface ResidentInspection {
     spans: ResidentSpan[];
     owner_at: string | null;
     turn_at: string | null;
-    /** Estimates. */
+    /** Estimates unless estimate_basis is "reported". */
     budget: {
       context_tokens: number;
       reserved_output_tokens: number;
       safety_tokens: number;
       input_limit: number;
       estimated_input_tokens: number;
-      estimate_basis: "usage" | "bytes" | "calibrated";
+      estimate_basis: "reported" | "usage" | "calibrated" | "bytes";
       byte_input_tokens: number;
       media_tokens: number;
     };

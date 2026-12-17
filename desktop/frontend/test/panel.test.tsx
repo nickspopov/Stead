@@ -4,7 +4,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt } from "../src/bridge/events";
-import type { Conversation, Info } from "../src/bridge/types";
+import type { Conversation, Envelope, Info } from "../src/bridge/types";
 import { SidePanel } from "../src/panel";
 import { backPanel, closePanel, lastPanel, openPanel, panelStack } from "../src/panel/state";
 import { segments } from "../src/panel/subagent";
@@ -177,6 +177,31 @@ test("context: one big number with the meter, the basis as body text, and the co
   expect(root.querySelector("[role=meter]")).not.toBeNull();
   expect(root.querySelector("p.pnote")?.textContent).toMatch(/^Estimate: /);
   expect(button("Compact now")).toBeTruthy();
+});
+
+test("context: an accepted step refetches, including a tool batch, but not its tool calls or results", async () => {
+  const listeners: ((e: Envelope) => void)[] = [];
+  window.runtime = { EventsOn: (_name: string, fn: (e: Envelope) => void) => (listeners.push(fn), () => {}) };
+  profileStore("default").conversations.value = [{ ...conv, resident: { mode: "on", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } } }];
+  const reported = fixture("context");
+  reported.budget.estimate_basis = "reported";
+  const empty = fixture("context");
+  empty.budget.input_limit = 0;
+  empty.budget.estimate_basis = "";
+  app.Context.mockImplementationOnce(() => reply(empty)).mockImplementation(() => reply(reported));
+  await show({ kind: "context", conversationId: id });
+  expect(root.querySelector("p.pnote")?.textContent).toBe("No accepted step yet.");
+  const appended = (role: string, tool_call_id?: string) =>
+    act(() => listeners.forEach((fn) => fn({ generation: profileStore("default").generation, profile_id: "default", event: { seq: 1, cursor: "x:1", conversation_id: id, kind: "message.appended", payload: { id: 1, role, tool_call_id } } })));
+  const calls = app.Context.mock.calls.length;
+  await appended("assistant");
+  await appended("assistant", "call-1");
+  await appended("assistant", "call-2");
+  await appended("tool", "call-1");
+  await appended("user");
+  await flush();
+  expect(app.Context.mock.calls.length).toBe(calls + 1);
+  expect(root.querySelector("p.pnote")?.textContent).toBe("Provider-reported input for the last accepted step.");
 });
 
 test("details: directory, requested vs effective model, instructions and skills", async () => {

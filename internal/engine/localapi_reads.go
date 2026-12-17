@@ -86,8 +86,7 @@ func (e *Engine) ContextInspection(ctx context.Context, id string) (contextmanag
 		return contextmanager.Inspection{}, err
 	} else if resident {
 		last, err := e.Context.LastManifest(ctx, id)
-		// Public inspection uses token units, including legacy receipts.
-		last.Budget.EstimatedInputTokens = last.Budget.Level()
+		last.Budget = last.InspectionBudget()
 		return contextmanager.Inspection{Current: last, LastManifest: last}, err
 	}
 	config, err := e.modelConfig(ctx, id)

@@ -1,6 +1,6 @@
 // Context panel (spec §3.2): the input estimate as one number and a meter, the
 // budget split, the last compaction, Compact now…, and the estimate basis.
-import { useRefreshOn, useResource } from "../agent/resource";
+import { stepAccepted, useRefreshOn, useResource } from "../agent/resource";
 import * as cap from "../bridge/capabilities";
 import { Compaction, estimateCaption } from "../inspector/context";
 import { info } from "../shell/data";
@@ -13,7 +13,7 @@ import { Frame, Loading, resourceKey, viewProps } from "./frame";
 export function ContextView({ conversationId }: { conversationId: string }) {
   const { store, conversation } = viewProps(conversationId);
   const [res, refresh] = useResource<cap.ContextState>(resourceKey(store, conversationId, "context"), () => cap.Context(store.profileId, conversationId));
-  useRefreshOn(store, conversationId, ["run.finished", "memory.committed"], ["context", "model"], refresh);
+  useRefreshOn(store, conversationId, ["run.finished", "memory.committed"], ["context", "model"], refresh, conversation?.resident ? stepAccepted : undefined);
   if (!(info.value?.capabilities ?? []).includes("context")) {
     return (
       <Frame heading="Context">
@@ -29,6 +29,8 @@ export function ContextView({ conversationId }: { conversationId: string }) {
     <Frame lead={<Icon name="layers" size={16} />} heading="Context">
       {!b || !m ? (
         <Loading error={res.error} what="context" />
+      ) : conversation?.resident && b.input_limit === 0 ? (
+        <p class="pnote">No accepted step yet.</p>
       ) : (
         <>
           <section class="sec">
@@ -36,7 +38,7 @@ export function ContextView({ conversationId }: { conversationId: string }) {
               {formatTokens(b.estimated_input_tokens)} <span class="f">of {formatTokens(b.input_limit)} input · {pct ?? "—"}%</span>
             </div>
             <Meter value={(pct ?? 0) / 100} tone={pct !== null && pct >= 70 ? "warn" : "accent"} lg label="Context used" />
-            <p class="pnote">Estimate: {estimateCaption(b)}.</p>
+            <p class="pnote">{estimateCaption(b)}</p>
           </section>
           <section class="sec">
             <KeyValue

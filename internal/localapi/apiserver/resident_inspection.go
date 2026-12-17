@@ -73,7 +73,7 @@ func (s *server) residentInspection(w http.ResponseWriter, r *http.Request) erro
 		c := &localapi.InspectionContext{BuiltAt: nsTime(m.BuiltNS), MemorySHA: m.MemorySHA, PromptVersion: m.PromptVersion, HistoryCount: len(m.HistoryIDs),
 			Folds: []localapi.InspectionLevelCount{}, Spans: []localapi.InspectionSpan{}, OwnerAt: nsTime(m.OwnerNS), TurnAt: nsTime(m.TurnNS),
 			Budget: localapi.InspectionBudget{ContextTokens: b.ContextTokens, ReservedOutputTokens: b.ReservedOutputTokens, SafetyTokens: b.SafetyTokens, InputLimit: b.InputLimit,
-				EstimatedInputTokens: b.Level(), EstimateBasis: b.EstimateBasis, ByteInputTokens: b.ByteInputTokens, MediaTokens: b.MediaTokens}}
+				EstimatedInputTokens: b.EstimatedInputTokens, EstimateBasis: b.EstimateBasis, ByteInputTokens: b.ByteInputTokens, MediaTokens: b.MediaTokens}}
 		if len(m.HistoryIDs) > 0 {
 			c.HistoryFirstID, c.HistoryLastID = m.HistoryIDs[0], m.HistoryIDs[len(m.HistoryIDs)-1]
 		}

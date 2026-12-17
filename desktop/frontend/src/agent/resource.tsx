@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { onUpdate } from "../bridge/events";
-import type { ApiError, Envelope, EventKind } from "../bridge/types";
+import type { ApiError, ApiEvent, Envelope, EventKind } from "../bridge/types";
 import { isStale } from "../bridge/wails";
 import { hhmm } from "../shell/time";
 import { targets, type ProfileStore } from "../state/profile";
@@ -58,12 +58,18 @@ export function useResource<T>(key: string, load: () => Promise<T>): [Resource<T
   return [state, refresh];
 }
 
+/** An accepted step commits one assistant row before any tool calls in its batch. */
+export const stepAccepted = (event: ApiEvent) => {
+  const row = event.payload as { role?: string; tool_call_id?: string } | undefined;
+  return event.kind === "message.appended" && row?.role === "assistant" && !row.tool_call_id;
+};
+
 /**
  * useRefreshOn calls refresh for events of store's profile that name the
  * conversation (or the whole profile, for memory.committed), or that
  * invalidate one of the given snapshot sections.
  */
-export function useRefreshOn(store: ProfileStore, conversationID: string | null, kinds: EventKind[], sections: string[], refresh: () => void) {
+export function useRefreshOn(store: ProfileStore, conversationID: string | null, kinds: EventKind[], sections: string[], refresh: () => void, also?: (event: ApiEvent) => boolean) {
   useEffect(
     () =>
       onUpdate((envelope: Envelope) => {
@@ -77,11 +83,11 @@ export function useRefreshOn(store: ProfileStore, conversationID: string | null,
           if (ours && (named.length === 0 || named.some((s) => sections.includes(s)))) {
             refresh();
           }
-        } else if (ours && kinds.includes(event.kind)) {
+        } else if (ours && (kinds.includes(event.kind) || also?.(event))) {
           refresh();
         }
       }),
-    [store, conversationID],
+    [store, conversationID, also],
   );
 }
 

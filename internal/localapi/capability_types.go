@@ -109,9 +109,10 @@ type MCPToolList struct {
 	Tools        []MCPTool `json:"tools"`
 }
 
-// ContextBudget mirrors context.Budget. EstimateBasis is "usage" (last reported
-// provider prompt size plus a byte estimate of later additions), "calibrated"
-// (a new layout estimated using prior usage) or "bytes".
+// ContextBudget mirrors context.Budget. EstimateBasis is "reported" (the
+// provider prompt size of a Resident's last accepted step), "usage" (last
+// reported provider prompt size plus a byte estimate of later additions),
+// "calibrated" (a new layout estimated using prior usage) or "bytes".
 type ContextBudget struct {
 	ContextTokens        int    `json:"context_tokens"`
 	ReservedOutputTokens int    `json:"reserved_output_tokens"`

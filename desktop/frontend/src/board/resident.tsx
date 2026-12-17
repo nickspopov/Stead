@@ -5,6 +5,7 @@
 // message.
 import "./resident.css";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { stepAccepted } from "../agent/resource";
 import { onUpdate } from "../bridge/events";
 import type { ResidentFoldUsage, ResidentInspection, ResidentInspectionFold, ResidentInspectionPage, ResidentInspectionRun, ResidentMessageMark } from "../bridge/types";
 import { isStale, ResidentInspection as readInspection } from "../bridge/wails";
@@ -273,7 +274,7 @@ function Overview({ data }: { data: ResidentInspection }) {
               value: (
                 <span>
                   <Num value={ctx.budget.estimated_input_tokens} kind="tokens" /> of <Num value={ctx.budget.input_limit} kind="tokens" />{" "}
-                  <span class="t3">estimate from {ctx.budget.estimate_basis}</span>
+                  <span class="t3">{ctx.budget.estimate_basis === "reported" ? "reported by the provider" : `estimate from ${ctx.budget.estimate_basis}`}</span>
                   {ctx.budget.media_tokens > 0 && <span class="t3"> · media estimate: <Num value={ctx.budget.media_tokens} kind="tokens" /></span>}
                 </span>
               ),
@@ -352,6 +353,7 @@ export function ResidentInspectionView({ store, onGone }: { store: ProfileStore;
   const [reload, setReload] = useState(0);
   const [shown, setShown] = useState(visible);
   const [view, setView] = useState<View>("overview");
+  const id = data?.resident_id ?? "";
   const gone = useRef(onGone);
   gone.current = onGone;
 
@@ -360,14 +362,18 @@ export function ResidentInspectionView({ store, onGone }: { store: ProfileStore;
     document.addEventListener("visibilitychange", follow);
     const off = onUpdate((envelope) => {
       if (!targets(store, envelope)) return;
-      const kind = envelope.event?.kind;
+      const event = envelope.event;
+      const kind = event?.kind;
+      if (event && (!id || event.conversation_id === id) && stepAccepted(event)) {
+        setReload((n) => n + 1);
+      }
       if (envelope.state === "connected" || kind === "resync" || kind === "resident.changed") setReload((n) => n + 1);
     });
     return () => {
       document.removeEventListener("visibilitychange", follow);
       off();
     };
-  }, [store]);
+  }, [store, id]);
 
   useEffect(() => {
     if (!shown) return;
@@ -381,7 +387,6 @@ export function ResidentInspectionView({ store, onGone }: { store: ProfileStore;
     };
   }, [store, reload, shown]);
 
-  const id = data?.resident_id ?? "";
   const runs = usePages<ResidentInspectionRun>(store, "runs", id, data?.runs, reload, shown, () => gone.current());
   const folds = usePages<ResidentInspectionFold>(store, "folds", id, data?.folds, reload, shown, () => gone.current());
   const listError = view === "journal" ? runs.error : view === "folds" ? folds.error : "";

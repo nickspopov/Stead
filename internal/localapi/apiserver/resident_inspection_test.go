@@ -122,3 +122,38 @@ func TestResidentInspectionPagesRunsWithoutText(t *testing.T) {
 		}
 	}
 }
+
+// The board and the context route report the same accepted budget in token
+// units: a byte estimate once, a provider count as "reported".
+func TestResidentInspectionBudgetMatchesContextRoute(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	db := d.host.Store
+	id, err := db.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.host.Engine.Context, err = contextmanager.New(d.host.Memory, db, nil, contextmanager.Config{ContextTokens: 12000, ReservedOutputTokens: 200, SafetyTokens: 100, SummaryBytes: 300, Model: "test/test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		prompt, want int
+		basis        string
+	}{{0, 1229, "bytes"}, {2000, 2000, "reported"}} {
+		m := contextmanager.Manifest{BuiltNS: 1, LayoutPolicy: 1, Resolution: &contextmanager.ResolutionState{PromptTokens: tc.prompt},
+			Budget: contextmanager.Budget{EstimateBasis: "bytes", EstimatedInputTokens: 3229, ByteInputTokens: 3229, MediaTokens: 229}}
+		value, _ := json.Marshal(map[string]any{"manifest": m})
+		if err = db.PutState(ctx, "context:projection:"+id, value); err != nil {
+			t.Fatal(err)
+		}
+		var board localapi.ResidentInspection
+		if err = d.client.Do(ctx, "GET", "/v1/profiles/"+localapi.DefaultProfile+"/resident/inspection", nil, &board); err != nil || board.Context == nil {
+			t.Fatalf("board %+v %v", board.Context, err)
+		}
+		state, err := d.client.Context(ctx, id)
+		if b := board.Context.Budget; err != nil || b.EstimatedInputTokens != tc.want || b.EstimateBasis != tc.basis ||
+			state.Budget.EstimatedInputTokens != tc.want || state.Budget.EstimateBasis != tc.basis {
+			t.Fatalf("%+v: board %+v context %+v %v", tc, b, state.Budget, err)
+		}
+	}
+}

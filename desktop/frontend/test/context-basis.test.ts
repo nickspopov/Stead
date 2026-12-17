@@ -14,8 +14,9 @@ const budget = (estimate_basis: ContextBudget["estimate_basis"]): ContextBudget 
   image_bytes_limit: 10485760,
 });
 
-test("context caption names the estimate basis", () => {
-  expect(estimateCaption(budget("usage"))).toBe("last provider-reported prompt + byte estimate of later messages");
-  expect(estimateCaption(budget("bytes"))).toBe("byte estimate, not a provider count");
-  expect(estimateCaption(undefined)).toBe("byte estimate, not a provider count");
+test("context caption names the basis; only reported is exact", () => {
+  expect(estimateCaption(budget("reported"))).toBe("Provider-reported input for the last accepted step.");
+  expect(estimateCaption(budget("usage"))).toBe("Estimate: last provider-reported prompt plus subsequent changes.");
+  expect(estimateCaption(budget("calibrated"))).toBe("Estimate from earlier provider usage; the system prompt or layout has changed since.");
+  expect(estimateCaption(budget("bytes"))).toBe("Byte estimate, not a provider count.");
 });

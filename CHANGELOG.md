@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Resident context views now show the provider's input count for the last accepted step when available. They label estimates separately. The percentage still uses the model's input limit.
+- Small edits to Resident memory or session notes no longer discard the previous measurement of unchanged history. They still invalidate the prompt cache prefix. The next request reserves space for the edit until a new count arrives. Existing conversations keep their layout policy. Ordinary conversations are unchanged.
+
 ## v0.2.8-alpha
 
 ### Changes by default

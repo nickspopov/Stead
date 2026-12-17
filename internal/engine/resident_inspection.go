@@ -22,7 +22,8 @@ type ResidentFoldUsage struct {
 }
 
 // ResidentInspection is the owner's read-only view of the Resident. Context
-// is the last accepted layout, nil before the first; Spans is that layout in
+// is the last accepted layout with its inspection budget, nil before the
+// first; Spans is that layout in
 // order, FoldLevels counts its folds by level and FoldedThroughNS is the time
 // of the last message of its newest fold.
 type ResidentInspection struct {
@@ -141,6 +142,7 @@ func (e *Engine) residentInspectionBase(ctx context.Context) (ResidentInspection
 		return in, err
 	}
 	if last.BuiltNS > 0 {
+		last.Budget = last.InspectionBudget()
 		in.Context = &last
 		for _, fold := range last.Folds {
 			in.Accepted[fold] = true

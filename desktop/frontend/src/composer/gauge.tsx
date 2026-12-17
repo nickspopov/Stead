@@ -1,12 +1,13 @@
-// Context ring of the composer control row (spec §5.5): the daemon's estimate
-// of the next request's input against the input limit. Click opens the
+// Resident shows the last accepted input; other chats estimate the next
+// request. Both use the model input limit. Click opens the
 // Context popover; "Details" opens the side panel. It refetches like the
 // Context panel and keeps the last value on a failed fetch.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { useRefreshOn, useResource } from "../agent/resource";
+import { stepAccepted, useRefreshOn, useResource } from "../agent/resource";
 import * as cap from "../bridge/capabilities";
 import type { Conversation } from "../bridge/types";
+import { estimateCaption } from "../inspector/context";
 import { openPanel } from "../panel/state";
 import { pendingSelection } from "../picker/state";
 import type { ProfileStore } from "../state/profile";
@@ -14,7 +15,7 @@ import { Button, formatPercent, formatTokens, Meter, Popover, Ring, Tooltip } fr
 
 export function ContextGauge({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
   const [res, refresh] = useResource(`${store.generation}/${store.profileId}/${conversation.id}`, () => cap.Context(store.profileId, conversation.id));
-  useRefreshOn(store, conversation.id, ["run.finished", "memory.committed"], ["context", "model"], refresh);
+  useRefreshOn(store, conversation.id, ["run.finished", "memory.committed"], ["context", "model"], refresh, conversation?.resident ? stepAccepted : undefined);
   const pending = pendingSelection(store, conversation.id).value;
   const pendingKey = pending ? `${pending.provider}/${pending.model}/${pending.thinking ?? ""}` : "";
   const seenPending = useRef(pendingKey);
@@ -27,10 +28,11 @@ export function ContextGauge({ store, conversation }: { store: ProfileStore; con
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
 
-  const budget = res.data?.budget;
+  const empty = conversation.resident && res.data?.budget.input_limit === 0;
+  const budget = empty ? undefined : res.data?.budget;
   const share = budget && budget.input_limit > 0 ? (100 * budget.estimated_input_tokens) / budget.input_limit : null;
   const label = share === null ? "—" : formatPercent(share);
-  const tip = budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input` : res.error ? `Refresh failed: ${res.error}` : "Context: measuring…";
+  const tip = empty ? "No accepted step yet" : budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input` : res.error ? `Refresh failed: ${res.error}` : "Context: measuring…";
   return (
     <>
       <Tooltip text={tip}>
@@ -49,9 +51,9 @@ export function ContextGauge({ store, conversation }: { store: ProfileStore; con
       </Tooltip>
       {open && (
         <Popover label="Context" class="context-pop" anchor={button.current} side="top" align="start" onClose={() => setOpen(false)}>
-          <p class="context-big num">{budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input · ${label}` : "Context unknown"}</p>
+          <p class="context-big num">{budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input · ${label}` : empty ? "No accepted step yet" : "Context unknown"}</p>
           {share !== null && <Meter value={share / 100} tone={share >= 70 ? "warn" : "accent"} lg label="Context used" />}
-          {budget && <p class="context-basis">{budget.estimate_basis === "usage" ? "Last provider-reported prompt plus a byte estimate of later messages." : budget.estimate_basis === "calibrated" ? "Estimate for a changed layout using earlier provider usage." : "Byte estimate, not a provider count."}</p>}
+          {budget && <p class="context-basis">{estimateCaption(budget)}</p>}
           {res.error && <p class="context-basis error">Refresh failed: {res.error}</p>}
           {pending && <p class="context-basis">The selected model applies from the next run.</p>}
           <div class="context-acts">

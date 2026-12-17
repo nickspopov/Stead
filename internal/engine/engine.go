@@ -638,8 +638,14 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
-		if u := result.Usage; resident != nil && u != nil && notes.size(history) == 0 && (result.ServedModel == "" || result.ServedModel == config.Model) {
-			if err = notice.RecordResidentUsage(id, config.Provider+"/"+config.Model, int(u.Input+u.CacheRead+u.CacheWrite)); err != nil {
+		if u := result.Usage; resident != nil && u != nil {
+			// Transient notes or another served model make the count true for
+			// this request only: shown, but not reused as an anchor.
+			model := config.Provider + "/" + config.Model
+			if notes.size(history) != 0 || result.ServedModel != "" && result.ServedModel != config.Model {
+				model = ""
+			}
+			if err = notice.RecordResidentUsage(id, model, int(u.Input+u.CacheRead+u.CacheWrite)); err != nil {
 				return "", started, err
 			}
 		}

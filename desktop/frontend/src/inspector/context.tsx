@@ -69,5 +69,11 @@ export function Compaction({ props, state }: { props: ConversationProps; state: 
   );
 }
 
-export const estimateCaption = (b: cap.ContextBudget | undefined) =>
-  b?.estimate_basis === "usage" ? "last provider-reported prompt + byte estimate of later messages" : b?.estimate_basis === "calibrated" ? "changed layout estimated using earlier provider usage" : "byte estimate, not a provider count";
+const basisCaptions: Record<cap.ContextBudget["estimate_basis"], string> = {
+  reported: "Provider-reported input for the last accepted step.",
+  usage: "Estimate: last provider-reported prompt plus subsequent changes.",
+  calibrated: "Estimate from earlier provider usage; the system prompt or layout has changed since.",
+  bytes: "Byte estimate, not a provider count.",
+};
+
+export const estimateCaption = (b: cap.ContextBudget) => basisCaptions[b.estimate_basis];

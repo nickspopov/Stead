@@ -13,6 +13,7 @@ import (
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -149,22 +150,151 @@ func TestResidentInspectionUsesTokenUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		policy int
-		basis  string
-		want   int
-	}{{0, "bytes", 1229}, {1, "bytes", 1229}, {1, "usage", 3229}, {1, "calibrated", 3229}} {
+		policy    int
+		basis     string
+		prompt    int
+		want      int
+		wantBasis string
+	}{{0, "bytes", 0, 1229, "bytes"}, {1, "bytes", 0, 1229, "bytes"}, {1, "usage", 0, 3229, "usage"}, {1, "calibrated", 0, 3229, "calibrated"},
+		{1, "bytes", 2000, 2000, "reported"}, {1, "usage", 2000, 2000, "reported"}} {
 		m := contextmanager.Manifest{BuiltNS: 1, LayoutPolicy: tc.policy, Budget: contextmanager.Budget{EstimateBasis: tc.basis, EstimatedInputTokens: 3229, ByteInputTokens: 3229, MediaTokens: 229}}
+		if tc.policy > 0 {
+			m.Resolution = &contextmanager.ResolutionState{PromptTokens: tc.prompt}
+		}
 		value, _ := json.Marshal(map[string]any{"manifest": m})
 		if err = e.Store.PutState(ctx, "context:projection:"+id, value); err != nil {
 			t.Fatal(err)
 		}
 		view, err := e.ContextInspection(ctx, id)
-		if err != nil || view.Current.Budget.EstimatedInputTokens != tc.want || view.LastManifest.Budget.EstimatedInputTokens != tc.want {
+		if err != nil || view.Current.Budget.EstimatedInputTokens != tc.want || view.Current.Budget.EstimateBasis != tc.wantBasis || view.LastManifest.Budget != view.Current.Budget {
 			t.Fatalf("%+v: %v %+v", tc, err, view)
+		}
+		board, err := e.ResidentInspection(ctx)
+		if err != nil || board.Context == nil || board.Context.Budget != view.Current.Budget {
+			t.Fatalf("%+v: board %v %+v", tc, err, board.Context)
 		}
 		original, err := e.Context.LastManifest(ctx, id)
 		if err != nil || original.Budget != m.Budget {
 			t.Fatal("inspection altered anchor")
 		}
+	}
+}
+
+// Every inspection reports the provider count of the last accepted step: a
+// failed step, Off and a restart keep it; an accepted step without usage
+// falls back to its token estimate.
+func TestResidentInspectionReportsAcceptedPromptTokens(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	var reply func() (provider.Result, error)
+	p := reviewProvider(func(context.Context, provider.Request) (provider.Result, error) { return reply() })
+	e := residentStepEngine(t, path, &stepMemory{revision: "rev-1"}, p, nil)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(e *Engine, tokens int, basis string) {
+		t.Helper()
+		view, err := e.ContextInspection(ctx, id)
+		if err != nil || view.Current.Budget.EstimatedInputTokens != tokens || view.Current.Budget.EstimateBasis != basis {
+			t.Fatalf("context.inspect %+v %v, want %d %s", view.Current.Budget, err, tokens, basis)
+		}
+		board, err := e.ResidentInspection(ctx)
+		if err != nil || board.Context == nil || board.Context.Budget != view.Current.Budget {
+			t.Fatalf("board %v %+v", err, board.Context)
+		}
+	}
+
+	reply = func() (provider.Result, error) {
+		return provider.Result{Text: "answer", Usage: &provider.Usage{Input: 1000, CacheRead: 10, CacheWrite: 5}}, nil
+	}
+	if _, err = e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	check(e, 1015, "reported")
+
+	reply = func() (provider.Result, error) {
+		return provider.Result{}, errors.New("provider failed (provider_failed): down")
+	}
+	if _, err = e.Respond(ctx, id, "second"); err == nil {
+		t.Fatal("provider failure not returned")
+	}
+	check(e, 1015, "reported")
+
+	status := controlStatus(t, e)
+	if _, err = e.ResidentControl(ctx, ResidentControlRequest{ID: id, Epoch: status.Epoch, Mode: store.ResidentOff, Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitControl(t, e, func(s ResidentControlStatus) bool { return s.Mode == store.ResidentOff && !s.Finishing })
+	check(e, 1015, "reported")
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := residentStepEngine(t, path, &stepMemory{revision: "rev-1"}, p, nil)
+	check(restarted, 1015, "reported")
+	status = controlStatus(t, restarted)
+	if _, err = restarted.ResidentControl(ctx, ResidentControlRequest{ID: id, Epoch: status.Epoch, Mode: store.ResidentOn}); err != nil {
+		t.Fatal(err)
+	}
+	reply = func() (provider.Result, error) { return provider.Result{Text: "answer"}, nil }
+	if _, err = restarted.Respond(ctx, id, "third"); err != nil {
+		t.Fatal(err)
+	}
+	_, manifest := accepted(t, restarted, id)
+	check(restarted, manifest.Budget.Level(), manifest.Budget.EstimateBasis)
+	if manifest.Budget.EstimateBasis == "reported" {
+		t.Fatal("unreported step kept the reported basis")
+	}
+}
+
+// A count taken with transient notes or from another served model is shown
+// but carries no model, so the next layout is not anchored on it.
+func TestResidentUnanchoredUsageIsShownNotReused(t *testing.T) {
+	ctx := t.Context()
+	var served string
+	var tokens int64
+	var last provider.Request
+	p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		last = r
+		return provider.Result{Text: "answer", ServedModel: served, Usage: &provider.Usage{Input: tokens}}, nil
+	})
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, p, nil)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Harness, err = harness.New(e.Store, nil); err != nil {
+		t.Fatal(err)
+	}
+	step := func(input string, model string) {
+		t.Helper()
+		if _, err := e.Respond(ctx, id, input); err != nil {
+			t.Fatal(err)
+		}
+		if _, m := accepted(t, e, id); m.Resolution == nil || m.Resolution.Model != model || m.Resolution.PromptTokens != int(tokens) {
+			t.Fatalf("%s: receipt %+v", input, m.Resolution)
+		}
+		view, err := e.ContextInspection(ctx, id)
+		if b := view.Current.Budget; err != nil || b.EstimatedInputTokens != int(tokens) || b.EstimateBasis != "reported" {
+			t.Fatalf("%s: inspection %+v %v", input, b, err)
+		}
+	}
+	tokens = 1000
+	step("first", "test/test")
+	served, tokens = "other", 1100
+	step("second", "")
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A one-token budget ends the goal after this step, without a continuation.
+	if _, err = view.GoalCreate(ctx, "synthetic goal", 1, true); err != nil {
+		t.Fatal(err)
+	}
+	served, tokens = "", 1200
+	step("third", "")
+	if text := last.Messages[len(last.Messages)-1].Text; !strings.Contains(text, "[host goal-status]") {
+		t.Fatalf("no goal note in the request: %q", text)
 	}
 }

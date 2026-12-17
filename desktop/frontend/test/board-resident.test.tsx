@@ -150,6 +150,14 @@ test("selecting reads the overview once, refresh and reconnect read again, a hid
   await act(async () => listeners.forEach((l) => l({ generation: generationNo, profile_id: "default", event: { kind: "resident.changed", conversation_id: "res1" } as Envelope["event"] })));
   await flush();
   expect(inspections()).toHaveLength(4);
+  const accepted = (conversation_id: string) =>
+    act(async () => listeners.forEach((l) => l({ generation: generationNo, profile_id: "default", event: { kind: "message.appended", conversation_id, payload: { role: "assistant", id: 5 } } as Envelope["event"] })));
+  await accepted("other");
+  await flush();
+  expect(inspections()).toHaveLength(4);
+  await accepted("res1");
+  await flush();
+  expect(inspections()).toHaveLength(5);
 });
 
 test("journal and folds page independently with back, and message links open the Resident chat", async () => {
@@ -192,6 +200,19 @@ test("context with a fold between verbatim messages names the stretches and the 
   expect(fact("History")).toBe("14 messages in 2 stretches · #1 to #30");
   expect(fact("Newest fold ends")).toContain("#20");
   expect(fact("Folded to")).toBeUndefined();
+  expect(fact("Input")).toContain("estimate from usage");
+});
+
+test("a reported Resident prompt is not marked as an estimate", async () => {
+  const budget = { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 90_000, estimate_basis: "reported" as const, byte_input_tokens: 0, media_tokens: 0 };
+  app.ResidentInspection.mockImplementationOnce(() =>
+    reply({ ...overview(), context: { built_at: null, memory_sha: "", prompt_version: "1", history_count: 0, history_first_id: 0, history_last_id: 0, folded_through: null, folds: [], spans: [], owner_at: null, turn_at: null, budget } }),
+  );
+  selectedBoard.value = { default: residentBoardScope };
+  await mount();
+  const input = [...root.querySelectorAll("dt")].find((d) => d.textContent === "Input")?.nextElementSibling?.textContent;
+  expect(input).toContain("reported by the provider");
+  expect(input).not.toContain("estimate");
 });
 
 test("a reply for another profile is dropped and a vanished Resident removes the tab", async () => {
