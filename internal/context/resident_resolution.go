@@ -198,7 +198,7 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	if err != nil {
 		return nil, err
 	}
-	c := &residentChoice{index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.Model+"\x00"+system)))}
+	c := &residentChoice{index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system)}
 	c.head, c.tail, c.request = x.windows(settings)
 	limit, _, _ := thresholds(cfg)
 	in := &c.input
@@ -381,7 +381,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		}
 	}
 	var usage store.ModelUsage
-	if last.Resolution != nil {
+	if last.Resolution != nil && last.Resolution.Prefix == residentPrefix(cfg, system) {
 		usage.Model = last.Resolution.Model
 		usage.PromptTokens = last.Resolution.PromptTokens
 	}
@@ -434,7 +434,11 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 				return Assembly{}, err
 			}
 			production = &l
+			w.head = c.headID()
+			w.opening = w.head > 0 && len(c.records) == 0
 		}
+		limit, _, _ := thresholds(cfg)
+		w.emergency = rejected > 0 || result.Diagnostics.Selected.MediaBytes > MaxImageBytes || result.Diagnostics.Selected.Tokens > min(limit, in.Budget.MaxTokens+in.Budget.MaxTokens*35/100)
 		changed, err := w.produce(ctx, production, true, allow)
 		if err != nil {
 			var failure *SummaryFailure
@@ -477,4 +481,8 @@ func (a *Assembly) RecordResidentUsage(id, model string, tokens int) error {
 	}
 	a.Accept["context:projection:"+id] = data
 	return nil
+}
+
+func residentPrefix(cfg Config, system string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.Model+"\x00"+cfg.Thinking+"\x00"+system)))
 }

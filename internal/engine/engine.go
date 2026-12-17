@@ -630,7 +630,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
-		if u := result.Usage; resident != nil && u != nil {
+		if u := result.Usage; resident != nil && u != nil && notes.size(history) == 0 && (result.ServedModel == "" || result.ServedModel == config.Model) {
 			if err = notice.RecordResidentUsage(id, config.Provider+"/"+config.Model, int(u.Input+u.CacheRead+u.CacheWrite)); err != nil {
 				return "", started, err
 			}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -17,7 +19,7 @@ const settingsPath = "/v1/profiles/default/resident/settings"
 func settingsBody(t *testing.T, revision string, preview bool, edit func(settings map[string]any)) string {
 	t.Helper()
 	settings := map[string]any{"slack": map[string]any{"dm": false, "mentions": true}, "autoReply": false, "prompt": "Be brief.", "agreement": true,
-		"budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 6, "prewarmDailyLimit": 24, "prewarmMinutes": 45,
+		"budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 2000, "foldTargetTokens": 1500, "mergeFanIn": 6, "prewarmDailyLimit": 24, "prewarmMinutes": 45,
 		"voiceInstructions": "Call me captain.",
 		"instructions":      map[string]any{"communication": true, "folding": false, "recall": true, "memory": false, "heartbeat": false, "selfManagement": true}}
 	body := map[string]any{"revision": revision, "settings": settings, "preview": preview}
@@ -30,7 +32,12 @@ func settingsBody(t *testing.T, revision string, preview bool, edit func(setting
 
 func settingsRequest(t *testing.T, d *daemon, method, body string) (int, localapi.ResidentSettingsView, localapi.Error) {
 	t.Helper()
-	status, data := raw(t, d, method, settingsPath, body)
+	return settingsRequestAt(t, d, method, settingsPath, body)
+}
+
+func settingsRequestAt(t *testing.T, d *daemon, method, path, body string) (int, localapi.ResidentSettingsView, localapi.Error) {
+	t.Helper()
+	status, data := raw(t, d, method, path, body)
 	var view localapi.ResidentSettingsView
 	var apiErr localapi.Error
 	if status == http.StatusOK {
@@ -48,8 +55,19 @@ func TestResidentSettingsRoutes(t *testing.T) {
 	ctx := context.Background()
 	status, absent, _ := settingsRequest(t, d, http.MethodGet, "")
 	if status != http.StatusOK || absent.Mode != localapi.ResidentModeAbsent || absent.Epoch != 0 || absent.Revision != "" ||
-		absent.Settings.MergeFanIn != 4 || !absent.Settings.AutoReply || absent.Settings.PrewarmDailyLimit != 0 || absent.Settings.PrewarmMinutes != 0 || !strings.HasPrefix(absent.Instructions, "# Instructions") {
+		absent.Settings.MergeFanIn != 6 || absent.Settings.FoldTargetTokens != 2000 || absent.Settings.TailTokens*5 != absent.Settings.BudgetTokens*2 || !absent.Settings.AutoReply || absent.Settings.PrewarmDailyLimit != 0 || absent.Settings.PrewarmMinutes != 0 || !strings.HasPrefix(absent.Instructions, "# Instructions") {
 		t.Fatalf("absent read %d %+v", status, absent)
+	}
+	// The defaults for a chosen model fit its window; a query needs both names.
+	if status, wide, _ := settingsRequestAt(t, d, http.MethodGet, settingsPath+"?provider=codex&model=gpt-5.5", ""); status != http.StatusOK || wide.Mode != localapi.ResidentModeAbsent || wide.Settings.BudgetTokens != 300000 || wide.Settings.TailTokens != 120000 {
+		t.Fatalf("defaults for a wide model %d %+v", status, wide.Settings)
+	}
+	if status, narrow, _ := settingsRequestAt(t, d, http.MethodGet, settingsPath+"?provider="+provider.ClaudeCLIProvider+"&model=opus", ""); status != http.StatusOK ||
+		narrow.Settings.BudgetTokens >= 200000-32000 || narrow.Settings.BudgetTokens <= narrow.Settings.SegmentTokens || narrow.Settings.TailTokens != int(math.Round(float64(narrow.Settings.BudgetTokens)*0.4)) {
+		t.Fatalf("defaults for a 200k model %d %+v", status, narrow.Settings)
+	}
+	if status, _, apiErr := settingsRequestAt(t, d, http.MethodGet, settingsPath+"?provider=codex", ""); status != http.StatusBadRequest || apiErr.Code != localapi.CodeInvalidRequest {
+		t.Fatalf("defaults without a model %d %+v", status, apiErr)
 	}
 	status, preview, _ := settingsRequest(t, d, http.MethodPost, settingsBody(t, "", true, nil))
 	if status != http.StatusOK || preview.Mode != localapi.ResidentModeAbsent || !preview.Settings.Agreement || preview.Settings.MergeFanIn != 6 || !strings.HasSuffix(preview.VoiceCallInstructions, "Call me captain.") ||
@@ -68,6 +86,9 @@ func TestResidentSettingsRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, read, _ := settingsRequest(t, d, http.MethodGet, "")
+	if status, _, apiErr := settingsRequestAt(t, d, http.MethodGet, settingsPath+"?provider=codex&model=gpt-5.5", ""); status != http.StatusBadRequest || apiErr.Code != localapi.CodeInvalidRequest {
+		t.Fatalf("defaults with a Resident %d %+v", status, apiErr)
+	}
 	for name, edit := range map[string]func(map[string]any){
 		"omitted preview":  func(b map[string]any) { delete(b, "preview") },
 		"omitted settings": func(b map[string]any) { delete(b, "settings") },
@@ -95,6 +116,9 @@ func TestResidentSettingsRoutes(t *testing.T) {
 			b["settings"].(map[string]any)["voiceInstructions"] = strings.Repeat("x", 8193)
 		},
 		"write without revision": func(b map[string]any) { b["revision"] = "" },
+		"omitted fold target":    func(b map[string]any) { delete(b["settings"].(map[string]any), "foldTargetTokens") },
+		"fold target at segment": func(b map[string]any) { b["settings"].(map[string]any)["foldTargetTokens"] = 8000 },
+		"both fold sizes":        func(b map[string]any) { b["settings"].(map[string]any)["foldTokens"] = 1000 },
 	} {
 		if status, _, apiErr := settingsRequest(t, d, http.MethodPost, settingsBody(t, read.Revision, false, edit)); status != http.StatusBadRequest || apiErr.Code != localapi.CodeInvalidRequest {
 			t.Fatalf("%s: %d %+v", name, status, apiErr)
@@ -111,7 +135,7 @@ func TestResidentSettingsRoutes(t *testing.T) {
 		!strings.HasSuffix(written.VoiceCallInstructions, "\n\nVoice instructions:\nCall me captain.") || written.VoiceCallInstructions != d.host.Engine.ResidentVoiceInstructions("Call me captain.") {
 		t.Fatalf("write view %+v", written)
 	}
-	if state, _ := d.host.Store.Resident(ctx, id); !state.Settings.Agreement || state.Settings.MergeFanIn != 6 || state.Settings.Prompt != "Be brief." ||
+	if state, _ := d.host.Store.Resident(ctx, id); !state.Settings.Agreement || state.Settings.MergeFanIn != 6 || state.Settings.FoldTargetTokens != 1500 || state.Settings.Prompt != "Be brief." ||
 		state.Settings.PrewarmDailyLimit != 24 || state.Settings.PrewarmMinutes != 45 {
 		t.Fatalf("stored %+v", state.Settings)
 	}

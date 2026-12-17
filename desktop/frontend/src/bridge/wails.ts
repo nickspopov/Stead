@@ -149,6 +149,8 @@ export const ResidentCreate = (p: string, requestID: string, payload: api.Reside
 /** ResidentMode switches On or Off; after a lost reply read Resident again instead of repeating it. */
 export const ResidentMode = (p: string, payload: api.ResidentModeRequest) => scoped<api.Resident>("ResidentMode", p, payload);
 export const ResidentSettings = (p: string) => scoped<api.ResidentSettingsView>("ResidentSettings", p);
+/** ResidentDefaults reads the absent view with the defaults fitted to a model; it refuses while a Resident exists. */
+export const ResidentDefaults = (p: string, provider: string, model: string) => scoped<api.ResidentSettingsView>("ResidentDefaults", p, provider, model);
 export const ResidentSave = (p: string, payload: api.ResidentSettingsRequest) => scoped<api.ResidentSettingsView>("ResidentSave", p, payload);
 export const ResidentHeartbeat = (p: string, payload: api.ResidentHeartbeatRequest) =>
   scoped<api.ResidentHeartbeatReply>("ResidentHeartbeat", p, payload);

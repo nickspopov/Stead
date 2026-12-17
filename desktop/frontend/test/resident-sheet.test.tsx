@@ -9,7 +9,8 @@ import { resetPicker } from "../src/picker/state";
 import { ResidentSheet } from "../src/resident/sheet";
 import { activeProfileId, connection, home, profileStore } from "../src/state/profile";
 
-vi.mock("../src/resident/fields", () => ({
+vi.mock("../src/resident/fields", async (original) => ({
+  ...(await original<typeof import("../src/resident/fields")>()),
   ResidentFields: (p: { settings: ResidentSettings; onChange: (s: ResidentSettings) => void; disabled: boolean }) => (
     <>
       <textarea
@@ -25,6 +26,25 @@ vi.mock("../src/resident/fields", () => ({
         aria-label="Slack DM"
         checked={p.settings.slack.dm}
         onChange={(e) => p.onChange({ ...p.settings, slack: { ...p.settings.slack, dm: (e.target as HTMLInputElement).checked } })}
+      />
+      <input
+        class="bytes-stub"
+        aria-label="Fold byte limit"
+        value={p.settings.foldTokens}
+        onInput={(e) => p.onChange({ ...p.settings, foldTokens: Number((e.target as HTMLInputElement).value) })}
+      />
+      <input class="budget-stub" value={p.settings.budgetTokens} onInput={(e) => p.onChange({ ...p.settings, budgetTokens: Number((e.target as HTMLInputElement).value) })} />
+      <input
+        class="tail-stub"
+        aria-label="Verbatim tail"
+        value={p.settings.tailTokens}
+        onInput={(e) => p.onChange({ ...p.settings, tailTokens: Number((e.target as HTMLInputElement).value) })}
+      />
+      <input
+        class="target-stub"
+        aria-label="Fold target"
+        value={p.settings.foldTargetTokens}
+        onInput={(e) => p.onChange({ ...p.settings, foldTargetTokens: Number((e.target as HTMLInputElement).value) })}
       />
       <input
         class="limit-stub"
@@ -47,6 +67,7 @@ const settings: ResidentSettings = {
   tailTokens: 24000,
   segmentTokens: 16000,
   foldTokens: 2000,
+  foldTargetTokens: 0,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
@@ -98,6 +119,7 @@ beforeEach(() => {
     Models: vi.fn<Handler>(() => reply({ models }, "")),
     Conversations: vi.fn<Handler>(() => reply({ conversations: [{ id: "res", title: "Resident", origin: "local", writable: true, active: false }] })),
     ResidentCreate: vi.fn<Handler>(),
+    ResidentDefaults: vi.fn<Handler>(() => reply(view({ mode: "absent", epoch: 0, revision: "" }))),
     ResidentMode: vi.fn<Handler>(),
     ResidentSave: vi.fn<Handler>(),
     ResidentHeartbeat: vi.fn<Handler>(),
@@ -125,12 +147,13 @@ async function mount() {
   await flush();
 }
 
-function choose(selector: string, value: string) {
-  return act(() => {
+async function choose(selector: string, value: string) {
+  await act(() => {
     const s = $<HTMLSelectElement>(selector)!;
     s.value = value;
     s.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  await flush();
 }
 
 test("opening reads only and offers API-provider models without a preselection", async () => {
@@ -379,4 +402,138 @@ test("cache maintenance edits survive keep when only other settings changed", as
   expect($<HTMLInputElement>(".limit-stub")!.value).toBe("12");
   expect($<HTMLTextAreaElement>(".fields-stub")!.value).toBe("Theirs");
   expect(root.textContent).not.toContain("Cache maintenance changed elsewhere");
+});
+
+test("a fold target change saves with the byte limit kept; a byte limit edit with a target cannot be saved", async () => {
+  await mount();
+  await type(".target-stub", "2000");
+  expect(button("Save settings")!.disabled).toBe(false);
+  await type(".bytes-stub", "3000");
+  expect(button("Save settings")!.disabled).toBe(true);
+  await type(".bytes-stub", "2000");
+  app.ResidentSave.mockImplementationOnce((_p, req) => reply(view({ revision: "r2", settings: (req as { settings: ResidentSettings }).settings })));
+  await click("Save settings");
+  expect(app.ResidentSave.mock.calls[0][1]).toEqual({ revision: "r1", settings: { ...settings, foldTargetTokens: 2000 }, preview: false });
+
+  await type(".target-stub", "0");
+  await type(".bytes-stub", "3000");
+  expect(button("Save settings")!.disabled).toBe(true);
+  await type(".bytes-stub", "2000");
+  expect(button("Save settings")!.disabled).toBe(false);
+});
+
+test("a byte limit edit rebased onto a target set elsewhere cannot be saved; a target edit takes the newest byte limit", async () => {
+  await mount();
+  await type(".bytes-stub", "3000");
+  expect(button("Save settings")!.disabled).toBe(false);
+  settingsView = view({ revision: "r2", settings: { ...settings, foldTargetTokens: 2000 } });
+  await changed(1);
+  await flush();
+  await click("Keep my changes");
+  expect($<HTMLInputElement>(".bytes-stub")!.value).toBe("3000");
+  expect(button("Save settings")!.disabled).toBe(true);
+  await type(".bytes-stub", "2000");
+
+  await type(".target-stub", "0");
+  settingsView = view({ revision: "r3", settings: { ...settings, foldTargetTokens: 2000, foldTokens: 1500 } });
+  await changed(1);
+  await flush();
+  await click("Keep my changes");
+  expect(button("Save settings")!.disabled).toBe(false);
+  app.ResidentSave.mockImplementationOnce(() => reply(view({ revision: "r4" })));
+  await click("Save settings");
+  expect(app.ResidentSave.mock.calls[0][1]).toEqual({ revision: "r3", settings: { ...settings, foldTargetTokens: 0, foldTokens: 1500 }, preview: false });
+});
+
+/** fits answers ResidentDefaults calls on demand, in any order. */
+function fits() {
+  const pending: { model: string; answer: (budget: number) => Promise<void>; fail: (message: string) => Promise<void> }[] = [];
+  app.ResidentDefaults.mockImplementation((_p, _provider, model) =>
+    new Promise((resolve, reject) => {
+      pending.push({
+        model: model as string,
+        answer: async (budget) => {
+          resolve({ generation: 1, profile_id: "default", data: view({ mode: "absent", epoch: 0, revision: "", settings: { ...settings, budgetTokens: budget, tailTokens: budget * 0.4 } }) });
+          await flush();
+        },
+        fail: async (message) => {
+          reject(JSON.stringify({ code: "invalid_request", message, retryable: false }));
+          await flush();
+        },
+      });
+    }),
+  );
+  return pending;
+}
+
+test("choosing a model fits the untouched sizes to it, keeps the owner's edits and waits for the fit before creating", async () => {
+  resident = null;
+  settingsView = view({ mode: "absent", epoch: 0, revision: "" });
+  const pending = fits();
+  app.ResidentCreate.mockImplementation(() => reply({ request_id: "x", command_id: "c", type: "resident.create", conversation_id: "res", status: "settled" }));
+  await mount();
+  await type(".fields-stub", "Mine");
+  await type(".tail-stub", "50000");
+  await choose("#resident-model", "anthropic/opus");
+  expect(app.ResidentDefaults.mock.calls).toEqual([["default", "anthropic", "opus"]]);
+  expect(button("Create and turn on")!.disabled).toBe(true);
+  expect(root.textContent).toContain("Fitting the context sizes");
+  await pending[0].answer(150000);
+  expect(button("Create and turn on")!.disabled).toBe(false);
+  await choose("select[aria-label=Thinking]", "high");
+  expect(app.ResidentDefaults).toHaveBeenCalledTimes(1);
+  await click("Create and turn on");
+  expect(app.ResidentCreate.mock.calls[0][2]).toEqual({
+    name: "Resident", provider: "anthropic", model: "opus", thinking: "high", confirm_on: true,
+    settings: { ...settings, prompt: "Mine", budgetTokens: 150000, tailTokens: 50000 },
+  });
+});
+
+test("an answer for an earlier model choice is dropped; a refused fit is shown and leaves the sizes as they were", async () => {
+  resident = null;
+  settingsView = view({ mode: "absent", epoch: 0, revision: "" });
+  const pending = fits();
+  await mount();
+  await choose("#resident-model", "anthropic/opus");
+  await choose("#resident-model", "openai-codex/astra");
+  await pending[1].answer(300000);
+  await pending[0].answer(150000);
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("120000");
+  expect(button("Create and turn on")!.disabled).toBe(false);
+
+  await type(".tail-stub", "90000");
+  await choose("#resident-model", "anthropic/opus");
+  await pending[2].fail("the context window of 30000 tokens leaves no room");
+  expect($(".error")!.textContent).toContain("leaves no room");
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("90000");
+  expect(button("Create and turn on")!.disabled).toBe(true);
+  await choose("#resident-model", "openai-codex/astra");
+  expect($(".error")).toBeNull();
+  await pending[3].answer(250000);
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("90000");
+});
+
+test("a new Resident's tail follows its budget until the owner sets it", async () => {
+  resident = null;
+  settingsView = view({ mode: "absent", epoch: 0, revision: "" });
+  await mount();
+  await type(".budget-stub", "400000");
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("160000");
+  await type(".tail-stub", "200000");
+  await type(".budget-stub", "450000");
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("200000");
+});
+
+test("an explicit budget survives a matching intermediate model default", async () => {
+  resident = null;
+  settingsView = view({ mode: "absent", epoch: 0, revision: "" });
+  const pending = fits();
+  await mount();
+  await type(".budget-stub", "300000");
+  await choose("#resident-model", "anthropic/opus");
+  await pending[0].answer(300000);
+  await choose("#resident-model", "openai-codex/astra");
+  await pending[1].answer(150000);
+  expect($<HTMLInputElement>(".budget-stub")!.value).toBe("300000");
+  expect($<HTMLInputElement>(".tail-stub")!.value).toBe("120000");
 });

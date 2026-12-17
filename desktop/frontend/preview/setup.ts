@@ -226,5 +226,5 @@ install(daemon, {
     daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });
     return { ...receipt(requestID, id, "conversation.create"), status: "settled" };
   },
-  ...(scenario.resident ? residentBindings({ daemon, fixture: scenario.resident, jobs: scenario.jobs ?? jobs, receipt }) : {}),
+  ...(scenario.resident ? residentBindings({ daemon, fixture: scenario.resident, jobs: scenario.jobs ?? jobs, receipt, models }) : {}),
 });

@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import { generation } from "../src/bridge/events";
 import type { ResidentSettings } from "../src/bridge/types";
-import { Resident, ResidentCreate, ResidentHeartbeat, ResidentInspection, ResidentMode, ResidentSave, ResidentSettings as ReadSettings, SubmitResident, ResidentVoicePreview } from "../src/bridge/wails";
+import { Resident, ResidentCreate, ResidentDefaults, ResidentHeartbeat, ResidentInspection, ResidentMode, ResidentSave, ResidentSettings as ReadSettings, SubmitResident, ResidentVoicePreview } from "../src/bridge/wails";
 import { createWebHost, webGeneration, type WebDeps } from "../src/web/host";
 
 const settings: ResidentSettings = {
@@ -13,6 +13,7 @@ const settings: ResidentSettings = {
   tailTokens: 24000,
   segmentTokens: 16000,
   foldTokens: 2000,
+  foldTargetTokens: 0,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
@@ -42,6 +43,7 @@ test("Resident bindings pass the profile first and their arguments in order", as
   await ResidentCreate("p1", "q1", { name: "Resident", provider: "anthropic", model: "m", confirm_on: true, settings });
   await ResidentMode("p1", { id: "r1", epoch: 2, mode: "off", confirm: true });
   await ReadSettings("p1");
+  await ResidentDefaults("p1", "anthropic", "m");
   await ResidentSave("p1", { revision: "abc", settings, preview: true });
   await ResidentHeartbeat("p1", { id: "r1", epoch: 2, request_id: "q2", name: "beat", prompt: "check in", interval_seconds: 3600, confirm: true });
   await SubmitResident("p1", "q3", "r1", "hello", "follow_up", ["s1"], 2, "f:7");
@@ -53,6 +55,7 @@ test("Resident bindings pass the profile first and their arguments in order", as
     ["ResidentCreate", 3],
     ["ResidentMode", 2],
     ["ResidentSettings", 1],
+    ["ResidentDefaults", 3],
     ["ResidentSave", 2],
     ["ResidentHeartbeat", 2],
     ["SubmitResident", 8],
@@ -60,9 +63,10 @@ test("Resident bindings pass the profile first and their arguments in order", as
     ["ResidentInspection", 3],
     ["ResidentVoicePreview", 2],
   ]);
-  expect(calls[6][1]).toEqual(["p1", "q3", "r1", "hello", "follow_up", ["s1"], 2, "f:7"]);
-  expect(calls[7][1]).toEqual(["p1", 0, 0]);
-  expect(calls[8][1]).toEqual(["p1", 0, 9]);
+  expect(calls[4][1]).toEqual(["p1", "anthropic", "m"]);
+  expect(calls[7][1]).toEqual(["p1", "q3", "r1", "hello", "follow_up", ["s1"], 2, "f:7"]);
+  expect(calls[8][1]).toEqual(["p1", 0, 0]);
+  expect(calls[9][1]).toEqual(["p1", 0, 9]);
 });
 
 function web(respond: (url: string, init: RequestInit) => Response) {
@@ -90,6 +94,7 @@ test("web Resident calls use the contract routes and bodies", async () => {
   const create = { name: "Resident", provider: "anthropic", model: "m", confirm_on: true, settings };
   await App.Resident("p 1");
   await App.ResidentSettings("p 1");
+  await App.ResidentDefaults("p 1", "openai-codex", "gpt 6");
   await App.ResidentMode("p 1", mode);
   await App.ResidentSave("p 1", save);
   await App.ResidentHeartbeat("p 1", beat);
@@ -103,6 +108,7 @@ test("web Resident calls use the contract routes and bodies", async () => {
   expect(sent).toEqual([
     ["GET", `${P}/resident`, undefined],
     ["GET", `${P}/resident/settings`, undefined],
+    ["GET", `${P}/resident/settings?provider=openai-codex&model=gpt+6`, undefined],
     ["POST", `${P}/resident/mode`, mode],
     ["POST", `${P}/resident/settings`, save],
     ["POST", `${P}/resident/heartbeat`, beat],

@@ -37,6 +37,14 @@ func (a *App) ResidentSettings(profile string) (Reply[localapi.ResidentSettingsV
 	})
 }
 
+// ResidentDefaults reads the settings a new Resident on provider/model would
+// start with; the daemon refuses it while a Resident exists.
+func (a *App) ResidentDefaults(profile, provider, model string) (Reply[localapi.ResidentSettingsView], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentSettingsView, error) {
+		return c.ResidentDefaults(ctx, provider, model)
+	})
+}
+
 func (a *App) ResidentSave(profile string, request localapi.ResidentSettingsRequest) (Reply[localapi.ResidentSettingsView], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ResidentSettingsView, error) {
 		return c.ResidentSave(ctx, request)

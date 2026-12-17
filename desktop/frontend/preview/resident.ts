@@ -9,7 +9,7 @@
 import type { Board } from "../src/board/api";
 import { excerpt } from "../src/composer/reply";
 import type {
-  ChatItem, ChatPage, ChatQuote, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
+  CatalogModel, ChatItem, ChatPage, ChatQuote, Conversation, Job, Receipt, Resident, ResidentCreatePayload, ResidentHeartbeatRequest, ResidentInspection,
   ResidentInspectionFold, ResidentInspectionRun, ResidentMode, ResidentModeRequest, ResidentPrewarmRoute, ResidentSettings, ResidentSettingsRequest, ResidentSettingsView,
 } from "../src/bridge/types";
 import type { Row } from "../src/transcript/body";
@@ -33,27 +33,33 @@ const model = { provider: "anthropic", model: "claude-opus-5-5", thinking: "high
 const minutes = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 const failure = (code: string, message: string, details?: Record<string, string>) => JSON.stringify({ code, message, retryable: false, ...(details ? { details } : {}) });
 
+/** The daemon's defaults for a new Resident. */
 const defaults = (): ResidentSettings => ({
   slack: { dm: false, mentions: false },
   autoReply: true,
   prompt: "",
   agreement: false,
-  budgetTokens: 120_000,
-  tailTokens: 24_000,
-  segmentTokens: 16_000,
+  budgetTokens: 300_000,
+  tailTokens: 120_000,
+  segmentTokens: 3_000,
   foldTokens: 2_000,
-  mergeFanIn: 4,
+  foldTargetTokens: 2_000,
+  mergeFanIn: 6,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
   prewarmMinutes: 0,
   voiceInstructions: "",
 });
 
+/** A Resident created before fold targets: its sizes are unchanged and its target stays 0 until the owner sets one. */
+const earlier = (): ResidentSettings => ({ ...defaults(), budgetTokens: 120_000, tailTokens: 24_000, segmentTokens: 16_000, foldTargetTokens: 0, mergeFanIn: 4 });
+
 const units: Record<string, string> = {
   budgetTokens: "estimated tokens of the visible context; folding starts above the smaller of this and the model's input limit",
   tailTokens: "estimated tokens of the newest history kept verbatim in whole message groups: about one token per 3 UTF-8 bytes of text, plus message framing and media; provider request envelopes are not counted",
   segmentTokens: "estimated tokens per folded segment of whole message groups, counted like tailTokens",
-  foldTokens: "UTF-8 bytes at most per fold text",
+  foldTokens: "UTF-8 bytes at most per fold text while foldTargetTokens is 0",
+  foldTargetTokens: "estimated tokens a fold aims for, below segmentTokens and at most 16000; 0: foldTokens caps folds",
   mergeFanIn: "folds of one level merged into one fold of the next level",
   prompt: "UTF-8 bytes, at most 65536",
   autoReply: "true: a run's final text answers its input as usual; false: only explicit actions publish",
@@ -355,10 +361,12 @@ export interface ResidentBindingDeps {
   fixture: ResidentFixture;
   jobs: Job[];
   receipt: (requestID: string, conversationID: string, type: string) => Receipt;
+  /** The catalog; ResidentDefaults fits the budget to a model's window from it. */
+  models: CatalogModel[];
 }
 
 /** residentBindings answers the Resident methods of the bridge from fixture state, as the daemon would. */
-export function residentBindings({ daemon, fixture: f, jobs, receipt }: ResidentBindingDeps): Record<string, (...args: any[]) => unknown> {
+export function residentBindings({ daemon, fixture: f, jobs, receipt, models }: ResidentBindingDeps): Record<string, (...args: any[]) => unknown> {
   const current = () => {
     if (!f.resident) {
       throw failure("not_found", "no Resident in this profile", { reason: "no_resident" });
@@ -378,6 +386,17 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
   return {
     Resident: () => f.resident,
     ResidentSettings: () => view(f),
+    ResidentDefaults: (_p: string, provider: string, id: string) => {
+      if (f.resident) {
+        throw failure("invalid_request", "a Resident exists; its settings are read without a model");
+      }
+      const window = models.find((m) => m.provider === provider && m.id === id)?.context_window;
+      if (!window) {
+        throw failure("invalid_request", `unknown model ${provider}/${id}`);
+      }
+      const budgetTokens = Math.min(300_000, window - 32_000);
+      return view(f, { ...f.settings, budgetTokens, tailTokens: Math.round(0.4 * budgetTokens) });
+    },
     ResidentSave: (_p: string, req: ResidentSettingsRequest) => {
       if (req.preview) {
         return view(f, req.settings);
@@ -387,6 +406,9 @@ export function residentBindings({ daemon, fixture: f, jobs, receipt }: Resident
       }
       if (req.revision !== `rev-${f.revision}`) {
         throw failure("conflict", "the settings changed since they were read; read them again");
+      }
+      if (req.settings.foldTokens !== f.settings.foldTokens && (f.settings.foldTargetTokens !== 0 || req.settings.foldTargetTokens !== 0)) {
+        throw failure("invalid_request", "resident settings: fold tokens change only while the fold target is 0, never with it");
       }
       f.settings = structuredClone(req.settings);
       f.revision++;
@@ -483,7 +505,7 @@ const capabilities = ["resident.manage", "resident.inspection", "resident.chat"]
 /** residentScenario builds the everyday list, and the Resident unless absent. */
 function residentScenario(state: "absent" | "on" | "off", open: string, sidebar: (d: Daemon) => void, prewarm?: ResidentPrewarmRoute, history = 0, variant?: Variant): Scenario {
   const d = new Daemon();
-  const settings = { ...defaults(), prompt, voiceInstructions, slack: { dm: true, mentions: true }, ...(prewarm === "available" ? { prewarmDailyLimit: 8, prewarmMinutes: 45 } : {}) };
+  const settings = { ...earlier(), prompt, voiceInstructions, slack: { dm: true, mentions: true }, ...(prewarm === "available" ? { prewarmDailyLimit: 8, prewarmMinutes: 45 } : {}) };
   const fixture: ResidentFixture = state === "absent"
     ? { resident: null, settings: defaults(), revision: 0, chat: [] }
     : { resident: { id: residentId, mode: state, epoch: 3, }, settings: state === "on" ? settings : { ...settings, slack: { dm: false, mentions: false } }, revision: 7, chat: residentConversation(d, state, 3, history, variant), prewarm };
@@ -497,6 +519,7 @@ function residentScenario(state: "absent" | "on" | "off", open: string, sidebar:
 
 /**
  * residentScenarios: open=resident is the sheet, resident-off its Off confirmation, resident-board the Board tab.
+ * resident-fold-target is the sheet of an earlier Resident whose owner set a fold target.
  * resident-prewarm is the sheet on an available cache maintenance route with an allowance granted,
  * resident-board-prewarm the Board tab on that route. resident-long is the Resident page with a long history.
  * resident-quote-jump opens a quote of an input outside the loaded page (a detached window and Back),
@@ -508,6 +531,11 @@ export const residentScenarios = (sidebar: (d: Daemon) => void): Record<string, 
   "resident-off-confirm": () => residentScenario("on", "resident,resident-off", sidebar),
   "resident-off": () => residentScenario("off", "resident", sidebar),
   "resident-board": () => residentScenario("on", "resident-board", sidebar),
+  "resident-fold-target": () => {
+    const s = residentScenario("on", "resident", sidebar);
+    s.resident!.settings.foldTargetTokens = 2_000;
+    return s;
+  },
   "resident-prewarm": () => residentScenario("on", "resident", sidebar, "available"),
   "resident-board-prewarm": () => residentScenario("on", "resident-board", sidebar, "available"),
   "resident-long": () => residentScenario("on", "", sidebar, undefined, 30),

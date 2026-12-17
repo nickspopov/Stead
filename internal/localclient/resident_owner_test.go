@@ -49,6 +49,7 @@ func TestResidentOwnerCallsUseTheContractRoutes(t *testing.T) {
 	steps := []error{
 		second(c.ResidentMode(ctx, mode)),
 		second(c.ResidentSettings(ctx)),
+		second(c.ResidentDefaults(ctx, "openai-codex", "gpt 6")),
 		second(c.ResidentSave(ctx, save)),
 		second(c.ResidentHeartbeat(ctx, beat)),
 		second(c.ResidentInspection(ctx, 0, 0)),
@@ -69,6 +70,7 @@ func TestResidentOwnerCallsUseTheContractRoutes(t *testing.T) {
 	want := []string{
 		"POST /v1/profiles/p1/resident/mode " + marshal(mode),
 		"GET /v1/profiles/p1/resident/settings ",
+		"GET /v1/profiles/p1/resident/settings?model=gpt+6&provider=openai-codex ",
 		"POST /v1/profiles/p1/resident/settings " + marshal(save),
 		"POST /v1/profiles/p1/resident/heartbeat " + marshal(beat),
 		"GET /v1/profiles/p1/resident/inspection ",

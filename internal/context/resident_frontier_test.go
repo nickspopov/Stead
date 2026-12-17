@@ -76,7 +76,7 @@ func TestProduceAdvancesAndMergesUnderPressure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := writer{m: m, id: id, cfg: residentConfig(), summarize: f.summarize, settings: residentSettings(), epoch: 1, full: true}
+	w := writer{m: m, id: id, cfg: residentConfig(), summarize: f.summarize, settings: residentSettings(), epoch: 1}
 	call := func() (bool, error) { return true, nil }
 	for steps := 0; ; steps++ {
 		before := f.calls()
@@ -94,9 +94,9 @@ func TestProduceAdvancesAndMergesUnderPressure(t *testing.T) {
 	if len(l.folds) < 2 || l.folds[0].FromID != ids[2] {
 		t.Fatalf("folds %+v", l.folds)
 	}
-	folds := len(l.folds)
-	if changed, err := w.produce(ctx, &l, true, call); err != nil || !changed || len(l.folds) >= folds {
-		t.Fatalf("pressure: changed=%v err=%v folds %d -> %d", changed, err, folds, len(l.folds))
+	before := len(l.active)
+	if changed, err := w.produce(ctx, &l, true, call); err != nil || !changed || len(l.active) >= before {
+		t.Fatalf("pressure: changed=%v err=%v held-back rows %d -> %d", changed, err, before, len(l.active))
 	}
 	rebuilt, err := productionFixture(t, m, id, ids[1])
 	if err != nil || !reflect.DeepEqual(foldIDs(rebuilt.folds), foldIDs(l.folds)) || !reflect.DeepEqual(messageIDs(rebuilt.active), messageIDs(l.active)) {

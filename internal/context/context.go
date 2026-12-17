@@ -47,7 +47,6 @@ type State interface {
 	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
 	TimedRange(ctx context.Context, conversation string, first, last int64) ([]store.Message, error)
 	ResidentFoldsAfter(ctx context.Context, conversation string, after int64) ([]store.SummaryRecord, error)
-	ResidentFolds(ctx context.Context, conversation string) ([]store.SummaryRecord, error)
 	WalkResidentHistory(ctx context.Context, conversation string, first int64, visit func([]store.Message) error) error
 	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
 	NextMessageIDs(ctx context.Context, conversation string, after []int64) ([]int64, error)
@@ -70,6 +69,8 @@ func (e *SummaryFailure) Error() string { return e.Err.Error() }
 func (e *SummaryFailure) Unwrap() error { return e.Err }
 
 type Config struct {
+	Thinking             string
+	FoldImages           bool
 	ContextTokens        int
 	ReservedOutputTokens int
 	SafetyTokens         int

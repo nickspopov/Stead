@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -306,8 +305,8 @@ func TestResidentMergeFanInDefaultsWhenOmitted(t *testing.T) {
 		t.Fatalf("zero settings fan-in %d", got)
 	}
 	defaults := DefaultResidentSettings()
-	if data, _ := json.Marshal(defaults); bytes.Contains(data, []byte("mergeFanIn")) || defaults.FanIn() != 4 {
-		t.Fatalf("defaults %s", data)
+	if defaults.FanIn() != 6 {
+		t.Fatalf("defaults fan-in %d", defaults.FanIn())
 	}
 	for fanIn, valid := range map[int]bool{-1: false, 1: false, 2: true, 16: true, 17: false} {
 		settings := DefaultResidentSettings()

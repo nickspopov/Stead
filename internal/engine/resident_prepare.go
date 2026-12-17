@@ -101,5 +101,9 @@ func (e *Engine) prepareFolds(ctx context.Context, id string, epoch int64, confi
 	if current.Provider != config.Provider || current.Model != config.Model {
 		return 0, nil
 	}
-	return e.Context.Prepare(ctx, id, state.Settings, epoch, math.MaxInt)
+	base, err := e.residentPrompt(ctx, id, config, state.Settings)
+	if err != nil {
+		return 0, err
+	}
+	return e.Context.PrepareWithSystem(ctx, id, state.Settings, epoch, math.MaxInt, base)
 }

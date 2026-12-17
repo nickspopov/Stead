@@ -28,6 +28,9 @@ const (
 
 const maxResidentPromptBytes = 64 * 1024
 
+// MaxFoldTargetTokens bounds ResidentSettings.FoldTargetTokens.
+const MaxFoldTargetTokens = 16000
+
 // MaxResidentVoiceInstructionsBytes bounds ResidentSettings.VoiceInstructions.
 const MaxResidentVoiceInstructionsBytes = 8192
 
@@ -63,6 +66,10 @@ type ResidentSettings struct {
 	TailTokens    int           `json:"tailTokens"`
 	SegmentTokens int           `json:"segmentTokens"`
 	FoldTokens    int           `json:"foldTokens"`
+	// FoldTargetTokens is the token goal of one fold; 0 means FoldTokens caps
+	// folds instead. It is stored in its own column, never in the settings
+	// JSON, so decoders that predate it still read that JSON.
+	FoldTargetTokens int `json:"foldTargetTokens,omitempty"`
 	// MergeFanIn is how many records of one level merge into one of the next;
 	// 0 means the default 4.
 	MergeFanIn   int                  `json:"mergeFanIn,omitempty"`
@@ -87,7 +94,7 @@ type ResidentState struct {
 }
 
 func DefaultResidentSettings() ResidentSettings {
-	return ResidentSettings{AutoReply: true, BudgetTokens: 120000, TailTokens: 24000, SegmentTokens: 16000, FoldTokens: 2000,
+	return ResidentSettings{AutoReply: true, BudgetTokens: 300000, TailTokens: 120000, SegmentTokens: 3000, FoldTokens: 2000, FoldTargetTokens: 2000, MergeFanIn: 6,
 		Instructions: ResidentInstructions{Communication: true, Folding: true, Recall: true, Memory: true, Heartbeat: true, SelfManagement: true}}
 }
 
@@ -103,6 +110,8 @@ func (r ResidentSettings) Validate() error {
 		return fmt.Errorf("resident settings: tail and segment must be smaller than the budget: %w", ErrInvalidState)
 	case r.FoldTokens >= r.SegmentTokens:
 		return fmt.Errorf("resident settings: fold must be smaller than the segment: %w", ErrInvalidState)
+	case r.FoldTargetTokens < 0 || r.FoldTargetTokens > MaxFoldTargetTokens || r.FoldTargetTokens >= r.SegmentTokens && r.FoldTargetTokens != 0:
+		return fmt.Errorf("resident settings: fold target must be 0 or a positive goal smaller than the segment and at most %d: %w", MaxFoldTargetTokens, ErrInvalidState)
 	case r.MergeFanIn != 0 && (r.MergeFanIn < 2 || r.MergeFanIn > maxFanIn):
 		return fmt.Errorf("resident settings: merge fan-in must be 2 to %d: %w", maxFanIn, ErrInvalidState)
 	case r.PrewarmDailyLimit < 0 || r.PrewarmDailyLimit > MaxPrewarmDailyLimit:
@@ -138,6 +147,7 @@ func ensureResident(tx *sql.Tx) error {
 		{"epoch", "INTEGER NOT NULL DEFAULT 1 CHECK(epoch>=1)"},
 		{"settings", "TEXT NOT NULL DEFAULT ''"},
 		{"on_since_ns", "INTEGER NOT NULL DEFAULT 0"},
+		{"fold_target_tokens", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if !columns[column.name] {
 			if _, err := tx.Exec("ALTER TABLE resident ADD COLUMN " + column.name + " " + column.definition); err != nil {
@@ -145,12 +155,21 @@ func ensureResident(tx *sql.Tx) error {
 			}
 		}
 	}
-	defaults, err := json.Marshal(DefaultResidentSettings())
+	defaults, target, err := encodeResidentSettings(DefaultResidentSettings())
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE resident SET settings=? WHERE settings=''", string(defaults))
+	_, err = tx.Exec("UPDATE resident SET settings=?,fold_target_tokens=? WHERE settings=''", defaults, target)
 	return err
+}
+
+// encodeResidentSettings splits r into its settings JSON, without
+// FoldTargetTokens, and the fold_target_tokens column.
+func encodeResidentSettings(r ResidentSettings) (string, int, error) {
+	target := r.FoldTargetTokens
+	r.FoldTargetTokens = 0
+	encoded, err := json.Marshal(r)
+	return string(encoded), target, err
 }
 
 // CreateResidentWithState creates the Resident conversation, its catalog state,
@@ -179,7 +198,7 @@ func (s *Store) createResident(ctx context.Context, id, key string, value json.R
 	if err := settings.Validate(); err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(settings)
+	encoded, target, err := encodeResidentSettings(settings)
 	if err != nil {
 		return err
 	}
@@ -193,8 +212,8 @@ func (s *Store) createResident(ctx context.Context, id, key string, value json.R
 	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id) VALUES (?)", id); err != nil {
 		return fmt.Errorf("create resident: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, "INSERT INTO resident(singleton,conversation_id,mode,epoch,settings) VALUES (1,?,?,1,?) ON CONFLICT(singleton) DO NOTHING",
-		id, ResidentOn, string(encoded))
+	result, err := tx.ExecContext(ctx, "INSERT INTO resident(singleton,conversation_id,mode,epoch,settings,fold_target_tokens) VALUES (1,?,?,1,?,?) ON CONFLICT(singleton) DO NOTHING",
+		id, ResidentOn, encoded, target)
 	if err != nil {
 		return fmt.Errorf("create resident: %w", err)
 	}
@@ -219,7 +238,8 @@ func (s *Store) createResident(ctx context.Context, id, key string, value json.R
 func (s *Store) Resident(ctx context.Context, id string) (ResidentState, error) {
 	var state ResidentState
 	var settings string
-	err := s.db.QueryRowContext(ctx, "SELECT mode,epoch,on_since_ns,settings FROM resident WHERE conversation_id=?", id).Scan(&state.Mode, &state.Epoch, &state.OnSinceNS, &settings)
+	var target int
+	err := s.db.QueryRowContext(ctx, "SELECT mode,epoch,on_since_ns,settings,fold_target_tokens FROM resident WHERE conversation_id=?", id).Scan(&state.Mode, &state.Epoch, &state.OnSinceNS, &settings, &target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ResidentState{}, ErrNotFound
 	}
@@ -234,6 +254,7 @@ func (s *Store) Resident(ctx context.Context, id string) (ResidentState, error) 
 	if err = decoder.Decode(new(any)); err != io.EOF {
 		return ResidentState{}, errors.New("resident settings: trailing data")
 	}
+	state.Settings.FoldTargetTokens = target
 	return state, nil
 }
 

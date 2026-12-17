@@ -289,7 +289,7 @@ func TestBuildStepFailureKeepsAcceptedProjection(t *testing.T) {
 			if data, _ := s.GetState(ctx, "context:projection:"+id); len(data) != 0 {
 				t.Fatal("failure wrote the projection")
 			}
-			_, err := s.FoldAt(ctx, id, 1, ids[1])
+			_, err := s.FoldAt(ctx, id, 1, ids[0])
 			if kind == "later" {
 				if err != nil {
 					t.Fatalf("completed fold not kept: %v", err)
@@ -336,7 +336,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fixture's "current request" is the first row; the tail keeps the small exchange.
-	if calls != 1 || !reflect.DeepEqual(built.Manifest.HistoryIDs[1:], ids[2:]) {
+	if calls != 2 || !reflect.DeepEqual(built.Manifest.HistoryIDs[1:], ids[2:]) {
 		t.Fatalf("calls=%d history=%v", calls, built.Manifest.HistoryIDs)
 	}
 	if err = s.PutStates(ctx, built.Accept); err != nil {
@@ -641,7 +641,7 @@ func TestFoldCapCountsUTF8Bytes(t *testing.T) {
 		if !tc.ok && !strings.Contains(err.Error(), fmt.Sprintf("has %d UTF-8 bytes, over the %d allowed", len(tc.text), settings.FoldTokens)) {
 			t.Fatalf("got %v", err)
 		}
-		if _, err := s.FoldAt(ctx, id, 1, ids[1]); tc.ok == errors.Is(err, store.ErrNotFound) {
+		if _, err := s.FoldAt(ctx, id, 1, ids[0]); tc.ok == errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("fold stored=%v for %d bytes", !tc.ok, len(tc.text))
 		}
 	}

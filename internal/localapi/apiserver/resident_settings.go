@@ -19,7 +19,7 @@ func residentStoreSettings(settings localapi.ResidentSettings) (store.ResidentSe
 		Slack:     store.ResidentSlack{DM: settings.Slack.DM, Mentions: settings.Slack.Mentions},
 		AutoReply: settings.AutoReply, Prompt: settings.Prompt, Agreement: settings.Agreement,
 		BudgetTokens: settings.BudgetTokens, TailTokens: settings.TailTokens, SegmentTokens: settings.SegmentTokens,
-		FoldTokens: settings.FoldTokens, MergeFanIn: settings.MergeFanIn,
+		FoldTokens: settings.FoldTokens, FoldTargetTokens: settings.FoldTargetTokens, MergeFanIn: settings.MergeFanIn,
 		Instructions:      store.ResidentInstructions(settings.Instructions),
 		PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
 		VoiceInstructions: settings.VoiceInstructions,
@@ -37,7 +37,7 @@ func (s *server) residentSettingsView(view engine.ResidentSettingsView) localapi
 			Slack:     localapi.ResidentSlack{DM: settings.Slack.DM, Mentions: settings.Slack.Mentions},
 			AutoReply: settings.AutoReply, Prompt: settings.Prompt, Agreement: settings.Agreement,
 			BudgetTokens: settings.BudgetTokens, TailTokens: settings.TailTokens, SegmentTokens: settings.SegmentTokens,
-			FoldTokens: settings.FoldTokens, MergeFanIn: settings.FanIn(),
+			FoldTokens: settings.FoldTokens, FoldTargetTokens: settings.FoldTargetTokens, MergeFanIn: settings.FanIn(),
 			Instructions:      localapi.ResidentInstructions(settings.Instructions),
 			PrewarmDailyLimit: settings.PrewarmDailyLimit, PrewarmMinutes: settings.PrewarmMinutes,
 			VoiceInstructions: settings.VoiceInstructions,
@@ -46,8 +46,20 @@ func (s *server) residentSettingsView(view engine.ResidentSettingsView) localapi
 		VoiceCallInstructions: view.VoiceCallInstructions}
 }
 
+// residentSettings is GET .../resident/settings; with provider and model in
+// the query it shows the defaults a new Resident on that model starts with.
 func (s *server) residentSettings(w http.ResponseWriter, r *http.Request) error {
-	view, err := s.Engine.ResidentSettings(r.Context())
+	query := r.URL.Query()
+	var view engine.ResidentSettingsView
+	var err error
+	if query.Has("provider") || query.Has("model") {
+		view, err = s.Engine.ResidentDefaults(r.Context(), query.Get("provider"), query.Get("model"))
+	} else {
+		view, err = s.Engine.ResidentSettings(r.Context())
+	}
+	if errors.Is(err, store.ErrInvalidState) {
+		return invalid("%v", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -76,6 +88,8 @@ func (s *server) updateResidentSettings(w http.ResponseWriter, r *http.Request) 
 		return apiError(http.StatusConflict, localapi.CodeConflict, err.Error())
 	case errors.Is(err, engine.ErrResidentOff):
 		return apiError(http.StatusForbidden, localapi.CodeReadOnly, err.Error())
+	case errors.Is(err, store.ErrInvalidState):
+		return invalid("%v", err)
 	case err != nil:
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,9 +46,9 @@ func TestResidentSettingsCapability(t *testing.T) {
 	if err = json.Unmarshal(describedCall(t, e, id, "resident.settings", map[string]any{}), &read); err != nil {
 		t.Fatal(err)
 	}
-	describedCall(t, e, id, "resident.settings", map[string]any{"preview": true, "prompt": "p", "budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTokens": 1000, "mergeFanIn": 8, "instructions": map[string]bool{"recall": false}, "revision": read.Revision})
+	describedCall(t, e, id, "resident.settings", map[string]any{"preview": true, "prompt": "p", "budgetTokens": 90000, "tailTokens": 9000, "segmentTokens": 8000, "foldTargetTokens": 1000, "mergeFanIn": 8, "instructions": map[string]bool{"recall": false}, "revision": read.Revision})
 	defaults := store.DefaultResidentSettings()
-	if read.Prewarm != "unsupported" || read.Mode != store.ResidentOn || read.Epoch != 1 || read.Revision == "" || read.Settings.MergeFanIn != 4 || read.Units["foldTokens"] != "UTF-8 bytes at most per fold text" ||
+	if read.Prewarm != "unsupported" || read.Mode != store.ResidentOn || read.Epoch != 1 || read.Revision == "" || read.Settings.MergeFanIn != 6 || read.Units["foldTargetTokens"] == "" ||
 		read.Instructions != residentInstructions(e.Config.MemoryPrompt, defaults, false, "") || !strings.Contains(read.Applies, "next run") {
 		t.Fatalf("read %+v", read)
 	}
@@ -64,6 +65,9 @@ func TestResidentSettingsCapability(t *testing.T) {
 		{"instructions": map[string]bool{"weather": true}, "revision": read.Revision},
 		{"tailTokens": defaults.BudgetTokens, "revision": read.Revision},
 		{"mergeFanIn": 1, "revision": read.Revision},
+		{"foldTokens": 1500, "foldTargetTokens": 1500, "revision": read.Revision},
+		{"foldTokens": 1500, "revision": read.Revision},
+		{"foldTargetTokens": defaults.SegmentTokens, "revision": read.Revision},
 		{"tailTokens": 9000},
 		{"revision": read.Revision},
 	} {
@@ -122,7 +126,7 @@ func TestResidentSettingsCapability(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			next := owner.Settings
-			next.FoldTokens = 1000 + i
+			next.FoldTargetTokens = 1000 + i
 			_, err := e.UpdateResidentSettings(ctx, owner.Revision, next, false)
 			errs <- err
 		}()
@@ -155,11 +159,11 @@ func TestResidentSettingsCapability(t *testing.T) {
 		t.Fatalf("owner read while stopping: %v %+v", err, stopped)
 	}
 	next := stopped.Settings
-	next.FoldTokens = 1500
+	next.FoldTargetTokens = 1500
 	if _, err = e.UpdateResidentSettings(ctx, stopped.Revision, next, false); !errors.Is(err, ErrResidentOff) {
 		t.Fatalf("owner write while stopping: %v", err)
 	}
-	if preview, err := e.UpdateResidentSettings(ctx, stopped.Revision, next, true); err != nil || preview.Settings.FoldTokens != 1500 {
+	if preview, err := e.UpdateResidentSettings(ctx, stopped.Revision, next, true); err != nil || preview.Settings.FoldTargetTokens != 1500 {
 		t.Fatalf("owner preview while stopping: %v %+v", err, preview)
 	}
 	if after, _ := e.ResidentSettings(ctx); after.Settings != current.Settings {
@@ -200,13 +204,13 @@ print(json.dumps({"before": v["settings"]["tailTokens"], "after": w["settings"][
 		Recall        bool
 	}
 	decodeCell(t, requests[1], "c1", &out)
-	if out.Before != 24000 || out.After != 3001 || out.Recall {
+	if out.Before != 120000 || out.After != 3001 || out.Recall {
 		t.Fatalf("cell saw %+v", out)
 	}
 	if run := latestResidentRun(t, e, id); run.Reply != "auto" {
 		t.Fatalf("the run in progress lost its admitted autoReply: %+v", run)
 	}
-	if requests[1].System != requests[0].System || !strings.Contains(requests[0].System, "verbatim tail 24000 tokens") || !strings.Contains(requests[0].System, "## Recall") {
+	if requests[1].System != requests[0].System || !strings.Contains(requests[0].System, "verbatim tail 120000 tokens") || !strings.Contains(requests[0].System, "## Recall") {
 		t.Fatal("the admitted prompt changed within the run")
 	}
 	reply = func(n int) (provider.Result, error) {
@@ -329,7 +333,7 @@ func TestResidentSettingsWithoutResident(t *testing.T) {
 	e.Config.MemoryPrompt = "# Memory and continuity\nMemory body."
 	defaults := store.DefaultResidentSettings()
 	read, err := e.ResidentSettings(ctx)
-	if err != nil || read.Mode != ResidentAbsent || read.Epoch != 0 || read.Revision != "" || read.Settings.MergeFanIn != 4 ||
+	if err != nil || read.Mode != ResidentAbsent || read.Epoch != 0 || read.Revision != "" || read.Settings != defaults ||
 		read.Instructions != residentInstructions(e.Config.MemoryPrompt, defaults, false, "") {
 		t.Fatalf("absent read: %v %+v", err, read)
 	}
@@ -352,6 +356,121 @@ func TestResidentSettingsWithoutResident(t *testing.T) {
 	}
 	if _, err = e.Store.ResidentID(ctx); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a settings call created a Resident: %v", err)
+	}
+	// A window too small for the default budget lowers it to the window less
+	// the Resident prompt and the tools' room; the tail is 40% of it.
+	e.Models = []provider.Model{{Provider: "default", ID: "parent", ContextWindow: 200_000}, {Provider: "small", ID: "s", ContextWindow: 36_000}, {Provider: "wide", ID: "w", ContextWindow: 1_000_000}}
+	e.ResolveModel = func(_ context.Context, selector string) (string, string, error) {
+		for _, m := range e.Models {
+			if m.Provider+"/"+m.ID == selector {
+				return m.Provider, m.ID, nil
+			}
+		}
+		return "", "", errors.New("unknown model")
+	}
+	e.Config.ResidentSystem = strings.Repeat("house ", 1000)
+	system, err := e.residentPrompt(ctx, residentPreviewSession, e.Config, defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := 200_000 - len(system)/3 - residentToolsRoomTokens
+	if fitted, err := e.ResidentDefaults(ctx, "default", "parent"); err != nil || fitted.Settings.BudgetTokens != budget || fitted.Settings.TailTokens != int(math.Round(float64(budget)*0.4)) ||
+		fitted.Settings.SegmentTokens != defaults.SegmentTokens || fitted.Settings.FoldTargetTokens != defaults.FoldTargetTokens {
+		t.Fatalf("fitted defaults for %d: %v %+v", budget, err, fitted.Settings)
+	}
+	// The model chosen for a new Resident, not the home default, sets the fit.
+	if wide, err := e.ResidentDefaults(ctx, "wide", "w"); err != nil || wide.Mode != ResidentAbsent || wide.Revision != "" || wide.Settings != defaults {
+		t.Fatalf("wide model defaults: %v %+v", err, wide.Settings)
+	}
+	if narrow, err := e.ResidentDefaults(ctx, "default", "parent"); err != nil || narrow.Settings.BudgetTokens != budget {
+		t.Fatalf("chosen model defaults: %v %+v", err, narrow.Settings)
+	}
+	for _, pair := range [][2]string{{"small", "s"}, {"nobody", "x"}, {"", "w"}, {"wide", ""}, {"wide", "wide/w"}} {
+		if view, err := e.ResidentDefaults(ctx, pair[0], pair[1]); !errors.Is(err, store.ErrInvalidState) {
+			t.Fatalf("%v: %v %+v", pair, err, view.Settings)
+		}
+	}
+	if _, err := e.ResidentDefaults(ctx, "small", "s"); err == nil || !strings.Contains(err.Error(), "window of 36000 tokens") {
+		t.Fatalf("small window: %v", err)
+	}
+	// The absent form stays accessible even with an unsuitable default.
+	e.Config.Provider, e.Config.Model = "small", "s"
+	if view, err := e.ResidentSettings(ctx); err != nil || view.Settings != defaults {
+		t.Fatalf("initial defaults: %+v %v", view, err)
+	}
+	if view, err := e.ResidentDefaults(ctx, "wide", "w"); err != nil || view.Settings != defaults {
+		t.Fatalf("wide selection: %+v %v", view, err)
+	}
+	e.Config.Provider, e.Config.Model = "default", "parent"
+	if _, err := e.Store.CreateResident(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ResidentDefaults(ctx, "wide", "w"); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatalf("defaults with a Resident: %v", err)
+	}
+}
+
+// foldTokens and foldTargetTokens change one at a time, and the byte cap only
+// while no target is set; the owner's full replacement is compared with the
+// stored settings, and a legacy row keeps its byte cap until changed.
+func TestResidentFoldSizeEdits(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	id, err := e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := store.DefaultResidentSettings()
+	legacy.FoldTargetTokens, legacy.MergeFanIn = 0, 0
+	state, err := e.Store.Resident(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.UpdateResidentSettings(ctx, id, state.Epoch, state.Settings, legacy); err != nil {
+		t.Fatal(err)
+	}
+	read, err := e.ResidentSettings(ctx)
+	if err != nil || read.Settings.FoldTargetTokens != 0 || read.Settings.FoldTokens != 2000 || !strings.Contains(read.Instructions, "at most 2000 UTF-8 bytes each") {
+		t.Fatalf("legacy read: %v %+v", err, read.Settings)
+	}
+	encoded, err := json.Marshal(read)
+	if err != nil || !strings.Contains(string(encoded), `"foldTargetTokens":0`) {
+		t.Fatalf("missing zero target: %s (%v)", encoded, err)
+	}
+	both := read.Settings
+	both.FoldTokens, both.FoldTargetTokens = 1500, 1500
+	if _, err = e.UpdateResidentSettings(ctx, read.Revision, both, true); !errors.Is(err, store.ErrInvalidState) || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("both at once: %v", err)
+	}
+	bytes := read.Settings
+	bytes.FoldTokens = 1500
+	read, err = e.UpdateResidentSettings(ctx, read.Revision, bytes, false)
+	if err != nil {
+		t.Fatalf("byte cap without a target: %v", err)
+	}
+	read, err = e.ResidentSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := read.Settings
+	target.FoldTargetTokens = 2500
+	if read, err = e.UpdateResidentSettings(ctx, read.Revision, target, false); err != nil || !strings.Contains(read.Instructions, "about 2500 estimated tokens each") {
+		t.Fatalf("target: %v %q", err, read.Instructions)
+	}
+	read, err = e.ResidentSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bytes = read.Settings
+	bytes.FoldTokens = 1000
+	if _, err = e.UpdateResidentSettings(ctx, read.Revision, bytes, true); !errors.Is(err, store.ErrInvalidState) || !strings.Contains(err.Error(), "unused") {
+		t.Fatalf("byte cap under a target: %v", err)
+	}
+	if _, err = settingsCall(e, id, map[string]any{"foldTokens": 1000, "revision": read.Revision}); err == nil || !strings.Contains(err.Error(), "unused") {
+		t.Fatalf("Resident byte cap under a target: %v", err)
+	}
+	if got, _ := e.Store.Resident(ctx, id); got.Settings.FoldTokens != 1500 || got.Settings.FoldTargetTokens != 2500 {
+		t.Fatalf("a refused edit changed settings: %+v", got.Settings)
 	}
 }
 

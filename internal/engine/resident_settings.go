@@ -7,9 +7,65 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/nickspopov/stead/internal/store"
 )
+
+// residentToolsRoomTokens is the part of the model window that a new
+// Resident's default budget leaves for tool definitions.
+const residentToolsRoomTokens = 32_000
+
+// residentDefaults are the settings a new Resident on config's model starts
+// with: the store defaults, with the budget lowered where the model window
+// less the Resident prompt and residentToolsRoomTokens is smaller, and a
+// verbatim tail of 40% of that budget. A window that leaves no valid budget
+// is an error wrapping store.ErrInvalidState.
+func (e *Engine) residentDefaults(ctx context.Context, config Config) (store.ResidentSettings, error) {
+	settings := store.DefaultResidentSettings()
+	model, err := e.catalogModel(ctx, config)
+	if err != nil {
+		return store.ResidentSettings{}, err
+	}
+	system, err := e.residentPrompt(ctx, residentPreviewSession, config, settings)
+	if err != nil {
+		return store.ResidentSettings{}, err
+	}
+	window := contextWindow(config, model)
+	// Estimated tokens count about 3 UTF-8 bytes of text each, as in the units.
+	room := window - len(system)/3 - residentToolsRoomTokens
+	if room <= settings.SegmentTokens {
+		return store.ResidentSettings{}, fmt.Errorf("resident settings: %s/%s has a window of %d tokens, which leaves %d for the context after the Resident prompt and %d for tools; a Resident needs more than one segment of %d: %w",
+			config.Provider, config.Model, window, room, residentToolsRoomTokens, settings.SegmentTokens, store.ErrInvalidState)
+	}
+	settings.BudgetTokens = min(settings.BudgetTokens, room)
+	settings.TailTokens = int(math.Round(float64(settings.BudgetTokens) * 0.4))
+	return settings, nil
+}
+
+// ResidentDefaults is the view of the settings a new Resident on provider
+// and model would start with; there must be no Resident yet.
+func (e *Engine) ResidentDefaults(ctx context.Context, provider, model string) (ResidentSettingsView, error) {
+	if _, err := e.Store.ResidentID(ctx); err == nil {
+		return ResidentSettingsView{}, fmt.Errorf("resident settings: a Resident exists; defaults for a model are only for creating one: %w", store.ErrInvalidState)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return ResidentSettingsView{}, err
+	}
+	if provider == "" || model == "" || strings.Contains(model, "/") || e.ResolveModel == nil {
+		return ResidentSettingsView{}, fmt.Errorf("resident settings: defaults need a provider and a bare model: %w", store.ErrInvalidState)
+	}
+	config := e.defaultConfig()
+	var err error
+	if config.Provider, config.Model, err = e.ResolveModel(ctx, provider+"/"+model); err != nil {
+		return ResidentSettingsView{}, fmt.Errorf("resident settings: %w: %w", store.ErrInvalidState, err)
+	}
+	settings, err := e.residentDefaults(ctx, config)
+	if err != nil {
+		return ResidentSettingsView{}, err
+	}
+	return e.absentResidentSettingsView(ctx, settings)
+}
 
 // ResidentSettingsPatch names the Resident settings the Resident may change
 // with resident.settings; an omitted field keeps its value. Agreement, mode,
@@ -22,6 +78,7 @@ type ResidentSettingsPatch struct {
 	TailTokens        *int                       `json:"tailTokens,omitempty"`
 	SegmentTokens     *int                       `json:"segmentTokens,omitempty"`
 	FoldTokens        *int                       `json:"foldTokens,omitempty"`
+	FoldTargetTokens  *int                       `json:"foldTargetTokens,omitempty"`
 	MergeFanIn        *int                       `json:"mergeFanIn,omitempty"`
 	Instructions      *ResidentInstructionsPatch `json:"instructions,omitempty"`
 	PrewarmMinutes    *int                       `json:"prewarmMinutes,omitempty"`
@@ -62,11 +119,26 @@ type ResidentSettingsView struct {
 	VoiceCallInstructions string `json:"voiceCallInstructions"`
 }
 
+// Keep zero visible in the agent API, even though legacy settings omit
+// the token target from their persisted encoding and revision digest.
+func (v ResidentSettingsView) MarshalJSON() ([]byte, error) {
+	type view ResidentSettingsView
+	type settings struct {
+		store.ResidentSettings
+		Target int `json:"foldTargetTokens"`
+	}
+	return json.Marshal(struct {
+		view
+		Settings settings `json:"settings"`
+	}{view(v), settings{v.Settings, v.Settings.FoldTargetTokens}})
+}
+
 var residentSettingUnits = map[string]string{
 	"budgetTokens":      "estimated tokens of the visible context; folding starts above the smaller of this and the model's input limit (context.inspect reports it as compactAt)",
 	"tailTokens":        "estimated tokens of the newest history kept verbatim in whole message groups: about one token per 3 UTF-8 bytes of text, plus message framing and media; provider request envelopes are not counted",
-	"segmentTokens":     "estimated tokens per folded segment of whole message groups, counted like tailTokens",
-	"foldTokens":        "UTF-8 bytes at most per fold text",
+	"segmentTokens":     "estimated tokens of text per closed segment of whole message groups with at least 4 messages; media does not count",
+	"foldTokens":        "UTF-8 bytes at most per fold text, used only while foldTargetTokens is 0",
+	"foldTargetTokens":  "estimated tokens a fold aims at, below segmentTokens and at most 16000; 0 caps folds at foldTokens bytes instead. Change one of foldTokens and foldTargetTokens at a time; foldTokens changes only while foldTargetTokens is 0",
 	"mergeFanIn":        "folds of one level merged into one fold of the next level",
 	"prompt":            "UTF-8 bytes, at most 65536",
 	"autoReply":         "true: a run's final text answers its input as usual; false: only explicit actions publish",
@@ -109,6 +181,7 @@ func (p ResidentSettingsPatch) apply(s store.ResidentSettings) store.ResidentSet
 	set(&s.TailTokens, p.TailTokens)
 	set(&s.SegmentTokens, p.SegmentTokens)
 	set(&s.FoldTokens, p.FoldTokens)
+	set(&s.FoldTargetTokens, p.FoldTargetTokens)
 	set(&s.MergeFanIn, p.MergeFanIn)
 	set(&s.PrewarmMinutes, p.PrewarmMinutes)
 	if i := p.Instructions; i != nil {
@@ -166,11 +239,13 @@ func (e *Engine) absentResidentSettingsView(ctx context.Context, settings store.
 }
 
 // ResidentSettings returns the owner's view of the Resident settings, also
-// while it is stopping or Off. Without a Resident it shows the defaults a new
-// one would start with, with mode ResidentAbsent and no revision.
+// while it is stopping or Off. Without a Resident it shows the unfitted defaults,
+// with mode ResidentAbsent and no revision.
 func (e *Engine) ResidentSettings(ctx context.Context) (ResidentSettingsView, error) {
 	id, err := e.Store.ResidentID(ctx)
 	if errors.Is(err, store.ErrNotFound) {
+		// The profile default may not be usable for a Resident. The form
+		// requests a fit only after the owner chooses a model.
 		return e.absentResidentSettingsView(ctx, store.DefaultResidentSettings())
 	}
 	if err != nil {
@@ -230,6 +305,9 @@ func (e *Engine) updateResidentSettings(ctx context.Context, id, revision string
 		}
 	}
 	next := change(state.Settings)
+	if err = state.Settings.ValidateFoldEdit(next); err != nil {
+		return ResidentSettingsView{}, err
+	}
 	if err = next.Validate(); err != nil {
 		return ResidentSettingsView{}, err
 	}

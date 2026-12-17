@@ -10,16 +10,20 @@ import (
 // request carries every field explicitly: decoding refuses an omitted,
 // null or unknown field at any level.
 type ResidentSettings struct {
-	Slack         ResidentSlack        `json:"slack"`
-	AutoReply     bool                 `json:"autoReply"`
-	Prompt        string               `json:"prompt"`
-	Agreement     bool                 `json:"agreement"`
-	BudgetTokens  int                  `json:"budgetTokens"`
-	TailTokens    int                  `json:"tailTokens"`
-	SegmentTokens int                  `json:"segmentTokens"`
-	FoldTokens    int                  `json:"foldTokens"`
-	MergeFanIn    int                  `json:"mergeFanIn"`
-	Instructions  ResidentInstructions `json:"instructions"`
+	Slack         ResidentSlack `json:"slack"`
+	AutoReply     bool          `json:"autoReply"`
+	Prompt        string        `json:"prompt"`
+	Agreement     bool          `json:"agreement"`
+	BudgetTokens  int           `json:"budgetTokens"`
+	TailTokens    int           `json:"tailTokens"`
+	SegmentTokens int           `json:"segmentTokens"`
+	FoldTokens    int           `json:"foldTokens"`
+	// FoldTargetTokens is the estimated tokens a fold aims at; 0 caps folds
+	// at FoldTokens UTF-8 bytes instead. A change edits one of the two, and
+	// FoldTokens only while FoldTargetTokens is 0.
+	FoldTargetTokens int                  `json:"foldTargetTokens"`
+	MergeFanIn       int                  `json:"mergeFanIn"`
+	Instructions     ResidentInstructions `json:"instructions"`
 	// PrewarmDailyLimit is the owner's grant of cache maintenance requests
 	// per UTC day, 0 to 36. PrewarmMinutes is 0 (off) or 40 to 50 idle
 	// minutes; a positive value needs a positive PrewarmDailyLimit.

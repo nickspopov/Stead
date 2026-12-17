@@ -18,6 +18,9 @@ const clipEnd = 2000
 // transcript renders history for the summarizer: a header per message with
 // its ID, role, source and tool, never provider data or image bytes.
 func transcript(messages []store.Message) (string, error) {
+	return renderTranscript(messages, false, true)
+}
+func renderTranscript(messages []store.Message, native, clipTools bool) (string, error) {
 	var out strings.Builder
 	for _, m := range messages {
 		label := m.Role
@@ -60,18 +63,18 @@ func transcript(messages []store.Message) (string, error) {
 				}
 			}
 		}
-		if m.ToolCallID != "" {
+		if clipTools && m.ToolCallID != "" {
 			text = clipMiddle(text, m.ID)
 		}
 		fmt.Fprintf(&out, "[m%d %s]\n%s\n", m.ID, label, text)
-		if len(m.Images) > 0 {
+		if !native && len(m.Images) > 0 {
 			var images []json.RawMessage
 			if err := json.Unmarshal(m.Images, &images); err != nil {
 				return "", fmt.Errorf("invalid history image metadata: %w", err)
 			}
 			fmt.Fprintf(&out, "[%d image(s) omitted; metadata only, do not infer their content]\n", len(images))
 		}
-		if len(m.Audio) > 0 {
+		if !native && len(m.Audio) > 0 {
 			out.WriteString("[audio omitted; do not infer its content]\n")
 		}
 		out.WriteString("\n")

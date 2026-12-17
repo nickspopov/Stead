@@ -24,6 +24,7 @@ const base = (): ResidentSettings => ({
   tailTokens: 24000,
   segmentTokens: 16000,
   foldTokens: 2000,
+  foldTargetTokens: 0,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,
@@ -303,4 +304,73 @@ test("job controls are disabled with a reason while the Resident is not On", asy
   for (const label of ["Pause", "Cancel"]) expect(button(label)!.disabled).toBe(true);
   await click(button("Pause")!);
   expect(app.JobControl).not.toHaveBeenCalled();
+});
+
+const target = () => input<HTMLInputElement>("rf-foldTargetTokens");
+const bytesField = () => root.querySelector<HTMLInputElement>("#rf-foldTokens");
+const alert = () => root.querySelector(".rf-folds [role=alert]");
+
+test("an earlier Resident keeps target 0 and its byte limit; other edits never opt it in", async () => {
+  const onChange = vi.fn();
+  await show(<ResidentFields profileId="default" view={view()} settings={base()} onChange={onChange} disabled={false} />);
+  expect(target().value).toBe("0");
+  expect(bytesField()!.value).toBe("2000");
+  expect(root.querySelector(".rf-dormant")).toBeNull();
+  await type(input("rf-budgetTokens"), "90000");
+  expect(onChange).toHaveBeenLastCalledWith({ ...base(), budgetTokens: 90000 });
+  await type(target(), "16001");
+  expect(root.textContent).toContain("Enter a whole number from 0 to 16000; 0 stays");
+  expect(onChange).toHaveBeenCalledTimes(1);
+  await type(target(), "2500");
+  expect(onChange).toHaveBeenLastCalledWith({ ...base(), foldTargetTokens: 2500 });
+});
+
+test("a target hides the byte limit and keeps its value; 0 shows it again", async () => {
+  const onChange = vi.fn();
+  const opted = { ...base(), foldTargetTokens: 2000 };
+  await show(<ResidentFields profileId="default" view={view()} settings={opted} onChange={onChange} disabled={false} />);
+  expect(bytesField()).toBeNull();
+  expect(root.querySelector(".rf-dormant")!.textContent).toContain("byte limit of 2,000 bytes is kept but unused");
+  expect(alert()).toBeNull();
+
+  await show(<ResidentFields profileId="default" view={view({ settings: opted })} settings={opted} onChange={onChange} disabled={false} />);
+  await type(target(), "0");
+  expect(onChange).toHaveBeenLastCalledWith(base());
+  await show(<ResidentFields profileId="default" view={view({ settings: opted })} settings={base()} onChange={onChange} disabled={false} />);
+  expect(bytesField()!.value).toBe("2000");
+  expect(alert()).toBeNull();
+});
+
+test("a byte limit edit together with a target is refused with the field kept in view; a new Resident may set both", async () => {
+  const both = { ...base(), foldTokens: 3000, foldTargetTokens: 2000 };
+  await show(<ResidentFields profileId="default" view={view()} settings={both} onChange={() => {}} disabled={false} />);
+  expect(bytesField()!.value).toBe("3000");
+  expect(alert()!.textContent).toContain("save a target change separately");
+
+  const opted = { ...base(), foldTargetTokens: 2000 };
+  await show(<ResidentFields profileId="default" view={view({ settings: opted })} settings={{ ...base(), foldTokens: 3000 }} onChange={() => {}} disabled={false} />);
+  expect(alert()).not.toBeNull();
+
+  await show(<ResidentFields profileId="default" view={view()} settings={{ ...base(), foldTokens: 3000 }} onChange={() => {}} disabled={false} />);
+  expect(alert()).toBeNull();
+
+  await show(<ResidentFields profileId="default" view={view({ mode: "absent", revision: "", settings: opted })} settings={{ ...both, foldTargetTokens: 0 }} onChange={() => {}} disabled={false} />);
+  expect(bytesField()!.value).toBe("3000");
+  expect(alert()).toBeNull();
+});
+
+test("a target change is previewed by the daemon; an answer for an earlier draft is not shown", async () => {
+  const answers: ((v: unknown) => void)[] = [];
+  app.ResidentSave.mockImplementation((p, req) => new Promise((done) => answers.push(() => done({ generation: 1, profile_id: p, data: { ...view(), settings: (req as { settings: ResidentSettings }).settings, instructions: `target ${(req as { settings: ResidentSettings }).settings.foldTargetTokens}` } }))));
+  await show(<ResidentFields profileId="default" view={view()} settings={{ ...base(), foldTargetTokens: 2000 }} onChange={() => {}} disabled={false} />);
+  await flush(300);
+  expect(app.ResidentSave.mock.calls[0][1]).toEqual({ revision: "rev1", settings: { ...base(), foldTargetTokens: 2000 }, preview: true });
+  await show(<ResidentFields profileId="default" view={view()} settings={{ ...base(), foldTargetTokens: 3000 }} onChange={() => {}} disabled={false} />);
+  answers[0](null);
+  await flush();
+  expect(block()).toBeNull();
+  await flush(300);
+  answers[1](null);
+  await flush();
+  expect(block()!.textContent).toBe("target 3000");
 });

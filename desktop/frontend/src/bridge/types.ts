@@ -323,7 +323,10 @@ export interface ResidentSettings {
   budgetTokens: number;
   tailTokens: number;
   segmentTokens: number;
+  /** UTF-8 bytes at most per fold; it applies only while foldTargetTokens is 0 and is kept unchanged otherwise. */
   foldTokens: number;
+  /** Estimated tokens a fold aims for, below segmentTokens and at most 16,000; 0 = foldTokens caps folds instead. */
+  foldTargetTokens: number;
   mergeFanIn: number;
   instructions: ResidentInstructions;
   /** Cache maintenance requests per UTC day, 0..36; the owner's grant, 0 = none. */

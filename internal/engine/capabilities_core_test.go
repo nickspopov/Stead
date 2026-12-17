@@ -105,7 +105,7 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 		"agents.rename":          {"name", "child_id"}, "agents.delete": {"child_id"},
 		"agents.broadcast":  {"text", "dedup_key"},
 		"agents.send":       {"recipient_id", "dedup_key", "text"},
-		"resident.settings": {"autoReply", "slack", "prompt", "budgetTokens", "tailTokens", "segmentTokens", "foldTokens", "mergeFanIn", "instructions", "prewarmMinutes", "voiceInstructions", "revision", "preview"},
+		"resident.settings": {"autoReply", "slack", "prompt", "budgetTokens", "tailTokens", "segmentTokens", "foldTokens", "foldTargetTokens", "mergeFanIn", "instructions", "prewarmMinutes", "voiceInstructions", "revision", "preview"},
 		"resident.reply":    {"text", "to", "artifacts"}, "resident.react": {"emoji", "to"}, "resident.action": {"id"}, "resident.restore_routing": {}, "resident.turn_off": {},
 	}
 	for method, keys := range cases {

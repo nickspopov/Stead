@@ -67,12 +67,20 @@ func TestResidentInstructionsTrackSettingsAndSlack(t *testing.T) {
 		t.Fatal("a disabled communication note still speaks of Slack")
 	}
 	settings = store.DefaultResidentSettings()
-	settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTokens = 91000, 17000, 13000, 1500
+	settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTargetTokens = 91000, 17000, 13000, 1200
 	got := residentInstructions("", settings, false, "")
-	for _, want := range []string{"budget of 91000 tokens", "the newest 17000 estimated tokens", "segments of about 13000 estimated tokens", "at most 1500 UTF-8 bytes", "context budget 91000 tokens, verbatim tail 17000 tokens, segment 13000 tokens, fold 1500"} {
+	for _, want := range []string{"budget of 91000 tokens", "up to about 4000 tokens", "the newest 17000 estimated tokens", "at least 4 messages and about 13000 estimated tokens of text",
+		"media does not count", "holds back the newest closed segment", "folds of closed segments, about 1200 estimated tokens each, from your system prompt, memory and earlier folds, without tools",
+		"context budget 91000 tokens, verbatim tail 17000 tokens, segment 13000 tokens, fold about 1200 estimated tokens each."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("instructions lack %q", want)
 		}
+	}
+	// A legacy row without a target keeps its byte cap.
+	settings.FoldTokens, settings.FoldTargetTokens = 1500, 0
+	got = residentInstructions("", settings, false, "")
+	if !strings.Contains(got, "folds of closed segments, at most 1500 UTF-8 bytes each,") || !strings.Contains(got, "fold at most 1500 UTF-8 bytes each.") || strings.Contains(got, "1200") {
+		t.Errorf("legacy fold size: %q", got)
 	}
 }
 

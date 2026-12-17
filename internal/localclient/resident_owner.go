@@ -3,6 +3,7 @@ package localclient
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/nickspopov/stead/internal/localapi"
@@ -33,6 +34,12 @@ func (c *Client) ResidentMode(ctx context.Context, request localapi.ResidentMode
 // before a Resident exists.
 func (c *Client) ResidentSettings(ctx context.Context) (localapi.ResidentSettingsView, error) {
 	return get[localapi.ResidentSettingsView](c, ctx, c.scoped("/resident/settings"), nil)
+}
+
+// ResidentDefaults reads the defaults a new Resident on provider and model
+// starts with, fitted to that model's window; only while there is no Resident.
+func (c *Client) ResidentDefaults(ctx context.Context, provider, model string) (localapi.ResidentSettingsView, error) {
+	return get[localapi.ResidentSettingsView](c, ctx, c.scoped("/resident/settings"), url.Values{"provider": {provider}, "model": {model}})
 }
 
 // ResidentSave writes the full settings at the revision read, or with Preview

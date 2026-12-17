@@ -21,6 +21,7 @@ const settings: ResidentSettings = {
   tailTokens: 24000,
   segmentTokens: 16000,
   foldTokens: 2000,
+  foldTargetTokens: 0,
   mergeFanIn: 4,
   instructions: { communication: true, folding: true, recall: true, memory: true, heartbeat: true, selfManagement: true },
   prewarmDailyLimit: 0,

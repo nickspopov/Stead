@@ -8,6 +8,10 @@ Resident conversations now choose which parts of history to show verbatim and wh
 
 ### Resident context
 
+- New Residents start with a budget of up to 300,000 tokens fitted to the chosen model, a recent window of 40%, a 3,000-token text segment, a 2,000-token fold target and six folds per merge. Existing settings are not converted. Set `foldTargetTokens` to 0 to use `foldTokens` as a hard UTF-8 byte limit. Edit the byte limit separately while the target is off. Clients sending complete settings must include the target.
+- Preparation uses the conversation model, its system context, committed memory, notes, opening and up to 40,000 estimated tokens of earlier context. It has no tools. The first merge revisits original messages; higher merges revisit the sources of their children. Up to ten images can accompany a request, subject to byte and context limits; audio is described by metadata only. This extra context can increase provider usage.
+- Media no longer closes text segments. Background preparation holds back the newest complete segment. The opening gets its own record when a new tree first needs a fold, but stays verbatim. Under hard pressure shorter segments are possible.
+
 - Raw exchanges and selected folds appear in chronological order. The opening, recent exchanges and the latest request stay verbatim. Each fold identifies its model, dates and source messages. Showing a past permission again does not renew it.
 - The selector weighs detail, age, cache reuse and the cost of changing an accepted layout. Preparing a summary or merging several does not by itself change what the agent sees. Discarded steps do not advance the layout.
 - Resident inspection shows raw ranges and selected folds separately. In `context.inspect`, `historyIDs` may have gaps and `summaryThrough` is the latest selected fold endpoint, not a claim about every older message.

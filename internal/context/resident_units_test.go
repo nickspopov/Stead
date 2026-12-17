@@ -108,10 +108,14 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	}
 
 	grow(140000)
+	if n, err := m.Prepare(ctx, id, settings, 1, 100); err != nil || n != 0 {
+		t.Fatalf("held-back segment wrote %d records: %v", n, err)
+	}
+	grow(200000)
 	history = rows()
 	calls, err := m.Prepare(ctx, id, settings, 1, 100)
-	if err != nil || calls != 1 {
-		t.Fatalf("~140k: prepared %d records (%v)", calls, err)
+	if err != nil || calls != 2 {
+		t.Fatalf("~200k: prepared %d records (%v)", calls, err)
 	}
 	index, err := m.sourceIndex(ctx, id, cfg)
 	if err != nil {
@@ -126,9 +130,9 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, largest := 0, 0
+	end := 0
 	for _, g := range parts {
-		largest = max(largest, weigh(history[g.start:g.end]))
+
 		if history[g.end-1].ID == first.ThroughID && g.complete {
 			end = g.end
 		}
@@ -136,8 +140,12 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	if end == 0 {
 		t.Fatalf("the segment ends inside a group at [m%d]", first.ThroughID)
 	}
-	if size := weigh(history[head:end]); size > settings.SegmentTokens || size <= settings.SegmentTokens-largest {
-		t.Fatalf("first segment has %d tokens, groups up to %d", size, largest)
+	if segment, full, err := segmentEnd(history[head:], settings.SegmentTokens); err != nil || !full || head+segment != end {
+		t.Fatalf("wrong first segment end %d, want %d: %v", end, head+segment, err)
+	}
+	opening, err := db.FoldAt(ctx, id, 1, history[0].ID)
+	if err != nil || opening.ThroughID != history[head-1].ID {
+		t.Fatalf("opening not covered exactly: %+v %v", opening, err)
 	}
 	if after := weigh(history[end:]); after < settings.TailTokens {
 		t.Fatalf("preparation left %d tokens after the segment", after)

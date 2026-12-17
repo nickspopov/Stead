@@ -23,13 +23,23 @@ export interface ResidentFieldsProps {
 export const PROMPT_LIMIT = 64 * 1024;
 export const VOICE_INSTRUCTIONS_LIMIT = 8 * 1024;
 
-const sizes: { key: "budgetTokens" | "tailTokens" | "segmentTokens" | "foldTokens" | "mergeFanIn"; label: string }[] = [
+/** Mirrors the store limit on foldTargetTokens. */
+export const FOLD_TARGET_MAX = 16_000;
+
+const sizes: { key: "budgetTokens" | "tailTokens" | "segmentTokens" | "mergeFanIn"; label: string }[] = [
   { key: "budgetTokens", label: "Context budget" },
   { key: "tailTokens", label: "Verbatim tail" },
   { key: "segmentTokens", label: "Segment size" },
-  { key: "foldTokens", label: "Fold size" },
   { key: "mergeFanIn", label: "Folds per merge" },
 ];
+
+/**
+ * foldConflict mirrors the daemon's rule for an existing Resident: the byte limit
+ * may change only while the fold target is 0 both before and after the save.
+ */
+export function foldConflict(saved: ResidentSettings, draft: ResidentSettings): boolean {
+  return draft.foldTokens !== saved.foldTokens && (saved.foldTargetTokens !== 0 || draft.foldTargetTokens !== 0);
+}
 
 const notes: { key: keyof ResidentInstructions; label: string }[] = [
   { key: "communication", label: "Communication" },
@@ -261,6 +271,55 @@ function WholeNumber(props: { id: string; max: number; value: number; disabled: 
 }
 
 /**
+ * Folds sets the fold target and, while it is 0, the byte limit. A positive target
+ * keeps the byte limit unchanged and hides it, unless this draft edited it.
+ */
+function Folds({ view, settings, set, disabled }: { view: ResidentSettingsView; settings: ResidentSettings; set: (patch: Partial<ResidentSettings>) => void; disabled: boolean }) {
+  const units = view.units ?? {};
+  const edited = settings.foldTokens !== view.settings.foldTokens;
+  return (
+    <div class="rf-sizes rf-folds">
+      <div class="rf-size">
+        <label class="as-label" for="rf-foldTargetTokens">
+          Fold target
+        </label>
+        <WholeNumber id="rf-foldTargetTokens" max={FOLD_TARGET_MAX} value={settings.foldTargetTokens} disabled={disabled} onChange={(n) => set({ foldTargetTokens: n })} />
+        {units.foldTargetTokens && <p class="as-note">{units.foldTargetTokens}</p>}
+        <p class="as-note">Estimated tokens each new fold aims for, below the segment size; thin material gets less. 0 caps folds by the byte limit instead.</p>
+      </div>
+      {settings.foldTargetTokens === 0 || edited ? (
+        <div class="rf-size">
+          <label class="as-label" for="rf-foldTokens">
+            Fold byte limit
+          </label>
+          <input
+            id="rf-foldTokens"
+            class="field-input"
+            type="number"
+            min={1}
+            step={1}
+            value={settings.foldTokens}
+            disabled={disabled}
+            onInput={(e) => set({ foldTokens: parseInt((e.target as HTMLInputElement).value, 10) || 0 })}
+          />
+          {units.foldTokens && <p class="as-note">{units.foldTokens}</p>}
+          <p class="as-note">Hard limit in UTF-8 bytes while the target is 0; a longer fold is rejected.</p>
+        </div>
+      ) : (
+        <p class="as-note rf-dormant">
+          With a target, the byte limit of {settings.foldTokens.toLocaleString("en-US")} bytes is kept but unused; a target of 0 applies it again.
+        </p>
+      )}
+      {view.mode !== "absent" && foldConflict(view.settings, settings) && (
+        <p class="as-note err" role="alert">
+          Change the byte limit only while the target is 0 and stays 0, and save a target change separately. Restore one of them to save.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * CacheMaintenance offers the owner's allowance only on an available route.
  * Elsewhere it only explains why, and lets the owner clear an allowance
  * granted earlier; before creation there is no route to offer.
@@ -447,6 +506,7 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
             </div>
           ))}
         </div>
+        <Folds view={view} settings={settings} set={set} disabled={disabled} />
         <CacheMaintenance view={view} settings={settings} set={set} disabled={disabled} />
       </details>
 

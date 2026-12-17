@@ -175,6 +175,7 @@ export function createWebHost(deps: WebDeps) {
     ResidentCreate: (p, rid: string, payload: unknown) => command(p, rid, "resident.create", "", payload),
     ResidentMode: (p, payload: unknown) => json(`${P(p)}/resident/mode`, payload),
     ResidentSettings: (p) => get(`${P(p)}/resident/settings`),
+    ResidentDefaults: (p, provider: string, model: string) => get(`${P(p)}/resident/settings`, { provider, model }),
     ResidentSave: (p, payload: unknown) => json(`${P(p)}/resident/settings`, payload),
     ResidentHeartbeat: (p, payload: unknown) => json(`${P(p)}/resident/heartbeat`, payload),
     ResidentInspection: (p, runsBefore: number, foldsBefore: number) =>

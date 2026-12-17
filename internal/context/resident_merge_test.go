@@ -69,6 +69,7 @@ type fakeFolds struct {
 	mu            sync.Mutex
 	folds, merges int
 	lastMerge     string
+	mergePrompts  []string
 }
 
 func (f *fakeFolds) summarize(_ context.Context, prompt string) (string, error) {
@@ -77,6 +78,7 @@ func (f *fakeFolds) summarize(_ context.Context, prompt string) (string, error) 
 	if strings.Contains(prompt, "Merge your own consecutive folds") {
 		f.merges++
 		f.lastMerge = prompt
+		f.mergePrompts = append(f.mergePrompts, prompt)
 		return fmt.Sprintf("I merged part %d.", f.merges), nil
 	}
 	f.folds++
@@ -228,6 +230,37 @@ func lastRequest(t *testing.T, s *store.Store, id string) int64 {
 	return 0
 }
 
+// opening returns the conversation's opening record: the one level 1 record
+// that starts at the first message and covers only the protected head. It
+// keeps the archive continuous, is written once, and is never selected or
+// merged.
+func opening(t *testing.T, s *store.Store, id string, built Assembly) (store.SummaryRecord, bool) {
+	t.Helper()
+	first := historyIDs(t, s, id)[0]
+	var found []store.SummaryRecord
+	for _, r := range records(t, s, id) {
+		if r.FromID == first {
+			found = append(found, r)
+		}
+	}
+	if len(found) == 0 {
+		return store.SummaryRecord{}, false
+	}
+	r := found[0]
+	if len(found) != 1 || r.Level != 1 || slices.Contains(built.Manifest.Folds, r.ID) {
+		t.Fatalf("opening records %+v, selected %v", found, built.Manifest.Folds)
+	}
+	if built.Manifest.Resolution != nil && built.Manifest.Resolution.Head != 0 && r.ThroughID != built.Manifest.Resolution.Head {
+		t.Fatalf("opening %+v does not end at the head [m%d]", r, built.Manifest.Resolution.Head)
+	}
+	for _, o := range records(t, s, id) {
+		if o.Level > 1 && o.FromID <= r.ThroughID {
+			t.Fatalf("record %+v merges the opening %+v", o, r)
+		}
+	}
+	return r, true
+}
+
 // round prepares in the background, builds a step and accepts it, and
 // returns it with the summarizer calls the build itself made.
 func round(t *testing.T, m *Manager, s *store.Store, id string, settings store.ResidentSettings, f *fakeFolds) (Assembly, int) {
@@ -284,8 +317,8 @@ func TestResidentGrowthStaysBoundedAcrossRestart(t *testing.T) {
 	var accepted Assembly
 	var high int64
 	known := 0
-	for r := range 24 {
-		if r == 12 {
+	for r := range 28 {
+		if r == 14 {
 			if err = db.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -372,10 +405,26 @@ func TestResidentGrowthStaysBoundedAcrossRestart(t *testing.T) {
 	if l1 <= 103 || top < 2 {
 		t.Fatalf("%d L1 records, visible levels %v", l1, shown)
 	}
-	// Merges are written from the children: headers with ranges, dates and
-	// the writing model, and the children's text.
-	if !strings.Contains(f.lastMerge, ", written by fake/model-a): [m") || !strings.Contains(f.lastMerge, " (UTC") || !strings.Contains(f.lastMerge, "\nI merged part ") && !strings.Contains(f.lastMerge, "\nI did part ") {
-		t.Fatalf("merge prompt:\n%s", f.lastMerge)
+	// A merge reads the sources one level below its children: an L2 the
+	// messages, higher levels the grandchildren with their headers (ranges,
+	// dates, writing model) and text.
+	var fromMessages, fromFolds int
+	for _, prompt := range f.mergePrompts {
+		transcript, folds := strings.Contains(prompt, "<<<TRANSCRIPT "), strings.Contains(prompt, "<<<FOLDS ")
+		switch {
+		case transcript && !folds && strings.Contains(prompt, "request ") && strings.Contains(prompt, "answer "):
+			fromMessages++
+		case folds && !transcript && strings.Contains(prompt, ", written by fake/model-a): [m") && strings.Contains(prompt, " (UTC") && (strings.Contains(prompt, "\nI merged part ") || strings.Contains(prompt, "\nI did part ")):
+			fromFolds++
+		default:
+			t.Fatalf("merge prompt:\n%s", prompt)
+		}
+	}
+	if fromMessages == 0 || fromFolds == 0 {
+		t.Fatalf("%d merges from messages, %d from folds", fromMessages, fromFolds)
+	}
+	if _, ok := opening(t, db, id, accepted); !ok {
+		t.Fatal("production wrote no opening record")
 	}
 	// A broken accepted layout is refused, not repaired.
 	folds, raw := accepted.Manifest.Folds, accepted.Manifest.HistoryIDs
@@ -417,10 +466,14 @@ func TestPrepareWritesRecordsOnly(t *testing.T) {
 	if data, err := s.GetState(ctx, "context:projection:"+id); err != nil || len(data) != 0 {
 		t.Fatalf("Prepare wrote the projection: %s %v", data, err)
 	}
-	// The first request is the whole head; the last answer and the current
-	// request are the newest groups.
+	// The first request is the whole head, kept apart in the opening record;
+	// the last answer and the current request are the newest groups.
+	first, ok := opening(t, s.Store, id, Assembly{})
+	if !ok || first.ThroughID != ids[0] {
+		t.Fatalf("opening %+v", first)
+	}
 	for _, r := range records(t, s.Store, id) {
-		if r.FromID <= ids[0] || r.ThroughID >= ids[len(ids)-2] {
+		if r.ID != first.ID && r.FromID <= ids[0] || r.ThroughID >= ids[len(ids)-2] {
 			t.Fatalf("record %d covers [m%d] to [m%d], head [m%d], newest [m%d]", r.ID, r.FromID, r.ThroughID, ids[0], ids[len(ids)-2])
 		}
 	}
@@ -448,40 +501,51 @@ func TestPrepareWritesRecordsOnly(t *testing.T) {
 
 // The head (up to min(4000, TailTokens) tokens of whole groups), the newest
 // groups within TailTokens and the current request render raw, and no
-// record, prepared or written by the step, covers them.
+// record, prepared or written by the step, covers them except the opening
+// record, which is never selected. The settings are small but realistic for
+// a 32,000-token window: a fold call must fit the author's system text, the
+// opening and a segment of at least four messages.
 func TestHeadTailAndRequestStayRaw(t *testing.T) {
 	ctx := context.Background()
 	s, id, _ := residentStore(t, 0)
 	owner := store.Source{Kind: "owner"}
-	head, err := s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "hello", Source: owner}, {Role: "assistant", Text: "hi"}})
+	small, err := s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "hello", Source: owner}, {Role: "assistant", Text: "hi"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 12 {
-		if _, err = s.AppendBatch(ctx, id, []store.Message{
+	var big []int64
+	exchange := func(i int) {
+		ids, err := s.AppendBatch(ctx, id, []store.Message{
 			{Role: "user", Text: fmt.Sprintf("request %d ", i) + strings.Repeat("q", 2400), Source: owner},
 			{Role: "assistant", Text: fmt.Sprintf("answer %d ", i) + strings.Repeat("a", 2400)},
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
+		big = append(big, ids...)
+	}
+	for i := range 16 {
+		exchange(i)
 	}
 	tail, err := s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "current request", Source: owner}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := historyIDs(t, s.Store, id)
-	protected := append(append([]int64{all[0]}, head...), all[len(all)-2], tail[0])
 	f := &fakeFolds{}
-	m := residentManager(t, s, f.summarize)
-	settings := residentSettings()
+	cfg := Config{ContextTokens: 32000, ReservedOutputTokens: 2000, SafetyTokens: 1000, PromptVersion: "test-v1"}
+	m, err := New(&fixedMemory{snapshot: memory.Snapshot{Revision: "rev-A", Text: "root memory"}}, s, f.summarize, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := store.ResidentSettings{BudgetTokens: 20000, TailTokens: 3000, SegmentTokens: 3000, FoldTokens: 2000, FoldTargetTokens: 1000, MergeFanIn: 6}
 	for _, prepare := range []bool{false, true} {
 		if prepare {
-			appendExchanges(t, s.Store, id, 4)
+			for i := range 6 {
+				exchange(16 + i)
+			}
 			if tail, err = s.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "newer request", Source: owner}}); err != nil {
 				t.Fatal(err)
 			}
-			all = historyIDs(t, s.Store, id)
-			protected = append(protected[:3], all[len(all)-2], tail[0])
 			if _, err = m.Prepare(ctx, id, settings, 1, 100); err != nil {
 				t.Fatal(err)
 			}
@@ -494,12 +558,25 @@ func TestHeadTailAndRequestStayRaw(t *testing.T) {
 			t.Fatal("fixture fits without folds")
 		}
 		checkStep(t, s.Store, built, settings, tail[0])
+		// About 820 tokens a big row: the head holds three after the small exchange.
+		head := built.Manifest.Resolution.Head
+		if head < small[1] || head >= big[3] {
+			t.Fatalf("head ends at [m%d], small exchange ends at [m%d], fourth big row [m%d]", head, small[1], big[3])
+		}
+		all := historyIDs(t, s.Store, id)
+		protected := []int64{all[len(all)-2], tail[0]}
+		for _, msgID := range all {
+			if msgID <= head {
+				protected = append(protected, msgID)
+			}
+		}
+		first, _ := opening(t, s.Store, id, built)
 		for _, p := range protected {
 			if !slices.Contains(built.Manifest.HistoryIDs, p) {
 				t.Fatalf("protected [m%d] not raw in %v", p, built.Manifest.HistoryIDs)
 			}
 			for _, r := range records(t, s.Store, id) {
-				if r.FromID <= p && p <= r.ThroughID {
+				if r.ID != first.ID && r.FromID <= p && p <= r.ThroughID {
 					t.Fatalf("record %d covers protected [m%d]", r.ID, p)
 				}
 			}
@@ -600,8 +677,9 @@ func smallFolds(t *testing.T) (*meteredStore, string, []store.SummaryRecord, int
 
 // With stored folds that make the request fit, a step selects among them
 // and merges nothing. Overflows then shrink the accepted request strictly,
-// each with at most one new record: first by selecting more stored folds,
-// then by merging two consecutive records of the lowest level (fan-in 2).
+// each with at most one new record besides the one-time opening record:
+// first by selecting more stored folds, then by merging two or three
+// consecutive records (fan-in 3) from their sources one level down.
 // A merge-only step keeps the raw rows. When nothing can shrink, the
 // overflow fails and the accepted projection stays.
 func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
@@ -610,7 +688,7 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 	f := &fakeFolds{}
 	m := residentManager(t, s, f.summarize)
 	settings := residentSettings()
-	settings.MergeFanIn = 2
+	settings.MergeFanIn = 3
 	built, err := m.BuildStep(ctx, id, "base", settings)
 	if err != nil || f.calls() != 0 || len(built.Manifest.Folds) == 0 {
 		t.Fatalf("calls=%d folds=%v err=%v", f.calls(), built.Manifest.Folds, err)
@@ -626,7 +704,7 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 	for _, r := range folds {
 		children[r.ID] = r
 	}
-	accepted, merged := built, false
+	accepted, merged, openings := built, false, 0
 	for step := 0; ; step++ {
 		before, stored := f.calls(), records(t, s.Store, id)
 		overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, accepted.Manifest.Resolution.Tokens)
@@ -642,14 +720,23 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 		checkStep(t, s.Store, overflow, settings, request)
 		now := records(t, s.Store, id)
 		var added []store.SummaryRecord
+		calls := f.calls() - before
 		for _, r := range now {
 			if !slices.ContainsFunc(stored, func(o store.SummaryRecord) bool { return o.ID == r.ID }) {
 				added = append(added, r)
 			}
 		}
-		// Every call stores a record the step uses; one suffices to shrink.
-		if len(added) != f.calls()-before || len(added) > 1 || len(added) == 1 && !slices.Contains(overflow.Manifest.Folds, added[0].ID) {
-			t.Fatalf("overflow %d: %d calls, new records %+v, selected %v", step, f.calls()-before, added, overflow.Manifest.Folds)
+		// The opening record is written once, when production first starts.
+		if first, ok := opening(t, s.Store, id, overflow); ok && slices.ContainsFunc(added, func(r store.SummaryRecord) bool { return r.ID == first.ID }) {
+			if openings++; openings > 1 {
+				t.Fatal("the opening record was written twice")
+			}
+			added = slices.DeleteFunc(added, func(r store.SummaryRecord) bool { return r.ID == first.ID })
+			calls--
+		}
+		// Every other call stores a record the step uses; one suffices to shrink.
+		if len(added) != calls || len(added) > 1 || len(added) == 1 && !slices.Contains(overflow.Manifest.Folds, added[0].ID) {
+			t.Fatalf("overflow %d: %d calls, new records %+v, selected %v", step, calls, added, overflow.Manifest.Folds)
 		}
 		if overflow.Manifest.Budget.Level() >= accepted.Manifest.Budget.Level() {
 			t.Fatalf("overflow %d: %d tokens, accepted %d", step, overflow.Manifest.Budget.Level(), accepted.Manifest.Budget.Level())
@@ -662,15 +749,34 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 					covered = append(covered, c)
 				}
 			}
-			if r.Level < 2 || len(covered) != 2 {
+			if r.Level < 2 || len(covered) < 2 || len(covered) > settings.FanIn() {
 				t.Fatalf("overflow %d wrote %+v over %d children", step, r, len(covered))
 			}
+			// The merge reads the sources one level below its children: the
+			// messages for an L2, the grandchildren's text above.
 			for _, c := range covered {
-				if !strings.Contains(f.lastMerge, children[c.ID].Text) {
-					t.Fatalf("merge prompt lacks child %d:\n%s", c.ID, f.lastMerge)
+				if strings.Contains(f.lastMerge, c.Text+"\n") {
+					t.Fatalf("merge prompt quotes child %d instead of its sources:\n%s", c.ID, f.lastMerge)
+				}
+				for i, l1 := range folds {
+					if c.FromID > l1.FromID || l1.ThroughID > c.ThroughID {
+						continue
+					}
+					source := fmt.Sprintf("small request %d ", i)
+					if r.Level > 2 {
+						source = ""
+						for _, g := range children {
+							if g.Level == r.Level-2 && c.FromID <= g.FromID && g.ThroughID <= c.ThroughID && g.FromID <= l1.FromID && l1.ThroughID <= g.ThroughID {
+								source = g.Text
+							}
+						}
+					}
+					if source == "" || !strings.Contains(f.lastMerge, source) {
+						t.Fatalf("merge prompt lacks source %q of child %d:\n%s", source, c.ID, f.lastMerge)
+					}
 				}
 			}
-			if !merged && (r.FromID != folds[1].FromID || r.ThroughID != folds[2].ThroughID || strings.Contains(f.lastMerge, "I answered 3.")) {
+			if !merged && r.FromID != folds[1].FromID {
 				t.Fatalf("the first merge %+v is not the oldest two selectable L1 records", r)
 			}
 			if !slices.Equal(overflow.Manifest.HistoryIDs, accepted.Manifest.HistoryIDs) {
@@ -683,6 +789,7 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 		}
 		accepted = overflow
 	}
+	t.Logf("%d records, %d merges, final folds %v", len(records(t, s.Store, id)), f.merges, accepted.Manifest.Folds)
 	if !merged {
 		t.Fatal("no overflow merged")
 	}
@@ -886,7 +993,8 @@ func TestLargeOwnerPasteFoldsLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := store.DefaultResidentSettings()
+	// Defaults are fitted to the model at creation; this window gets its own.
+	settings := store.ResidentSettings{BudgetTokens: 30000, TailTokens: 8000, SegmentTokens: 3000, FoldTokens: 2000, FoldTargetTokens: 1000, MergeFanIn: 6}
 	for i := 0; ; i++ {
 		built, err := m.BuildStep(ctx, id, "base", settings)
 		if err != nil {

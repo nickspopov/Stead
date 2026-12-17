@@ -10,7 +10,7 @@ import { commit, loadCatalog, type Attempt } from "../picker/state";
 import { refreshList, selectConversation } from "../shell/data";
 import { activeStore, isCurrent, profileStore, targets } from "../state/profile";
 import { Badge, Button, Pill, Sheet } from "../ui";
-import { ResidentFields } from "./fields";
+import { foldConflict, ResidentFields } from "./fields";
 import { ResidentHeartbeatControls } from "./heartbeat";
 import { openResidentBoard } from "./open";
 import "./sheet.css";
@@ -322,7 +322,7 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
         >
           Open chat
         </Button>
-        <Button variant="primary" disabled={!on || busy || !dirty.current || outdated} onClick={() => void save()}>
+        <Button variant="primary" disabled={!on || busy || !dirty.current || outdated || foldConflict(base.settings, draft)} onClick={() => void save()}>
           Save settings
         </Button>
       </div>
@@ -446,9 +446,26 @@ function CreateResident(props: {
   onExists: () => Promise<void>;
   onClose: () => void;
 }) {
-  const { profileId, view, draft, onClose } = props;
+  const { profileId, draft, onClose } = props;
   const [name, setName] = useState("Resident");
   const [model, setModel] = useState<ModelSelection | null>(null);
+  /** The defaults the draft was last fitted to; the owner's edits are kept relative to them. */
+  const [view, setView] = useState(props.view);
+  const [fitting, setFitting] = useState(false);
+  const [fitError, setFitError] = useState("");
+  const fitSeq = useRef(0);
+  const tailEdited = useRef(false);
+  const budgetEdited = useRef(false);
+  function update(settings: ResidentSettings) {
+    if (settings.budgetTokens !== draft.budgetTokens) budgetEdited.current = true;
+    if (settings.tailTokens !== draft.tailTokens) tailEdited.current = true;
+    if (!tailEdited.current && settings.budgetTokens !== draft.budgetTokens) {
+      settings = { ...settings, tailTokens: Math.round(settings.budgetTokens * 0.4) };
+    }
+    props.setDraft(settings);
+  }
+  const latest = useRef({ view, draft });
+  latest.current = { view, draft };
   const [created, setCreated] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -457,6 +474,36 @@ function CreateResident(props: {
   const dismissed = useRef(false);
   useEffect(() => () => void (dismissed.current = true), []);
   const store = profileStore(profileId);
+
+  /**
+   * choose refits the defaults to a newly chosen model and keeps every field the owner edited.
+   * An answer for an earlier choice is dropped; a thinking change keeps the fit.
+   */
+  async function choose(next: ModelSelection | null) {
+    const same = !!next && !!model && keyOf(next) === keyOf(model);
+    setModel(next);
+    if (same) return;
+    const n = ++fitSeq.current;
+    setFitError("");
+    setFitting(!!next);
+    if (!next) return;
+    try {
+      const fitted = await bridge.ResidentDefaults(profileId, next.provider, next.model);
+      if (dismissed.current || n !== fitSeq.current) return;
+      const { view: from, draft: current } = latest.current;
+      const adjusted = applyEdits(fitted.settings, edits(from.settings, current));
+      if (budgetEdited.current) adjusted.budgetTokens = current.budgetTokens;
+      if (tailEdited.current) adjusted.tailTokens = current.tailTokens;
+      else if (budgetEdited.current) adjusted.tailTokens = Math.round(adjusted.budgetTokens * 0.4);
+      props.setDraft(adjusted);
+      setView(fitted);
+    } catch (err) {
+      if (dismissed.current || n !== fitSeq.current) return;
+      setFitError(`The defaults could not be fitted to this model: ${message(err)} The sizes shown are not fitted to it.`);
+    } finally {
+      if (!dismissed.current && n === fitSeq.current) setFitting(false);
+    }
+  }
 
   async function open(id: string) {
     await refreshList(store);
@@ -471,7 +518,7 @@ function CreateResident(props: {
 
   async function submit(e: Event) {
     e.preventDefault();
-    if (busy || !model) return;
+    if (busy || !model || fitting || fitError) return;
     setBusy(true);
     setError("");
     // Until a receipt names the Resident, the sheet keeps this form; afterwards only opening remains.
@@ -526,8 +573,15 @@ function CreateResident(props: {
           <span class="form-label">Name</span>
           <input disabled={locked} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
         </label>
-        <ModelChoice value={model} onChange={setModel} disabled={locked} unset="Use profile thinking setting" />
-        <ResidentFields profileId={profileId} view={view} settings={draft} onChange={props.setDraft} disabled={locked} />
+        <ModelChoice value={model} onChange={(m) => void choose(m)} disabled={locked} unset="Use profile thinking setting" />
+        {fitting && (
+          <p class="muted" role="status">
+            Fitting the context sizes to this model…
+          </p>
+        )}
+        {fitError && <p class="error">{fitError}</p>}
+        {!fitting && !fitError && model && <p class="muted">Context sizes you have not changed are fitted to this model's context window.</p>}
+        <ResidentFields profileId={profileId} view={view} settings={draft} onChange={update} disabled={locked} />
         <p class="resident-on">
           Creating turns the Resident on. It starts no run and writes no first message. While on, Stead folds its history in the background, which uses the chosen provider's
           quota. Heartbeats run only once you schedule one.
@@ -535,7 +589,7 @@ function CreateResident(props: {
         {error && <p class="error">{error}</p>}
         <div class="sheet-actions">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={busy || !model}>
+          <Button variant="primary" type="submit" disabled={busy || !model || fitting || !!fitError}>
             {created ? "Retry opening" : "Create and turn on"}
           </Button>
         </div>

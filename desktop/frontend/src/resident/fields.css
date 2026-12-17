@@ -8,6 +8,9 @@
 .rf-sizes{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--kv-key) * 2),1fr));gap:var(--s3)}
 .rf-size{display:flex;flex-direction:column;gap:var(--s1);min-width:0}
 .rf-size .as-note{margin:0}
+.rf-folds{margin-top:var(--s3)}
+.rf-folds>.as-note{margin:0}
+.rf-folds>.err{grid-column:1/-1}
 .rf-prewarm-h{margin-top:var(--s3)}
 .rf-prewarm{display:flex;align-items:center;gap:var(--s2)}
 .rf-prewarm .as-note{margin:0}
