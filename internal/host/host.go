@@ -40,8 +40,10 @@ var (
 	ErrUnsupported = errors.New("host: operation unsupported for this conversation")
 	ErrConflict    = errors.New("host: request conflicts with existing state")
 	ErrStaleRun    = errors.New("host: expected run is not the active run")
-	// ErrInvalidReplyTo: reply_to names no agent message of the Resident's Chat.
-	ErrInvalidReplyTo = fmt.Errorf("%w: reply_to must name a final or resident.reply message in this Resident's Chat", ErrInvalid)
+	// ErrInvalidReplyTo: reply_to names no agent message the input may reply
+	// to: a Chat final or message of the Resident, an agent prose message of
+	// an ordinary conversation.
+	ErrInvalidReplyTo = fmt.Errorf("%w: reply_to must name a final or resident.reply message in this Resident's Chat, or an agent message (m:<id>) of this ordinary conversation", ErrInvalid)
 	// ErrUnknown means admission may have committed: resolve or retry the same request ID.
 	ErrUnknown = errors.New("host: admission outcome unknown; retry with the same request_id")
 	// ErrChanging: the stores kept changing during every observation; nothing was done, retry.
@@ -539,8 +541,9 @@ type InputRequest struct {
 	// ResidentEpoch, when set, admits the input only while ConversationID is
 	// the Resident On at this epoch.
 	ResidentEpoch int64
-	// ReplyTo is the Chat key of the Resident's agent message the input
-	// replies to (store.Source.ReplyTo); not with Voice.
+	// ReplyTo is the key of the agent message the input replies to
+	// (store.Source.ReplyTo): a Chat key f:/a: in the Resident, m:<message
+	// id> of agent prose in an ordinary conversation; not with Voice.
 	ReplyTo string
 }
 
@@ -604,11 +607,8 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 		if req.Voice {
 			return Receipt{}, fmt.Errorf("%w: voice input carries no reply_to", ErrInvalidReplyTo)
 		}
-		resident, err := h.Engine.Store.IsResident(ctx, req.ConversationID)
-		if err == nil && resident {
-			_, err = h.Engine.Store.ResidentReplyTarget(ctx, req.ConversationID, req.ReplyTo)
-		}
-		if err == nil && !resident || errors.Is(err, store.ErrNotFound) {
+		_, err := h.Engine.Store.InputReplyTarget(ctx, req.ConversationID, req.ReplyTo)
+		if errors.Is(err, store.ErrNotFound) {
 			return Receipt{}, ErrInvalidReplyTo
 		}
 		if err != nil {

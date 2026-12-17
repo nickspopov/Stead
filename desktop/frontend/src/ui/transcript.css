@@ -128,3 +128,10 @@ button.event:hover{color:var(--text-2)}
 button.chat-quote{cursor:pointer;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
 button.chat-quote:hover{background:var(--fill-hover);color:var(--text)}
 button.chat-quote:focus-visible{box-shadow:var(--focus)}
+.reply-missing{margin:0 0 var(--s1);font:var(--t-caption);color:var(--text-3)}
+/* Reply on ordinary agent prose (transcript/rows.tsx): on hover or keyboard focus, always on touch screens */
+.agent-msg.replyable{position:relative}
+.reply-action{margin-left:auto;opacity:0;transition:opacity var(--d-fast) var(--ease)}
+.reply-action.float{position:absolute;top:0;right:0;z-index:1;background:var(--bg-canvas)}
+.item:hover .reply-action,.item:focus-within .reply-action,.reply-action:focus-visible{opacity:1}
+@media (hover:none){.reply-action{opacity:1}.agent-msg.float-reply{padding-right:calc(var(--ctl) + var(--s1))}}

@@ -15,6 +15,8 @@ export interface RowContext {
   profileId: string;
   conversationId: string;
   agentName: string;
+  /** Agent prose offers Reply (a writable ordinary root whose daemon has input.reply_to). */
+  replies?: boolean;
 }
 
 /** Markdown is the single innerHTML sink of a message. Links open only through OpenURL. */

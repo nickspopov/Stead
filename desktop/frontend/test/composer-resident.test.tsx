@@ -36,11 +36,11 @@ let links: string[];
 let answer: (id: string, epoch: number) => Promise<Receipt>;
 let c: receipts.Composer;
 
-async function show(conversation: Conversation) {
+async function show(conversation: Conversation, capabilities: string[] = []) {
   const submit: receipts.SubmitFn = (id, _conv, text, mode, _attachments, epoch, replyTo) => (posted.push(`${id}:${text}:${mode}:${epoch}`), links.push(replyTo), answer(id, epoch));
   await act(() =>
     render(
-      h("div", null, h(PendingMessages, { profileId: "default", conversation }), h(Composer, { profileId: "default", conversation, composer: c, capabilities: [], submit })),
+      h("div", null, h(PendingMessages, { profileId: "default", conversation }), h(Composer, { profileId: "default", conversation, composer: c, capabilities, submit })),
       root,
     ),
   );
@@ -203,7 +203,7 @@ test("a retried snapshot keeps its reply link; another quote is a new request", 
   expect(receipts.pendingFor(c, "r1")!.replyTo).toEqual({ key: "a:3", text: "Later.", audience: "local" });
 });
 
-test("without an epoch a draft quote is neither shown, sent nor put on the pending message", async () => {
+test("without an epoch or input.reply_to a draft quote is neither shown, sent nor put on the pending message", async () => {
   running.value = {};
   answer = never;
   receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
@@ -237,4 +237,21 @@ test("Edit does not merge a failed message into a draft that replies to another 
   });
   await click("Edit");
   expect([area()!.value, chip()!.querySelector(".composer-reply-text")!.textContent, shown()]).toEqual(["About the first.", "First answer.", []]);
+});
+
+test("an ordinary conversation whose daemon has input.reply_to sends its quote without an epoch", async () => {
+  running.value = {};
+  answer = never;
+  const ordinary = { ...resident("on", 1), resident: undefined };
+  await show(ordinary, ["input.reply_to"]);
+  await act(() => void (replyRequest.value = { profileId: "default", conversationId: "r1", reply: { key: "m:12", text: "Plan B is cheaper.", audience: "local" } }));
+  expect(chip()!.querySelector(".composer-reply-text")!.textContent).toBe("Plan B is cheaper.");
+  expect(chip()!.querySelector(".composer-reply-note")).toBeNull();
+  await send("Take it.");
+  await flush();
+  expect(posted).toEqual(["req-1:Take it.:follow_up:0"]);
+  expect(links).toEqual(["m:12"]);
+  expect(receipts.pendingFor(c, "r1")!.replyTo).toEqual({ key: "m:12", text: "Plan B is cheaper.", audience: "local" });
+  expect(root.querySelector(".pending-msgs .chat-quote")!.textContent).toBe("Plan B is cheaper.");
+  expect(chip()).toBeNull();
 });

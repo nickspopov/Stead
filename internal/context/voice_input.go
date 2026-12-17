@@ -34,9 +34,16 @@ func ReplyNote(m store.Message) string {
 	if m.Reply == nil || m.Source.Kind != "owner" {
 		return ""
 	}
-	excerpt := strconv.Quote(store.Excerpt(m.Reply.Text, replyRunes))
+	text, cut := store.ExcerptCut(m.Reply.Text, replyRunes)
+	excerpt := strconv.Quote(text)
 	if m.Reply.ActionID != "" {
 		return fmt.Sprintf("\n\n[host reply-to] The owner is replying to your earlier resident.reply message (action %s, not a message ID): %s; full text: resident.action(%s)", m.Reply.ActionID, excerpt, strconv.Quote(m.Reply.ActionID))
 	}
-	return fmt.Sprintf("\n\n[host reply-to] The owner is replying to your earlier message [m%d]: %s", m.Reply.MessageID, excerpt)
+	note := fmt.Sprintf("\n\n[host reply-to] The owner is replying to your earlier message [m%d]: %s", m.Reply.MessageID, excerpt)
+	// An ordinary chat's long message may be summarized away by compaction;
+	// the note names the call that returns it whole.
+	if m.Reply.Ordinary && cut {
+		note += fmt.Sprintf("; full text: stead.recall.read(%d)", m.Reply.MessageID)
+	}
+	return note
 }

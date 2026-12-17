@@ -3,6 +3,8 @@
 // of them at a time (data-open), Back closes the file (shell/phone.tsx). Read-only.
 // A dot marks files changed since the owner last opened them; a newer revision
 // never replaces the open file: "Newer revision · View" rereads it on request.
+// History (clock button) lists the file's versions from Git and compares the
+// selected one with its previous version (history.tsx), still read-only.
 // Insights shows explicit agent reads: 30 days of activity and every file, by
 // popularity or recency. Stats are reread on page and tab entry and on Refresh.
 
@@ -17,6 +19,7 @@ import { Button, IconButton } from "../ui/Button";
 import { Segmented } from "../ui/controls";
 import { Icon } from "../ui/icons";
 import { Tooltip } from "../ui/Tooltip";
+import { HistoryView } from "./history";
 import { openTarget, renderMarkdown } from "./markdown";
 import {
   changed,
@@ -32,6 +35,7 @@ import {
   statOf,
   toggleDir,
 } from "./state";
+import { historyState, showHistory } from "./versions";
 
 const short = (revision: string) => revision.slice(0, 7);
 
@@ -228,28 +232,32 @@ function Reader({ store }: SectionProps) {
   const s = memoryState(store);
   const file = s.file.value;
   const path = s.selected.value;
+  const history = historyState(store).open.value;
   if (!path) {
     return <p class="mem-empty">Select a file. Memory is committed by the agent and is read-only here.</p>;
   }
   const last = entryOf(store, path)?.last_edited;
   const meta = [path !== nameOf(path) && path, file && `rev ${short(file.revision)}`, last && `changed ${when(last * 1000)}`].filter(Boolean).join(" · ");
   return (
-    <article class="mem-file" aria-label={nameOf(path)}>
+    <article class="mem-file" aria-label={nameOf(path)} data-mode={history ? "history" : "file"}>
       <header class="mem-head">
         <h2 class="mem-name t1">{nameOf(path)}</h2>
-        <Segmented
-          label="View"
-          value={s.view.value}
-          options={[
-            { value: "rendered", label: "Rendered" },
-            { value: "source", label: "Source" },
-          ]}
-          onChange={(v) => (s.view.value = v)}
-        />
-        <IconButton icon="copy" label="Copy source" disabled={!file} onClick={() => file && copy(file.content.text)} />
+        {!history && (
+          <Segmented
+            label="View"
+            value={s.view.value}
+            options={[
+              { value: "rendered", label: "Rendered" },
+              { value: "source", label: "Source" },
+            ]}
+            onChange={(v) => (s.view.value = v)}
+          />
+        )}
+        <IconButton icon="clock" label={history ? "Hide history" : "Show history"} on={history} disabled={!file} onClick={() => file && showHistory(store, !history, file.revision, file.path)} />
+        {!history && <IconButton icon="copy" label="Copy source" disabled={!file} onClick={() => file && copy(file.content.text)} />}
       </header>
       <p class="mem-meta t1">{meta}</p>
-      <ReadStats store={store} path={path} />
+      {!history && <ReadStats store={store} path={path} />}
       {newerFile(store) && (
         <p class="mem-newer" role="status">
           <span>Newer revision</span>
@@ -258,12 +266,18 @@ function Reader({ store }: SectionProps) {
           </Button>
         </p>
       )}
-      {file?.content.truncated && (
-        <p class="mem-note">
-          Captured preview: {new TextEncoder().encode(file.content.text).length} of {file.content.bytes} bytes.
-        </p>
+      {history && file ? (
+        <HistoryView store={store} file={file} />
+      ) : (
+        <>
+          {file?.content.truncated && (
+            <p class="mem-note">
+              Captured preview: {new TextEncoder().encode(file.content.text).length} of {file.content.bytes} bytes.
+            </p>
+          )}
+          {file && (s.view.value === "rendered" ? <Rendered text={file.content.text} /> : <pre class="memory-source">{file.content.text}</pre>)}
+        </>
       )}
-      {file && (s.view.value === "rendered" ? <Rendered text={file.content.text} /> : <pre class="memory-source">{file.content.text}</pre>)}
     </article>
   );
 }

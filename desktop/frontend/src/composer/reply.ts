@@ -1,12 +1,13 @@
-// Owner replies to an agent message of the Resident Chat. A Chat row asks the
-// conversation's composer to quote a message (replyRequest, consumed like the
-// picker request); the composer keeps the quote with the draft (receipts.ts) and
-// sends its key as the input's reply link.
+// Owner replies to an agent message: of the Resident Chat, or agent prose of an
+// ordinary conversation's transcript. A row asks the conversation's composer to
+// quote a message (replyRequest, consumed like the picker request); the composer
+// keeps the quote with the draft (receipts.ts) and sends its key as the input's
+// reply link.
 
 import { signal } from "@preact/signals";
 import type { ChatAudience } from "../bridge/types";
 
-/** ReplyTo is the agent message an input replies to: its Chat key (f:… or a:…) and what the quote shows. */
+/** ReplyTo is the agent message an input replies to: its key (Chat f:… or a:…, or m:<message id> in an ordinary conversation) and what the quote shows. */
 export interface ReplyTo {
   readonly key: string;
   /** Single-line excerpt of the message. */

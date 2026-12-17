@@ -124,6 +124,9 @@ type ContextBudget struct {
 	ImageTokensPerImage int `json:"image_tokens_per_image"`
 	ImageBytes          int `json:"image_bytes"`
 	ImageBytesLimit     int `json:"image_bytes_limit"`
+	// Unbounded: the provider keeps and compacts the context itself, so the
+	// input limit is not enforced and Stead does not compact it.
+	Unbounded bool `json:"unbounded,omitempty"`
 }
 
 // ContextManifest is the projection a model request built now would use; for

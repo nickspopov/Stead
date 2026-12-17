@@ -4,6 +4,7 @@
 // to the loaded transcript. Commands come from the shared dispatcher; disabled
 // ones say why.
 
+import { compactBlock } from "../conversation/compact";
 import { render } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Conversation } from "../bridge/types";
@@ -182,8 +183,9 @@ function commandBlock(command: Command, capabilities: readonly string[], selecte
       return activeStore.value.conversations.value.some((c) => c.resident) ? undefined : "This agent has no Resident";
     case "previous-agent":
       return !previousProfile() ? "No previous agent" : voice.value ? "End the voice call first" : undefined;
-    case "cancel-queued":
     case "compact":
+      return selected ? compactBlock(selected) : "Open a conversation first";
+    case "cancel-queued":
     case "context":
     case "details":
     case "latest":

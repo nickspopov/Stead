@@ -1,0 +1,26 @@
+/* The media lightbox (src/media/lightbox.tsx). The frame (.lightbox, its bar and
+   meta line) is in content.css and shared with the text viewer; this file is the
+   image and video stage and the bar's controls. */
+.lightbox-media{transition:opacity var(--d-med) var(--ease-out)}
+@starting-style{.lightbox-media{opacity:0}}
+.lightbox-name{color:var(--text)}
+.lightbox-detail{margin-left:var(--s2);color:var(--text-3)}
+.lightbox-group{display:flex;align-items:center;gap:var(--s0);flex:none;padding:0 var(--s1);border-right:1px solid var(--line)}
+.lightbox-scale{min-width:var(--s7);font-variant-numeric:tabular-nums}
+.lightbox-count{min-width:var(--s7);text-align:center;font:var(--t-small);color:var(--text-2);font-variant-numeric:tabular-nums}
+
+/* The stage: the image is drawn at its natural size and placed by one transform. */
+.lightbox-stage{position:relative;flex:1 1 0;min-height:0;overflow:hidden;padding:var(--s5);background:var(--bg-sunken);touch-action:none;user-select:none;-webkit-user-select:none;overscroll-behavior:contain}
+:root[data-phone] .lightbox-stage{padding:var(--s2)}
+.lightbox-image{position:absolute;left:0;top:0;max-width:none;max-height:none;transform-origin:0 0;opacity:0;-webkit-user-drag:none;cursor:zoom-in;transition:opacity var(--d-fast) var(--ease-out)}
+.lightbox-image.ready{opacity:1}
+.lightbox-image.animate{transition:transform var(--d-med) var(--ease),opacity var(--d-fast) var(--ease-out)}
+.lightbox-stage[data-zoom=in] .lightbox-image{cursor:grab}
+.lightbox-stage[data-drag],.lightbox-stage[data-drag] .lightbox-image{cursor:grabbing}
+.lightbox-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;animation:lightbox-wait 0s linear var(--d-slow) forwards;pointer-events:none}
+@keyframes lightbox-wait{to{opacity:1}}
+.lightbox-missing{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;margin:0;padding:var(--s4);text-align:center}
+
+/* A video keeps the native player and its gestures. */
+.lightbox-stage.video{display:flex;align-items:center;justify-content:center;touch-action:auto;user-select:auto;-webkit-user-select:auto}
+.lightbox-video{display:block;max-width:100%;max-height:100%;background:var(--bg-sunken)}

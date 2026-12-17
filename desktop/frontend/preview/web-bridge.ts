@@ -40,6 +40,8 @@ const routes: [string, string, Args][] = [
   ["GET /memory/stats", "MemoryStats", ([p], q) => [p, s(q.get("revision"))]],
   ["GET /memory/tree", "MemoryTree", ([p], q) => [p, s(q.get("revision")), s(q.get("dir"))]],
   ["GET /memory/file", "MemoryFile", ([p], q) => [p, s(q.get("revision")), s(q.get("path"))]],
+  ["GET /memory/history", "MemoryHistory", ([p], q) => [p, s(q.get("revision")), s(q.get("path")), s(q.get("cursor")), n(q.get("limit"))]],
+  ["GET /memory/version", "MemoryVersion", ([p], q) => [p, s(q.get("revision")), s(q.get("commit")), s(q.get("path"))]],
   ["GET /memory/search", "MemorySearch", ([p], q) => [p, s(q.get("q")), s(q.get("revision"))]],
   ["GET /search", "Search", ([p], q) => [p, s(q.get("q")), n(q.get("limit"))]],
   ["GET /skills", "Skills", ([p], q) => [p, s(q.get("conversation_id"))]],
@@ -57,7 +59,7 @@ const routes: [string, string, Args][] = [
 const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {
   "conversation.create": ["CreateConversation", (p, c) => [p, c.request_id, c.payload]],
   "conversation.rename": ["RenameConversation", (p, c) => [p, c.request_id, c.conversation_id, c.payload.name]],
-  "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? []]],
+  "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.reply_to ?? ""]],
   "conversation.stop": ["Stop", (p, c) => [p, c.request_id, c.conversation_id, c.payload.expected_run_id]],
   "model.set": ["SetModel", (p, c) => [p, c.request_id, c.conversation_id, c.payload.provider, c.payload.model, c.payload.thinking]],
   "context.compact": ["RequestCompaction", (p, c) => [p, c.request_id, c.conversation_id, c.payload.instructions]],

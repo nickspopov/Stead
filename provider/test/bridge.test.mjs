@@ -89,8 +89,12 @@ test("models method returns only the real pinned supported catalog without crede
   assert.equal(frames[0].id, "catalog");
   assert.equal(frames[0].ok, true);
   const { createAdapter } = await import("../pi.mjs");
-  const expected = createAdapter({ env: {} }).getModels().map(({ provider, id, name, contextWindow, input, reasoning }) =>
-    ({ provider, id, name, contextWindow, input, reasoning }));
+  const { thinkingLevels } = await import("../core.mjs");
+  const expected = createAdapter({ env: {} }).getModels().map((m) => {
+    const { provider, id, name, contextWindow, input, reasoning } = m;
+    const levels = thinkingLevels(m);
+    return { provider, id, name, contextWindow, input, reasoning, ...(levels.length ? { thinkingLevels: levels } : {}) };
+  });
   assert.deepEqual(frames[0].result, expected);
   assert.deepEqual([...new Set(expected.map((m) => m.provider))].sort(), ["anthropic", "kimi-coding", "openai-codex"]);
   assert.ok(expected.some((m) => m.id === "k3"));

@@ -30,27 +30,77 @@ export function loadCatalog(): Promise<CatalogModel[]> {
   return catalog.models;
 }
 
-const pending = new Map<ProfileStore, Map<string, Signal<ModelSelection | null>>>();
+type ByConversation<T> = Map<ProfileStore, Map<string, T>>;
+
+/** keyed returns the value of (store, conversation), creating it; stores no longer current are dropped. */
+function keyed<T>(all: ByConversation<T>, store: ProfileStore, conversationID: string, make: () => T): T {
+  for (const s of all.keys()) {
+    if (!isCurrent(s)) {
+      all.delete(s);
+    }
+  }
+  let byConversation = all.get(store);
+  if (!byConversation) {
+    byConversation = new Map();
+    all.set(store, byConversation);
+  }
+  let value = byConversation.get(conversationID);
+  if (value === undefined) {
+    value = make();
+    byConversation.set(conversationID, value);
+  }
+  return value;
+}
+
+const pending: ByConversation<Signal<ModelSelection | null>> = new Map();
 let unsubscribe: (() => void) | null = null;
 
 /** pendingSelection is the accepted selection of the conversation that no run has started with yet. */
 export function pendingSelection(store: ProfileStore, conversationID: string): Signal<ModelSelection | null> {
-  for (const s of pending.keys()) {
-    if (!isCurrent(s)) {
-      pending.delete(s);
-    }
+  return keyed(pending, store, conversationID, () => signal(null));
+}
+
+/**
+ * Outcome is a model change the picker sent that has not been accepted: still
+ * sending, of unknown outcome, or failed. It outlives the picker, so closing
+ * the picker mid-request neither hides the result nor loses the request id.
+ */
+export interface Outcome {
+  selection: ModelSelection;
+  status: "sending" | "unknown" | "failed";
+  message: string;
+}
+
+const outcomes: ByConversation<Signal<Outcome | null>> = new Map();
+const attempts: ByConversation<Attempt> = new Map();
+
+/** outcomeOf is the conversation's unaccepted model change, null when there is none. */
+export function outcomeOf(store: ProfileStore, conversationID: string): Signal<Outcome | null> {
+  return keyed(outcomes, store, conversationID, () => signal(null));
+}
+
+export const unknownOutcome = "Outcome unknown. Press Enter to try again; the same request id will not apply twice.";
+
+/**
+ * change sends model.set for the picker under the conversation's attempt
+ * (one request id per selection, kept across picker openings) and records the
+ * result in outcomeOf. A stale error leaves nothing: its profile is gone.
+ */
+export async function change(store: ProfileStore, conversationID: string, selection: ModelSelection): Promise<CommitResult> {
+  const outcome = outcomeOf(store, conversationID);
+  outcome.value = { selection, status: "sending", message: "" };
+  const result = await commit(store, conversationID, selection, keyed(attempts, store, conversationID, () => ({ key: "", requestID: "" })));
+  if (outcome.value?.selection !== selection) {
+    return result; // superseded
   }
-  let byConversation = pending.get(store);
-  if (!byConversation) {
-    byConversation = new Map();
-    pending.set(store, byConversation);
+  if ("unknown" in result) {
+    outcome.value = { selection, status: "unknown", message: unknownOutcome };
+  } else if ("error" in result && !bridge.isStale(result.error)) {
+    outcome.value = { selection, status: "failed", message: result.error.message };
+  } else {
+    outcome.value = null;
   }
-  let selection = byConversation.get(conversationID);
-  if (!selection) {
-    selection = signal(null);
-    byConversation.set(conversationID, selection);
-  }
-  return selection;
+  return result;
 }
 
 /** observe clears the pending selection of the conversation a run.started envelope names. */
@@ -77,6 +127,8 @@ function watch() {
 export function resetPicker(): void {
   catalog = null;
   pending.clear();
+  outcomes.clear();
+  attempts.clear();
   unsubscribe?.();
   unsubscribe = null;
 }

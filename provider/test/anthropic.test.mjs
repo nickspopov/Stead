@@ -80,6 +80,28 @@ test("Anthropic catalog and exact thinking validation need no credentials or HTT
   assert.equal(calls.length, 0);
 });
 
+test("the catalog lists exactly the thinking levels validation accepts, lowest first", async () => {
+  const { adapter } = fixture({});
+  const all = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const catalog = listModels({ id: "catalog", method: "models" }, adapter);
+  assert.ok(catalog.some((m) => m.thinkingLevels?.length));
+  for (const m of catalog) {
+    const accepted = all.filter((thinking) => {
+      try {
+        validateModel({ id: "v", method: "validateModel", provider: m.provider, model: m.id, thinking }, adapter);
+        return true;
+      } catch (err) {
+        assert.equal(err.code, "unsupported_thinking");
+        return false;
+      }
+    });
+    assert.deepEqual(m.thinkingLevels ?? [], accepted, `${m.provider}/${m.id}`);
+    assert.equal("thinkingLevels" in m, accepted.length > 0);
+  }
+  const opus = catalog.find((m) => m.provider === "anthropic" && m.id === req.model);
+  assert.ok(opus.thinkingLevels.includes("max") && !opus.thinkingLevels.includes("off"));
+});
+
 test("Anthropic readiness is local-only: stored login first, else API key; env tokens are not sources", async () => {
   const expired = await storeFile("expired.json", stored({ expires: 0 }));
   await withTokenEndpoint(() => assert.fail("readiness refreshed"), async () => {

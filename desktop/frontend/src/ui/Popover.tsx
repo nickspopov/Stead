@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useEffect, useRef, useState } from "preact/hooks";
 import { focusables } from "./focus";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 import { leave } from "./leave";
 import { place, rectOf, viewport, type Align, type Side } from "./place";
 
@@ -93,14 +93,17 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
   );
 }
 
-export type MenuItem = { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; danger?: boolean; onSelect: () => void };
+export type MenuItem = { id: string; icon?: IconName; group?: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; danger?: boolean; onSelect: () => void };
 
 /** Menu: a Popover of rows; ↑/↓/Home/End move the highlight, Enter or Space selects. */
 export function Menu({ label, items, onClose, anchor, side, align }: { label: string; items: MenuItem[]; onClose: () => void; anchor?: HTMLElement | null; side?: Side; align?: Align }) {
   const [at, setAt] = useState(Math.max(0, items.findIndex((i) => !i.disabled)));
-  const checks = items.some((i) => i.checked !== undefined);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    list.current?.querySelector(".mi.sel")?.scrollIntoView?.({ block: "nearest" });
+  }, [at]);
   const choose = (i: MenuItem) => {
-    if (!i.disabled) {
+    if (i && !i.disabled) {
       onClose();
       i.onSelect();
     }
@@ -135,23 +138,26 @@ export function Menu({ label, items, onClose, anchor, side, align }: { label: st
   };
   return (
     <Popover label={label} onClose={onClose} anchor={anchor} side={side} align={align} onKeyDown={onKeyDown}>
-      <div role="menu" aria-label={label} aria-activedescendant={items[at] ? `mi-${items[at].id}` : undefined} tabIndex={0}>
+      <div ref={list} role="menu" aria-label={label} aria-activedescendant={items[at] ? `mi-${items[at].id}` : undefined} tabIndex={0}>
         {items.map((it, i) => (
-          <button
-            type="button"
-            id={`mi-${it.id}`}
-            role={checks ? "menuitemcheckbox" : "menuitem"}
-            aria-checked={checks ? !!it.checked : undefined}
-            tabIndex={-1}
-            class={["mi", i === at && "sel", it.danger && "danger"].filter(Boolean).join(" ")}
-            disabled={it.disabled}
-            onMouseEnter={() => !it.disabled && setAt(i)}
-            onClick={() => choose(it)}
-          >
-            {checks && <span class="chk">{it.checked && <Icon name="check" size={14} />}</span>}
-            <span class="lbl">{it.label}</span>
-            {it.hint && <span class="r">{it.hint}</span>}
-          </button>
+          <div key={it.id} role="none">
+            {it.group && <div class="menu-group" aria-hidden="true">{it.group}</div>}
+            <button
+              type="button"
+              id={`mi-${it.id}`}
+              role={it.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
+              aria-checked={it.checked}
+              tabIndex={-1}
+              class={["mi", i === at && "sel", it.danger && "danger"].filter(Boolean).join(" ")}
+              disabled={it.disabled}
+              onMouseEnter={() => !it.disabled && setAt(i)}
+              onClick={() => choose(it)}
+            >
+              {it.icon ? <Icon name={it.icon} size={16} /> : it.checked !== undefined && <span class="chk">{it.checked && <Icon name="check" size={14} />}</span>}
+              <span class="lbl">{it.label}</span>
+              {it.hint && <span class="r">{it.hint}</span>}
+            </button>
+          </div>
         ))}
       </div>
     </Popover>

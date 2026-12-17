@@ -59,9 +59,11 @@ func (a *App) HistoryAfter(profile, conversationID string, afterMessageID int64,
 
 // Submit sends input; attachmentIDs are files staged by ChooseAttachments,
 // StageDropped or StageClipboardFile (follow_up only, the daemon checks).
-func (a *App) Submit(profile, requestID, conversationID, text, mode string, attachmentIDs []string) (Reply[localapi.Receipt], error) {
+// replyTo is the m:<message id> of the agent message an input of an ordinary
+// conversation replies to, "" for none.
+func (a *App) Submit(profile, requestID, conversationID, text, mode string, attachmentIDs []string, replyTo string) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
-		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: mode, AttachmentIDs: attachmentIDs})
+		payload, err := json.Marshal(localapi.InputPayload{Text: text, Mode: mode, AttachmentIDs: attachmentIDs, ReplyTo: replyTo})
 		if err != nil {
 			return localapi.Receipt{}, err
 		}
@@ -130,6 +132,20 @@ func (a *App) MemoryStats(profile, revision string) (Reply[localapi.MemoryStats]
 func (a *App) MemoryFile(profile, revision, path string) (Reply[localapi.MemoryFile], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MemoryFile, error) {
 		return c.MemoryFile(ctx, revision, path)
+	})
+}
+
+// MemoryHistory pages the versions of one memory file at a pinned revision (read-only).
+func (a *App) MemoryHistory(profile, revision, path, cursor string, limit int) (Reply[localapi.MemoryHistory], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MemoryHistory, error) {
+		return c.MemoryHistory(ctx, revision, path, cursor, limit)
+	})
+}
+
+// MemoryVersion reads a memory file at a commit beside its previous version (read-only).
+func (a *App) MemoryVersion(profile, revision, commit, path string) (Reply[localapi.MemoryVersionPair], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MemoryVersionPair, error) {
+		return c.MemoryVersion(ctx, revision, commit, path)
 	})
 }
 

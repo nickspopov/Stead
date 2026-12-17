@@ -192,6 +192,8 @@ export function createWebHost(deps: WebDeps) {
     MemoryTree: (p, revision: string, dir: string) => get(`${P(p)}/memory/tree`, { revision, dir }),
     MemoryStats: (p, revision: string) => get(`${P(p)}/memory/stats`, { revision }),
     MemoryFile: (p, revision: string, path: string) => get(`${P(p)}/memory/file`, { revision, path }),
+    MemoryHistory: (p, revision: string, path: string, cursor: string, limit: number) => get(`${P(p)}/memory/history`, { revision, path, cursor, limit: opt(limit) }),
+    MemoryVersion: (p, revision: string, commit: string, path: string) => get(`${P(p)}/memory/version`, { revision, commit, path }),
     MemorySearch: (p, q: string, revision: string) => get(`${P(p)}/memory/search`, { q, revision }),
     Search: (p, q: string, limit: number) => get(`${P(p)}/search`, { q, limit: opt(limit) }),
     Model: (p, c: string) => get(`${C(p, c)}/model`),
@@ -208,8 +210,8 @@ export function createWebHost(deps: WebDeps) {
     Receipt: (p, rid: string) => get(`${P(p)}/commands/${enc(rid)}`),
     CreateConversation: (p, rid: string, conversation: unknown) => command(p, rid, "conversation.create", "", conversation),
     RenameConversation: (p, rid: string, c: string, name: string) => command(p, rid, "conversation.rename", c, { name }),
-    Submit: (p, rid: string, c: string, text: string, mode: string, ids: string[] = []) =>
-      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}) }),
+    Submit: (p, rid: string, c: string, text: string, mode: string, ids: string[] = [], replyTo = "") =>
+      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), ...(replyTo ? { reply_to: replyTo } : {}) }),
     Stop: (p, rid: string, c: string, run: string) => command(p, rid, "conversation.stop", c, { expected_run_id: run, scope: "conversation" }),
     SetModel: (p, rid: string, c: string, provider: string, model: string, thinking: string) => command(p, rid, "model.set", c, { provider, model, thinking }),
     RequestCompaction: (p, rid: string, c: string, focus: string) => command(p, rid, "context.compact", c, { instructions: focus }),

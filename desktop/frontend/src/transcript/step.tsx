@@ -67,7 +67,7 @@ export function Attachments({ items, profileId, conversationId, messageId }: { i
     return null;
   }
   return (
-    <div class="attachments">
+    <div class="attachments" data-gallery={items.length > 1 && items.every((a) => a.kind === "image") || undefined}>
       {items.map((a) => (
         <AttachmentSlot key={a.index} profileId={profileId} conversationId={conversationId} messageId={messageId} attachment={a} label={a.kind === "file" ? `File ${a.index + 1}` : `Image ${a.index + 1}`} />
       ))}

@@ -30,9 +30,13 @@ export function ContextGauge({ store, conversation }: { store: ProfileStore; con
 
   const empty = conversation.resident && res.data?.budget.input_limit === 0;
   const budget = empty ? undefined : res.data?.budget;
-  const share = budget && budget.input_limit > 0 ? (100 * budget.estimated_input_tokens) / budget.input_limit : null;
+  // A provider-managed context has no enforced input limit: its use is measured against the model window.
+  const managed = budget?.unbounded === true;
+  const base = budget ? (managed ? budget.context_tokens : budget.input_limit) : 0;
+  const share = budget && base > 0 ? (100 * budget.estimated_input_tokens) / base : null;
   const label = share === null ? "—" : formatPercent(share);
-  const tip = empty ? "No accepted step yet" : budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input` : res.error ? `Refresh failed: ${res.error}` : "Context: measuring…";
+  const figure = budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(base)} ${managed ? "window" : "input"}` : "";
+  const tip = empty ? "No accepted step yet" : budget ? (managed ? `${figure} · provider-managed context` : figure) : res.error ? `Refresh failed: ${res.error}` : "Context: measuring…";
   return (
     <>
       <Tooltip text={tip}>
@@ -51,8 +55,9 @@ export function ContextGauge({ store, conversation }: { store: ProfileStore; con
       </Tooltip>
       {open && (
         <Popover label="Context" class="context-pop" anchor={button.current} side="top" align="start" onClose={() => setOpen(false)}>
-          <p class="context-big num">{budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input · ${label}` : empty ? "No accepted step yet" : "Context unknown"}</p>
-          {share !== null && <Meter value={share / 100} tone={share >= 70 ? "warn" : "accent"} lg label="Context used" />}
+          <p class="context-big num">{budget ? `${figure} · ${label}` : empty ? "No accepted step yet" : "Context unknown"}</p>
+          {share !== null && <Meter value={share / 100} tone={!managed && share >= 70 ? "warn" : "accent"} lg label="Context used" />}
+          {managed && <p class="context-basis">The provider keeps and compacts this context itself; Stead does not compact it.</p>}
           {budget && <p class="context-basis">{estimateCaption(budget)}</p>}
           {res.error && <p class="context-basis error">Refresh failed: {res.error}</p>}
           {pending && <p class="context-basis">The selected model applies from the next run.</p>}

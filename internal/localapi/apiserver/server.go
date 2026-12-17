@@ -127,6 +127,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /memory/tree":                             s.memoryTree,
 		"GET /memory/file":                             s.memoryFile,
 		"GET /memory/stats":                            s.memoryStats,
+		"GET /memory/history":                          s.memoryHistory,
+		"GET /memory/version":                          s.memoryVersion,
 		"POST /commands":                               s.command,
 		"GET /commands/{request}":                      s.receipt,
 		"GET /resident":                                s.resident,

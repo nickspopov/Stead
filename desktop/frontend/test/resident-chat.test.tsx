@@ -121,6 +121,15 @@ const keys = () => [...root.querySelectorAll(".item[data-key]")].map((n) => (n a
 const row = (key: string) => root.querySelector(`.item[data-key="${key}"]`)!;
 const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
+test("one running marker follows the latest input of each run, even across a reply", async () => {
+  all = [input(1, "Start", "running"), action(1, "message", "Checking.", "local"),
+    input(2, "Also this", "running", "local", { run_id: "r1" }), input(3, "Separate", "running")];
+  await mount();
+  expect(row("m:1").querySelector(".chat-outcome")).toBeNull();
+  expect(text(row("m:2").querySelector(".chat-outcome"))).toContain("Working");
+  expect(text(row("m:3").querySelector(".chat-outcome"))).toContain("Working");
+});
+
 test("Chat shows only communication with honest audience and delivery labels; Activity shows the raw transcript", async () => {
   all = [
     input(1, "Hi", "replied"),

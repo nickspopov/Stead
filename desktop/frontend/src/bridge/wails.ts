@@ -127,14 +127,20 @@ export const Timings = (p: string, conversationID: string, last: number) => scop
 export const MemoryTree = (p: string, revision: string, dir: string) => scoped<api.MemoryListing>("MemoryTree", p, revision, dir);
 export const MemoryStats = (p: string, revision: string) => scoped<api.MemoryStats>("MemoryStats", p, revision);
 export const MemoryFile = (p: string, revision: string, path: string) => scoped<api.MemoryFile>("MemoryFile", p, revision, path);
+/** MemoryHistory pages a file's versions at a pinned revision; cursor "" is the newest page, else next_cursor. */
+export const MemoryHistory = (p: string, revision: string, path: string, cursor: string, limit: number) =>
+  scoped<api.MemoryHistory>("MemoryHistory", p, revision, path, cursor, limit);
+/** MemoryVersion reads a file at commit beside its previous version. */
+export const MemoryVersion = (p: string, revision: string, commit: string, path: string) => scoped<api.MemoryVersionPair>("MemoryVersion", p, revision, commit, path);
 export const Model = (p: string, conversationID: string) => scoped<api.ModelState>("Model", p, conversationID);
 
 export const CreateConversation = (p: string, requestID: string, conversation: api.CreateConversationPayload) =>
   scoped<api.Receipt>("CreateConversation", p, requestID, conversation);
 export const RenameConversation = (p: string, requestID: string, conversationID: string, name: string) =>
   scoped<api.Receipt>("RenameConversation", p, requestID, conversationID, name);
-export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = []) =>
-  scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs);
+/** Submit sends input; replyTo is the m:<message id> of the agent message it replies to ("" for none; capability input.reply_to). */
+export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = [], replyTo = "") =>
+  scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs, replyTo);
 export const Stop = (p: string, requestID: string, conversationID: string, expectedRunID: string) =>
   scoped<api.Receipt>("Stop", p, requestID, conversationID, expectedRunID);
 export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Receipt", p, requestID);

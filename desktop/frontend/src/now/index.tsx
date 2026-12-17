@@ -3,7 +3,7 @@
 // Cancel queued and the job controls go through the existing stop sheet, queue
 // sheet and job receipts.
 
-import { Fragment, type ComponentChildren, type JSX } from "preact";
+import { type ComponentChildren, type JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Job, WorkAgent } from "../bridge/types";
 import { can, controlJob, jobsState, refreshEveryMs, refreshJobs } from "../jobs/state";
@@ -12,6 +12,10 @@ import { openPanel } from "../panel/state";
 import { conversationTitle, selectConversation } from "../shell/data";
 import { mutationBlock } from "../shell/state";
 import { openStop } from "../stop/sheet";
+import { attention, attentionState } from "../state/attention";
+import { reading, readingKey } from "../transcript/reading";
+import { setResidentView } from "../transcript/resident-mode";
+import { relative } from "../shell/time";
 import { activeProfileId, activeStore, profiles, type ProfileStore } from "../state/profile";
 import { Button } from "../ui/Button";
 import { formatDuration } from "../ui/format";
@@ -49,7 +53,7 @@ function useClock(): number {
 
 function NowRow(props: { lead: ComponentChildren; name: string; detail: string; child?: boolean; open: () => void; actions?: ComponentChildren; id?: string }) {
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && e.target === e.currentTarget) {
+    if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
       e.preventDefault();
       props.open();
     }
@@ -59,7 +63,7 @@ function NowRow(props: { lead: ComponentChildren; name: string; detail: string; 
       <span class="lead">{props.lead}</span>
       <span class="n">{props.name}</span>
       <span class="d">{props.detail}</span>
-      <span class="r" onClick={(e) => e.stopPropagation()}>
+      <span class="r" onClick={props.actions ? (e) => e.stopPropagation() : undefined}>
         {props.actions ?? <Icon name="chevronRight" size={14} />}
       </span>
     </div>
@@ -173,6 +177,12 @@ export function NowPage(): JSX.Element {
   const work = workData(store).value;
   const jobs = jobsState(store).jobs.value;
   const conversations = store.conversations.value;
+  const catchUp = conversations.flatMap((c) => {
+    const kind = attention(store.profileId, c.id);
+    if (!kind || c.origin === "child" || c.origin === "archive") return [];
+    const label = kind === "failed" ? "Needs attention" : kind === "finished" ? "Run ended" : c.resident ? "New reply" : "Unread activity";
+    return [{ c, kind, label }];
+  }).sort((a, b) => (b.c.last_activity_at ?? "").localeCompare(a.c.last_activity_at ?? ""));
   const m = buildNow(conversations, work.trees, work.shells, jobs.data ?? [], now);
   const title = (id: string) => {
     const c = conversations.find((x) => x.id === id);
@@ -197,10 +207,24 @@ export function NowPage(): JSX.Element {
         <p class="lede">{nowSentence(name, m.counts, m.scheduled.find((j) => j.enabled && j.next_at), now)}</p>
         {errors.length > 0 && <p class="lede now-error">Refresh failed: {errors.join(" · ")}</p>}
 
+        {!!catchUp.length && (
+          <Group label="Catch up" n={catchUp.length}>
+            {catchUp.map(({ c, kind, label }) => (
+              <NowRow key={c.id} lead={<Icon name={kind === "failed" ? "alert" : "message"} size={14} />}
+                name={conversationTitle(c)} detail={[label, relative(c.last_activity_at)].filter(Boolean).join(" · ")}
+                open={() => {
+                  const seen = attentionState.value[store.profileId]?.[c.id]?.seen.messageId;
+                  if (c.resident) setResidentView(store.profileId, c.id, kind === "failed" ? "activity" : "chat");
+                  else if (seen) reading(readingKey(store.profileId, c.id)).startAt(seen);
+                  selectConversation(c.id);
+                }} />
+            ))}
+          </Group>
+        )}
         <Group label="Running" n={m.running.length}>
           {m.running.length === 0 && <p class="now-empty">Nothing is running.</p>}
           {m.running.map(({ conversation: c, agents, shells }) => (
-            <Fragment key={c.id}>
+            <div class="now-run" key={c.id}>
               <NowRow
                 id={c.id}
                 lead={<Dot tone={c.active ? "run" : undefined} />}
@@ -213,7 +237,7 @@ export function NowPage(): JSX.Element {
               {shells.map((s) => (
                 <NowRow key={s.id} id={s.id} child lead={<Icon name="terminal" size={14} />} name={s.command} detail={`shell · ${since(s.created_at)}`} open={() => openShell(store, s.conversation_id, s.id)} />
               ))}
-            </Fragment>
+            </div>
           ))}
         </Group>
 

@@ -69,7 +69,7 @@ describe("typed calls", () => {
     expect(await bridge.Info()).toEqual({ ok: "Info" });
     expect(calls).toEqual([
       ["Snapshot", ["default", "c1", 50]],
-      ["Submit", ["default", "r1", "c1", "hi", "steer", []]],
+      ["Submit", ["default", "r1", "c1", "hi", "steer", [], ""]],
       ["Info", []],
     ]);
   });

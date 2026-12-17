@@ -43,12 +43,13 @@ export function AgentTile() {
       : { word: lifecycle[0].toUpperCase() + lifecycle.slice(1), rest: "" };
   const others = list.filter((p) => p.id !== activeProfileId.value).some((p) => profileAttention(p.id).total > 0);
   const items: MenuItem[] = [
-    { id: "agent", label: "Agent details…", hint: phone.value ? undefined : "⌘,", onSelect: () => (agentOpen.value = true) },
-    { id: "settings", label: "Settings", onSelect: () => (settingsOpen.value = true) },
-    ...((info.value?.capabilities ?? []).includes("resident.manage") ? [{ id: "resident", label: "Resident…", onSelect: () => void openResident() }] : []),
+    { id: "agent", icon: "info", label: "Agent details…", hint: phone.value ? undefined : "⌘,", onSelect: () => (agentOpen.value = true) },
+    { id: "settings", icon: "sliders", label: "Settings", onSelect: () => (settingsOpen.value = true) },
+    ...((info.value?.capabilities ?? []).includes("resident.manage") ? [{ id: "resident", icon: "home" as const, label: "Resident…", onSelect: () => void openResident() }] : []),
     // The switcher lists every profile, also a single one, with its state (spec §4.6).
     ...list.map((p, i) => ({
       id: `profile:${p.id}`,
+      group: i === 0 ? "Switch agent" : undefined,
       label: p.name,
       checked: p.id === activeProfileId.value,
       hint:
@@ -56,7 +57,7 @@ export function AgentTile() {
         undefined,
       onSelect: () => switchProfile(p.id),
     })),
-    ...(home.value?.root ? [{ id: "new-agent", label: "New agent…", onSelect: () => (newAgentOpen.value = true) }] : []),
+    ...(home.value?.root ? [{ id: "new-agent", icon: "plus" as const, label: "New agent…", onSelect: () => (newAgentOpen.value = true) }] : []),
   ];
   return (
     <>
@@ -64,9 +65,9 @@ export function AgentTile() {
         <Mark size={32} state={!online ? "offline" : titles.length ? "running" : "idle"} />
         <span class="who">
           <b class="t1">{active?.name ?? "Stead"}</b>
-          <span class="t1 tile-state">
+          <span class="t1 tile-state" aria-label={`${word}${rest}`}>
             <em class={word === "Working" ? "working" : undefined}>{word}</em>
-            {rest}
+            {titles.length && word === "Working" ? ` · ${titles.length} active` : rest}
           </span>
         </span>
         {others && <span class="dot new" aria-label="Another agent needs attention" />}
@@ -144,7 +145,7 @@ export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
     return [];
   }
   const on = pinned(store.profileId).includes(c.id);
-  return [{ id: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
+  return [{ id: "pin", icon: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
 }
 
 /** The lead dot: running, needs you, or the last run's outcome when it happened today. */
@@ -175,6 +176,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
   const items: MenuItem[] = [
     {
       id: "details",
+      icon: "info",
       label: "Conversation details",
       hint: phone.value ? undefined : "⌘I",
       onSelect: () => {
@@ -184,8 +186,8 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
     },
     ...pinItems(store, conversation),
     ...renameItems(store, conversation),
-    ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
-    { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
+    ...(conversation.cwd ? [{ id: "cwd", icon: "folder" as const, label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
+    { id: "id", icon: "copy", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
   ];
   const button = (
     <button
@@ -341,7 +343,9 @@ export function Sidebar() {
   return (
     <>
       <div class="bar sb-bar">
-        <IconButton icon="search" label="Search" shortcut="⌘K" onClick={() => openPalette("all")} />
+        <button type="button" class="quick-search" aria-label="Search" onClick={() => openPalette("all")}>
+          <Icon name="search" size={14} /><span>Search</span><kbd>⌘K</kbd>
+        </button>
         <IconButton icon="compose" label={block || "New conversation"} shortcut={block ? undefined : "⌘N"} disabled={!!block} onClick={() => (createOpen.value = true)} />
       </div>
       <AgentTile />

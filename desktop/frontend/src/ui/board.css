@@ -21,3 +21,8 @@
 .bubble.board-action b{font:var(--t-head)}
 .bubble.board-action summary{font:var(--t-small);color:var(--text-2);cursor:pointer;margin-top:var(--s0)}
 .bubble.board-action pre{font:var(--t-code);white-space:pre-wrap;word-break:break-word;margin:var(--s1-5) 0 0;max-height:calc(5*var(--s7));overflow:auto}
+
+.board-btn .board-trigger.available{color:var(--accent);background:var(--fill-accent)}
+.board-btn .board-trigger.available:hover,.board-btn .board-trigger[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--accent)}
+.board-btn .board-trigger:focus-visible{box-shadow:var(--focus-inset)}
+.board-btn .board-dot{right:0;top:0;box-shadow:0 0 0 var(--s0) var(--bg-canvas)}

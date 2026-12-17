@@ -126,20 +126,24 @@ const runID = "a11ce000000000000000000000000010";
 test("details, context, run and kernel render from fixtures", async () => {
   pendingSelection(store(), conv.id).value = { provider: "openai-codex", model: "gpt-6-astra", thinking: "medium" };
   await panel({ kind: "details", conversationId: conv.id });
-  expect(fact("Requested")).toBe("anthropic/claude-opus-5-5 · medium");
-  expect(fact("Effective")).toBe("anthropic/claude-opus-5-5 · medium");
-  expect(fact("Next run")).toBe("openai-codex/gpt-6-astra · medium");
+  // Requested equals what a new run would use, so only "New run" is shown.
+  expect(fact("New run")).toBe("anthropic/claude-opus-5-5 · medium");
+  expect(fact("Requested")).toBeUndefined();
+  expect(fact("Selected")).toBe("openai-codex/gpt-6-astra · medium");
+  expect(text()).toContain("The new selection applies from the next run.");
   expect(fact("Instructions")).toContain("AGENTS.md");
-  expect(fact("Project")).toBe("stead-dev-test");
-  expect(fact("Profile")).toBe("exa-search");
+  expect(fact("Project skills")).toBe("stead-dev-test");
+  expect(fact("Agent skills")).toBe("exa-search");
 
   await panel({ kind: "context", conversationId: conv.id });
   expect(root.querySelector(".pbig")!.textContent).toBe("122k of 160k input · 76%");
-  expect(fact("History")).toContain("summary ≤ 1832");
+  expect(text()).toContain("Messages up to 1832 are replaced by one rolling summary.");
+  expect(text()).toContain("84 messages verbatim after the summary.");
   render(null, root);
   app.Context.mockImplementationOnce(() => reply({ ...fixture("context"), current_manifest: { ...fixture("context").current_manifest, fold_count: 3 } }));
   await panel({ kind: "context", conversationId: conv.id });
-  expect(fact("History")).toBe("84 messages · 3 folds, newest ends at 1832");
+  expect(text()).toContain("3 folds summarize older history; the newest ends at message 1832.");
+  expect(text()).toContain("84 messages verbatim, some may precede the newest fold.");
 
   await panel({ kind: "run", conversationId: conv.id, runId: runID });
   expect(app.RunEvents).toHaveBeenCalledWith("default", conv.id, runID);
@@ -151,10 +155,10 @@ test("details, context, run and kernel render from fixtures", async () => {
   expect(text()).toContain("Not saved: client, df");
 });
 
-test("Next run is absent without a pending selection", async () => {
+test("Selected is absent without a pending selection", async () => {
   await panel({ kind: "details", conversationId: conv.id });
-  expect(fact("Effective")).toBeTruthy();
-  expect(fact("Next run")).toBeUndefined();
+  expect(fact("New run")).toBeTruthy();
+  expect(fact("Selected")).toBeUndefined();
 });
 
 test("stale badge appears after 10 minutes (fake clock)", async () => {
@@ -190,7 +194,7 @@ test("/compact requests compaction directly; the panel shows Compacting until a 
   const unregister = installAgent();
   try {
     await panel({ kind: "context", conversationId: conv.id });
-    expect(root.querySelector(".compaction-attempt")?.textContent).toMatch(/^completed · 2 attempts · completed \d\d:\d\d$/);
+    expect(root.querySelector(".compaction-attempt")?.textContent).toMatch(/^Last summary completed at (\d\d:\d\d|[A-Z][a-z]{2} \d+, \d{4}), through message 1832, after 2 attempts$/);
     const before = panelStack.value.length;
 
     // /compact sends the request at once with the focus; no form, no second click.

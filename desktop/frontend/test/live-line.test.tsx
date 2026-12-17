@@ -154,7 +154,7 @@ test("the primary button says what Enter does: Send idle, Steer running, Queue w
   };
   expect(await label(false, [])).toEqual(["Send", "Message Stead…", "↵ Send · ⇧↵ New line"]);
   expect(await label(true, [])).toEqual(["Steer", "Steer Stead while it works…", "↵ Steer · ⇧⌘↵ Queue"]);
-  expect(await label(true, ["img"])).toEqual(["Queue", "Steer Stead while it works…", "↵ Queue"]);
+  expect(await label(true, ["img"])).toEqual(["Queue", "Message Stead for the next turn…", "↵ Queue"]);
 });
 
 test("the run clock adopts the stored run start once the list reports it (same source as the ledger header)", async () => {

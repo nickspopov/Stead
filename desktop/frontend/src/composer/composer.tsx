@@ -10,6 +10,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as bridge from "../bridge/wails";
 import type { Conversation, InputMode, ModelSelection } from "../bridge/types";
+import { compactBlock } from "../conversation/compact";
 import { available, register } from "../commands/dispatcher";
 import { pickerRequest } from "../commands/registry";
 import { ModelChips, Picker } from "../picker/picker";
@@ -73,12 +74,14 @@ export function Composer(props: ComposerProps) {
   const running = runActive(profileId, conversation);
   const resident = conversation.resident;
   const epoch = resident?.epoch ?? 0;
+  // The draft's quote is sent by the Resident and by an ordinary conversation whose daemon links replies.
+  const quotes = !!epoch || (!resident && capabilities.includes("input.reply_to"));
   // Local input never steers a Slack conversation's run; it queues as the next turn.
   const steers = running && conversation.origin !== "slack";
   const submit: receipts.SubmitFn =
     props.submit ??
     ((requestID, conversationID, text, mode, attachments, epoch, replyTo) =>
-      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo) : bridge.Submit(profileId, requestID, conversationID, text, mode));
+      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo) : bridge.Submit(profileId, requestID, conversationID, text, mode, [...attachments], replyTo));
   const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
 
   const area = useRef<HTMLTextAreaElement>(null);
@@ -221,7 +224,7 @@ export function Composer(props: ComposerProps) {
     },
     edit: (s) => {
       const el = area.current!;
-      const quoted = epoch ? receipts.replyFor(c, id) : undefined;
+      const quoted = quotes ? receipts.replyFor(c, id) : undefined;
       // A draft is merged with the failed message only when both reply to the same message (or neither does).
       if ((el.value || quoted || c.attachments(id).length > 0) && quoted?.key !== s.replyTo?.key) {
         show({ tone: "error", text: "The draft replies to another message; send or clear it first." });
@@ -266,6 +269,11 @@ export function Composer(props: ComposerProps) {
   };
 
   const runCommand = (name: string, args: string) => {
+    const blocked = name === "compact" && compactBlock(conversation);
+    if (blocked) {
+      show({ tone: "error", text: blocked });
+      return;
+    }
     if (mutating.has(name) && paused()) {
       return;
     }
@@ -278,7 +286,7 @@ export function Composer(props: ComposerProps) {
         return;
       case "queue": {
         follow();
-        track(receipts.send(c, id, "follow_up", submit, args, false, epoch));
+        track(receipts.send(c, id, "follow_up", submit, args, false, epoch, quotes));
         return;
       }
       case "cwd":
@@ -304,7 +312,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     follow();
-    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty, epoch));
+    track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty, epoch, quotes));
   };
 
   const choose = (item: SlashCommand) => {
@@ -398,6 +406,7 @@ export function Composer(props: ComposerProps) {
   }
 
   const images = c.attachments(id).length > 0;
+  const recipient = profiles.value.find((p) => p.id === profileId)?.name || "Stead";
   const primary: InputMode = steers ? "steer" : "follow_up";
   const label = running ? (images || !steers ? "Queue" : "Steer") : "Send";
   const block = mutationBlock.value;
@@ -423,10 +432,10 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <LiveLine profileId={profileId} conversation={conversation} />
-      {reply && !!epoch && (
+      {reply && quotes && (
         <div class="composer-reply" data-probe="composer-reply">
           <Icon name="reply" size={14} />
-          <span class="composer-reply-to">{`Replying to ${profiles.value.find((p) => p.id === profileId)?.name ?? "Stead"}`}</span>
+          <span class="composer-reply-to">{`Replying to ${recipient}`}</span>
           <span class="composer-reply-text">{reply.text || "Attachment"}</span>
           {reply.audience === "slack" && <span class="composer-reply-note">Local reply · not sent to Slack</span>}
           <IconButton icon="x" dense label="Cancel reply" onClick={() => setReply(null)} />
@@ -435,7 +444,7 @@ export function Composer(props: ComposerProps) {
       <textarea
         ref={area}
         rows={1}
-        placeholder={steers ? "Steer Stead while it works…" : "Message Stead…"}
+        placeholder={label === "Queue" ? `Message ${recipient} for the next turn…` : steers ? `Steer ${recipient} while it works…` : `Message ${recipient}…`}
         aria-label="Message"
         enterkeyhint={softKeys.value ? "enter" : "send"}
         onBeforeInput={onBeforeInput}
@@ -524,9 +533,11 @@ export function ModelControls({ store, conversation, profileDefault, capabilitie
           current={conversation.model}
           profileDefault={profileDefault}
           initialQuery={query}
-          onClose={() => {
+          onClose={(refocus) => {
             setQuery(null);
-            opener.current?.focus();
+            if (refocus) {
+              opener.current?.focus();
+            }
           }}
         />
       )}

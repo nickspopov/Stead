@@ -171,11 +171,14 @@ test("run: a first-output timeout is explained without displaying upstream text"
   expect(root.textContent).not.toContain("private error");
 });
 
-test("context: one big number with the meter, the basis as body text, and the compaction request", async () => {
+test("context: one big number, the window bar with its parts, the basis, and the compaction request", async () => {
   await show({ kind: "context", conversationId: id });
   expect(root.querySelector(".pbig")?.textContent).toMatch(/^\S+ of \S+ input · \d+%$/);
-  expect(root.querySelector("[role=meter]")).not.toBeNull();
-  expect(root.querySelector("p.pnote")?.textContent).toMatch(/^Estimate: /);
+  expect(root.querySelector(".cx-bar[role=img]")?.getAttribute("aria-label")).toBe("122k tokens in context, 38k free, 32k reserved for the reply, 8.0k safety margin, of a 200k window");
+  expect(root.querySelector(".cx-head")?.textContent).toBe("38k tokens below the input limit.");
+  expect(text()).not.toMatch(/summarized\b|warned/);
+  expect(root.querySelector(".badge")?.textContent).toBe("Estimate");
+  expect(text()).toContain("The prompt size the provider last reported, plus an estimate of what was added since.");
   expect(button("Compact now")).toBeTruthy();
 });
 
@@ -201,15 +204,18 @@ test("context: an accepted step refetches, including a tool batch, but not its t
   await appended("user");
   await flush();
   expect(app.Context.mock.calls.length).toBe(calls + 1);
-  expect(root.querySelector("p.pnote")?.textContent).toBe("Provider-reported input for the last accepted step.");
+  expect(root.querySelector(".badge")?.textContent).toBe("Exact");
+  expect(text()).toContain("Input tokens the provider reported for the last accepted step.");
+  expect(button("Compact now")).toBeUndefined();
 });
 
-test("details: directory, requested vs effective model, instructions and skills", async () => {
+test("details: where it works, the model, what the next run loads", async () => {
   await show({ kind: "details", conversationId: id });
   expect(title()).toBe("Conversation details");
   const keys = Array.from(root.querySelectorAll("dt")).map((d) => d.textContent);
-  expect(keys).toEqual(expect.arrayContaining(["Directory", "Origin", "Requested", "Effective", "Instructions", "Project", "Profile", "Memory", "History"]));
+  expect(keys).toEqual(["Directory", "Runs on", "Execution", "New run", "Instructions", "Project skills", "Agent skills"]);
   expect(text()).toContain("anthropic/claude-opus-5-5 · medium");
+  expect(text()).toContain("Local conversation");
 });
 
 test("step: the committed step from the transcript store, or a note when it is not loaded", async () => {

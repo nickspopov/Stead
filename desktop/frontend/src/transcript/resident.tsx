@@ -160,7 +160,9 @@ function ChatRow({ chat, item, items, at, agentName, replies, reactions }: RowPr
   const Artifacts = media.Artifacts;
   let body;
   if (item.kind === "input") {
-    const outcome = outcomes[item.outcome ?? ""];
+    const superseded = item.outcome === "running" && item.run_id &&
+      items.slice(at + 1).some((next) => next.kind === "input" && next.run_id === item.run_id);
+    const outcome = superseded ? undefined : outcomes[item.outcome ?? ""];
     body = (
       <div class="owner">
         {item.quote && <Quote chat={chat} quote={item.quote} agentName={agentName} />}

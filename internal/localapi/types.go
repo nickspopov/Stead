@@ -286,6 +286,10 @@ type Row struct {
 	RunID     string     `json:"run_id,omitempty"`
 	// Attachments lists the images of a user row (bytes by Row.ID).
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// Quote is the agent message an owner row of an ordinary conversation
+	// replies to (Source.ReplyTo m:<id>), author agent; Missing when it no
+	// longer resolves. Absent in the Resident, whose quotes are in its Chat.
+	Quote *ChatQuote `json:"quote,omitempty"`
 }
 
 // Source mirrors store.Source (internal/store/store.go): who produced a row,
@@ -314,8 +318,8 @@ type Source struct {
 	WorkID          string `json:"work_id,omitempty"`
 	RequestID       string `json:"request_id,omitempty"`
 	OriginRequestID string `json:"origin_request_id,omitempty"`
-	// ReplyTo is the Chat key of the agent message an owner input replies
-	// to (InputPayload.ReplyTo).
+	// ReplyTo is the key of the agent message an owner input replies to
+	// (InputPayload.ReplyTo).
 	ReplyTo string `json:"reply_to,omitempty"`
 }
 
@@ -431,12 +435,14 @@ type InputPayload struct {
 	// is the Resident On at this epoch; otherwise 403 read_only and nothing
 	// is admitted.
 	ResidentEpoch int64 `json:"resident_epoch,omitempty"`
-	// ReplyTo links an owner input in a Resident conversation to the agent
-	// message it replies to: the Chat key f:<message id> of a final selected
-	// for an input or a:<action seq> of a message action. The model sees the
-	// link as a host note quoting that message, never as the owner's words.
+	// ReplyTo links an owner input to the agent message it replies to. In
+	// the Resident: the Chat key f:<message id> of a final selected for an
+	// input or a:<action seq> of a message action. In an ordinary conversation
+	// (capability "input.reply_to"): m:<message id> of an assistant prose
+	// row of that conversation (Row kind assistant). The model sees the link
+	// as a host note quoting that message, never as the owner's words.
 	// Not with Voice; refused with details.reason invalid_reply_to when the
-	// key names no agent message of this Resident's Chat.
+	// key names no such message of this conversation.
 	ReplyTo string `json:"reply_to,omitempty"`
 }
 
@@ -726,6 +732,45 @@ type MemoryFile struct {
 	Revision string      `json:"revision"`
 	Path     string      `json:"path"`
 	Content  BoundedText `json:"content"`
+}
+
+// MemoryHistory is GET /v1/memory/history?revision=&path=&cursor=&limit=
+// (memory.HistoryAt): versions of one file reachable from Revision along first
+// parents, newest first. Revision must still be reachable from main and path
+// a file of it. NextCursor is opaque; it is stable for the pinned revision.
+type MemoryHistory struct {
+	Revision   string          `json:"revision"`
+	Path       string          `json:"path"`
+	Versions   []MemoryVersion `json:"versions"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+}
+
+// MemoryVersion is one commit that changed the file. Author is the commit
+// author's name only; Message is clipped and stripped of control characters.
+type MemoryVersion struct {
+	Commit  string `json:"commit"`
+	Parent  string `json:"parent,omitempty"`
+	Time    int64  `json:"time"` // unix seconds, committer time
+	Author  string `json:"author"`
+	Message string `json:"message"`
+	Change  string `json:"change"` // added | modified | deleted
+}
+
+// MemoryVersionPair is GET /v1/memory/version?revision=&commit=&path=
+// (memory.VersionAt): the file at Commit beside the file at Commit's first
+// parent. Commit must be reachable from Revision. Content is absent where the
+// file did not exist; Previous is absent for the root commit. Content is
+// untrusted Markdown; clients escape it.
+type MemoryVersionPair struct {
+	Revision string             `json:"revision"`
+	Path     string             `json:"path"`
+	Current  MemoryVersionSide  `json:"current"`
+	Previous *MemoryVersionSide `json:"previous,omitempty"`
+}
+
+type MemoryVersionSide struct {
+	Commit  string       `json:"commit"`
+	Content *BoundedText `json:"content,omitempty"`
 }
 
 // ModelState is GET /v1/conversations/{id}/model (engine.ConversationModel,

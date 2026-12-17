@@ -4,6 +4,7 @@ import type { BoundedText, CatalogModel, Profile } from "../src/bridge/types";
 import { repo } from "./content";
 import { bt, generation, install, profileId } from "./fixture";
 import { hostResources, phases, type Phase } from "./host";
+import { memoryHistory, memoryVersion } from "./memory-history";
 import { residentBindings } from "./resident";
 import { jobs, scenarios } from "./scenarios";
 
@@ -23,7 +24,7 @@ if (phase !== "sequence" && !phases.includes(phase)) {
 resources.state.phase = phase;
 
 const capabilities = [
-  "conversation.create", "input.submit", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
+  "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
   "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
@@ -168,6 +169,8 @@ install(daemon, {
     return { revision: "d9c60b2", dir, entries, total: entries.length };
   },
   MemoryFile: (_p, revision: string, path: string) => ({ revision, path, content: bt(memory.files[path] ?? `# ${path}\n`) }),
+  MemoryHistory: (_p, revision: string, path: string, cursor: string, limit: number) => memoryHistory(memory, revision, path, cursor, limit),
+  MemoryVersion: (_p, revision: string, commit: string, path: string) => memoryVersion(memory, revision, commit, path),
   MemorySearch: (_p, query: string) => ({
     revision: "d9c60b2",
     query,

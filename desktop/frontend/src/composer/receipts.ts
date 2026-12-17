@@ -16,7 +16,7 @@ const PENDING_DELAY_MS = 500;
 const STORAGE_PREFIX = "stead.composer.v1";
 
 export type Sleep = (ms: number) => Promise<void>;
-/** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation; replyTo is the Chat key the input replies to, "" for none. */
+/** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation; replyTo is the key of the agent message the input replies to (a Resident Chat key or m:<id>), "" for none. */
 export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: string) => Promise<Receipt>;
 /** AttachmentsFn returns the attachment ids ready to go with the next input. */
 export type AttachmentsFn = (conversationID: string) => string[];
@@ -35,9 +35,9 @@ export interface Pending {
   readonly replyTo?: ReplyTo;
 }
 
-/** snapshot is what one request posts; only a Resident input (epoch) carries a quote. */
+/** snapshot is what one request posts; the caller passes a quote only where the conversation carries one. */
 function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: ReplyTo | undefined): Pending {
-  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(epoch && replyTo ? { replyTo } : {}) });
+  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(replyTo ? { replyTo } : {}) });
 }
 
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -268,9 +268,10 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * a follow_up (the daemon refuses steering images). On admission the draft is
  * cleared if it was not edited meanwhile. allowEmpty admits whitespace-only
  * text (the caller has ready attachments). A nonzero epoch fences the input to
- * that Resident epoch.
+ * that Resident epoch. quotes says the conversation carries the draft's quote:
+ * the Resident (epoch) or an ordinary conversation whose daemon has input.reply_to.
  */
-export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0): Promise<SendResult> | "unsaved" | null {
+export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0, quotes = epoch !== 0): Promise<SendResult> | "unsaved" | null {
   const typed = draft(c, conversationID);
   const body = text ?? typed;
   if ((!allowEmpty && !body.trim()) || c.inFlight[conversationID]) {
@@ -278,7 +279,7 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
   }
   const attachments = c.attachments(conversationID);
   const effective: InputMode = attachments.length ? "follow_up" : mode;
-  const reply = epoch ? c.replies[conversationID] : undefined;
+  const reply = quotes ? c.replies[conversationID] : undefined;
   const before = c.pending[conversationID];
   let p = before;
   if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch || p.replyTo?.key !== reply?.key) {

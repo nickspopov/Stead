@@ -121,7 +121,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -490,6 +490,9 @@ func (s *server) transcript(ctx context.Context, conv string, messages []store.M
 	if err := s.linkArtifacts(ctx, conv, out); err != nil {
 		return nil, nil, err
 	}
+	if err := s.linkQuotes(ctx, conv, out); err != nil {
+		return nil, nil, err
+	}
 	var ids []string
 	seen := map[string]bool{}
 	for _, row := range out {
@@ -511,6 +514,30 @@ func (s *server) transcript(ctx context.Context, conv string, messages []store.M
 		runs = append(runs, state)
 	}
 	return out, runs, nil
+}
+
+// linkQuotes fills Row.Quote for the owner rows of an ordinary conversation
+// that reply to an agent message (Source.ReplyTo), also when the message is
+// outside the page.
+func (s *server) linkQuotes(ctx context.Context, conv string, rows []localapi.Row) error {
+	var keys []string
+	for _, r := range rows {
+		if r.Kind == localapi.RowUser && r.Source != nil && r.Source.Kind == "owner" && r.Source.ReplyTo != "" {
+			keys = append(keys, r.Source.ReplyTo)
+		}
+	}
+	quotes, err := s.Engine.Store.ReplyQuotes(ctx, conv, keys)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if r := &rows[i]; r.Kind == localapi.RowUser && r.Source != nil && r.Source.Kind == "owner" {
+			if q, ok := quotes[r.Source.ReplyTo]; ok {
+				r.Quote = &localapi.ChatQuote{Key: q.Key, Author: q.Author, Text: q.Text, Missing: q.Missing}
+			}
+		}
+	}
+	return nil
 }
 
 // rows maps history to safe transcript rows (contract §6).

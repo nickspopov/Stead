@@ -176,7 +176,7 @@ export function submitWithAttachments(p: string): SubmitFn {
   return async (requestID, conversationID, text, mode, attachments, epoch, replyTo) => {
     const receipt = await (epoch
       ? bridge.SubmitResident(p, requestID, conversationID, text, mode, [...attachments], epoch, replyTo)
-      : bridge.Submit(p, requestID, conversationID, text, mode, [...attachments]));
+      : bridge.Submit(p, requestID, conversationID, text, mode, [...attachments], replyTo));
     if (attachments.length && (receipt.status === "accepted" || receipt.status === "settled")) {
       const done = new Set(attachments);
       update(p, conversationID, (t) => ({ ...t, chips: t.chips.filter((chip) => !chip.staged || !done.has(chip.staged.id)) }));

@@ -71,7 +71,9 @@ function IdentityView({ store }: SectionProps) {
   const i = info.value;
   const d = i?.default_model;
   const caps = i?.capabilities ?? [];
-  const list = [...commands.value.values()].filter((c) => enabled(c, caps)).sort((a, b) => a.id.localeCompare(b.id));
+  const [filter, setFilter] = useState("");
+  const term = filter.trim().toLowerCase();
+  const list = [...commands.value.values()].filter((c) => enabled(c, caps) && `/${c.id} ${c.title}`.toLowerCase().includes(term)).sort((a, b) => a.id.localeCompare(b.id));
   const root = home.value?.root;
   const dir = root ? `${home.value!.home}/agents/${store.profileId}` : home.value?.home;
   return (
@@ -89,6 +91,9 @@ function IdentityView({ store }: SectionProps) {
         />
       </Sec>
       <Sec title="Slash commands">
+        <label class="field command-search">
+          <input type="search" aria-label="Filter commands" placeholder="Filter by command or action…" value={filter} onInput={(e) => setFilter(e.currentTarget.value)} />
+        </label>
         {list.length ? (
           <div class="as-list">
             {list.map((c) => (
@@ -102,7 +107,7 @@ function IdentityView({ store }: SectionProps) {
             ))}
           </div>
         ) : (
-          <p class="as-note">No commands registered.</p>
+          <p class="as-note">{term ? "No matching commands." : "No commands registered."}</p>
         )}
       </Sec>
     </>

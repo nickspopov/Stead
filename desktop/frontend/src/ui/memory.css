@@ -82,6 +82,58 @@ p.mem-reads-note{margin:calc(-1 * var(--s2)) 0 var(--s4)}
   .mem-counters{grid-template-columns:repeat(2,minmax(0,1fr))}
   .mem-table .mem-col-total{display:none}
 }
+/* History: versions (tree width) beside the comparison at the reading measure;
+   one column when narrow. Diff colours are the ok/err fills of §4.1. */
+.mem-file[data-mode=history]{max-width:calc(var(--measure) + var(--mem-tree-w) + var(--s5));container-type:inline-size}
+.mem-hist{display:grid;grid-template-columns:var(--mem-tree-w) minmax(0,1fr);gap:var(--s5);align-items:start}
+.mem-hist-list{position:sticky;top:0;display:flex;flex-direction:column;min-width:0;max-height:calc(100dvh - 4 * var(--s7));overflow:auto}
+.mem-hist-cap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s2);padding:0 var(--s2) var(--s1);font:var(--t-caption);color:var(--text-3)}
+.mem-hist-cap .num{font-variant-numeric:tabular-nums}
+.mem-vers{margin:0;padding:0;list-style:none}
+.mem-ver{display:flex;flex-direction:column;gap:var(--s0);width:100%;min-width:0;padding:var(--s1-5) var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text);text-align:left;cursor:pointer}
+.mem-ver:hover{background:var(--fill-hover)}
+.mem-ver.selected{background:var(--fill-active)}
+.mem-ver:focus-visible{outline:0;box-shadow:var(--focus-inset)}
+.mem-ver-msg{min-width:0;font:var(--t-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-ver-none{color:var(--text-3)}
+.mem-ver-meta{display:flex;align-items:center;gap:var(--s1-5);min-width:0;font:var(--t-small);color:var(--text-3)}
+.mem-ver-when{flex:none;font-variant-numeric:tabular-nums}
+.mem-ver-who{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-ver-meta .badge{margin-left:auto}
+.mem-hist-more{padding:var(--s1) 0}
+.mem-hist-note{margin:var(--s2) 0;padding:0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.mem-hist-cmp .mem-hist-note{padding:0}
+.mem-hist-error{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s2);margin:var(--s2) 0;padding:0 var(--s2);font:var(--t-small);color:var(--err);overflow-wrap:anywhere}
+.mem-hist-cmp .mem-hist-error{padding:0}
+.mem-hist-error p{flex:1 1 auto;margin:0;min-width:0}
+.mem-hist-cmp{min-width:0}
+.mem-ver-title{margin:0;font:var(--t-head);color:var(--text);overflow-wrap:anywhere}
+.mem-ver-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s3);margin:var(--s1) 0 0;font:var(--t-small);color:var(--text-3)}
+.mem-ver-facts .mono{font-family:var(--font-mono)}
+.mem-ver-body{margin:var(--s2) 0 0;font:var(--t-small);color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.mem-cmp-bar{display:flex;align-items:center;gap:var(--s2);margin:var(--s3) 0 var(--s2);min-height:var(--ctl-lg)}
+.mem-cmp-bar>.seg{flex:none;width:var(--mem-seg-w)}
+.mem-cmp-sum{flex:1 1 0;min-width:0;font:var(--t-small);color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mem-diff{padding:var(--s1) 0;border-radius:var(--r-md);background:var(--bg-sunken);box-shadow:inset 0 0 0 1px var(--line);font:var(--t-code);color:var(--text);overflow:hidden}
+.mem-dl{display:grid;grid-template-columns:5ch 5ch 3ch minmax(0,1fr)}
+.mem-dl.add{background:var(--fill-ok)}
+.mem-dl.del{background:var(--fill-err)}
+.mem-dl-no{padding-right:var(--s1);text-align:right;color:var(--text-3);font-variant-numeric:tabular-nums;user-select:none}
+.mem-dl-sign{text-align:center;user-select:none}
+.mem-dl.add .mem-dl-sign{color:var(--ok)}
+.mem-dl.del .mem-dl-sign{color:var(--err)}
+.mem-dl-text{min-width:0;padding-right:var(--s3);white-space:pre-wrap;overflow-wrap:anywhere}
+.mem-dl-eol{margin-left:var(--s2);font:var(--t-caption);color:var(--text-3);user-select:none}
+.mem-dl-eol:only-child{margin-left:0}
+.mem-gap{display:flex;align-items:center;gap:var(--s1-5);width:100%;height:var(--row-dense);padding:0 var(--s3);border:0;background:var(--fill-hover);color:var(--text-3);font:var(--t-small);cursor:pointer}
+.mem-gap:hover{color:var(--text-2);background:var(--fill-active)}
+.mem-gap:focus-visible{outline:0;box-shadow:var(--focus-inset)}
+@container (max-width:640px){
+  .mem-hist{grid-template-columns:minmax(0,1fr);gap:var(--s3)}
+  .mem-hist-list{position:static;max-height:calc(6 * var(--row) + var(--s5));border-bottom:1px solid var(--line);padding-bottom:var(--s2)}
+}
+.shell[data-phone] .mem-ver{min-height:var(--touch);justify-content:center}
+.shell[data-phone] .mem-gap{height:var(--touch)}
 /* phone: the file list, then the open file full-screen (shell/phone.tsx Back closes it) */
 .shell[data-phone] .mem-files{grid-template-columns:minmax(0,1fr)}
 .shell[data-phone] .mem[data-tab=files][data-open=file] .mem-bar{display:none}

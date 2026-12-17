@@ -375,17 +375,23 @@ func quoteAuthor(src Source) string {
 
 // ReplyTarget is the agent message an owner input replies to
 // (Source.ReplyTo): a final selected for an input (MessageID) or an explicit
-// message action (ActionID). Text is the agent's whole text.
+// message action (ActionID) in the Resident, or an agent prose message of an
+// ordinary conversation (MessageID, Ordinary). Text is the agent's whole text.
 type ReplyTarget struct {
 	MessageID int64
 	ActionID  string
 	Text      string
+	Ordinary  bool
 }
 
 // ResidentReplyTarget resolves key, f:<message id> or a:<action seq>, to an
 // agent message of the Chat of conversation id by a point lookup; ErrNotFound
-// when it names none.
+// when it names none. An m: key never names a Resident reply target: the
+// Resident's other agent text is Activity, not published to its Chat.
 func (s *Store) ResidentReplyTarget(ctx context.Context, id, key string) (ReplyTarget, error) {
+	if kind, _, _ := chatKey(key); kind == "m" {
+		return ReplyTarget{}, fmt.Errorf("reply target %q: %w", key, ErrNotFound)
+	}
 	return replyTarget(ctx, s.db, id, key)
 }
 
@@ -400,6 +406,9 @@ func replyTarget(ctx context.Context, q queryer, id, key string) (ReplyTarget, e
 WHERE m.id=? AND m.conversation_id=? AND r.final_message_id=m.id AND r.final_target_id IS NOT NULL`, seq, id).Scan(&t.Text)
 	case ok && kind == "a":
 		err = q.QueryRowContext(ctx, "SELECT id,text FROM resident_actions WHERE seq=? AND conversation_id=? AND kind='message'", seq, id).Scan(&t.ActionID, &t.Text)
+	case ok && kind == "m":
+		t.MessageID, t.Ordinary = seq, true
+		err = q.QueryRowContext(ctx, `SELECT text FROM messages WHERE id=? AND conversation_id=? AND `+replyableMessage, seq, id).Scan(&t.Text)
 	default:
 		err = sql.ErrNoRows
 	}
@@ -415,11 +424,17 @@ WHERE m.id=? AND m.conversation_id=? AND r.final_message_id=m.id AND r.final_tar
 // Excerpt is text on one line, whitespace runs as single spaces, cut to its
 // first n runes with "…" when longer.
 func Excerpt(text string, n int) string {
+	excerpt, _ := ExcerptCut(text, n)
+	return excerpt
+}
+
+// ExcerptCut is Excerpt and whether it cut the text.
+func ExcerptCut(text string, n int) (string, bool) {
 	text = strings.Join(strings.Fields(text), " ")
 	if utf8.RuneCountInString(text) <= n {
-		return text
+		return text, false
 	}
-	return string([]rune(text)[:n]) + "…"
+	return string([]rune(text)[:n]) + "…", true
 }
 
 // SlackBody returns what the Slack sender wrote in the text of a Slack input

@@ -92,6 +92,14 @@ func TestResidentBindingsForwardToTheDaemon(t *testing.T) {
 	if string(command.Payload) != `{"text":"what's new","mode":"follow_up","voice":{"context":"earlier"},"resident_epoch":2}` {
 		t.Fatalf("SubmitVoice sent %s", command.Payload)
 	}
+	for replyTo, want := range map[string]string{"": `{"text":"plain","mode":"follow_up"}`, "m:12": `{"text":"plain","mode":"follow_up","reply_to":"m:12"}`} {
+		if _, err = app.Submit("default", "q4"+replyTo, "c1", "plain", "follow_up", nil, replyTo); err != nil {
+			t.Fatal(err)
+		}
+		if command.ConversationID != "c1" || string(command.Payload) != want {
+			t.Fatalf("Submit reply %q sent %+v (%s)", replyTo, command, command.Payload)
+		}
+	}
 	if _, err = app.ChatAround("default", "r1", "m:12", 40); err != nil || chatQuery != "around=m%3A12&limit=40" {
 		t.Fatalf("ChatAround queried %q: %v", chatQuery, err)
 	}

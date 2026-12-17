@@ -7,7 +7,7 @@ import { activeProfileId } from "../state/profile";
 import { media } from "../transcript/step";
 import { onDrop, onPaste } from "./attachments";
 import { TextViewer } from "./file";
-import { Lightbox } from "./lightbox";
+import { Lightbox, lightbox } from "./lightbox";
 import { ArtifactCards, Thumbnail } from "./thumbnail";
 import { pauseAll } from "./video";
 import "../ui/content.css";
@@ -37,6 +37,8 @@ export function installMedia(): () => void {
     void activeProfileId.value;
     if (!first) {
       pauseAll();
+      // Media of the previous profile is never left on screen.
+      lightbox.value = null;
     }
     first = false;
   });

@@ -13,7 +13,10 @@ import { seen } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { profiles } from "../state/profile";
 import { idle, load, loadEarlier, loadGap, transcript, trim, type TranscriptStore } from "../state/transcript";
-import { Avatar, Button, Icon, Mark } from "../ui";
+import { Avatar, Button, Icon, IconButton, Mark } from "../ui";
+import type { ChatQuote } from "../bridge/types";
+import { excerpt, replyRequest } from "../composer/reply";
+import { reveal } from "../palette/palette";
 import { bashDone, Body, firstLine, noticeText, Time, type Row, type RowContext } from "./body";
 import type { RowItem } from "./completeness";
 import { Rail, runOpen, RunEnd } from "./ledger";
@@ -59,6 +62,7 @@ function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "ow
   }
   return (
     <div class="owner">
+      {row.quote && kind !== "imported" && <ReplyQuote quote={row.quote} ctx={ctx} />}
       <div class={`bubble${long && !all ? " clamp" : ""}`}>
         <Body row={row} ctx={ctx} markdown={kind !== "legacy"} />
       </div>
@@ -75,18 +79,42 @@ function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "ow
   );
 }
 
+/** ReplyAction asks the composer to quote this agent message; shown on hover or focus, always on touch screens. */
+function ReplyAction({ row, ctx, float }: { row: Row; ctx: RowContext; float: boolean }) {
+  const text = row.text?.text ?? "";
+  const reply = () => (replyRequest.value = { profileId: ctx.profileId, conversationId: ctx.conversationId, reply: { key: `m:${row.id}`, text: excerpt(text), audience: "local" } });
+  return <IconButton icon="reply" dense class={`reply-action${float ? " float" : ""}`} label="Reply" onClick={reply} />;
+}
+
 function AgentWords({ row, ctx, head }: { row: Row; ctx: RowContext; head: boolean }) {
+  const replies = !!ctx.replies && !!row.text?.text.trim();
   return (
-    <div class="agent-msg">
+    <div class={`agent-msg${replies ? " replyable" : ""}${replies && !head ? " float-reply" : ""}`}>
       {head && (
         <div class="msg-head">
           <Mark size={16} />
           <b class="t1">{ctx.agentName}</b>
           <Time iso={row.created_at} />
+          {replies && <ReplyAction row={row} ctx={ctx} float={false} />}
         </div>
       )}
+      {replies && !head && <ReplyAction row={row} ctx={ctx} float />}
       <Body row={row} ctx={ctx} markdown />
     </div>
+  );
+}
+
+/** ReplyQuote is the agent message an owner row replies to; a click shows the original, loading it when it is not. */
+function ReplyQuote({ quote, ctx }: { quote: ChatQuote; ctx: RowContext }) {
+  if (quote.missing) {
+    return <p class="reply-missing">In reply to an earlier message</p>;
+  }
+  const id = Number(quote.key.slice(2));
+  return (
+    <button type="button" class="chat-quote" onClick={() => reveal(id, ctx.conversationId)}>
+      <span class="chat-quote-who">{ctx.agentName}</span>
+      <span class="chat-quote-text">{quote.text || "Attachment"}</span>
+    </button>
   );
 }
 
@@ -187,6 +215,8 @@ export interface TranscriptViewProps {
   summaryThrough: number;
   /** Fold boundaries kept while the owner reads (spec §5.2 rule 5; runs.ts LayoutInput.freeze). */
   freeze?: ReadonlyMap<string, number>;
+  /** Agent prose offers Reply. */
+  replies?: boolean;
 }
 
 const blockKey = (b: Block): string =>
@@ -199,11 +229,11 @@ function livePreviews(store: TranscriptStore) {
 }
 
 /** TranscriptView renders a loaded transcript store. */
-export function TranscriptView({ store, agentName, summaryThrough, freeze }: TranscriptViewProps) {
+export function TranscriptView({ store, agentName, summaryThrough, freeze, replies = false }: TranscriptViewProps) {
   const items = store.items.value;
   const durations = store.durations.value;
   const previews = livePreviews(store);
-  const ctx: RowContext = { profileId: store.profileId, conversationId: store.conversationId, agentName };
+  const ctx: RowContext = { profileId: store.profileId, conversationId: store.conversationId, agentName, replies };
   const blocks = layout({ items, runs: store.runs.value, previews, summaryThrough, open: runOpen.value, freeze });
   const allRuns = () => blocks.flatMap((b) => (b.t === "rail" && b.header ? [b.runId] : []));
   return (
@@ -299,9 +329,11 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
     return () => cancelAnimationFrame(f);
   }, [loaded]);
   const agentName = profiles.value.find((p) => p.id === profile.profileId)?.name ?? "Stead";
+  // Reply links an input to agent prose of a writable ordinary root; the Resident replies from its Chat.
+  const replies = conversation.writable && !conversation.parent_id && !conversation.resident && conversation.origin !== "archive" && (info.value?.capabilities ?? []).includes("input.reply_to");
   return (
     <div class="transcript-host" ref={host}>
-      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} />
+      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} replies={replies} />
       <PendingMessages profileId={profile.profileId} conversation={conversation} />
       <CompactionStatus store={profile} conversationId={conversation.id} state={context.data} />
     </div>

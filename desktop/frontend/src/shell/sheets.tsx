@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { Segmented } from "../ui/controls";
 import { Dot } from "../ui/labels";
 import { Sheet } from "../ui/Sheet";
+import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
 import { slots } from "./slots";
@@ -226,7 +227,13 @@ export function CreateSheet() {
             )}
           </div>
         </div>
-        <p class="muted">Fixed at creation. The model is the profile default; change it from the composer.</p>
+        <p class="muted">The working directory is fixed once created. You can change the model in the conversation.</p>
+        {!created && (info.value?.capabilities ?? []).includes("resident.manage") && (
+          <div class="resident-alternative">
+            <span>{store.conversations.value.some((c) => c.resident) ? "Continue the ongoing conversation?" : "Looking for a single conversation that stays with you?"}</span>
+            <Button type="button" variant="ghost" disabled={busy || !!name || cwd !== (current?.cwd ?? "")} onClick={() => { close(); void openResident(); }}>Open Resident</Button>
+          </div>
+        )}
         {(error || block) && <p class="error">{error || block}</p>}
         <div class="sheet-actions">
           <Button onClick={close}>Cancel</Button>

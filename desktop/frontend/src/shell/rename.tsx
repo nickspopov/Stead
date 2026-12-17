@@ -28,7 +28,7 @@ function openRename(store: ProfileStore, c: Conversation): void {
 }
 
 export function renameItems(store: ProfileStore, conversation: Conversation) {
-  return renamable(conversation) ? [{ id: "rename", label: "Rename…", disabled: !!renameBlock(), onSelect: () => openRename(store, conversation) }] : [];
+  return renamable(conversation) ? [{ id: "rename", icon: "compose" as const, label: "Rename…", disabled: !!renameBlock(), onSelect: () => openRename(store, conversation) }] : [];
 }
 
 export function RenameTitle({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {

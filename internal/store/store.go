@@ -82,8 +82,9 @@ type Source struct {
 	// Only the engine's model request shows it; reads for clients and recall
 	// leave it out.
 	VoiceContext string `json:"voice_context,omitempty"`
-	// ReplyTo is the Chat key of the agent message an owner input replies
-	// to: f:<final message id> or a:<action seq>. Only the key is kept; its
+	// ReplyTo is the key of the agent message an owner input replies to:
+	// f:<final message id> or a:<action seq> in the Resident, m:<message id>
+	// of agent prose in an ordinary conversation. Only the key is kept; its
 	// text is resolved from the target (Message.Reply).
 	ReplyTo string `json:"reply_to,omitempty"`
 }

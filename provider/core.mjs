@@ -170,19 +170,24 @@ export function toContext(request, model) {
   if (pending.size) invalid();
   return context;
 }
+// thinkingLevels are the thinking values resolveModel accepts for model, lowest first; none for a model without them.
+export function thinkingLevels(model) {
+  return getSupportedThinkingLevels(model).filter((level) => THINKING_LEVELS.has(level));
+}
 export function listModels(request, adapter) {
   if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "models") invalid();
-  return adapter.getModels().filter((model) => PROVIDERS.has(model.provider)).map((model) => ({
-    provider: model.provider, id: model.id, name: model.name, contextWindow: model.contextWindow,
-    input: model.input, reasoning: model.reasoning,
-  }));
+  return adapter.getModels().filter((model) => PROVIDERS.has(model.provider)).map((model) => {
+    const levels = thinkingLevels(model);
+    return { provider: model.provider, id: model.id, name: model.name, contextWindow: model.contextWindow,
+      input: model.input, reasoning: model.reasoning, ...(levels.length ? { thinkingLevels: levels } : {}) };
+  });
 }
 function resolveModel(request, adapter) {
   if (!object(request) || !PROVIDERS.has(request.provider) || !nonempty(request.model)) invalid();
   const model = adapter.getModel(request.provider, request.model);
   if (!model) throw new BridgeError("unknown_model", "Model is not in the pinned provider catalog");
   if (request.thinking !== undefined &&
-      (!THINKING_LEVELS.has(request.thinking) || !getSupportedThinkingLevels(model).includes(request.thinking))) {
+      !thinkingLevels(model).includes(request.thinking)) {
     throw new BridgeError("unsupported_thinking", "Thinking level is not supported by the selected model");
   }
   return model;

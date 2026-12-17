@@ -60,6 +60,11 @@
 .media-thumb{display:block;flex:none;max-width:100%;padding:0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-sunken);overflow:hidden;cursor:zoom-in}
 .media-thumb img{display:block;width:100%;height:100%;object-fit:contain}
 .attachments .media-thumb{height:var(--thumb-h);aspect-ratio:var(--ar,16/10)}
+.attachments[data-gallery]{display:grid;width:min(100%,var(--pop-max));grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s1)}
+.attachments[data-gallery] .media-thumb{width:100%;height:auto;aspect-ratio:3/2}
+.attachments[data-gallery] .media-thumb img{object-fit:cover}
+.attachments[data-gallery] .tip-host:last-child:nth-child(odd) .media-thumb{grid-column:1/-1;aspect-ratio:3/1}
+
 .artifact-card{display:flex;flex-direction:column;gap:var(--s1);margin:0;width:100%;min-width:0}
 .artifact-card .media-thumb{width:min(100%,var(--nw,100%));max-height:60vh;aspect-ratio:var(--ar,16/10)}
 .artifact-card video{display:block;width:min(100%,var(--nw,100%));max-height:60vh;aspect-ratio:var(--ar,16/10);border-radius:var(--r-md);background:var(--bg-sunken)}
@@ -99,7 +104,6 @@
 .file-play svg{box-sizing:content-box;padding:var(--s1-5);border-radius:var(--r-full);background:var(--bg-overlay)}
 .attach-chip.file{width:auto;max-width:100%;background:none;box-shadow:none;border-radius:var(--r-md)}
 .attach-chip.file .file-card{max-width:calc(var(--row) * 8)}
-.lightbox-video{max-width:100%;max-height:100%;background:var(--bg-sunken)}
 .file-viewer-body{flex:1 1 0;min-height:0;overflow:auto;background:var(--bg-sunken)}
 .file-viewer-code{margin:0;padding:var(--s3) var(--s4);font:var(--t-code);white-space:pre;color:var(--text)}
 .file-viewer-loading{padding:var(--s4);color:var(--text-2)}
@@ -109,5 +113,4 @@
 /* phone: the meta line on its own row, the controls wrap under it */
 :root[data-phone] .lightbox-bar{flex-wrap:wrap;height:auto;padding:var(--s1) var(--s2)}
 :root[data-phone] .lightbox-meta{flex-basis:100%;padding:var(--s1) var(--s2) 0}
-.lightbox-stage{flex:1 1 0;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center;background:var(--bg-sunken)}
-.lightbox-stage.fit img{max-width:100%;max-height:100%;object-fit:contain}
+/* the image and video stage of the media lightbox: src/media/lightbox.css */

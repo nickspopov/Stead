@@ -11,6 +11,7 @@ import { Button, IconButton } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { attachHome, chooseHome, conversationTitle, info, knownHomes, listKey, listsLoaded, loadHome, loadKnownHomes, runningTitles, selectConversation, shownConversation } from "./data";
 import { toggleSidebar } from "./keys";
+import { openResident } from "../resident/open";
 import { PhoneBack } from "./phone";
 import { slots } from "./slots";
 import { announce, createOpen, section, sections } from "./state";
@@ -91,7 +92,15 @@ function Rest({ store }: { store: ProfileStore }) {
   if (!list.length) {
     return (
       <div class="rest">
-        <EmptyState title="What should we work on?" primary={{ label: "New conversation", shortcut: "⌘N", onClick: () => (createOpen.value = true) }} />
+        <EmptyState title="What should we work on?" line={`Start a conversation with ${name} for a specific task or project.`}
+          primary={{ label: "New conversation", shortcut: "⌘N", onClick: () => (createOpen.value = true) }} />
+        {info.value?.capabilities?.includes("resident.manage") && (
+          <div class="resident-invite">
+            <h3>One conversation to come back to</h3>
+            <p>Resident keeps one ongoing conversation with {name} across days and projects. You decide when to turn it on.</p>
+            <Button onClick={() => void openResident()}>Explore Resident</Button>
+          </div>
+        )}
       </div>
     );
   }

@@ -97,6 +97,8 @@ export interface ContextBudget {
   image_tokens_per_image: number;
   image_bytes: number;
   image_bytes_limit: number;
+  /** The provider keeps and compacts the context itself: the input limit is not enforced and Stead does not compact it. Absent when false. */
+  unbounded?: boolean;
 }
 
 export interface CompactionAttempt {

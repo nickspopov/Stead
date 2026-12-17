@@ -88,8 +88,10 @@ test("thumbnails use the generation-scoped media URL and open the lightbox; Esc 
   thumb.focus();
   await act(() => thumb.click());
   const dialog = document.querySelector<HTMLElement>(".lightbox")!;
-  expect(dialog.textContent).toContain("Image 2 · image/jpeg · 99 B · 2 of 2");
-  await act(() => (document.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.click()));
+  expect(document.querySelector(".lightbox-meta")!.textContent).toBe("Image 2JPEG · 99 B");
+  expect(dialog.textContent).toContain("2 of 2");
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="Next"]')!.disabled).toBe(true);
+  await act(() => (document.querySelector<HTMLButtonElement>('[aria-label="Previous"]')!.click()));
   expect(document.querySelector(".lightbox-meta")!.textContent).toContain("Image 1");
   await act(() => void dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(document.querySelector(".lightbox")).toBeNull();
@@ -271,14 +273,14 @@ test("send snapshots the ready ids as follow_up, retries them unchanged and clea
   const submit = submitWithAttachments("default");
   unknownOutcome();
   expect(await receipts.send(c, conv, "steer", submit, "", true)).toMatchObject({ keep: true });
-  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"]);
+  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"], "");
   expect(root.querySelectorAll(".attach-chip").length).toBe(1);
   await act(async () => void (await receipts.retry(c, conv, submit)));
-  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"]);
+  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"], "");
   expect(root.querySelectorAll(".attach-chip").length).toBe(0);
   const plain = withTray(() => "req-2");
   await receipts.send(plain, conv, "steer", submit, "plain");
-  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-2", conv, "plain", "steer", []);
+  expect(app.Submit).toHaveBeenLastCalledWith("default", "req-2", conv, "plain", "steer", [], "");
 });
 
 test("review B1: retry after reload re-sends the persisted attachment ids", async () => {
@@ -309,8 +311,8 @@ test("review B1: an attachment-only input sent as steer during a run survives a 
   expect(receipts.pendingFor(restored, conv)).toEqual({ requestID: "req-only", text: "", mode: "follow_up", attachments: ["s-a"] });
   await receipts.retry(restored, conv, submitWithAttachments("default"));
   expect(app.Submit.mock.calls.map((call) => call.slice(1))).toEqual([
-    ["req-only", conv, "", "follow_up", ["s-a"]],
-    ["req-only", conv, "", "follow_up", ["s-a"]],
+    ["req-only", conv, "", "follow_up", ["s-a"], ""],
+    ["req-only", conv, "", "follow_up", ["s-a"], ""],
   ]);
 });
 

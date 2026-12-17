@@ -12,11 +12,14 @@
 //       div.measure.composer-slot   <slots.composer> or the read-only line
 //
 // Scroll following (transcript/reading.ts) observes the scroller and div.measure.
+import { compactBlock } from "./compact";
+import { Outline } from "./outline";
 import { Fragment } from "preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { available, dispatch } from "../commands/dispatcher";
 import type { Conversation } from "../bridge/types";
-import { boardUnseen, openBoardPanel } from "../board/state";
+import { readBoard } from "../board/api";
+import { boardTick, boardUnseen, openBoardPanel } from "../board/state";
 import { closePanel, panelStack, openPanel } from "../panel/state";
 import { openResidentBoard, openResidentSettings } from "../resident/open";
 import { conversationTitle, info } from "../shell/data";
@@ -138,16 +141,16 @@ function ReadOnly({ store }: { store: ProfileStore }) {
 function ConversationMenu({ store, conversation, onClose, anchor }: { store: ProfileStore; conversation: Conversation; onClose: () => void; anchor: HTMLElement | null }) {
   const caps = info.value?.capabilities ?? [];
   const items: MenuItem[] = [
-    { id: "details", label: "Conversation details", hint: phone.value ? undefined : "⌘I", onSelect: () => openPanel({ kind: "details", conversationId: conversation.id }) },
+    { id: "details", icon: "info" as const, label: "Conversation details", hint: phone.value ? undefined : "⌘I", onSelect: () => openPanel({ kind: "details", conversationId: conversation.id }) },
     ...pinItems(store, conversation),
     ...renameItems(store, conversation),
-    { id: "context", label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
-    { id: "board", label: "Board", onSelect: () => openBoardPanel(conversation.id) },
-    ...(conversation.resident && caps.includes("resident.manage") ? [{ id: "resident-settings", label: "Resident settings…", onSelect: openResidentSettings }] : []),
-    ...(conversation.resident && caps.includes("resident.inspection") ? [{ id: "resident-board", label: "Resident board", onSelect: () => openResidentBoard(store.profileId) }] : []),
-    ...(conversation.cwd ? [{ id: "cwd", label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
-    ...(conversation.writable && available("compact", caps) ? [{ id: "compact", label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
-    { id: "id", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
+    { id: "context", icon: "brain" as const, label: "Context", onSelect: () => openPanel({ kind: "context", conversationId: conversation.id }) },
+    { id: "board", icon: "layers" as const, label: "Board", onSelect: () => openBoardPanel(conversation.id) },
+    ...(conversation.resident && caps.includes("resident.manage") ? [{ id: "resident-settings", icon: "sliders" as const, label: "Resident settings…", onSelect: openResidentSettings }] : []),
+    ...(conversation.resident && caps.includes("resident.inspection") ? [{ id: "resident-board", icon: "home" as const, label: "Resident board", onSelect: () => openResidentBoard(store.profileId) }] : []),
+    ...(conversation.cwd ? [{ id: "cwd", icon: "folder" as const, label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!).then(() => announce("Working directory copied")) }] : []),
+    ...(!compactBlock(conversation) && available("compact", caps) ? [{ id: "compact", icon: "layers" as const, label: "Compact now", onSelect: () => void dispatch("compact", "", commandContext(), caps) }] : []),
+    { id: "id", icon: "copy" as const, label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
   ];
   return <Menu label="Conversation" items={items} anchor={anchor} align="end" onClose={onClose} />;
 }
@@ -156,9 +159,27 @@ function ConversationMenu({ store, conversation, onClose, anchor }: { store: Pro
 function BoardButton({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
   const open = panelStack.value.at(-1)?.kind === "board" && panelStack.value.at(-1)?.conversationId === conversation.id;
   const unseen = !open && boardUnseen(store.profileId, conversation.id);
+  const tick = boardTick(store.profileId, conversation.id);
+  const supported = info.value?.capabilities?.includes("board");
+  const [present, setPresent] = useState(false);
+  useEffect(() => {
+    if (!supported) return;
+    let live = true;
+    // Do not open a frame, mark it seen, or start a data feed on discovery.
+    readBoard(store.profileId, conversation.id).then(
+      (board) => { if (live) setPresent(!!board.revision && !!(board.html || board.template)); },
+      () => { if (live) setPresent(false); },
+    );
+    return () => { live = false; };
+  }, [store, conversation.id, tick, supported]);
   return (
     <span class="board-btn">
-      <IconButton icon="layers" label={unseen ? "Board (changed)" : "Board"} on={open} onClick={() => (open ? closePanel() : openBoardPanel(conversation.id))} />
+      <Tooltip text={open ? "Close conversation board" : "Open conversation board"}>
+        <button type="button" class={`outline-trigger board-trigger${present ? " available" : ""}`} aria-expanded={open}
+          aria-label={unseen ? "Board (changed)" : "Board"} onClick={() => (open ? closePanel() : openBoardPanel(conversation.id))}>
+          <Icon name="layers" /><span>Board</span>
+        </button>
+      </Tooltip>
       {unseen && <span class="board-dot" data-probe="board-dot" />}
     </span>
   );
@@ -207,8 +228,10 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
       <header class="bar main-bar">
         <PhoneBack />
         {prefs.value.sidebarCollapsed && <IconButton icon="panelLeft" label="Show sidebar" shortcut="⌘⌥S" class="sb-show" onClick={toggleSidebar} />}
+        {!compact && <span class="view-kind t1">{archived ? "Imported history" : conversation.resident ? "Resident" : conversation.parent_id ? "Subagent" : "Conversation"}</span>}
         {compact && <span class="ctitle t1"><RenameTitle store={store} conversation={conversation} /></span>}
         <span class="spacer" />
+        <Outline key={`${store.profileId}/${conversation.id}`} profile={store.profileId} id={conversation.id} resident={!!conversation.resident} scroll={scroller} />
         {!archived && (
           <>
             <span ref={more}>

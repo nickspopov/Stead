@@ -97,7 +97,7 @@ type ChatItem struct {
 	InputKey string `json:"-"`
 }
 
-// ChatQuote is ChatItem.Quote: Key of the quoted item, Author owner, peer
+// ChatQuote is ChatItem.Quote and Row.Quote: Key of the quoted item, Author owner, peer
 // (a Slack peer's input) or agent, and its Chat text on one line, at most 200 characters with "…" when
 // cut (empty for an attachment-only input). Missing marks a target that no
 // longer resolves.

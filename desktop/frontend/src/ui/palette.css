@@ -3,6 +3,8 @@
 .palette{display:flex;flex-direction:column;width:min(var(--palette-w), calc(100vw - var(--s7)));max-height:70vh;border-radius:var(--r-lg);background:var(--bg-overlay);box-shadow:var(--shadow-modal);overflow:hidden;animation:pop-in var(--d-med) var(--ease-out);transform-origin:50% 0}
 .palette-scope{flex:none;padding:var(--s2) var(--s4) 0;color:var(--text-3)}
 .palette-search{display:flex;flex:none;align-items:center;gap:var(--s3);height:var(--s7);padding:0 var(--s4);border-bottom:1px solid var(--line);color:var(--text-3)}
+.palette-search:focus-within{color:var(--accent);border-bottom-color:var(--accent)}
+.palette-input:focus-visible{box-shadow:none}
 .palette-input{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-search)}
 .palette-list{flex:1 1 auto;min-height:0;margin:0;padding:var(--s1) var(--s2) var(--s2);overflow:auto;list-style:none}
 .palette-section{padding:var(--s2) var(--s2) var(--s1);color:var(--text-3);font-weight:600}

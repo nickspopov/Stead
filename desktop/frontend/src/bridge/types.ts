@@ -206,7 +206,7 @@ export interface Source {
   work_id?: string;
   request_id?: string;
   origin_request_id?: string;
-  /** Resident owner inputs only: the Chat key (f:… or a:…) of the agent message the input replies to. */
+  /** Owner inputs only: the key of the agent message the input replies to: a Chat key (f:… or a:…) in the Resident, m:<message id> in an ordinary conversation. */
   reply_to?: string;
 }
 
@@ -788,6 +788,38 @@ export interface MemoryFile {
   revision: string;
   path: string;
   content: BoundedText;
+}
+
+/** One commit that changed a memory file; author is a name only. */
+export interface MemoryVersion {
+  commit: string;
+  parent?: string;
+  time: number; // unix seconds
+  author: string;
+  message: string;
+  change: "added" | "modified" | "deleted";
+}
+
+/** A page of a file's versions at a pinned revision, newest first. */
+export interface MemoryHistory {
+  revision: string;
+  path: string;
+  versions: MemoryVersion[];
+  next_cursor?: string;
+}
+
+/** A file at one commit; content is absent where the file did not exist. */
+export interface MemoryVersionSide {
+  commit: string;
+  content?: BoundedText;
+}
+
+/** A version beside its first parent's version; previous is absent for the root commit. */
+export interface MemoryVersionPair {
+  revision: string;
+  path: string;
+  current: MemoryVersionSide;
+  previous?: MemoryVersionSide;
 }
 
 export interface ModelState {

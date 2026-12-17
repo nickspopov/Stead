@@ -4,7 +4,7 @@
 // keyed by its message id. Items are ordered by the smallest message id they
 // contain. No procedure assumes that one page is complete on its own.
 
-import type { HistoryPage, Row, RunState, Snapshot, Step } from "../bridge/types";
+import type { ChatQuote, HistoryPage, Row, RunState, Snapshot, Step } from "../bridge/types";
 
 // API-4 row metadata (internal/localapi/types.go Row, Source, Snapshot.Runs,
 // HistoryPage.OldestID/NewestID/Runs). Absent on rows stored before provenance columns existed.
@@ -23,12 +23,16 @@ export interface Source {
   /** The input.submit request (Receipt.request_id) of local owner input. */
   request_id?: string;
   origin_request_id?: string;
+  /** Owner input: the key of the agent message it replies to. */
+  reply_to?: string;
 }
 
 export interface TranscriptRow extends Row {
   source?: Source;
   created_at?: string;
   run_id?: string;
+  /** Owner rows of an ordinary conversation that reply to an agent message: its quote (author agent). */
+  quote?: ChatQuote;
 }
 
 export interface TranscriptSnapshot extends Snapshot {

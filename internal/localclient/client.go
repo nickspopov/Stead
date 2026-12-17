@@ -253,6 +253,17 @@ func (c *Client) MemoryFile(ctx context.Context, revision, path string) (localap
 	return get[localapi.MemoryFile](c, ctx, c.scoped("/memory/file"), values("revision", revision, "path", path))
 }
 
+// MemoryHistory pages the versions of one file at a pinned revision; cursor
+// "" is the newest page, else a page's NextCursor.
+func (c *Client) MemoryHistory(ctx context.Context, revision, path, cursor string, limit int) (localapi.MemoryHistory, error) {
+	return get[localapi.MemoryHistory](c, ctx, c.scoped("/memory/history"), values("revision", revision, "path", path, "cursor", cursor, "limit", itoa(limit)))
+}
+
+// MemoryVersion reads a file at commit beside its first parent's version.
+func (c *Client) MemoryVersion(ctx context.Context, revision, commit, path string) (localapi.MemoryVersionPair, error) {
+	return get[localapi.MemoryVersionPair](c, ctx, c.scoped("/memory/version"), values("revision", revision, "commit", commit, "path", path))
+}
+
 func (c *Client) Model(ctx context.Context, conv string) (localapi.ModelState, error) {
 	return get[localapi.ModelState](c, ctx, c.conversationPath(conv, "/model"), nil)
 }
