@@ -59,15 +59,23 @@ type ResidentReply struct {
 	TargetMessageID int64
 }
 
+// ModelDelayed is transient: reconnecting clients can recover the warning
+// from the active run, but it never becomes a property of a past run.
+func (e *Engine) ModelDelayed(run string) bool {
+	_, ok := e.modelWaits.Load(run)
+	return ok
+}
+
 // Event kinds emitted by Engine.
 const (
-	EventRunStarted      = "run.started"
-	EventRunFinished     = "run.finished"
-	EventMessageAppended = "message.appended"
-	EventToolStarted     = "tool.started"
-	EventToolFinished    = "tool.finished"
-	EventChildChanged    = "child.changed"
-	EventShellChanged    = "shell.changed"
+	EventSnapshotInvalidate = "snapshot.invalidate"
+	EventRunStarted         = "run.started"
+	EventRunFinished        = "run.finished"
+	EventMessageAppended    = "message.appended"
+	EventToolStarted        = "tool.started"
+	EventToolFinished       = "tool.finished"
+	EventChildChanged       = "child.changed"
+	EventShellChanged       = "shell.changed"
 	// EventMemoryCommitted covers agent memory.write/memory.delete only, not
 	// compaction commits.
 	EventMemoryCommitted = "memory.committed"

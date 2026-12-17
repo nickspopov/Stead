@@ -26,7 +26,7 @@ export async function serve(input, output, adapter) {
       else if (request?.method === "validateModel") result = validateModel(request, adapter);
       else if (request?.method === "validateAuthorization") result = await validateAuthorization(request, adapter);
       else if (request?.method === "videoView") result = await videoRequest(request, adapter);
-      else if (request?.method === "complete") result = await complete(request, adapter);
+      else if (request?.method === "complete") result = await complete(request, adapter, () => send({ id: wireID(request), progress: true }));
       else if (request?.method === "prewarm") result = await prewarm(request, adapter);
       else throw new BridgeError("invalid_request", "Unknown bridge method");
       await send({ id: wireID(request), ok: true, result });

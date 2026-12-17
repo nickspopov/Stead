@@ -211,12 +211,13 @@ export function normalizeUsage(usage) {
     ...(Object.hasOwn(usage, "cacheRead") ? { cacheRead: usage.cacheRead } : {}),
     ...(Object.hasOwn(usage, "cacheWrite") ? { cacheWrite: usage.cacheWrite } : {}) };
 }
-export async function complete(request, adapter) {
+export async function complete(request, adapter, progress) {
   const model = resolveModel(request, adapter);
   const context = toContext(request, model);
   let terminal;
   let usageReported;
   let binding;
+  let progressed = false;
   const reasoning = request.purpose === "summary" ? getSupportedThinkingLevels(model)[0] : request.thinking;
   const options = { reasoning,
     // A request above the model's own output limit gets that limit instead of a provider error.
@@ -238,6 +239,12 @@ export async function complete(request, adapter) {
       terminal = event.message;
       usageReported = event.usageReported;
       binding = event.prewarmBinding;
+    } else if (!progressed && (event.type === "thinking_start" || event.type === "toolcall_start" ||
+      (event.type === "text_start" && event.partial?.content[event.contentIndex]?.text?.length) ||
+      (["text_delta", "thinking_delta", "toolcall_delta"].includes(event.type) && event.delta?.length))) {
+      // Reasoning may be hidden. Headers and an empty text block alone are not progress.
+      progressed = true;
+      await progress?.();
     }
   }
   if (!terminal || terminal.role !== "assistant" || !Array.isArray(terminal.content) ||

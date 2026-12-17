@@ -72,6 +72,21 @@ type Request struct {
 	DumpFile string `json:"dumpFile,omitempty"`
 }
 
+type modelWaitKey struct{}
+
+// WithModelWait attaches a live observer to a run, not to its replayable requests.
+// A delayed attempt reports true, then false at first output or before returning.
+func WithModelWait(ctx context.Context, observe func(bool)) context.Context {
+	return context.WithValue(ctx, modelWaitKey{}, observe)
+}
+
+// ReportModelWait notifies the foreground run, if present, on the caller's goroutine.
+func ReportModelWait(ctx context.Context, delayed bool) {
+	if observe, ok := ctx.Value(modelWaitKey{}).(func(bool)); ok {
+		observe(delayed)
+	}
+}
+
 // Model describes a model in the pinned provider catalog, without credentials.
 type Model struct {
 	Provider      string   `json:"provider"`
@@ -130,6 +145,12 @@ func (b *Bridge) request(ctx context.Context, method string, req *Request) (json
 	return b.exchange(ctx, bridgeRequest{Method: method, Request: req})
 }
 
+// A completion attempt with no model output for modelWaitWarn is reported late; one with none for
+// modelWaitTimeout fails with ErrFirstOutputTimeout, without retry. Tests shorten them.
+var modelWaitWarn, modelWaitTimeout = 60 * time.Second, 5 * time.Minute
+
+var ErrFirstOutputTimeout = errors.New("provider failed (first_output_timeout): no model output before the first-output deadline")
+
 func (b *Bridge) exchange(ctx context.Context, frame bridgeRequest) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -153,48 +174,103 @@ func (b *Bridge) exchange(ctx context.Context, frame bridgeRequest) (json.RawMes
 	if err = cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start provider bridge: %w", err)
 	}
+	var warn, stall <-chan time.Time
+	late := false
+	if frame.Method == "complete" {
+		warnTimer, stallTimer := time.NewTimer(modelWaitWarn), time.NewTimer(modelWaitTimeout)
+		defer warnTimer.Stop()
+		defer stallTimer.Stop()
+		warn, stall = warnTimer.C, stallTimer.C
+	}
 	defer func() {
-		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+		if late {
+			ReportModelWait(ctx, false)
 		}
+	}()
+	lines := make(chan []byte)
+	readDone := make(chan struct{})
+	var readErr error
+	done := make(chan struct{})
+	defer func() {
+		close(done)
+		_ = cmd.Process.Kill()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		<-readDone
 		_ = cmd.Wait()
 	}()
-	frame.ID = "request-1"
-	if err = json.NewEncoder(stdin).Encode(frame); err != nil {
-		return nil, fmt.Errorf("write provider request: %w", err)
-	}
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 4096), 16<<20)
-	for scanner.Scan() {
-		var response struct {
-			ID     string          `json:"id"`
-			OK     bool            `json:"ok"`
-			Result json.RawMessage `json:"result"`
-			Error  struct {
-				Code     string `json:"code"`
-				Message  string `json:"message"`
-				Upstream string `json:"upstream"`
-			} `json:"error"`
+	go func() {
+		defer close(readDone)
+		frame.ID = "request-1"
+		if err := json.NewEncoder(stdin).Encode(frame); err != nil {
+			readErr = fmt.Errorf("write provider request: %w", err)
+			return
 		}
-		if err = json.Unmarshal(scanner.Bytes(), &response); err != nil {
-			return nil, errors.New("provider bridge returned malformed JSON")
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 4096), 16<<20)
+		for scanner.Scan() {
+			select {
+			case lines <- bytes.Clone(scanner.Bytes()):
+			case <-done:
+				return
+			}
 		}
-		if response.ID != "request-1" {
-			return nil, errors.New("provider response correlation mismatch")
+		if err := scanner.Err(); err != nil {
+			readErr = fmt.Errorf("provider response framing: %w", err)
 		}
-		if !response.OK {
-			return nil, &bridgeFailure{response.Error.Code, response.Error.Message, response.Error.Upstream}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-warn:
+			warn, late = nil, true
+			ReportModelWait(ctx, true)
+		case <-stall:
+			return nil, ErrFirstOutputTimeout
+		case <-readDone:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			return nil, errors.New("provider bridge closed without terminal result")
+		case line := <-lines:
+			var response struct {
+				ID       string          `json:"id"`
+				OK       bool            `json:"ok"`
+				Progress bool            `json:"progress"`
+				Result   json.RawMessage `json:"result"`
+				Error    struct {
+					Code     string `json:"code"`
+					Message  string `json:"message"`
+					Upstream string `json:"upstream"`
+				} `json:"error"`
+			}
+			if err = json.Unmarshal(line, &response); err != nil {
+				return nil, errors.New("provider bridge returned malformed JSON")
+			}
+			if response.ID != "request-1" {
+				return nil, errors.New("provider response correlation mismatch")
+			}
+			if response.Progress {
+				if stall == nil || response.OK || response.Result != nil || response.Error.Code != "" {
+					return nil, errors.New("unexpected provider progress frame")
+				}
+				warn, stall = nil, nil
+				if late {
+					late = false
+					ReportModelWait(ctx, false)
+				}
+				continue
+			}
+			if !response.OK {
+				return nil, &bridgeFailure{response.Error.Code, response.Error.Message, response.Error.Upstream}
+			}
+			return response.Result, nil
 		}
-		return response.Result, nil
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err = scanner.Err(); err != nil {
-		return nil, fmt.Errorf("provider response framing: %w", err)
-	}
-	return nil, errors.New("provider bridge closed without terminal result")
 }
 
 func (b *Bridge) Models(ctx context.Context) ([]Model, error) {
@@ -339,8 +415,8 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 		req.DumpFile = RequestDumpPath(b.DumpDir, req.Conversation)
 	}
 	raw, err := b.request(ctx, "complete", &req)
-	// The bridge returns nothing before its terminal frame, so a failed request
-	// produced no output and can be sent again.
+	// Only explicit transient failures are retryable. A first-output timeout
+	// is not evidence that the upstream request was rejected.
 	for _, delay := range transientRetryDelays {
 		var failure *bridgeFailure
 		if !errors.As(err, &failure) || !failure.transient() {

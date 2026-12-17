@@ -107,6 +107,37 @@ func TestCancelledRunRecordsNoFailure(t *testing.T) {
 	}
 }
 
+func TestForegroundSummaryTimeoutReportsModelDelay(t *testing.T) {
+	ctx := context.Background()
+	e := recoveryEngine(t)
+	id, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryHistory(t, e, id)
+	attempts := 0
+	e.Provider = reviewProvider(func(callCtx context.Context, req provider.Request) (provider.Result, error) {
+		attempts++
+		if req.Purpose != "summary" {
+			t.Fatal("expected foreground summary with wait callback")
+		}
+		provider.ReportModelWait(callCtx, true)
+		defer provider.ReportModelWait(callCtx, false)
+		run, _ := failureEvents(t, ctx, e, id)
+		if !e.ModelDelayed(run.RunID) {
+			t.Fatal("missing foreground delay")
+		}
+		return provider.Result{}, provider.ErrFirstOutputTimeout
+	})
+	if _, err = e.Respond(ctx, id, "continue"); !errors.Is(err, provider.ErrFirstOutputTimeout) || attempts != 1 {
+		t.Fatalf("attempts %d, err %v", attempts, err)
+	}
+	run := requireOneFailure(t, ctx, e, id, store.FailureModelTimeout)
+	if e.ModelDelayed(run.RunID) {
+		t.Fatal("delay survived timeout")
+	}
+}
+
 func TestCompactionFailureRecordsContextSummary(t *testing.T) {
 	ctx := context.Background()
 	e, id := reviewEngine(t, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) {

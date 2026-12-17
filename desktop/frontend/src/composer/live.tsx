@@ -107,11 +107,11 @@ export function LiveLine({ profileId, conversation }: { profileId: string; conve
   return (
     <div class="live" data-probe="live-line" role="status">
       <Dot tone="run" />
-      <b class="live-state">{active ? "Working" : backgroundRunning ? "Running" : "Waiting"}</b>
+      <b class="live-state">{active ? (run?.model_delayed ? "Delayed" : "Working") : backgroundRunning ? "Running" : "Waiting"}</b>
       <span class="live-act">
         {active ? <Clock key={since} since={since} label="" /> : <span class="t1">{background(kids.length, shells.length)}</span>}
         {active && <span class="live-sep">·</span>}
-        {active && <Doing profileId={profileId} conversationId={id} />}
+        {active && (run?.model_delayed ? <span class="live-verb">No model output yet</span> : <Doing profileId={profileId} conversationId={id} />)}
       </span>
       <span class="live-kids">
         {shown.slice(0, maxKids).map((k) =>

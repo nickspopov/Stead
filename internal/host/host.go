@@ -78,7 +78,7 @@ const (
 	ReceiptRejected = "rejected"
 
 	// EventSnapshotInvalidate tells subscribers to refetch Sections.
-	EventSnapshotInvalidate = "snapshot.invalidate"
+	EventSnapshotInvalidate = engine.EventSnapshotInvalidate
 
 	// MaxInputBytes reuses the chat CLI's 1 MiB line bound.
 	MaxInputBytes        = 1 << 20

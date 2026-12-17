@@ -205,6 +205,7 @@ type Limits struct {
 // completed, failed, cancelled, interrupted. A running row after a crash is
 // rewritten to interrupted by store.RecoverInterrupted.
 type RunState struct {
+	ModelDelayed   bool       `json:"model_delayed,omitempty"`
 	FinalMessageID int64      `json:"final_message_id,omitempty"`
 	ID             string     `json:"id"`
 	Status         string     `json:"status"`

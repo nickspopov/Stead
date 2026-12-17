@@ -83,6 +83,7 @@ type Engine struct {
 	// PrepareModel, when set, loads such a model's catalog entry before its context is sized.
 	PrepareModel func(ctx context.Context, provider, model string) error
 	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
+	modelWaits        sync.Map // running IDs awaiting first model output beyond the warning threshold
 	defaultMu         sync.RWMutex
 	mu                sync.Mutex
 	kernelMu          sync.Mutex
@@ -327,6 +328,15 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	e.observeMessages(id, run, []store.Message{{ID: inputID, Role: "user"}})
 	e.observeRun(ctx, EventRunStarted, id, run, "running")
+	onWait := func(delayed bool) {
+		if delayed {
+			e.modelWaits.Store(run, true)
+		} else {
+			e.modelWaits.Delete(run)
+		}
+		e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
+	}
+	ctx = provider.WithModelWait(ctx, onWait)
 	finished := false
 	// failure is the store Failure label of the phase whose error ends the run.
 	failure := ""

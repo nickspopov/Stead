@@ -68,6 +68,9 @@ export function RunView({ conversationId, runId }: { conversationId: string; run
           <KeyValue items={facts} />
         </section>
       )}
+      {d.events.some((e) => e.kind === "host" && e.detail === "failure: model/first-output-timeout") && (
+        <p class="pnote err">Timed out waiting for the first model output. Stead did not retry the timed-out request.</p>
+      )}
       <section class="sec pcalls">
         <div class="sec-h">
           <b>Model calls</b>

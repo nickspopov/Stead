@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Each streaming model request through the Node bridge now gets its own first-output timer. After 60 seconds without progress, Desktop and web show a delay. After five minutes Stead ends that request without retrying it. Reasoning, tool calls and text count as progress. Time in the queue, tool execution, ongoing generation and CLI providers are not subject to this limit. Run details explain a first-output timeout.
+
 ## v0.2.7-alpha
 
 ### Changes by default

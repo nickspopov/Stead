@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -27,6 +28,8 @@ func newRunFailure(ctx context.Context, label string, err error) *RunFailure {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		label = store.FailureHostTimeout
+	case errors.Is(err, provider.ErrFirstOutputTimeout):
+		label = store.FailureModelTimeout
 	case label == "":
 		label = store.FailureHostInternal
 	}

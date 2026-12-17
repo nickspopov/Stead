@@ -152,6 +152,7 @@ export interface HostResources {
 export type RunStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
 export interface RunState {
+  model_delayed?: boolean;
   final_message_id?: number;
   id: string;
   status: RunStatus;

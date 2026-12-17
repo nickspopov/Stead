@@ -161,6 +161,16 @@ test("run: duration split, tokens and the call list from timings and run events"
   expect(root.querySelectorAll(".pcalls .row").length).toBeGreaterThan(0);
 });
 
+test("run: a first-output timeout is explained without displaying upstream text", async () => {
+  app.RunEvents.mockImplementationOnce(() => reply({ events: [
+    { kind: "model", detail: "private error", status: "error" },
+    { kind: "host", detail: "failure: model/first-output-timeout" },
+  ] }));
+  await show({ kind: "run", conversationId: id, runId: "timed-out" });
+  expect(root.textContent).toContain("Timed out waiting for the first model output");
+  expect(root.textContent).not.toContain("private error");
+});
+
 test("context: one big number with the meter, the basis as body text, and the compaction request", async () => {
   await show({ kind: "context", conversationId: id });
   expect(root.querySelector(".pbig")?.textContent).toMatch(/^\S+ of \S+ input · \d+%$/);

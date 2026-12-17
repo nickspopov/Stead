@@ -57,6 +57,10 @@ type daemon struct {
 // startDaemon composes a real engine, task scheduler, process service, memory
 // and host in a temporary home, and serves the API on the owner socket.
 func startDaemon(t *testing.T) *daemon {
+	return startDaemonWithProvider(t, &pythonProvider{})
+}
+
+func startDaemonWithProvider(t *testing.T, model provider.Client) *daemon {
 	t.Helper()
 	python := os.Getenv("STEAD_TEST_PYTHON")
 	if python == "" {
@@ -87,7 +91,7 @@ func startDaemon(t *testing.T) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := &engine.Engine{Store: db, Memory: mem, Provider: &pythonProvider{},
+	runtime := &engine.Engine{Store: db, Memory: mem, Provider: model,
 		ResolveModel: func(_ context.Context, selector string) (string, string, error) {
 			p, m, _ := strings.Cut(selector, "/")
 			return p, m, nil
@@ -183,6 +187,79 @@ func awaitConnected(t *testing.T, updates <-chan localclient.Update) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("not connected")
+	}
+}
+
+type delayedProvider struct {
+	calls   atomic.Int64
+	release chan struct{}
+}
+
+func (p *delayedProvider) Complete(ctx context.Context, _ provider.Request) (provider.Result, error) {
+	if p.calls.Add(1) > 1 {
+		return provider.Result{Text: "recovered"}, nil
+	}
+	provider.ReportModelWait(ctx, true)
+	defer provider.ReportModelWait(ctx, false)
+	select {
+	case <-ctx.Done():
+		return provider.Result{}, ctx.Err()
+	case <-p.release:
+		return provider.Result{}, provider.ErrFirstOutputTimeout
+	}
+}
+
+func TestDelayedModelCanBeSeenOnReconnectAndReleasesQueue(t *testing.T) {
+	p := &delayedProvider{release: make(chan struct{}, 1)}
+	d := startDaemonWithProvider(t, p)
+	defer close(p.release)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	c := d.client
+	created, err := c.CreateConversation(ctx, "create", localapi.CreateConversationPayload{Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ConversationID
+	updates := c.Subscribe(ctx, id)
+	awaitConnected(t, updates)
+	submit := func(key string) {
+		t.Helper()
+		if _, err := c.Submit(ctx, key, id, key, localapi.ModeFollowUp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit("first")
+	for u := range updates {
+		if u.Event != nil && u.Event.Kind == localapi.EventSnapshotInvalidate && strings.Contains(string(u.Event.Payload), "conversations") {
+			snap, err := c.Snapshot(ctx, id, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Conversation.LastRun != nil && snap.Conversation.LastRun.ModelDelayed {
+				break
+			}
+		}
+	}
+	submit("second")
+	p.release <- struct{}{}
+	for _, status := range []string{"failed", "completed"} {
+		events := collect(t, updates, id)
+		var end localapi.RunPayload
+		if err := json.Unmarshal(events[len(events)-1].Payload, &end); err != nil || end.Status != status || d.host.Engine.ModelDelayed(end.RunID) {
+			t.Fatalf("expected %s and no delay, got %+v: %v", status, end, err)
+		}
+		if status == "failed" {
+			details, err := c.RunEvents(ctx, id, end.RunID)
+			if err != nil || !slices.ContainsFunc(details.Events, func(event localapi.RunEvent) bool {
+				return event.Kind == "host" && event.Detail == store.FailurePrefix+store.FailureModelTimeout
+			}) {
+				t.Fatalf("missing timeout failure: %+v %v", details, err)
+			}
+		}
+	}
+	if p.calls.Load() != 2 {
+		t.Fatalf("got %d calls", p.calls.Load())
 	}
 }
 

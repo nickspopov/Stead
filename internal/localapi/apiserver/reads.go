@@ -293,6 +293,7 @@ func (s *server) project(ctx context.Context, view store.ConversationView, origi
 	if view.RunID != "" {
 		c.LastRun = &localapi.RunState{ID: view.RunID, Status: view.RunStatus, StartedAt: nsTime(view.RunStartedNS), FinishedAt: nsTime(view.RunFinishedNS)}
 		c.Active = view.RunStatus == "running"
+		c.LastRun.ModelDelayed = c.Active && s.Engine.ModelDelayed(view.RunID)
 		c.LastActivityAt = nsTime(max(view.RunStartedNS, view.RunFinishedNS))
 	}
 	return c

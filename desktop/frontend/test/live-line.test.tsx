@@ -68,6 +68,15 @@ test("the line is hidden while idle and appears with run.started (the running si
   expect(live()!.textContent).toContain("Waiting for model · 0 s");
 });
 
+test("only a reported delay marks the running model as late", async () => {
+  running.value = { default: ["c1"] };
+  await mount({ ...conv, last_run: { ...conv.last_run!, model_delayed: true } });
+  expect(live()!.textContent).toContain("Delayed");
+  expect(live()!.textContent).toContain("No model output yet");
+  await mount();
+  expect(live()!.textContent).not.toContain("Delayed");
+});
+
 test("it shows the newest tool.started activity and the timer changes only its text", async () => {
   vi.useFakeTimers();
   running.value = { default: ["c1"] };
