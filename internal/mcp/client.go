@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
@@ -48,6 +49,15 @@ func (s *connection) snapshot() connectionMetadata {
 	s.metaMu.RLock()
 	defer s.metaMu.RUnlock()
 	return s.metadata
+}
+
+// transportRejected is the code the SDK gives HTTP-level failures it wraps as JSON-RPC errors.
+const transportRejected = -32005
+
+func (s *connection) markVerified() {
+	s.metaMu.Lock()
+	s.metadata = connectionMetadata{VerifiedAt: time.Now().UTC().Format(time.RFC3339), ToolCount: len(s.tools)}
+	s.metaMu.Unlock()
 }
 func (s *connection) setError(e error) {
 	s.metaMu.Lock()
@@ -219,7 +229,9 @@ func (m *Manager) connect(ctx context.Context, s *connection, cfg ServerConfig) 
 	session, e := client.Connect(ctx, transport, nil)
 	if e != nil {
 		s.stopStdio()
-		s.setError(e)
+		if ctx.Err() != context.Canceled {
+			s.setError(e)
+		}
 		var safe *Error
 		if errors.As(e, &safe) {
 			return safe
@@ -227,9 +239,7 @@ func (m *Manager) connect(ctx context.Context, s *connection, cfg ServerConfig) 
 		return failure("McpConnectionError", "MCP handshake failed; check owner connection setup")
 	}
 	s.session = session
-	s.metaMu.Lock()
-	s.metadata = connectionMetadata{VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
-	s.metaMu.Unlock()
+	s.markVerified()
 	return nil
 }
 
@@ -346,7 +356,12 @@ func cleanValue(v any, c Credential) any {
 	}
 	return v
 }
-func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) ([]Tool, error) {
+func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) (_ []Tool, err error) {
+	defer func() {
+		if err != nil && ctx.Err() != context.Canceled {
+			s.setError(err)
+		}
+	}()
 	if e := m.connect(ctx, s, cfg); e != nil {
 		return nil, e
 	}
@@ -376,9 +391,7 @@ func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) ([
 		}
 		if res.NextCursor == "" {
 			s.tools = out
-			s.metaMu.Lock()
-			s.metadata.ToolCount = len(out)
-			s.metaMu.Unlock()
+			s.markVerified()
 			return out, nil
 		}
 		if seen[res.NextCursor] {
@@ -445,9 +458,17 @@ func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string
 			}
 			return nil, failure("McpCancelled", "tool call cancelled or timed out; outcome unknown, do not retry writes")
 		}
+		// A JSON-RPC error answer is the server refusing this call; the session itself is alive.
+		var rpc *jsonrpc.Error
+		if errors.As(e, &rpc) && !(cfg.Transport == "http" && rpc.Code == transportRejected && rpc.Message == "rejected by transport") {
+			s.markVerified()
+			return nil, failure("McpToolError", "server rejected the tool call; outcome unknown, do not retry writes")
+		}
+		s.setError(failure("McpConnectionError", "connection lost during tool call; check owner connection setup"))
 		m.invalidate(s)
 		return nil, failure("McpToolError", "tool call failed; outcome unknown, do not retry writes")
 	}
+	s.markVerified()
 	if res.NeedsInput() {
 		return nil, failure("McpOwnerInteractionRequired", "server requires owner interaction; no automatic retry was performed")
 	}

@@ -153,16 +153,10 @@ func (m *Manager) ListConnections(ctx context.Context) ([]Connection, error) {
 			out = append(out, row)
 			continue
 		}
+		// Verify with the inventory Stead depends on; ping is not universally implemented.
 		boundedCtx, cancel := bounded(ctx, server)
-		err = m.connect(boundedCtx, s, server)
-		if err == nil {
-			err = s.session.Ping(boundedCtx, nil)
-		}
+		_, err = m.tools(boundedCtx, s, server)
 		cancel()
-		if err != nil {
-			s.setError(err)
-			m.invalidate(s)
-		}
 		meta := s.snapshot()
 		row.VerifiedAt = meta.VerifiedAt
 		row.ToolCount = meta.ToolCount
