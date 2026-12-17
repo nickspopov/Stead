@@ -537,3 +537,17 @@ test("an explicit budget survives a matching intermediate model default", async 
   expect($<HTMLInputElement>(".budget-stub")!.value).toBe("300000");
   expect($<HTMLInputElement>(".tail-stub")!.value).toBe("120000");
 });
+
+test("switching settings pages keeps the draft but dismisses a mode confirmation", async () => {
+  await mount();
+  await type(".fields-stub", "Keep this draft");
+  await click("Turn off…");
+  expect(button("Turn off")).toBeTruthy();
+  await click("Context & cache");
+  expect(button("Context & cache")!.getAttribute("aria-current")).toBe("page");
+  expect(button("Turn off")).toBeUndefined();
+  expect(button("Save settings")!.disabled).toBe(false);
+  await click("General");
+  expect($<HTMLTextAreaElement>(".fields-stub")!.value).toBe("Keep this draft");
+  expect(mutations()).toEqual([]);
+});

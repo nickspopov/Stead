@@ -36,9 +36,10 @@ const unsettled = new Map<string, ResidentHeartbeatRequest>();
 
 const isHeartbeat = (resident: Resident) => (j: Job) => j.kind === "heartbeat" && j.conversation_id === resident.id && !j.cancelled;
 
-function JobRow({ store, job, outcome, locked }: { store: ProfileStore; job: Job; outcome?: string; locked: boolean }) {
+function JobRow({ store, job, outcome, locked, visible }: { visible: boolean; store: ProfileStore; job: Job; outcome?: string; locked: boolean }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  useEffect(() => { if (!visible) setConfirming(false); }, [visible]);
   const block = mutationBlock.value || (locked ? notOn : "");
   const off = busy || !!block;
   const run = async (action: JobAction) => {
@@ -86,7 +87,7 @@ function JobRow({ store, job, outcome, locked }: { store: ProfileStore; job: Job
   );
 }
 
-export function ResidentHeartbeatControls({ profileId, resident, disabled }: { profileId: string; resident: Resident; disabled: boolean }) {
+export function ResidentHeartbeatControls({ profileId, resident, disabled, visible = true }: { visible?: boolean; profileId: string; resident: Resident; disabled: boolean }) {
   const store = profileStore(profileId);
   const key = `${store.generation}/${profileId}/${resident.id}`;
   const pending = unsettled.get(key);
@@ -140,7 +141,7 @@ export function ResidentHeartbeatControls({ profileId, resident, disabled }: { p
       {jobs.error && <p class="as-note err">Jobs are unavailable: {jobs.error}</p>}
       {jobs.data === null && !jobs.error && <p class="as-note">Loading jobs…</p>}
       {mine.map((j) => (
-        <JobRow key={j.id} store={store} job={j} outcome={state.outcome.value[j.id]} locked={off} />
+        <JobRow key={j.id} visible={visible} store={store} job={j} outcome={state.outcome.value[j.id]} locked={off} />
       ))}
       {off && mine.length > 0 && <p class="as-note">{notOn}</p>}
       {jobs.data !== null && mine.length > 0 && !pending && <p class="as-note">A heartbeat is already scheduled. Cancel it to schedule a different one.</p>}

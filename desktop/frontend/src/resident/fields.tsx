@@ -2,6 +2,7 @@
 // context sizes, Instructions and voice calls with the exact previews the daemon renders.
 // Name, model, mode and heartbeat belong to the sheet and heartbeat.tsx.
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { ApiError, ResidentInstructions, ResidentSettings, ResidentSettingsView, ResidentVoicePreview } from "../bridge/types";
 import * as bridge from "../bridge/wails";
@@ -17,6 +18,7 @@ export interface ResidentFieldsProps {
   disabled: boolean;
   /** The Resident's conversation; absent before creation, when there is no transcript to preview. */
   residentId?: string;
+  page?: "general" | "messages" | "voice" | "context" | "instructions" | "heartbeat";
 }
 
 /** Mirror the store limits; the daemon enforces them. */
@@ -274,7 +276,7 @@ function WholeNumber(props: { id: string; max: number; value: number; disabled: 
  * Folds sets the fold target and, while it is 0, the byte limit. A positive target
  * keeps the byte limit unchanged and hides it, unless this draft edited it.
  */
-function Folds({ view, settings, set, disabled }: { view: ResidentSettingsView; settings: ResidentSettings; set: (patch: Partial<ResidentSettings>) => void; disabled: boolean }) {
+function Folds({ view, settings, set, disabled, short }: { short?: boolean; view: ResidentSettingsView; settings: ResidentSettings; set: (patch: Partial<ResidentSettings>) => void; disabled: boolean }) {
   const units = view.units ?? {};
   const edited = settings.foldTokens !== view.settings.foldTokens;
   return (
@@ -284,7 +286,7 @@ function Folds({ view, settings, set, disabled }: { view: ResidentSettingsView; 
           Fold target
         </label>
         <WholeNumber id="rf-foldTargetTokens" max={FOLD_TARGET_MAX} value={settings.foldTargetTokens} disabled={disabled} onChange={(n) => set({ foldTargetTokens: n })} />
-        {units.foldTargetTokens && <p class="as-note">{units.foldTargetTokens}</p>}
+        {!short && units.foldTargetTokens && <p class="as-note">{units.foldTargetTokens}</p>}
         <p class="as-note">Estimated tokens each new fold aims for, below the segment size; thin material gets less. 0 caps folds by the byte limit instead.</p>
       </div>
       {settings.foldTargetTokens === 0 || edited ? (
@@ -302,7 +304,7 @@ function Folds({ view, settings, set, disabled }: { view: ResidentSettingsView; 
             disabled={disabled}
             onInput={(e) => set({ foldTokens: parseInt((e.target as HTMLInputElement).value, 10) || 0 })}
           />
-          {units.foldTokens && <p class="as-note">{units.foldTokens}</p>}
+          {!short && units.foldTokens && <p class="as-note">{units.foldTokens}</p>}
           <p class="as-note">Hard limit in UTF-8 bytes while the target is 0; a longer fold is rejected.</p>
         </div>
       ) : (
@@ -411,7 +413,7 @@ function CacheMaintenance({ view, settings, set, disabled }: { view: ResidentSet
   );
 }
 
-export function ResidentFields({ profileId, view, settings, onChange, disabled, residentId }: ResidentFieldsProps) {
+export function ResidentFields({ profileId, view, settings, onChange, disabled, residentId, page }: ResidentFieldsProps) {
   const set = (patch: Partial<ResidentSettings>) => onChange({ ...settings, ...patch });
   const preview = usePreview(profileId, view, settings);
   const promptBytes = bytes(settings.prompt);
@@ -420,21 +422,18 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
 
   return (
     <div class="rf">
-      <section class="as-sec" aria-label="Voice">
+      <section class="as-sec" aria-label="Resident prompt" hidden={!!page && page !== "general"}>
         <header class="as-sec-h">
-          <h3 class="t1">Voice</h3>
+          <h3 class="t1"><label for="rf-prompt">Resident prompt</label></h3>
         </header>
-        <label class="as-label" for="rf-prompt">
-          Resident prompt
-        </label>
         <p class="as-note">
-          Describe the character you want to talk with and the few principles that matter to you. Stead adds how its tools and environment work, so there is no need to explain them here.
-          How you two talk is yours to work out together.
+          Describe the character and principles you want this agent to keep. Stead adds tool and environment instructions.
         </p>
         <textarea
           id="rf-prompt"
           class="field rf-prompt"
-          rows={6}
+          rows={4}
+          placeholder="For example: Be direct, explain trade-offs and tell me when you disagree."
           value={settings.prompt}
           disabled={disabled}
           spellcheck
@@ -445,9 +444,11 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
         </p>
       </section>
 
-      <VoiceCalls profileId={profileId} residentId={residentId} settings={settings} set={set} preview={preview} disabled={disabled} />
+      <div hidden={!!page && page !== "voice"}>
+        <VoiceCalls profileId={profileId} residentId={residentId} settings={settings} set={set} preview={preview} disabled={disabled} />
+      </div>
 
-      <section class="as-sec" aria-label="Communication">
+      <section class="as-sec" aria-label="Communication" hidden={!!page && page !== "messages"}>
         <header class="as-sec-h">
           <h3 class="t1">Communication</h3>
         </header>
@@ -467,7 +468,7 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
         )}
       </section>
 
-      <section class="as-sec" aria-label="Agreement">
+      <section class="as-sec" aria-label="Agreement" hidden={!!page && page !== "messages"}>
         <header class="as-sec-h">
           <h3 class="t1">Agreement</h3>
         </header>
@@ -484,8 +485,7 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
         />
       </section>
 
-      <details class="as-sec">
-        <summary>Context and cache</summary>
+      <FieldSection heading="Context and cache" hidden={!!page && page !== "context"} expanded={!!page}>
         <div class="rf-sizes">
           {sizes.map(({ key, label }) => (
             <div class="rf-size" key={key}>
@@ -502,16 +502,21 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
                 disabled={disabled}
                 onInput={(e) => set({ [key]: parseInt((e.target as HTMLInputElement).value, 10) || 0 })}
               />
-              {units[key] && <p class="as-note">{units[key]}</p>}
+              {!page && units[key] && <p class="as-note">{units[key]}</p>}
             </div>
           ))}
         </div>
-        <Folds view={view} settings={settings} set={set} disabled={disabled} />
+        <Folds short={!!page} view={view} settings={settings} set={set} disabled={disabled} />
+        {page && <details class="rs-units">
+          <summary>How these limits work</summary>
+          {sizes.map(({ key, label }) => units[key] && <p class="as-note" key={key}><b>{label}</b> · {units[key]}</p>)}
+          {units.foldTargetTokens && <p class="as-note"><b>Fold target</b> · {units.foldTargetTokens}</p>}
+          {units.foldTokens && <p class="as-note"><b>Fold byte limit</b> · {units.foldTokens}</p>}
+        </details>}
         <CacheMaintenance view={view} settings={settings} set={set} disabled={disabled} />
-      </details>
+      </FieldSection>
 
-      <details class="as-sec">
-        <summary>Instructions and preview</summary>
+      <FieldSection heading="Instructions and preview" hidden={!!page && page !== "instructions"} expanded={!!page}>
         <p class="as-note">Notes Stead writes about how the environment works, built from the current settings. Turning a note off changes no capability or sending rule.</p>
         <div class="rf-notes">
           {notes.map(({ key, label }) => (
@@ -541,8 +546,19 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
         ) : (
           <p class="as-note">The next run shows no Instructions block.</p>
         )}
-      </details>
-      {view.applies && <p class="as-note rf-applies">{view.applies}</p>}
+      </FieldSection>
+      {!page && view.applies && <p class="as-note rf-applies">{view.applies}</p>}
     </div>
+  );
+}
+
+function FieldSection({ heading: title, hidden, expanded, children }: { heading: string; hidden: boolean; expanded: boolean; children: ComponentChildren }) {
+  return expanded ? (
+    <section class="as-sec" hidden={hidden} aria-label={title}>
+      <header class="as-sec-h"><h3>{title}</h3></header>
+      {children}
+    </section>
+  ) : (
+    <details class="as-sec"><summary>{title}</summary>{children}</details>
   );
 }

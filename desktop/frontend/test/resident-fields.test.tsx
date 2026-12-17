@@ -374,3 +374,17 @@ test("a target change is previewed by the daemon; an answer for an earlier draft
   await flush();
   expect(block()!.textContent).toBe("target 3000");
 });
+
+test("leaving Heartbeats dismisses confirmation without replacing the job controls", async () => {
+  jobs = [job()];
+  const page = (visible: boolean) => show(<ResidentHeartbeatControls profileId="default" resident={resident} disabled={false} visible={visible} />);
+  await page(true);
+  const pause = button("Pause");
+  await click(button("Cancel…")!);
+  expect(button("Cancel heartbeat")).toBeTruthy();
+  await page(false);
+  await page(true);
+  expect(button("Cancel heartbeat")).toBeUndefined();
+  expect(button("Pause")).toBe(pause);
+  expect(app.JobControl).not.toHaveBeenCalled();
+});

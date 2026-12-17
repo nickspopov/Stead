@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.2.11-alpha
 
 ### Changes by default
 
-- Desktop and web use a teal accent, larger chat text, more space between controls and a visible search shortcut. A labeled Board button highlights a board already present in the conversation.
+- Desktop and web use larger chat text, more space between controls and a visible search shortcut. A labeled Board button highlights a board already present in the conversation.
 - Desktop and web have a new conversation outline, a redesigned model picker, a photo viewer with pan, zoom and paging, and more detailed Context and Conversation panels. The Now page groups live work and offers a route back to conversations with new activity.
+- Resident settings group controls by task and keep save actions visible.
 - Reply is also available on visible agent text in writable ordinary conversations. The host passes a linked excerpt to the model. The link does not change delivery: local replies stay local. Desktop and web clients use the new submit argument together with the matching host.
 - The Memory reader can show earlier revisions of a file and compare them, including text since removed. The read-only history and version endpoints use the selected profile's memory repository.
 

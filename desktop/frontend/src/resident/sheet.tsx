@@ -9,7 +9,7 @@ import { keepRequestID } from "../composer/receipts";
 import { commit, loadCatalog, type Attempt } from "../picker/state";
 import { refreshList, selectConversation } from "../shell/data";
 import { activeStore, isCurrent, profileStore, targets } from "../state/profile";
-import { Badge, Button, Pill, Sheet } from "../ui";
+import { Badge, Button, Icon, Pill, Sheet } from "../ui";
 import { foldConflict, ResidentFields } from "./fields";
 import { ResidentHeartbeatControls } from "./heartbeat";
 import { openResidentBoard } from "./open";
@@ -17,6 +17,17 @@ import "./sheet.css";
 
 /** The providers a Resident may use: API providers only. */
 export const residentProviders = ["anthropic", "openai-codex"];
+
+const pages = [
+  ["general", "General", "sliders"],
+  ["messages", "Communication", "message"],
+  ["voice", "Voice calls", "mic"],
+  ["context", "Context & cache", "layers"],
+  ["instructions", "Instructions", "fileText"],
+  ["heartbeat", "Heartbeats", "activity"],
+] as const;
+
+type Page = (typeof pages)[number][0];
 
 const continuity = "This model talks with you and writes this conversation's memories; keeping one model keeps a familiar voice. Stead never switches it on failure.";
 const stale = (err: ApiError) => err.code === "conflict" || err.code === "stale_target";
@@ -96,6 +107,8 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<Confirm | null>(null);
+  const [page, setPage] = useState<Page>("general");
+  const scroll = useRef<HTMLDivElement>(null);
   const [creating, setCreating] = useState(false);
   const alive = useRef(true);
   const seq = useRef(0);
@@ -231,101 +244,128 @@ export function ResidentSheet({ profileId, onClose }: { profileId: string; onClo
     setError(notes.filter(Boolean).join(" "));
   };
   return (
-    <Sheet title="Resident" onClose={onClose} class="resident-sheet">
-      <section class="resident-mode" aria-label="Mode">
-        <div class="form-row">
-          <span class="form-label">Mode</span>
-          <ModeLabel resident={resident} />
+    <Sheet title="Resident" onClose={onClose} class="resident-sheet rs-settings">
+      <div class="rs-layout">
+        <nav class="rs-nav" aria-label="Resident settings">
+          {pages.map(([key, title, icon]) => (
+            <button type="button" key={key} aria-current={page === key ? "page" : undefined}
+              onClick={(event) => {
+                if (page === key) return;
+                setConfirming(null);
+                setPage(key);
+                if (scroll.current) scroll.current.scrollTop = 0;
+                event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+              }}>
+              <Icon name={icon} /><span>{title}</span>
+            </button>
+          ))}
+        </nav>
+        <div class="rs-content" ref={scroll}>
+          <div hidden={page !== "general"}>
+            <section class="resident-mode" aria-label="Mode">
+              <div class="rs-heading">
+                <h3>Resident mode</h3>
+                <ModeLabel resident={resident} />
+              </div>
+              {resident.mode === "stopping" && (
+                <p class="muted">{resident.finishing ? "Waiting for the current run to end safely." : "Finishing the switch to off."}</p>
+              )}
+              {resident.error && <p class="error">{resident.error}</p>}
+              {confirming?.to === "off" && (
+                <div class="resident-confirm" role="group" aria-label="Turn off">
+                  <p>Turning off closes new input, background work and heartbeats. A run in progress finishes safely first; until then the Resident shows Stopping.</p>
+                  <p>While off, its chat and history stay readable and nothing is written to it. History is kept.</p>
+                  <p>
+                    If Slack direct messages or @mentions are routed to the Resident, that routing is cleared: new ones go to ordinary Stead and may get ordinary replies. A backup of the
+                    routing settings is saved first. Turning on again does not restore it automatically.
+                  </p>
+                  <div class="sheet-actions">
+                    <Button onClick={() => setConfirming(null)}>Cancel</Button>
+                    <Button variant="primary" disabled={busy} onClick={() => void switchMode(confirming)}>
+                      Turn off
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {confirming?.to === "on" && (
+                <div class="resident-confirm" role="group" aria-label="Turn on">
+                  <p>Turning on starts no run, writes no message and replays nothing that arrived while off. Background folding resumes. Enabled heartbeats resume at their next scheduled time. Both can use provider quota.</p>
+                  <p>Slack routing is not restored automatically; new Slack messages keep going to ordinary Stead until you route them here again.</p>
+                  <div class="sheet-actions">
+                    <Button onClick={() => setConfirming(null)}>Cancel</Button>
+                    <Button variant="primary" disabled={busy} onClick={() => void switchMode(confirming)}>
+                      Turn on
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {!confirming && (
+                <div class="sheet-actions">
+                  {on && <Button onClick={() => confirm("off")}>Turn off…</Button>}
+                  {resident.mode === "off" && <Button onClick={() => confirm("on")}>Turn on…</Button>}
+                  {resident.mode === "stopping" && resident.error && (
+                    <Button disabled={busy} onClick={() => void switchMode({ id: resident.id, epoch: resident.epoch, from: resident.mode, to: "off" })}>
+                      Retry turning off
+                    </Button>
+                  )}
+                </div>
+              )}
+            </section>
+            {!on && <p class="muted">Settings are read-only while the Resident is not on.</p>}
+            <ResidentModel
+              profileId={profileId}
+              conversationID={resident.id}
+              current={current}
+              disabled={!on}
+              onApplied={() => void reload()}
+            />
+          </div>
+          <ResidentFields page={page} profileId={profileId} view={latest} settings={draft} onChange={setDraft} disabled={!on || busy} residentId={resident.id} />
+          <div hidden={page !== "heartbeat"}>
+            <ResidentHeartbeatControls profileId={profileId} resident={resident} disabled={!on} visible={page === "heartbeat"} />
+          </div>
         </div>
-        {resident.mode === "stopping" && (
-          <p class="muted">{resident.finishing ? "Waiting for the current run to end safely." : "Finishing the switch to off."}</p>
-        )}
-        {resident.error && <p class="error">{resident.error}</p>}
-        {confirming?.to === "off" && (
-          <div class="resident-confirm" role="group" aria-label="Turn off">
-            <p>Turning off closes new input, background work and heartbeats. A run in progress finishes safely first; until then the Resident shows Stopping.</p>
-            <p>While off, its chat and history stay readable and nothing is written to it. History is kept.</p>
-            <p>
-              If Slack direct messages or @mentions are routed to the Resident, that routing is cleared: new ones go to ordinary Stead and may get ordinary replies. A backup of the
-              routing settings is saved first. Turning on again does not restore it automatically.
-            </p>
-            <div class="sheet-actions">
-              <Button onClick={() => setConfirming(null)}>Cancel</Button>
-              <Button variant="primary" disabled={busy} onClick={() => void switchMode(confirming)}>
-                Turn off
-              </Button>
-            </div>
-          </div>
-        )}
-        {confirming?.to === "on" && (
-          <div class="resident-confirm" role="group" aria-label="Turn on">
-            <p>Turning on starts no run, writes no message and replays nothing that arrived while off. Background folding resumes. Enabled heartbeats resume at their next scheduled time. Both can use provider quota.</p>
-            <p>Slack routing is not restored automatically; new Slack messages keep going to ordinary Stead until you route them here again.</p>
-            <div class="sheet-actions">
-              <Button onClick={() => setConfirming(null)}>Cancel</Button>
-              <Button variant="primary" disabled={busy} onClick={() => void switchMode(confirming)}>
-                Turn on
-              </Button>
-            </div>
-          </div>
-        )}
-        {!confirming && (
-          <div class="sheet-actions">
-            {on && <Button onClick={() => confirm("off")}>Turn off…</Button>}
-            {resident.mode === "off" && <Button onClick={() => confirm("on")}>Turn on…</Button>}
-            {resident.mode === "stopping" && resident.error && (
-              <Button disabled={busy} onClick={() => void switchMode({ id: resident.id, epoch: resident.epoch, from: resident.mode, to: "off" })}>
-                Retry turning off
-              </Button>
-            )}
-          </div>
-        )}
-      </section>
-      {!on && <p class="muted">Settings are read-only while the Resident is not on.</p>}
-      <ResidentModel
-        profileId={profileId}
-        conversationID={resident.id}
-        current={current}
-        disabled={!on}
-        onApplied={() => void reload()}
-      />
-      <ResidentFields profileId={profileId} view={latest} settings={draft} onChange={setDraft} disabled={!on || busy} residentId={resident.id} />
-      {outdated && (
-        <div class="resident-stale" role="alert">
-          <p>The settings changed elsewhere since you started editing. Keep applies only the settings you changed onto the newest ones.</p>
-          <div class="sheet-actions">
-            <Button
-              onClick={() => {
-                setBase({ revision: latest.revision, epoch: latest.epoch, settings: latest.settings });
-                setDraft(latest.settings);
-                setError("");
-              }}
-            >
-              Discard my changes
-            </Button>
-            <Button onClick={keep}>
-              Keep my changes
-            </Button>
-          </div>
-        </div>
-      )}
-      <ResidentHeartbeatControls profileId={profileId} resident={resident} disabled={!on} />
-      {error && <p class="error">{error}</p>}
-      {note && <p class="muted">{note}</p>}
-      <div class="sheet-actions">
-        <Button onClick={() => openResidentBoard(profileId)}>Open board</Button>
-        <Button
-          onClick={() => {
-            selectConversation(resident.id);
-            onClose();
-          }}
-        >
-          Open chat
-        </Button>
-        <Button variant="primary" disabled={!on || busy || !dirty.current || outdated || foldConflict(base.settings, draft)} onClick={() => void save()}>
-          Save settings
-        </Button>
       </div>
+      <footer class="rs-footer">
+        {outdated && (
+          <div class="resident-stale" role="alert">
+            <p>The settings changed elsewhere since you started editing. Keep applies only the settings you changed onto the newest ones.</p>
+            <div class="sheet-actions">
+              <Button
+                onClick={() => {
+                  setBase({ revision: latest.revision, epoch: latest.epoch, settings: latest.settings });
+                  setDraft(latest.settings);
+                  setError("");
+                }}
+              >
+                Discard my changes
+              </Button>
+              <Button onClick={keep}>
+                Keep my changes
+              </Button>
+            </div>
+          </div>
+        )}
+        {error && <p class="error" role="alert">{error}</p>}
+        {page !== "general" && !on && <p class="muted">Settings are read-only while the Resident is not on.</p>}
+        {note && !dirty.current && <p class="muted">{note}</p>}
+        {dirty.current && latest.applies && <details class="rs-when"><summary>When changes apply</summary><p class="muted">{latest.applies}</p></details>}
+        <div class="sheet-actions">
+          <Button onClick={() => openResidentBoard(profileId)}>Open board</Button>
+          <Button
+            onClick={() => {
+              selectConversation(resident.id);
+              onClose();
+            }}
+          >
+            Open chat
+          </Button>
+          <span class="rs-dirty">{dirty.current && (foldConflict(base.settings, draft) ? "Check Context & cache" : "Unsaved changes")}</span>
+          <Button variant="primary" disabled={!on || busy || !dirty.current || outdated || foldConflict(base.settings, draft)} onClick={() => void save()}>
+            Save settings
+          </Button>
+        </div>
+      </footer>
     </Sheet>
   );
 }
@@ -413,6 +453,7 @@ function ResidentModel(props: { profileId: string; conversationID: string; curre
     const result = await commit(profileStore(props.profileId), props.conversationID, choice!, attempt.current);
     setBusy(false);
     if ("ok" in result) {
+      attempt.current.key = "";
       props.onApplied();
       setChoice(null);
       setNote("Applies from the next run.");
@@ -422,17 +463,20 @@ function ResidentModel(props: { profileId: string; conversationID: string; curre
   };
   return (
     <section class="resident-model-section" aria-label="Model">
-      <div class="form-row">
+      <div class="rs-model-name">
         <span class="form-label">Current model</span>
         <span class="mono">{props.current ? `${props.current.provider}/${props.current.model}${props.current.thinking ? ` · ${props.current.thinking}` : ""}` : "Unknown"}</span>
       </div>
-      <ModelChoice value={choice} onChange={setChoice} disabled={props.disabled || busy} unset="Keep current thinking" />
-      {note && <p class="muted">{note}</p>}
-      <div class="sheet-actions">
-        <Button disabled={props.disabled || busy || !choice} onClick={() => void apply()}>
-          Change model
-        </Button>
-      </div>
+      <details class="rs-model-edit">
+        <summary>Change model or effort</summary>
+        <ModelChoice value={choice} onChange={setChoice} disabled={props.disabled || busy} unset="Keep current thinking" />
+        <div class="sheet-actions">
+          <Button disabled={props.disabled || busy || !choice} onClick={() => void apply()}>
+            Change model
+          </Button>
+        </div>
+      </details>
+      {note && <p class="muted" role="status">{note}</p>}
     </section>
   );
 }

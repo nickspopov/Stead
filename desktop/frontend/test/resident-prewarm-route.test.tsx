@@ -153,3 +153,23 @@ test("retyping the limit keeps the field: empty and fractional input change noth
   expect($("#rf-prewarmDailyLimit")).toBeNull();
   expect($<HTMLInputElement>("#rf-prewarm")!.checked).toBe(false);
 });
+
+test("real fields preserve edits across pages and hidden controls stay out of the tab loop", async () => {
+  await mount();
+  const prompt = $<HTMLTextAreaElement>("#rf-prompt")!;
+  await act(() => {
+    prompt.value = "Keep drafts";
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => button("Communication")!.click());
+  expect(prompt.closest("[hidden]")).not.toBeNull();
+  expect($("#rf-auto")!.closest("[hidden]")).toBeNull();
+  const sheet = $<HTMLElement>(".resident-sheet")!;
+  sheet.focus();
+  sheet.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+  expect(document.activeElement).toBe(button("Save settings"));
+  await act(() => button("General")!.click());
+  expect(prompt.closest("[hidden]")).toBeNull();
+  expect(prompt.value).toBe("Keep drafts");
+  expect(app.ResidentSave).not.toHaveBeenCalled();
+});
