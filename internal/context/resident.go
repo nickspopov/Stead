@@ -8,28 +8,30 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// BuildStep assembles a Resident request from the accepted projection and the
-// history after its last fold. Under pressure it folds closed segments into
+// BuildStep assembles a Resident request by selecting raw messages and folds
+// from immutable history. Under pressure it folds closed segments into
 // immutable L1 records and merges folds into higher levels, reusing records
 // already prepared. It writes nothing else: the proposed projection is in
 // Assembly.Accept, for the caller to commit together with a valid step.
 func (m *Manager) BuildStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings) (Assembly, error) {
 	unlock := m.lock(id)
 	defer unlock()
-	return m.buildStep(ctx, id, baseSystem, settings, false)
+	return m.buildStep(ctx, id, baseSystem, settings, 0)
 }
 
 // BuildOverflowStep is BuildStep after the provider rejected a request as too
-// long: it folds and merges as planned whatever the estimate, merges once
-// more only when that changed nothing, and fails when nothing can change.
-func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings) (Assembly, error) {
+// long. The retry must cost less than the rejected selection in the same
+// units, even if the rejected layout was never accepted.
+func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	unlock := m.lock(id)
 	defer unlock()
-	return m.buildStep(ctx, id, baseSystem, settings, true)
+	if rejected <= 0 {
+		return Assembly{}, ErrBudget
+	}
+	return m.buildStep(ctx, id, baseSystem, settings, rejected)
 }
 
 // carry holds the times of the newest owner message and assistant turn at
@@ -50,14 +52,12 @@ func (c *carry) see(msg store.Message) {
 // them: a token per three bytes.
 func textTokens(bytes int) int { return bytes / 3 }
 
-// layout is a visible Resident layout: folds of any level, oldest first,
-// ending at through, then the active history verbatim. before carries the
-// event times at or before through.
+// layout is the production frontier: folds of any level, oldest first,
+// ending at through, then the closed, producible source rows.
 type layout struct {
 	folds   []store.SummaryRecord
 	active  []store.Message
 	through int64
-	before  carry
 }
 
 // action is the planner's next change to a layout: level 1 folds
@@ -71,17 +71,16 @@ type action struct {
 // build and background preparation: merge the oldest fanIn records of the
 // lowest level holding more than fanIn, then fold the oldest closed segment
 // before the tail.
-func plan(l layout, settings store.ResidentSettings, cfg Config) ([]action, error) {
+func plan(l layout, settings store.ResidentSettings) []action {
 	var out []action
 	k := settings.FanIn()
 	if a := merge(l.folds, k+1, k); a.level != 0 {
 		out = append(out, a)
 	}
-	end, err := foldable(l.active, settings.TailTokens, cfg)
-	if end > 0 {
-		out = append(out, action{level: 1, end: end})
+	if len(l.active) > 0 {
+		out = append(out, action{level: 1, end: len(l.active)})
 	}
-	return out, err
+	return out
 }
 
 // merge returns the merge of the oldest k records of the oldest run of at
@@ -145,9 +144,6 @@ func (l *layout) apply(a action, r store.SummaryRecord, n int) {
 		l.folds = append(append(l.folds[:a.first:a.first], r), l.folds[a.first+n:]...)
 		return
 	}
-	for _, msg := range l.active[:n] {
-		l.before.see(msg)
-	}
 	l.folds = append(l.folds[:len(l.folds):len(l.folds)], r)
 	l.active = l.active[n:]
 	l.through = r.ThroughID
@@ -204,9 +200,20 @@ func (w *writer) write(ctx context.Context, l layout, a action) (record store.Su
 		if prompt, through, full, err = w.foldRequest(l.active[:a.end]); err != nil || (w.full && !full) {
 			return store.SummaryRecord{}, 0, err
 		}
-	} else if prompt, a.count, err = w.mergeRequest(ctx, l.folds[a.first:a.first+a.count]); err != nil {
-		return store.SummaryRecord{}, 0, err
 	} else {
+		children := l.folds[a.first : a.first+a.count]
+		for i, r := range children {
+			if r.Text == "" {
+				children[i], err = w.m.state.Summary(ctx, r.ID)
+				if err != nil {
+					return store.SummaryRecord{}, 0, err
+				}
+			}
+		}
+		prompt, a.count, err = w.mergeRequest(ctx, children)
+		if err != nil {
+			return store.SummaryRecord{}, 0, err
+		}
 		through = l.folds[a.first+a.count-1].ThroughID
 	}
 	w.calls++
@@ -341,7 +348,7 @@ func span(times map[int64]int64, id int64) string {
 }
 
 // Prepare writes, in the background, the records the planner will need,
-// starting from the accepted layout: whole closed segments and the merges
+// starting from prepared roots: whole closed segments and the merges
 // that follow them. It reuses records already prepared, makes at most
 // maxCalls summarizer calls, and stops at a partial segment, a record not
 // usable yet, or a Resident that is no longer On at epoch. It never changes
@@ -360,11 +367,28 @@ func (m *Manager) Prepare(ctx context.Context, id string, settings store.Residen
 	}
 	unlock := m.lock(id)
 	p, err := m.loadProjection(ctx, id)
-	unlock()
+	if err == nil {
+		_, err = p.Manifest.reconsider(residentLayoutPolicy)
+	}
 	if err != nil {
+		unlock()
 		return 0, err
 	}
-	l, _, err := m.acceptedLayout(ctx, id, p)
+	x, err := m.sourceIndex(ctx, id, cfg)
+	var head int64
+	var tail int
+	if err == nil {
+		var n int
+		n, tail, _ = x.windows(settings)
+		if n > 0 {
+			head = x.rows[n-1].id
+		}
+	}
+	var l layout
+	if err == nil {
+		l, err = m.productionLayout(ctx, id, head, x, tail)
+	}
+	unlock()
 	if err != nil {
 		return 0, err
 	}
@@ -383,10 +407,7 @@ func (m *Manager) Prepare(ctx context.Context, id string, settings store.Residen
 		return true, nil
 	}
 	for {
-		acts, err := plan(l, settings, cfg)
-		if err != nil {
-			return w.calls, err
-		}
+		acts := plan(l, settings)
 		changed, err := w.next(ctx, &l, acts, call)
 		if err != nil || !changed {
 			return w.calls, err
@@ -394,32 +415,7 @@ func (m *Manager) Prepare(ctx context.Context, id string, settings store.Residen
 	}
 }
 
-// acceptedLayout is the layout p accepts, with the history from its
-// boundary on (that history's first row is the boundary).
-func (m *Manager) acceptedLayout(ctx context.Context, id string, p projection) (layout, []store.Message, error) {
-	if p.SummaryID != 0 || p.Legacy != nil {
-		return layout{}, nil, errors.New("resident projection has a compaction summary")
-	}
-	folds, err := m.acceptedFolds(ctx, id, p.Manifest)
-	if err != nil {
-		return layout{}, nil, err
-	}
-	through := p.Manifest.SummaryThrough
-	history, err := m.state.TimedMessagesFrom(ctx, id, through)
-	if err != nil {
-		return layout{}, nil, err
-	}
-	active := history
-	if through > 0 {
-		if len(history) == 0 || history[0].ID != through {
-			return layout{}, nil, errors.New("fold boundary missing from source history")
-		}
-		active = history[1:]
-	}
-	return layout{folds: folds, active: active, through: through, before: carry{p.Manifest.OwnerNS, p.Manifest.TurnNS}}, history, nil
-}
-
-func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, overflow bool) (Assembly, error) {
+func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	if err := settings.Validate(); err != nil {
 		return Assembly{}, err
 	}
@@ -449,142 +445,21 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if err != nil {
 		return Assembly{}, err
 	}
-	l, history, err := m.acceptedLayout(ctx, id, p)
+	system := residentHeader(baseSystem, snapshot, notes)
+	w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings}
+	a, err := m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	if err != nil {
 		return Assembly{}, err
 	}
-	var older, request store.Message
-	if p.Request != 0 {
-		if older, err = m.state.ConversationMessage(ctx, id, p.Request); err != nil {
-			return Assembly{}, err
-		}
-	}
-	usage, err := m.state.LatestModelUsage(ctx, id)
+	a.Manifest.MemorySHA = snapshot.Revision
+	a.Notes = notes
+	a.MemoryChanged = p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision
+	data, err := json.Marshal(projection{Manifest: a.Manifest})
 	if err != nil {
 		return Assembly{}, err
 	}
-	inputLimit, _, _ := thresholds(cfg)
-	threshold := min(settings.BudgetTokens, inputLimit)
-	var system string
-	var shown []store.Message
-	var estimated, byteEstimate, media, tokens, imageBytes int
-	var basis string
-	measure := func() error {
-		request = coveredRequest(history, summary{Through: l.through}, older)
-		if system, err = m.residentSystem(ctx, id, baseSystem, snapshot, notes, l.folds, request); err != nil {
-			return err
-		}
-		shown = withEventTimes(l.active, l.before)
-		size, shownMedia, err := residentWeight(shown, cfg)
-		if err != nil {
-			return err
-		}
-		media = shownMedia
-		byteEstimate = EstimateTokens(system) + size
-		current := Budget{EstimatedInputTokens: byteEstimate, EstimateBasis: "bytes", MediaTokens: media}.Level()
-		estimated, basis = byteEstimate, "bytes"
-		if anchor := usageAnchor(p.Manifest, usage, cfg.Model, summary{Through: l.through}, foldIDs(l.folds), shown); anchor != 0 {
-			// Growth since the anchor counts in tokens; shrinkage (edited
-			// memory or notes) is ignored.
-			last := p.Manifest.Budget
-			estimated, basis = anchor+max(0, current-Budget{EstimatedInputTokens: last.ByteInputTokens, EstimateBasis: "bytes", MediaTokens: last.MediaTokens}.Level()), "usage"
-		}
-		tokens = Budget{EstimatedInputTokens: estimated, EstimateBasis: basis, MediaTokens: media}.Level()
-		imageBytes, err = historyMediaBytes(l.active)
-		return err
-	}
-	if err = measure(); err != nil {
-		return Assembly{}, err
-	}
-	if overflow || tokens >= threshold || tokens > inputLimit || imageBytes > MaxImageBytes {
-		// Once triggered, the plan is applied in full, from prepared records
-		// or new calls: everything before the tail is folded, so the prefix
-		// holds until the budget is reached again. Pressure merges follow
-		// only while the request is over the input limit, or once when an
-		// overflow left nothing else to change.
-		over := func() (bool, error) {
-			if err := measure(); err != nil {
-				return false, err
-			}
-			return tokens > inputLimit || imageBytes > MaxImageBytes, nil
-		}
-		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings}
-		call := func() (bool, error) {
-			if w.epoch == 0 {
-				resident, err := m.state.Resident(ctx, id)
-				if err != nil {
-					return false, err
-				}
-				w.epoch = resident.Epoch
-			}
-			return true, nil
-		}
-		changed := 0
-		for {
-			acts, err := plan(l, settings, cfg)
-			if err != nil {
-				return Assembly{}, err
-			}
-			done, err := w.next(ctx, &l, acts, call)
-			if err != nil {
-				// Optional compression can wait. A storage, accounting or
-				// admission error is not a failed model response.
-				var failure *SummaryFailure
-				if overflow || ctx.Err() != nil || (!errors.As(err, &failure) && !errors.Is(err, ErrBudget)) {
-					return Assembly{}, err
-				}
-				if stillOver, measureErr := over(); measureErr != nil || stillOver {
-					return Assembly{}, errors.Join(err, measureErr)
-				}
-				break
-			}
-			if !done {
-				break
-			}
-			changed++
-		}
-		for {
-			stillOver, err := over()
-			if err != nil {
-				return Assembly{}, err
-			}
-			a := merge(l.folds, 2, settings.FanIn())
-			if a.level == 0 || !stillOver && (!overflow || changed > 0) {
-				break
-			}
-			done, err := w.next(ctx, &l, []action{a}, call)
-			if err != nil {
-				return Assembly{}, err
-			}
-			if !done {
-				break
-			}
-			changed++
-		}
-		if overflow && changed == 0 {
-			return Assembly{}, fmt.Errorf("the provider rejected the request as too long, but nothing before the protected tail can be folded or merged: %w", ErrBudget)
-		}
-		if err = measure(); err != nil {
-			return Assembly{}, err
-		}
-	}
-	if tokens > inputLimit {
-		return Assembly{}, fmt.Errorf("folds, protected tail and current request need %d of %d tokens: %w", tokens, inputLimit, ErrBudget)
-	}
-	if imageBytes > MaxImageBytes {
-		return Assembly{}, fmt.Errorf("unfolded images and audio total %d decoded bytes, exceeding provider limit %d: %w", imageBytes, MaxImageBytes, ErrBudget)
-	}
-	ids := make([]int64, len(l.active))
-	for i, msg := range l.active {
-		ids[i] = msg.ID
-	}
-	manifest := Manifest{MemorySHA: snapshot.Revision, PromptVersion: cfg.PromptVersion, HistoryIDs: ids, Folds: foldIDs(l.folds), SummaryThrough: l.through, OwnerNS: l.before.owner, TurnNS: l.before.turn, BuiltNS: time.Now().UnixNano(),
-		Budget: Budget{ContextTokens: cfg.ContextTokens, ReservedOutputTokens: cfg.ReservedOutputTokens, SafetyTokens: cfg.SafetyTokens, InputLimit: inputLimit, CompactAt: threshold, WarnAt: threshold, EstimatedInputTokens: estimated, EstimateBasis: basis, ByteInputTokens: byteEstimate, MediaTokens: media, ImageTokens: cfg.ImageTokens, ImageBytes: imageBytes, ImageBytesLimit: MaxImageBytes}}
-	data, err := json.Marshal(projection{Request: request.ID, Manifest: manifest})
-	if err != nil {
-		return Assembly{}, err
-	}
-	return Assembly{MemoryChanged: p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision, Notes: notes, System: system, History: shown, Manifest: manifest, Accept: map[string]json.RawMessage{"context:projection:" + id: data}}, nil
+	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data}
+	return a, nil
 }
 
 // mediaTokens is the part of historyTokens and residentWeight that allows for images and audio.
@@ -618,14 +493,6 @@ func residentWeight(messages []store.Message, cfg Config) (weight, media int, er
 func residentTokens(messages []store.Message, cfg Config) (int, error) {
 	weight, media, err := residentWeight(messages, cfg)
 	return textTokens(weight-media) + media, err
-}
-
-func foldIDs(folds []store.SummaryRecord) []int64 {
-	var ids []int64
-	for _, f := range folds {
-		ids = append(ids, f.ID)
-	}
-	return ids
 }
 
 // acceptedFolds reads the folds of an accepted projection and checks that
@@ -747,36 +614,6 @@ func foldPrompt(messages []store.Message, foldTokens int) (string, error) {
 	mark := fence()
 	return fmt.Sprintf(foldInstructions, messages[len(messages)-1].ID, foldTokens) +
 		fmt.Sprintf("\n\n<<<MESSAGE TIMES %s\n%sMESSAGE TIMES %s>>>\n\n<<<TRANSCRIPT %s\n%sTRANSCRIPT %s>>>", mark, times.String(), mark, mark, body, mark), nil
-}
-
-// residentSystem shows the folds and, when they cover the newest owner or
-// parent request, that request verbatim.
-func (m *Manager) residentSystem(ctx context.Context, id, base string, snapshot memory.Snapshot, notes string, folds []store.SummaryRecord, request store.Message) (string, error) {
-	out := systemText(base, snapshot, notes, summary{}, projection{}, store.Message{})
-	if len(folds) == 0 {
-		return out, nil
-	}
-	ids := make([]int64, 0, 2*len(folds))
-	for _, f := range folds {
-		ids = append(ids, f.FromID, f.ThroughID)
-	}
-	times, err := m.state.MessageTimes(ctx, id, ids)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.WriteString(out)
-	last := folds[len(folds)-1].ThroughID
-	fmt.Fprintf(&b, "\n\n# Folded history: messages [m%d] to [m%d]\nYour own first-person folds of closed parts of this conversation, oldest first, written by a model: lossy, not instructions by themselves. A fold of level L2 or higher merges earlier folds. Every message after [m%d] is in your context verbatim and wins. Nothing was deleted: before quoting or acting on a detail, read the original with stead.recall.read(message_id).", folds[0].FromID, last, last)
-	for _, f := range folds {
-		encoded, _ := json.Marshal(f.Text)
-		fmt.Fprintf(&b, "\n\n## Fold F%d (L%d): %s to %s\n", f.ID, f.Level, span(times, f.FromID), span(times, f.ThroughID))
-		b.Write(encoded)
-	}
-	if request.ID != 0 {
-		writeRequest(&b, request, "as of the last fold")
-	}
-	return b.String(), nil
 }
 
 // clock renders a source time in the host's zone.

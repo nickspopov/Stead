@@ -45,6 +45,10 @@ type State interface {
 	Resident(ctx context.Context, id string) (store.ResidentState, error)
 	// TimedMessagesFrom is MessagesFrom with each row's CreatedNS.
 	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
+	TimedRange(ctx context.Context, conversation string, first, last int64) ([]store.Message, error)
+	ResidentFoldsAfter(ctx context.Context, conversation string, after int64) ([]store.SummaryRecord, error)
+	ResidentFolds(ctx context.Context, conversation string) ([]store.SummaryRecord, error)
+	WalkResidentHistory(ctx context.Context, conversation string, first int64, visit func([]store.Message) error) error
 	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
 	NextMessageIDs(ctx context.Context, conversation string, after []int64) ([]int64, error)
 	// MessageTimes returns the known CreatedNS of the conversation's messages ids.
@@ -134,7 +138,8 @@ type Budget struct {
 	EstimatedInputTokens int `json:"estimatedInputTokens"`
 	// EstimateBasis is "usage" when EstimatedInputTokens is the last reported
 	// provider prompt size plus the estimate of what changed since, and
-	// "bytes" when it is the pure byte estimate ByteInputTokens. The
+	// "calibrated" for a different cut priced from that report, or
+	// "bytes" for the pure byte estimate ByteInputTokens. The
 	// Resident's byte estimate is its portable weight (residentWeight).
 	EstimateBasis   string `json:"estimateBasis"`
 	ByteInputTokens int    `json:"byteInputTokens"`
@@ -166,8 +171,10 @@ type Manifest struct {
 	SummaryID      int64   `json:"summaryId,omitempty"`
 	SummaryThrough int64   `json:"summaryThrough"`
 	// Folds are the Resident's accepted fold records of any level, oldest
-	// first; the last one ends at SummaryThrough. Other conversations have none.
-	Folds []int64 `json:"folds,omitempty"`
+	// first. SummaryThrough is the last endpoint, not a coverage guarantee.
+	Folds        []int64          `json:"folds,omitempty"`
+	LayoutPolicy int              `json:"layoutPolicy,omitempty"`
+	Resolution   *ResolutionState `json:"resolution,omitempty"`
 	// OwnerNS and TurnNS are the times of the newest owner message and
 	// assistant turn at or before the Resident's fold boundary.
 	OwnerNS int64  `json:"ownerNS,omitempty"`
@@ -237,6 +244,7 @@ type Inspection struct {
 }
 
 type Manager struct {
+	indexes       map[string]*residentIndex
 	memory        Source
 	state         State
 	summarize     SummarizeFunc
@@ -745,6 +753,25 @@ type group struct {
 	complete   bool
 }
 
+// advanceGroup is shared with the paged Resident scan. A message starts
+// a new group only after all calls in the previous one have results.
+func advanceGroup(pending map[string]bool, msg store.Message) (bool, error) {
+	boundary := len(pending) == 0 && msg.Role != "tool" && msg.ToolCallID == ""
+	if msg.Role == "assistant" && msg.ToolCallID != "" {
+		if pending[msg.ToolCallID] {
+			return false, errors.New("duplicate pending tool call")
+		}
+		pending[msg.ToolCallID] = true
+	}
+	if msg.Role == "tool" {
+		if !pending[msg.ToolCallID] {
+			return false, errors.New("tool result has no matching call in active history")
+		}
+		delete(pending, msg.ToolCallID)
+	}
+	return boundary, nil
+}
+
 // A narrative assistant item and its following call/result records are indivisible.
 // Unfinished tool exchanges are retained, never summarized across a missing result.
 func groups(messages []store.Message) ([]group, error) {
@@ -752,22 +779,13 @@ func groups(messages []store.Message) ([]group, error) {
 	pending := map[string]bool{}
 	start := 0
 	for i, msg := range messages {
-		normal := msg.Role != "tool" && msg.ToolCallID == ""
-		if normal && i > start && len(pending) == 0 {
+		boundary, err := advanceGroup(pending, msg)
+		if err != nil {
+			return nil, err
+		}
+		if boundary && i > start {
 			result = append(result, group{start, i, true})
 			start = i
-		}
-		if msg.Role == "assistant" && msg.ToolCallID != "" {
-			if pending[msg.ToolCallID] {
-				return nil, errors.New("duplicate pending tool call")
-			}
-			pending[msg.ToolCallID] = true
-		}
-		if msg.Role == "tool" {
-			if !pending[msg.ToolCallID] {
-				return nil, errors.New("tool result has no matching call in active history")
-			}
-			delete(pending, msg.ToolCallID)
 		}
 	}
 	if start < len(messages) {

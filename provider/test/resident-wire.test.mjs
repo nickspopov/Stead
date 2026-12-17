@@ -8,7 +8,7 @@ import { getPromptCacheTtlMs, isCacheWarmingReplayable } from "@earendil-works/p
 import { cleanupSessionResources } from "@earendil-works/pi-ai/session-resources";
 import { createAdapter } from "../pi.mjs";
 import { withAuthFile } from "../auth.mjs";
-import { complete } from "../core.mjs";
+import { complete, toContext } from "../core.mjs";
 
 // Resident R0: offline wire shape of the two adapters a Resident would run on. Synthetic credentials
 // and an injected fetch only; nothing leaves the process. Proves request shape, never provider cache hits.
@@ -189,4 +189,117 @@ test("Astra one-token replay is clamped to 16 output tokens and otherwise matche
   const warm = (await send("openai-codex", { ...astra, maxOutputTokens: 1 }, codexReply)).call.body;
   assert.equal(warm.max_output_tokens, 16);
   assert.deepEqual({ ...warm, max_output_tokens: ordinary.max_output_tokens }, ordinary);
+});
+
+// Resident folds in the raw conversation (proposal): each selected fold stands at the position of the
+// messages it replaces as a host notice (user) and its lossy memory as plain assistant text, with no
+// native data. Unselected spans stay raw, tool groups whole.
+const notice = (fold) => ({ role: "user", text: `[host context] Fold F${fold} replaces earlier messages here; recall reads the originals.` });
+const memory = (fold) => ({ role: "assistant", text: `Memory of fold F${fold}.` });
+const foldPair = (fold) => [notice(fold), memory(fold)];
+const exchange = (n, answer = { role: "assistant", text: `answer ${n}` }) => [{ role: "user", text: `ask ${n}` },
+  { role: "assistant", text: "", toolCallId: `call_${n}|fc_${n}`, toolName: "python_repl", arguments: JSON.stringify({ code: `${n}` }) },
+  { role: "tool", text: `${n}`, toolCallId: `call_${n}|fc_${n}`, toolName: "python_repl" }, answer];
+function anthropicThinkingReply() {
+  return sse([{ type: "message_start", message: { id: "msg_r0", type: "message", role: "assistant", model: "claude-opus-5-5",
+    content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+  { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "weighing" } },
+  { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "SYNTHETIC_SIGNATURE" } },
+  { type: "content_block_stop", index: 0 }, { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "ok" } }, { type: "content_block_stop", index: 1 },
+  { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+  { type: "message_stop" }], (item) => `event: ${item.type}\n`);
+}
+function codexReasoningReply() {
+  const reasoning = { type: "reasoning", id: "rs_r0", summary: [], encrypted_content: "SYNTHETIC_ENCRYPTED" };
+  const item = { type: "message", id: "msg_r0", role: "assistant", status: "completed", phase: "final_answer",
+    content: [{ type: "output_text", text: "ok", annotations: [] }] };
+  return sse([{ type: "response.output_item.added", item: reasoning }, { type: "response.output_item.done", item: reasoning },
+    { type: "response.output_item.added", item: { ...item, status: "in_progress", content: [] } },
+    { type: "response.content_part.added", part: { type: "output_text", text: "" } },
+    { type: "response.output_text.delta", delta: "ok" }, { type: "response.output_item.done", item },
+    { type: "response.completed", response: { id: "resp_r0", status: "completed",
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }], () => "");
+}
+// Two selections of one history: B shows exchange 2 as fold F2 where A shows it raw. Exchange 3 ends in a
+// native reply; a raw tail of six exchanges follows.
+const layouts = (native) => {
+  const tail = [...exchange(3, { role: "assistant", providerData: native }), ...[4, 5, 6, 7, 8, 9].flatMap((n) => exchange(n)),
+    { role: "user", text: "now" }];
+  return { a: [...foldPair(1), ...exchange(2), ...tail], b: [...foldPair(1), ...foldPair(2), ...tail] };
+};
+const blockCount = (messages) => messages.reduce((n, m) => n + (typeof m.content === "string" ? 1 : m.content.length), 0);
+
+test("Opus fold pairs: user notice and plain assistant memory in place, raw groups whole, one end breakpoint", async () => {
+  const native = (await send("anthropic", opus, anthropicThinkingReply)).result.providerData;
+  const { a, b } = layouts(native);
+  const first = (await send("anthropic", { ...opus, messages: a }, anthropicReply)).call.body;
+  const shape = first.messages.slice(0, 13).map((m) => [m.role, typeof m.content === "string" ? m.content : m.content.map((c) => c.type)]);
+  assert.deepEqual(shape, [["user", notice(1).text], ["assistant", ["text"]], ["user", "ask 2"], ["assistant", ["tool_use"]],
+    ["user", ["tool_result"]], ["assistant", ["text"]], ["user", "ask 3"], ["assistant", ["tool_use"]], ["user", ["tool_result"]],
+    // pi marks the effort of a native reply only; the memory has none.
+    ["system", []], ["assistant", ["thinking", "text"]], ["user", "ask 4"], ["assistant", ["tool_use"]]]);
+  assert.deepEqual(first.messages[1].content, [{ type: "text", text: memory(1).text }]);
+  assert.equal(first.messages[10].content[0].signature, "SYNTHETIC_SIGNATURE");
+  assert.ok(!first.system.some((block) => block.text.includes("Memory of fold")));
+  assert.equal(JSON.stringify(first).match(/"cache_control"/g).length, 4);
+  assert.equal(first.messages.at(-2).content.at(-1).cache_control.ttl, "1h");
+
+  // Appending a turn keeps the whole earlier request as a prefix.
+  const reply = (await send("anthropic", { ...opus, messages: a }, anthropicThinkingReply)).result.providerData;
+  const next = (await send("anthropic", { ...opus, messages: [...a, { role: "assistant", providerData: reply }, { role: "user", text: "later" }] },
+    anthropicReply)).call.body;
+  assert.deepEqual(sameMeaning(next.messages.slice(0, first.messages.length - 1)), sameMeaning(first.messages.slice(0, -1)));
+
+  // Selecting F2 keeps the request through F1 and diverges at the F2 notice.
+  const second = (await send("anthropic", { ...opus, messages: b }, anthropicReply)).call.body;
+  const { messages: firstMessages, ...firstRest } = first;
+  const { messages: secondMessages, ...secondRest } = second;
+  assert.deepEqual(secondRest, firstRest);
+  assert.deepEqual(sameMeaning(secondMessages.slice(0, 2)), sameMeaning(firstMessages.slice(0, 2)));
+  assert.deepEqual(secondMessages[2].content, notice(2).text);
+  // No breakpoint marks that surviving prefix, and the end breakpoint is more than Anthropic's lookback of
+  // about 20 blocks past it, so after a selection change only system and tools can be read from cache.
+  assert.ok(!JSON.stringify(secondMessages.slice(0, 2)).includes("cache_control"));
+  assert.ok(blockCount(secondMessages.slice(2)) > 20);
+});
+
+test("Astra fold pairs: user notice and positional msg_pi memory in place, reasoning kept with its native reply", async () => {
+  const native = (await send("openai-codex", astra, codexReasoningReply)).result.providerData;
+  const { a, b } = layouts(native);
+  const first = (await send("openai-codex", { ...astra, messages: a }, codexReply)).call.body;
+  const items = first.input.slice(2);
+  assert.deepEqual(items.slice(0, 2), [{ role: "user", content: [{ type: "input_text", text: notice(1).text }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: memory(1).text, annotations: [] }], status: "completed", id: "msg_pi_1" }]);
+  assert.deepEqual(items.slice(2, 11).map((item) => item.type ?? item.role), ["user", "function_call", "function_call_output", "message",
+    "user", "function_call", "function_call_output", "reasoning", "message"]);
+  assert.equal(items[9].encrypted_content, "SYNTHETIC_ENCRYPTED");
+  assert.deepEqual([items[10].id, items[10].phase], ["msg_r0", "final_answer"]);
+  assert.ok(!items.some((item) => item.type === "configuration_update"));
+
+  const reply = (await send("openai-codex", { ...astra, messages: a }, codexReasoningReply)).result.providerData;
+  const next = (await send("openai-codex", { ...astra, messages: [...a, { role: "assistant", providerData: reply }, { role: "user", text: "later" }] },
+    codexReply)).call.body;
+  assert.deepEqual(next.input.slice(0, first.input.length), first.input);
+
+  const second = (await send("openai-codex", { ...astra, messages: b }, codexReply)).call.body;
+  assert.deepEqual(second.input.slice(0, 4), first.input.slice(0, 4));
+  assert.deepEqual(second.input[4], { role: "user", content: [{ type: "input_text", text: notice(2).text }] });
+  assert.equal(second.input[5].id, "msg_pi_3");
+  const { input: _first, ...firstRest } = first;
+  const { input: _second, ...secondRest } = second;
+  assert.deepEqual(secondRest, firstRest);
+});
+
+test("a fold pair cannot split a tool group, and an assistant row right after a memory joins it", async () => {
+  const [ask, call, result] = exchange(2);
+  const claude = createAdapter({ env: {} }).getModel("anthropic", "claude-opus-5-5");
+  assert.throws(() => toContext({ ...opus, messages: [ask, call, ...foldPair(1), result, { role: "user", text: "now" }] }, claude),
+    { code: "invalid_request" });
+  const joined = [...foldPair(1), { role: "assistant", text: "raw reply" }, { role: "user", text: "now" }];
+  const anthropic = (await send("anthropic", { ...opus, messages: joined }, anthropicReply)).call.body;
+  assert.deepEqual(anthropic.messages[1].content, [{ type: "text", text: memory(1).text }, { type: "text", text: "raw reply" }]);
+  const codex = (await send("openai-codex", { ...astra, messages: joined }, codexReply)).call.body;
+  assert.deepEqual(codex.input.slice(3, 5).map((item) => item.id), ["msg_pi_1", "msg_pi_1_1"]);
 });

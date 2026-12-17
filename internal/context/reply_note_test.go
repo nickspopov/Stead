@@ -101,7 +101,10 @@ func TestReplyNoteSurvivesFolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !folded || !strings.Contains(built.System, "\"what about the backups?\"\n(added by the host, not the owner's words:)\n"+note) {
-		t.Fatalf("folded %v; system:\n%s", folded, built.System)
+	for _, msg := range built.History {
+		if strings.Contains(msg.Text, "what about the backups?") && strings.TrimSpace(ReplyNote(msg)) == note {
+			return
+		}
 	}
+	t.Fatalf("reply lost its attribution (prepared=%v)", folded)
 }

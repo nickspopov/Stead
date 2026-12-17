@@ -496,6 +496,11 @@ export interface ResidentPrewarmUsage {
  * has every section; a runs_before or folds_before page has only resident_id
  * and that section. Times are RFC3339 or null when unknown.
  */
+/** A stretch of an accepted Resident layout; message IDs need not be consecutive. */
+export type ResidentSpan =
+  | { kind: "messages"; from_id: number; through_id: number; messages: number }
+  | { kind: "fold"; from_id: number; through_id: number; fold_id: number; level: number };
+
 export interface ResidentInspection {
   resident_id: string;
   lifecycle?: { mode: ResidentMode; epoch: number; on_since: string | null; finishing: boolean; error?: string };
@@ -509,11 +514,15 @@ export interface ResidentInspection {
     built_at: string | null;
     memory_sha: string;
     prompt_version: string;
+    /** Verbatim messages between history_first_id and history_last_id; folds may sit between them. */
     history_count: number;
     history_first_id: number;
     history_last_id: number;
+    /** The last message of the newest selected fold; verbatim messages may precede it. */
     folded_through: ResidentMessageMark | null;
     folds: { level: number; count: number }[];
+    /** The layout oldest first: stretches of verbatim messages and selected folds. */
+    spans: ResidentSpan[];
     owner_at: string | null;
     turn_at: string | null;
     /** Estimates. */
@@ -523,7 +532,7 @@ export interface ResidentInspection {
       safety_tokens: number;
       input_limit: number;
       estimated_input_tokens: number;
-      estimate_basis: "usage" | "bytes";
+      estimate_basis: "usage" | "bytes" | "calibrated";
       byte_input_tokens: number;
       media_tokens: number;
     };

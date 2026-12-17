@@ -149,22 +149,33 @@ func acceptedManifest(t *testing.T, built Assembly, id string) Manifest {
 // rows exactly once, in order, without gaps.
 func checkLayout(t *testing.T, s *meteredStore, manifest Manifest, ids []int64) {
 	t.Helper()
+	raw := manifest.HistoryIDs
 	next := 0
 	for _, foldID := range manifest.Folds {
 		f, err := s.Summary(context.Background(), foldID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Level < 1 || f.FromID != ids[next] {
-			t.Fatalf("fold %+v does not start at [m%d]", f, ids[next])
-		}
-		for ids[next] != f.ThroughID {
+		for len(raw) > 0 && raw[0] < f.FromID {
+			if next >= len(ids) || ids[next] != raw[0] {
+				t.Fatalf("unexpected raw [m%d] at %d", raw[0], next)
+			}
 			next++
+			raw = raw[1:]
+		}
+		if f.Level < 1 || next >= len(ids) || f.FromID != ids[next] {
+			t.Fatalf("unexpected fold %d at %d", foldID, next)
+		}
+		for next < len(ids) && ids[next] < f.ThroughID {
+			next++
+		}
+		if next >= len(ids) || ids[next] != f.ThroughID {
+			t.Fatalf("missing end of fold %d", foldID)
 		}
 		next++
 	}
-	if !reflect.DeepEqual(manifest.HistoryIDs, ids[next:]) {
-		t.Fatalf("verbatim %v, want %v", manifest.HistoryIDs, ids[next:])
+	if !reflect.DeepEqual(raw, ids[next:]) {
+		t.Fatalf("verbatim %v, want %v", raw, ids[next:])
 	}
 }
 
@@ -215,12 +226,12 @@ func TestBuildStepFoldsOnlyIntoPreparedRecordsAndReusesThem(t *testing.T) {
 	}
 	for _, f := range manifest.Folds {
 		record, _ := s.Summary(ctx, f)
-		if record.ThroughID == ids[8] || record.ThroughID == ids[9] {
+		if record.ThroughID == ids[7] || record.ThroughID == ids[8] {
 			t.Fatal("a fold splits the tool packet")
 		}
 	}
-	if !strings.Contains(built.System, "# Folded history") || !strings.Contains(built.System, "I answered the owner's requests.") {
-		t.Fatal("folds missing from the system text")
+	if !strings.Contains(built.System, "# Folded history") || !strings.Contains(fmt.Sprint(built.History), "I answered the owner's requests.") || strings.Contains(built.System, "I answered the owner's requests.") {
+		t.Fatal("fold pairs not interleaved with history")
 	}
 	if data, err := s.GetState(ctx, "context:projection:"+id); err != nil || len(data) != 0 {
 		t.Fatalf("BuildStep wrote the projection: %s %v", data, err)
@@ -245,7 +256,7 @@ func TestBuildStepFoldsOnlyIntoPreparedRecordsAndReusesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.full != 0 || !reflect.DeepEqual(s.froms, []int64{manifest.SummaryThrough}) || calls != made {
+	if s.full != 0 || len(s.froms) != 0 || calls != made {
 		t.Fatalf("full=%d froms=%v calls=%d", s.full, s.froms, calls)
 	}
 	checkLayout(t, s, acceptedManifest(t, third, id), ids)
@@ -278,7 +289,7 @@ func TestBuildStepFailureKeepsAcceptedProjection(t *testing.T) {
 			if data, _ := s.GetState(ctx, "context:projection:"+id); len(data) != 0 {
 				t.Fatal("failure wrote the projection")
 			}
-			_, err := s.FoldAt(ctx, id, 1, ids[0])
+			_, err := s.FoldAt(ctx, id, 1, ids[1])
 			if kind == "later" {
 				if err != nil {
 					t.Fatalf("completed fold not kept: %v", err)
@@ -320,18 +331,18 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 	}
 	settings := residentSettings()
 	settings.TailTokens = 300
-	built, err = m.BuildOverflowStep(ctx, id, "base", settings)
+	built, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The fixture's "current request" is the first row; the tail keeps the small exchange.
-	if calls != 1 || !reflect.DeepEqual(built.Manifest.HistoryIDs, ids[2:]) {
+	if calls != 1 || !reflect.DeepEqual(built.Manifest.HistoryIDs[1:], ids[2:]) {
 		t.Fatalf("calls=%d history=%v", calls, built.Manifest.HistoryIDs)
 	}
 	if err = s.PutStates(ctx, built.Accept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.BuildOverflowStep(ctx, id, "base", settings); !errors.Is(err, ErrBudget) {
+	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens); !errors.Is(err, ErrBudget) {
 		t.Fatalf("overflow with nothing to fold: %v", err)
 	}
 	if data, _ := s.GetState(ctx, "context:projection:"+id); !reflect.DeepEqual(json.RawMessage(data), built.Accept["context:projection:"+id]) {
@@ -504,8 +515,8 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 		if err := json.Unmarshal(built.Accept["context:projection:"+id], &p); err != nil {
 			t.Fatal(err)
 		}
-		if p.Request != want {
-			t.Fatalf("carried request [m%d], want [m%d]", p.Request, want)
+		if p.Request != 0 {
+			t.Fatal("raw request also copied to system")
 		}
 		rows, err := db.TimedMessagesFrom(ctx, id, 0)
 		if err != nil {
@@ -533,21 +544,23 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 		if strings.Contains(built.System, "neighbour-secret") {
 			t.Fatal("another conversation leaked")
 		}
-		encoded, _ := json.Marshal(body)
-		if n := strings.Count(built.System, string(encoded)); n != map[bool]int{true: 1, false: 0}[want == first] {
-			t.Fatalf("first request shown %d times beside the folds", n)
-		}
-		for _, msg := range built.History {
-			if strings.Contains(msg.Text, body) && want == first {
-				t.Fatal("carried request also sent uncompressed")
+		if want != 0 {
+			count := 0
+			for _, msg := range built.History {
+				if msg.ID == want {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("request [m%d] present %d times", want, count)
 			}
 		}
 		return built
 	}
 
 	built := step(first)
-	if folds == 0 || !strings.Contains(built.System, fmt.Sprintf("# Latest request [m%d], verbatim from the owner\n", first)) || strings.Contains(built.System, "[Slack: #ops") {
-		t.Fatalf("folds=%d system:\n%s", folds, built.System)
+	if folds == 0 || !strings.Contains(built.History[0].Text, body) || built.History[0].Source.Relation != "owner" || strings.Contains(built.System, body) {
+		t.Fatal("original owner request missing or duplicated")
 	}
 	if err = db.PutStates(ctx, built.Accept); err != nil {
 		t.Fatal(err)
@@ -581,7 +594,7 @@ func TestBuildStepFoldsLongRunAfterOneRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(20)
-	if built = step(later); !strings.Contains(built.System, "\"Now the next step \u2713\"") {
+	if built = step(later); !strings.Contains(fmt.Sprint(built.History), "Now the next step \u2713") {
 		t.Fatal("later request not carried verbatim")
 	}
 }
@@ -628,7 +641,7 @@ func TestFoldCapCountsUTF8Bytes(t *testing.T) {
 		if !tc.ok && !strings.Contains(err.Error(), fmt.Sprintf("has %d UTF-8 bytes, over the %d allowed", len(tc.text), settings.FoldTokens)) {
 			t.Fatalf("got %v", err)
 		}
-		if _, err := s.FoldAt(ctx, id, 1, ids[0]); tc.ok == errors.Is(err, store.ErrNotFound) {
+		if _, err := s.FoldAt(ctx, id, 1, ids[1]); tc.ok == errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("fold stored=%v for %d bytes", !tc.ok, len(tc.text))
 		}
 	}

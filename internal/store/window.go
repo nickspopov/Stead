@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 )
 
 const messageColumns = `id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,source`
@@ -31,16 +32,16 @@ func scanMessage(row interface{ Scan(...any) error }, extra ...any) (Message, er
 // MessagesFrom reads the messages of a conversation with ID first or later,
 // in order, through the conversation/ID index.
 func (s *Store) MessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
-	return s.messagesFrom(ctx, conversationID, first, false)
+	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, false)
 }
 
 // TimedMessagesFrom is MessagesFrom with each row's CreatedNS, which is 0 for
 // rows stored before it was recorded.
 func (s *Store) TimedMessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
-	return s.messagesFrom(ctx, conversationID, first, true)
+	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, true)
 }
 
-func (s *Store) messagesFrom(ctx context.Context, conversationID string, first int64, timed bool) ([]Message, error) {
+func (s *Store) messagesFrom(ctx context.Context, conversationID string, first, last int64, timed bool) ([]Message, error) {
 	columns := messageColumns
 	if timed {
 		columns += ",COALESCE(created_ns,0)"
@@ -48,7 +49,7 @@ func (s *Store) messagesFrom(ctx context.Context, conversationID string, first i
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM messages WHERE conversation_id = ? AND id >= ? ORDER BY id`, conversationID, first)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM messages WHERE conversation_id = ? AND id >= ? AND id <= ? ORDER BY id`, conversationID, first, last)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}

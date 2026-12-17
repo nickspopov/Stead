@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+Resident conversations now choose which parts of history to show verbatim and which to show as earlier memories. This changes the provider request, not the archive. An existing folded layout is reconsidered on the first full turn and can rewrite the prompt cache. Further changes are possible as history grows. An older segment spanning the protected opening remains verbatim. Back up before upgrading: older versions cannot consume a mixed layout. Ordinary conversations are unchanged.
+
+### Resident context
+
+- Raw exchanges and selected folds appear in chronological order. The opening, recent exchanges and the latest request stay verbatim. Each fold identifies its model, dates and source messages. Showing a past permission again does not renew it.
+- The selector weighs detail, age, cache reuse and the cost of changing an accepted layout. Preparing a summary or merging several does not by itself change what the agent sees. Discarded steps do not advance the layout.
+- Resident inspection shows raw ranges and selected folds separately. In `context.inspect`, `historyIDs` may have gaps and `summaryThrough` is the latest selected fold endpoint, not a claim about every older message.
+
 ## v0.2.6-alpha
 
 ### Changes by default

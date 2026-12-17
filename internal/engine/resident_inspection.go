@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -21,14 +22,16 @@ type ResidentFoldUsage struct {
 }
 
 // ResidentInspection is the owner's read-only view of the Resident. Context
-// is the last accepted layout, nil before the first; FoldLevels counts its
-// folds by level and FoldedThroughNS is the time of its boundary message.
+// is the last accepted layout, nil before the first; Spans is that layout in
+// order, FoldLevels counts its folds by level and FoldedThroughNS is the time
+// of the last message of its newest fold.
 type ResidentInspection struct {
 	ID              string
 	Status          ResidentControlStatus
 	OnSinceNS       int64
 	Activity        store.InspectionActivity
 	Context         *contextmanager.Manifest
+	Spans           []ResidentSpan
 	FoldLevels      map[int]int
 	FoldedThroughNS int64
 	FoldUsage       []ResidentFoldUsage
@@ -43,6 +46,17 @@ type ResidentInspection struct {
 	FoldsNext       int64
 	// Accepted holds the fold records of the last accepted layout.
 	Accepted map[int64]bool
+}
+
+// ResidentSpan is one stretch of an accepted layout: either Messages verbatim
+// rows from FromID through ThroughID (Fold 0) or the selected fold Fold of
+// Level covering FromID through ThroughID.
+type ResidentSpan struct {
+	FromID    int64
+	ThroughID int64
+	Messages  int
+	Fold      int64
+	Level     int
 }
 
 // ResidentInspection reads the overview with the newest page of runs and
@@ -67,6 +81,9 @@ func (e *Engine) ResidentInspection(ctx context.Context) (ResidentInspection, er
 	}
 	if in.Context != nil {
 		if in.FoldLevels, err = e.Store.FoldLevels(ctx, in.ID, in.Context.Folds); err != nil {
+			return in, err
+		}
+		if in.Spans, err = e.residentSpans(ctx, *in.Context); err != nil {
 			return in, err
 		}
 		if through := in.Context.SummaryThrough; through > 0 {
@@ -130,6 +147,34 @@ func (e *Engine) residentInspectionBase(ctx context.Context) (ResidentInspection
 		}
 	}
 	return in, nil
+}
+
+// residentSpans orders the verbatim history and the selected folds of m into
+// spans. Folds may sit between verbatim messages, so neither the history
+// range nor SummaryThrough alone says what is folded.
+func (e *Engine) residentSpans(ctx context.Context, m contextmanager.Manifest) ([]ResidentSpan, error) {
+	spans := []ResidentSpan{}
+	history := m.HistoryIDs
+	messages := func(before int64) {
+		n := 0
+		for n < len(history) && history[n] < before {
+			n++
+		}
+		if n > 0 {
+			spans = append(spans, ResidentSpan{FromID: history[0], ThroughID: history[n-1], Messages: n})
+			history = history[n:]
+		}
+	}
+	for _, id := range m.Folds {
+		fold, err := e.Store.Summary(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		messages(fold.FromID)
+		spans = append(spans, ResidentSpan{FromID: fold.FromID, ThroughID: fold.ThroughID, Fold: fold.ID, Level: fold.Level})
+	}
+	messages(math.MaxInt64)
+	return spans, nil
 }
 
 // residentFoldUsage reads the fold usage recorded by recordFoldUsage.

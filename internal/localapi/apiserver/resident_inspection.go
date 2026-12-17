@@ -71,7 +71,7 @@ func (s *server) residentInspection(w http.ResponseWriter, r *http.Request) erro
 	if m := in.Context; m != nil {
 		b := m.Budget
 		c := &localapi.InspectionContext{BuiltAt: nsTime(m.BuiltNS), MemorySHA: m.MemorySHA, PromptVersion: m.PromptVersion, HistoryCount: len(m.HistoryIDs),
-			Folds: []localapi.InspectionLevelCount{}, OwnerAt: nsTime(m.OwnerNS), TurnAt: nsTime(m.TurnNS),
+			Folds: []localapi.InspectionLevelCount{}, Spans: []localapi.InspectionSpan{}, OwnerAt: nsTime(m.OwnerNS), TurnAt: nsTime(m.TurnNS),
 			Budget: localapi.InspectionBudget{ContextTokens: b.ContextTokens, ReservedOutputTokens: b.ReservedOutputTokens, SafetyTokens: b.SafetyTokens, InputLimit: b.InputLimit,
 				EstimatedInputTokens: b.EstimatedInputTokens, EstimateBasis: b.EstimateBasis, ByteInputTokens: b.ByteInputTokens, MediaTokens: b.MediaTokens}}
 		if len(m.HistoryIDs) > 0 {
@@ -82,6 +82,13 @@ func (s *server) residentInspection(w http.ResponseWriter, r *http.Request) erro
 		}
 		for level, n := range in.FoldLevels {
 			c.Folds = append(c.Folds, localapi.InspectionLevelCount{Level: level, Count: n})
+		}
+		for _, span := range in.Spans {
+			item := localapi.InspectionSpan{Kind: "messages", FromID: span.FromID, ThroughID: span.ThroughID, Messages: span.Messages, FoldID: span.Fold, Level: span.Level}
+			if span.Fold != 0 {
+				item.Kind = "fold"
+			}
+			c.Spans = append(c.Spans, item)
 		}
 		slices.SortFunc(c.Folds, func(x, y localapi.InspectionLevelCount) int { return x.Level - y.Level })
 		out.Context = c

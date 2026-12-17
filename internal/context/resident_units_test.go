@@ -113,7 +113,12 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	if err != nil || calls != 1 {
 		t.Fatalf("~140k: prepared %d records (%v)", calls, err)
 	}
-	first, err := db.FoldAt(ctx, id, 1, history[0].ID)
+	index, err := m.sourceIndex(ctx, id, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := index.windows(settings)
+	first, err := db.FoldAt(ctx, id, 1, history[head].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +136,7 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	if end == 0 {
 		t.Fatalf("the segment ends inside a group at [m%d]", first.ThroughID)
 	}
-	if size := weigh(history[:end]); size > settings.SegmentTokens || size <= settings.SegmentTokens-largest {
+	if size := weigh(history[head:end]); size > settings.SegmentTokens || size <= settings.SegmentTokens-largest {
 		t.Fatalf("first segment has %d tokens, groups up to %d", size, largest)
 	}
 	if after := weigh(history[end:]); after < settings.TailTokens {
@@ -139,10 +144,13 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	}
 
 	// The step at the provider's report grows by tokens, not projected bytes.
+	if err = built.RecordResidentUsage(id, "p/m", 150000); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.PutStates(ctx, built.Accept); err != nil {
 		t.Fatal(err)
 	}
-	s.usage = store.ModelUsage{Model: "p/m", PromptTokens: 150000, StartedNS: built.Manifest.BuiltNS + 1}
+	s.usage = store.ModelUsage{Model: "p/m", PromptTokens: 99000, StartedNS: built.Manifest.BuiltNS + 1}
 	anchored, err := m.BuildStep(ctx, id, "base", settings)
 	if err != nil {
 		t.Fatal(err)
@@ -157,32 +165,38 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	}
 
 	// An overflow folds before the tail only, then merges, then fails closed.
-	overflow, err := m.BuildOverflowStep(ctx, id, "base", settings)
+	overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, anchored.Manifest.Resolution.Tokens)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verbatim := history[len(history)-len(overflow.Manifest.HistoryIDs):]
-	if len(overflow.Manifest.Folds) == 0 || verbatim[0].ID != overflow.Manifest.HistoryIDs[0] {
-		t.Fatalf("overflow folds %v", overflow.Manifest.Folds)
+	if len(overflow.Manifest.Folds) == 0 || overflow.Manifest.HistoryIDs[0] != history[0].ID {
+		t.Fatal("overflow lost head or folded nothing")
 	}
-	if size := weigh(verbatim); size > settings.TailTokens || size <= settings.TailTokens-largest {
-		t.Fatalf("overflow kept %d verbatim tokens", size)
+	end, err = foldable(history, settings.TailTokens, cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for range 10 {
+	for attempts := 0; ; attempts++ {
+		if attempts > 10 {
+			t.Fatal("overflow never exhausted")
+		}
+		ids := overflow.Manifest.HistoryIDs
+		for i, msg := range history[end:] {
+			if ids[len(ids)-(len(history)-end)+i] != msg.ID {
+				t.Fatal("overflow removed protected tail")
+			}
+		}
 		if err = db.PutStates(ctx, overflow.Accept); err != nil {
 			t.Fatal(err)
 		}
-		next, err := m.BuildOverflowStep(ctx, id, "base", settings)
+		next, err := m.BuildOverflowStep(ctx, id, "base", settings, overflow.Manifest.Resolution.Tokens)
 		if errors.Is(err, ErrBudget) {
 			break
 		}
-		if err != nil || !reflect.DeepEqual(next.Manifest.HistoryIDs, overflow.Manifest.HistoryIDs) || len(next.Manifest.Folds) >= len(overflow.Manifest.Folds) {
-			t.Fatalf("overflow changed the tail or merged nothing: %v", err)
+		if err != nil || next.Manifest.Budget.Level() >= overflow.Manifest.Budget.Level() {
+			t.Fatalf("overflow failed to shrink: %v", err)
 		}
 		overflow = next
-	}
-	if len(overflow.Manifest.Folds) != 1 {
-		t.Fatalf("overflow stopped at %d folds", len(overflow.Manifest.Folds))
 	}
 	if data, _ := db.GetState(ctx, "context:projection:"+id); !reflect.DeepEqual(json.RawMessage(data), overflow.Accept["context:projection:"+id]) {
 		t.Fatal("a failed overflow changed the accepted projection")

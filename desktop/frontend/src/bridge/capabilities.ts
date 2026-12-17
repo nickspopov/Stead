@@ -93,7 +93,7 @@ export interface ContextBudget {
   safety_tokens: number;
   input_limit: number;
   estimated_input_tokens: number;
-  estimate_basis: "usage" | "bytes";
+  estimate_basis: "usage" | "bytes" | "calibrated";
   image_tokens_per_image: number;
   image_bytes: number;
   image_bytes_limit: number;
@@ -113,7 +113,8 @@ export interface CompactionAttempt {
 export interface ContextState {
   conversation_id: string;
   budget: ContextBudget;
-  current_manifest: { memory_sha: string; prompt_version: string; history_count: number; summary_through: number };
+  /** fold_count is the Resident's selected folds; with folds, summary_through ends the newest one and does not bound what is folded. */
+  current_manifest: { memory_sha: string; prompt_version: string; history_count: number; summary_through: number; fold_count: number };
   pending: boolean;
   status: string;
   /** When the last request was resolved, completed or failed. */

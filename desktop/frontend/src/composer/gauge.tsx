@@ -51,7 +51,7 @@ export function ContextGauge({ store, conversation }: { store: ProfileStore; con
         <Popover label="Context" class="context-pop" anchor={button.current} side="top" align="start" onClose={() => setOpen(false)}>
           <p class="context-big num">{budget ? `${formatTokens(budget.estimated_input_tokens)} of ${formatTokens(budget.input_limit)} input · ${label}` : "Context unknown"}</p>
           {share !== null && <Meter value={share / 100} tone={share >= 70 ? "warn" : "accent"} lg label="Context used" />}
-          {budget && <p class="context-basis">{budget.estimate_basis === "usage" ? "Last provider-reported prompt plus a byte estimate of later messages." : "Byte estimate, not a provider count."}</p>}
+          {budget && <p class="context-basis">{budget.estimate_basis === "usage" ? "Last provider-reported prompt plus a byte estimate of later messages." : budget.estimate_basis === "calibrated" ? "Estimate for a changed layout using earlier provider usage." : "Byte estimate, not a provider count."}</p>}
           {res.error && <p class="context-basis error">Refresh failed: {res.error}</p>}
           {pending && <p class="context-basis">The selected model applies from the next run.</p>}
           <div class="context-acts">

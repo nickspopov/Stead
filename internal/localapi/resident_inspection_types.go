@@ -53,7 +53,11 @@ type InspectionPoint struct {
 }
 
 // InspectionContext is the last accepted layout; sizes are estimates.
-// History IDs are 0 when the verbatim history is empty.
+// HistoryCount verbatim messages lie between HistoryFirstID and
+// HistoryLastID (0 when there are none), with folds possibly between them.
+// FoldedThrough is the last message of the newest selected fold: verbatim
+// messages may come before it and fold gaps after it. Spans is the layout in
+// order.
 type InspectionContext struct {
 	BuiltAt        *time.Time             `json:"built_at"`
 	MemorySHA      string                 `json:"memory_sha"`
@@ -63,9 +67,23 @@ type InspectionContext struct {
 	HistoryLastID  int64                  `json:"history_last_id"`
 	FoldedThrough  *InspectionPoint       `json:"folded_through"`
 	Folds          []InspectionLevelCount `json:"folds"`
+	Spans          []InspectionSpan       `json:"spans"`
 	OwnerAt        *time.Time             `json:"owner_at"`
 	TurnAt         *time.Time             `json:"turn_at"`
 	Budget         InspectionBudget       `json:"budget"`
+}
+
+// InspectionSpan is one stretch of the layout, oldest first: Kind
+// "messages" is Messages verbatim messages from FromID through ThroughID
+// (message IDs need not be consecutive); Kind "fold" is the selected fold
+// FoldID of Level, which covers FromID through ThroughID.
+type InspectionSpan struct {
+	Kind      string `json:"kind"`
+	FromID    int64  `json:"from_id"`
+	ThroughID int64  `json:"through_id"`
+	Messages  int    `json:"messages,omitempty"`
+	FoldID    int64  `json:"fold_id,omitempty"`
+	Level     int    `json:"level,omitempty"`
 }
 
 type InspectionLevelCount struct {

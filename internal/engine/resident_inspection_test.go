@@ -7,10 +7,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -100,5 +102,41 @@ func TestResidentInspectionReadsOffWithoutWriting(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "private") {
 		t.Fatalf("inspection carries text: %s", raw)
+	}
+}
+
+func TestResidentSpansKeepVerbatimMessagesBetweenFolds(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	id, err := db.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := db.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "a"}, {Role: "assistant", Text: "b"}, {Role: "user", Text: "c"}, {Role: "assistant", Text: "d"},
+		{Role: "user", Text: "e"}, {Role: "assistant", Text: "f"}, {Role: "user", Text: "g"}, {Role: "assistant", Text: "h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var folds []int64
+	for _, r := range [][2]int{{2, 3}, {5, 6}} {
+		fold, err := db.AddFold(ctx, store.SummaryRecord{ConversationID: id, FromID: ids[r[0]], ThroughID: ids[r[1]], Text: "fold", Model: "p/m", CreatedNS: 1, Level: 1}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		folds = append(folds, fold.ID)
+	}
+	e := &Engine{Store: db}
+	spans, err := e.residentSpans(ctx, contextmanager.Manifest{HistoryIDs: []int64{ids[0], ids[1], ids[4], ids[7]}, Folds: folds, SummaryThrough: ids[6]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ResidentSpan{{FromID: ids[0], ThroughID: ids[1], Messages: 2}, {FromID: ids[2], ThroughID: ids[3], Fold: folds[0], Level: 1},
+		{FromID: ids[4], ThroughID: ids[4], Messages: 1}, {FromID: ids[5], ThroughID: ids[6], Fold: folds[1], Level: 1}, {FromID: ids[7], ThroughID: ids[7], Messages: 1}}
+	if !reflect.DeepEqual(spans, want) {
+		t.Fatalf("spans %+v, want %+v", spans, want)
 	}
 }

@@ -15,7 +15,8 @@
     "memory_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
     "prompt_version": "3",
     "history_count": 84,
-    "summary_through": 1832
+    "summary_through": 1832,
+    "fold_count": 0
   },
   "pending": false,
   "status": "completed",

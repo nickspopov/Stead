@@ -10,7 +10,7 @@ vi.mock("../src/palette/palette", () => ({ openMessage: (c: string, m: number) =
 import { GlobalBoardPage } from "../src/board/index";
 import { selectedBoard } from "../src/board/state";
 import { adopt } from "../src/bridge/events";
-import type { Envelope, Info, ResidentInspection, ResidentInspectionRun } from "../src/bridge/types";
+import type { Envelope, Info, ResidentInspection, ResidentInspectionRun, ResidentSpan } from "../src/bridge/types";
 import { residentBoardScope } from "../src/resident/open";
 import { info } from "../src/shell/data";
 import { connection, home, profileStore } from "../src/state/profile";
@@ -174,6 +174,24 @@ test("journal and folds page independently with back, and message links open the
   await click(button("Newer"));
   expect(root.querySelector("[data-run=r9]")).not.toBeNull();
   expect(inspections()).toHaveLength(calls);
+});
+
+test("context with a fold between verbatim messages names the stretches and the newest fold end, not a boundary", async () => {
+  const budget = { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 90_000, estimate_basis: "usage" as const, byte_input_tokens: 0, media_tokens: 0 };
+  const spans: ResidentSpan[] = [
+    { kind: "messages", from_id: 1, through_id: 4, messages: 4 },
+    { kind: "fold", from_id: 5, through_id: 20, fold_id: 7, level: 1 },
+    { kind: "messages", from_id: 21, through_id: 30, messages: 10 },
+  ];
+  app.ResidentInspection.mockImplementationOnce(() =>
+    reply({ ...overview(), context: { built_at: null, memory_sha: "", prompt_version: "1", history_count: 14, history_first_id: 1, history_last_id: 30, folded_through: { message_id: 20, at: null }, folds: [{ level: 1, count: 1 }], spans, owner_at: null, turn_at: null, budget } }),
+  );
+  selectedBoard.value = { default: residentBoardScope };
+  await mount();
+  const fact = (key: string) => [...root.querySelectorAll("dt")].find((d) => d.textContent === key)?.nextElementSibling?.textContent;
+  expect(fact("History")).toBe("14 messages in 2 stretches · #1 to #30");
+  expect(fact("Newest fold ends")).toContain("#20");
+  expect(fact("Folded to")).toBeUndefined();
 });
 
 test("a reply for another profile is dropped and a vanished Resident removes the tab", async () => {

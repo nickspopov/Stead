@@ -136,6 +136,10 @@ test("details, context, run and kernel render from fixtures", async () => {
   await panel({ kind: "context", conversationId: conv.id });
   expect(root.querySelector(".pbig")!.textContent).toBe("122k of 160k input · 76%");
   expect(fact("History")).toContain("summary ≤ 1832");
+  render(null, root);
+  app.Context.mockImplementationOnce(() => reply({ ...fixture("context"), current_manifest: { ...fixture("context").current_manifest, fold_count: 3 } }));
+  await panel({ kind: "context", conversationId: conv.id });
+  expect(fact("History")).toBe("84 messages · 3 folds, newest ends at 1832");
 
   await panel({ kind: "run", conversationId: conv.id, runId: runID });
   expect(app.RunEvents).toHaveBeenCalledWith("default", conv.id, runID);

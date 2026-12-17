@@ -329,6 +329,7 @@ function inspection(f: ResidentFixture, runsBefore: number, foldsBefore: number)
       history_count: 212, history_first_id: 9_188, history_last_id: 9_404,
       folded_through: { message_id: 9_187, at: minutes(60 * 5) },
       folds: [{ level: 1, count: 14 }, { level: 2, count: 3 }],
+      spans: [{ kind: "fold", from_id: 7_010, through_id: 9_187, fold_id: 31, level: 2 }, { kind: "messages", from_id: 9_188, through_id: 9_404, messages: 212 }],
       owner_at: minutes(3), turn_at: minutes(3),
       budget: { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 96_400, estimate_basis: "usage", byte_input_tokens: 101_200, media_tokens: 3_200 },
     },

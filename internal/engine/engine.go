@@ -379,6 +379,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	// overflowErr keeps it until a step built after it commits, so a Resident
 	// steered off the retry's answer folds again and a failure reports it.
 	var overflowErr error
+	var rejectedTokens int
 	overflowRetried := false
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
@@ -447,7 +448,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			case resident == nil:
 				assembly, buildErr = e.Context.Build(ctx, id, system)
 			case overflowErr != nil:
-				assembly, buildErr = e.Context.BuildOverflowStep(ctx, id, system, resident.Settings)
+				assembly, buildErr = e.Context.BuildOverflowStep(ctx, id, system, resident.Settings, rejectedTokens)
 			default:
 				assembly, buildErr = e.Context.BuildStep(ctx, id, system, resident.Settings)
 			}
@@ -536,6 +537,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			// the request again in the same step.
 			overflowErr, overflowRetried = callErr, true
 			if resident != nil {
+				rejectedTokens = notice.Manifest.Resolution.Tokens
 				// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
 				step--
 				continue
@@ -627,6 +629,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if err = ctx.Err(); err != nil {
 			return "", started, err
+		}
+		if u := result.Usage; resident != nil && u != nil {
+			if err = notice.RecordResidentUsage(id, config.Provider+"/"+config.Model, int(u.Input+u.CacheRead+u.CacheWrite)); err != nil {
+				return "", started, err
+			}
 		}
 		assistant := store.Message{Role: "assistant", Text: result.Text, ProviderData: result.ProviderData, Source: assistantSource, RunID: run}
 		if result.Text != "" {

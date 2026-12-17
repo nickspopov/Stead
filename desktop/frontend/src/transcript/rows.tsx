@@ -301,7 +301,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   const agentName = profiles.value.find((p) => p.id === profile.profileId)?.name ?? "Stead";
   return (
     <div class="transcript-host" ref={host}>
-      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.summary_through ?? 0} freeze={freeze} />
+      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} />
       <PendingMessages profileId={profile.profileId} conversation={conversation} />
       <CompactionStatus store={profile} conversationId={conversation.id} state={context.data} />
     </div>

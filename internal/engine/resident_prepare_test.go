@@ -201,6 +201,18 @@ func TestResidentPreparesFoldsAfterCompletedRun(t *testing.T) {
 	if g, err := view.GoalGet(ctx); err != nil || g == nil || g.TokensUsed != 0 {
 		t.Fatalf("goal billed by preparation: %+v %v", g, err)
 	}
+	// Folds cover whole segments between the protected head and the held
+	// back newest segment.
+	folds, err := f.e.Store.ResidentFolds(ctx, f.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, newest := inputID(t, f.e, f.id, "first"), inputID(t, f.e, f.id, "seed-t ")
+	for _, fold := range folds {
+		if fold.FromID <= head || fold.ThroughID >= newest || fold.Level == 1 && messagesIn(t, f.e, f.id, fold.FromID, fold.ThroughID) < 4 {
+			t.Fatalf("prepared fold %+v outside the segments between the head [m%d] and [m%d]", fold, head, newest)
+		}
+	}
 
 	ordinary, err := f.e.StartConversation(ctx)
 	if err != nil {

@@ -110,7 +110,8 @@ type MCPToolList struct {
 }
 
 // ContextBudget mirrors context.Budget. EstimateBasis is "usage" (last reported
-// provider prompt size plus a byte estimate of later additions) or "bytes".
+// provider prompt size plus a byte estimate of later additions), "calibrated"
+// (a new layout estimated using prior usage) or "bytes".
 type ContextBudget struct {
 	ContextTokens        int    `json:"context_tokens"`
 	ReservedOutputTokens int    `json:"reserved_output_tokens"`
@@ -123,12 +124,17 @@ type ContextBudget struct {
 	ImageBytesLimit      int    `json:"image_bytes_limit"`
 }
 
-// ContextManifest is the projection a model request built now would use.
+// ContextManifest is the projection a model request built now would use; for
+// a Resident, its last accepted layout. Without folds SummaryThrough is the
+// end of the cumulative summary. FoldCount counts the Resident's selected
+// folds; with folds SummaryThrough ends the newest one, verbatim messages may
+// precede it and HistoryCount counts them all.
 type ContextManifest struct {
 	MemorySHA      string `json:"memory_sha"`
 	PromptVersion  string `json:"prompt_version"`
 	HistoryCount   int    `json:"history_count"`
 	SummaryThrough int64  `json:"summary_through"`
+	FoldCount      int    `json:"fold_count"`
 }
 
 // CompactionAttempt mirrors context.CompactionAttempt. CompletedAt is absent

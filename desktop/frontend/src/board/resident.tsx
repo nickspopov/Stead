@@ -235,6 +235,7 @@ function Overview({ data }: { data: ResidentInspection }) {
   const life = data.lifecycle;
   const act = data.activity;
   const ctx = data.context;
+  const stretches = ctx?.spans.filter((s) => s.kind === "messages").length ?? 0;
   return (
     <>
       <h3 class="ri-h">Lifecycle</h3>
@@ -280,7 +281,8 @@ function Overview({ data }: { data: ResidentInspection }) {
               key: "History",
               value: (
                 <span>
-                  {ctx.history_count} messages{ctx.history_count ? " · " : ""}
+                  {ctx.history_count} messages{stretches > 1 ? ` in ${stretches} stretches` : ""}
+                  {ctx.history_count ? " · " : ""}
                   {ctx.history_count ? (
                     <>
                       <Link id={ctx.history_first_id} residentId={id} /> to <Link id={ctx.history_last_id} residentId={id} />
@@ -289,7 +291,7 @@ function Overview({ data }: { data: ResidentInspection }) {
                 </span>
               ),
             },
-            { key: "Folded to", value: <MessageMark mark={ctx.folded_through} residentId={id} /> },
+            { key: "Newest fold ends", value: <MessageMark mark={ctx.folded_through} residentId={id} /> },
             { key: "Folds", value: ctx.folds.length ? ctx.folds.map((f) => `L${f.level}: ${f.count}`).join(" · ") : "none" },
             { key: "Owner", value: when(ctx.owner_at) },
             { key: "Turn", value: when(ctx.turn_at) },

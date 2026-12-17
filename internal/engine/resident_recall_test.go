@@ -40,11 +40,17 @@ func checkFoldedQuote(t *testing.T, level, segment int) {
 	})
 	e := residentStepEngine(t, path, mem, p, summarize)
 	id := "resident-1"
-	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: segment, FoldTokens: 500}
+	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: segment, FoldTokens: 500, MergeFanIn: 2}
 	if err := e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
 		t.Fatal(err)
 	}
 
+	// An opening exchange fills the protected head, so the quote is the
+	// first message a fold may cover.
+	head := []store.Message{{Role: "user", Text: "opening " + strings.Repeat("h", 1120), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}}
+	if _, err := e.Store.AppendBatch(ctx, id, head); err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	reply = func(provider.Request) (provider.Result, error) {
 		calls++
@@ -72,7 +78,8 @@ func checkFoldedQuote(t *testing.T, level, segment int) {
 	}
 	seeds := 4
 	if level == 2 {
-		// Cross the normal tier threshold, without depending on emergency merges.
+		// Enough pressure for three L1 folds, so the planned fan-in 2 merge runs
+		// and is selected, without depending on emergency merges.
 		seeds = 20
 	}
 	for i := range seeds {
@@ -97,6 +104,11 @@ func checkFoldedQuote(t *testing.T, level, segment int) {
 	fold, err := e.Store.FoldAt(ctx, id, level, quoteID)
 	if err != nil || len(manifest.Folds) == 0 || manifest.Folds[0] != fold.ID || fold.ThroughID < actionID {
 		t.Fatalf("fold %+v %v, manifest %+v, action [m%d]", fold, err, manifest, actionID)
+	}
+	for _, shown := range manifest.HistoryIDs {
+		if shown >= quoteID && shown <= fold.ThroughID {
+			t.Fatalf("folded [m%d] also shown raw: %+v", shown, manifest)
+		}
 	}
 	copies := make([]store.Message, 60)
 	for i := range copies {
@@ -129,8 +141,8 @@ print(json.dumps({
 	reply = func(r provider.Request) (provider.Result, error) {
 		switch len(requests) {
 		case 1:
-			if strings.Contains(r.System, quote) || !strings.Contains(r.System, foldText) {
-				t.Errorf("first request after restart: quote shown or fold missing in system")
+			if strings.Contains(r.System, quote) || !hasFoldPair(r, fold) || !strings.HasPrefix(r.Messages[0].Text, "opening ") {
+				t.Errorf("first request after restart: quote in system, fold not a history memory or head not raw")
 			}
 			for _, m := range r.Messages {
 				if strings.Contains(m.Text, quote) {

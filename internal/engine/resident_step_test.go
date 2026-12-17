@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,7 +139,7 @@ func TestResidentStepAcceptsLayoutOnlyWithAValidStep(t *testing.T) {
 			t.Errorf("layout accepted before the step: %s", raw)
 		}
 		mem.set("rev-2") // another conversation commits memory during the call
-		return provider.Result{Text: "answer"}, nil
+		return provider.Result{Text: "answer", Usage: &provider.Usage{Input: 500, CacheRead: 500}}, nil
 	}
 	if _, err = e.Respond(ctx, id, "second"); err != nil {
 		t.Fatal(err)
@@ -154,7 +155,10 @@ func TestResidentStepAcceptsLayoutOnlyWithAValidStep(t *testing.T) {
 		if raw, _ := accepted(t, e, id); string(raw) != string(before) {
 			t.Errorf("call %d: steered completion changed the layout: %s", calls, raw)
 		}
-		return provider.Result{Text: "answer"}, nil
+		if calls == 1 {
+			return provider.Result{Text: "discard", Usage: &provider.Usage{Input: 900000}}, nil
+		}
+		return provider.Result{Text: "answer", Usage: &provider.Usage{Input: 510, CacheWrite: 505}}, nil
 	}
 	steers := 0
 	next := func(_ context.Context, _ string, final bool) (bool, error) {
@@ -167,7 +171,7 @@ func TestResidentStepAcceptsLayoutOnlyWithAValidStep(t *testing.T) {
 	if _, err = e.respondSteered(ctx, id, "third", nil, nil, "", next); err != nil {
 		t.Fatal(err)
 	}
-	if _, manifest = accepted(t, e, id); calls != 2 || manifest.MemorySHA != "rev-2" || lastID(manifest.HistoryIDs) != inputID(t, e, id, "third") {
+	if _, manifest = accepted(t, e, id); calls != 2 || manifest.Resolution.PromptTokens != 1015 || manifest.Budget.Level() > 10000 || manifest.MemorySHA != "rev-2" || lastID(manifest.HistoryIDs) != inputID(t, e, id, "third") {
 		t.Fatalf("after steer: calls %d manifest %+v", calls, manifest)
 	}
 }
@@ -272,8 +276,10 @@ func jsonString(s string) string {
 	return string(data)
 }
 
-// A provider overflow folds for the retry only; a failed retry accepts
-// nothing, and the next overflow reuses the prepared fold.
+// A provider overflow folds for the retry only: the retry is strictly smaller
+// than the rejected request, keeps the protected head and the newest window
+// raw and shows the fold as a quoted memory in the history. A failed retry
+// accepts nothing, and the next overflow reuses the prepared fold.
 func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	ctx := context.Background()
 	mem := &stepMemory{revision: "rev-1"}
@@ -282,8 +288,10 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 		prompts = append(prompts, prompt)
 		return "I talked about the seeds.", nil
 	}
+	var requests []provider.Request
 	var reply func() (provider.Result, error)
-	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), mem, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) {
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), mem, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		requests = append(requests, r)
 		return reply()
 	}), summarize)
 	id := "resident-1"
@@ -292,14 +300,8 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 4 {
-		for _, m := range []store.Message{{Role: "user", Text: "seed-" + string(rune('a'+i)) + " " + strings.Repeat("q", 300), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
-			if err = e.Store.Append(ctx, id, m); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	first := inputID(t, e, id, "seed-a")
+	seedExchanges(t, e, id, 10, 300)
+	first, newest := inputID(t, e, id, "seed-0 "), inputID(t, e, id, "seed-9 ")
 	answers := []error{errors.New("provider failed (context_overflow): too long"), errors.New("provider failed (provider_failed): down")}
 	reply = func() (provider.Result, error) {
 		if len(answers) == 0 {
@@ -315,28 +317,89 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	if raw, _ := accepted(t, e, id); raw != nil {
 		t.Fatalf("failed retry accepted a layout: %s", raw)
 	}
-	fold, err := e.Store.FoldAt(ctx, id, 1, first)
-	if err != nil || len(prompts) != 1 {
-		t.Fatalf("prepared fold %+v %v after %d summaries", fold, err, len(prompts))
+	folds, err := e.Store.ResidentFolds(ctx, id)
+	if err != nil || len(folds) != 1 || len(prompts) != 1 {
+		t.Fatalf("prepared folds %+v %v after %d summaries", folds, err, len(prompts))
+	}
+	fold := folds[0]
+	if covered := messagesIn(t, e, id, fold.FromID, fold.ThroughID); fold.Level != 1 || fold.FromID <= first || fold.ThroughID >= newest || covered < 4 {
+		t.Fatalf("fold %+v of %d messages: not a segment between the head [m%d] and the newest window [m%d]", fold, covered, first, newest)
+	}
+	if len(requests) != 2 || requestSize(t, requests[1]) >= requestSize(t, requests[0]) || !hasFoldPair(requests[1], fold) {
+		t.Fatalf("retry is not a smaller layout with the fold: %d requests", len(requests))
 	}
 
+	requests = nil
 	answers = []error{errors.New("provider failed (context_overflow): too long")}
 	if _, err = e.Respond(ctx, id, "second"); err != nil {
 		t.Fatal(err)
 	}
 	_, manifest := accepted(t, e, id)
-	if len(manifest.Folds) == 0 || manifest.Folds[0] != fold.ID || manifest.SummaryThrough == 0 {
-		t.Fatalf("accepted manifest %+v, prepared fold %d", manifest, fold.ID)
+	if len(manifest.Folds) != 1 || manifest.Folds[0] != fold.ID || manifest.SummaryThrough != fold.ThroughID || manifest.HistoryIDs[0] != first || lastID(manifest.HistoryIDs) != inputID(t, e, id, "second") {
+		t.Fatalf("accepted manifest %+v, prepared fold %+v", manifest, fold)
 	}
-	seeded := 0
-	for _, prompt := range prompts {
-		if strings.Contains(prompt, "seed-a") {
-			seeded++
+	for _, shown := range manifest.HistoryIDs {
+		if shown >= fold.FromID && shown <= fold.ThroughID {
+			t.Fatalf("folded [m%d] also shown raw: %+v", shown, manifest)
 		}
 	}
-	if seeded != 1 {
-		t.Fatalf("seed segment summarized %d times", seeded)
+	if len(prompts) != 1 || len(requests) != 2 || requestSize(t, requests[1]) >= requestSize(t, requests[0]) {
+		t.Fatalf("second overflow: %d summaries, %d requests", len(prompts), len(requests))
 	}
+}
+
+// seedExchanges appends n closed owner exchanges "seed-<i> " with a body of
+// size bytes, each answered "noted".
+func seedExchanges(t *testing.T, e *Engine, id string, n, size int) {
+	t.Helper()
+	for i := range n {
+		for _, m := range []store.Message{{Role: "user", Text: fmt.Sprintf("seed-%d %s", i, strings.Repeat("q", size)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
+			if err := e.Store.Append(context.Background(), id, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// messagesIn counts the stored messages of id from from through through.
+func messagesIn(t *testing.T, e *Engine, id string, from, through int64) int {
+	t.Helper()
+	messages, err := e.Store.Messages(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, m := range messages {
+		if m.ID >= from && m.ID <= through {
+			n++
+		}
+	}
+	return n
+}
+
+func requestSize(t *testing.T, r provider.Request) int {
+	t.Helper()
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(data)
+}
+
+// hasFoldPair reports whether r shows fold f in its history as a host memory
+// notice followed by the assistant's quote, and not in the system prompt.
+func hasFoldPair(r provider.Request, f store.SummaryRecord) bool {
+	if strings.Contains(r.System, f.Text) {
+		return false
+	}
+	notice := fmt.Sprintf("[host memory] Fold [F%d] ", f.ID)
+	for i, m := range r.Messages[:max(0, len(r.Messages)-1)] {
+		next := r.Messages[i+1]
+		if m.Role == "user" && strings.HasPrefix(m.Text, notice) && next.Role == "assistant" && strings.Contains(next.Text, f.Text) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestResidentRefusesExplicitCompaction(t *testing.T) {
@@ -394,13 +457,7 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := resident.ID
-	for i := range 4 {
-		for _, m := range []store.Message{{Role: "user", Text: "seed-" + string(rune('a'+i)) + " " + strings.Repeat("q", 300), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "noted"}} {
-			if err = e.Store.Append(ctx, id, m); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	seedExchanges(t, e, id, 10, 300)
 	foreground := 0
 	reply = func(r provider.Request) (provider.Result, error) {
 		if r.Purpose == "summary" {
@@ -426,8 +483,12 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 	if _, err = e.respondSteered(ctx, id, "first", nil, nil, "", next); err != nil {
 		t.Fatal(err)
 	}
+	var sent []provider.Request
 	summaries := 0
 	for _, r := range requests {
+		if r.Purpose != "summary" {
+			sent = append(sent, r)
+		}
 		if r.Model != "model-a" {
 			t.Errorf("%s request during the run used %s", r.Purpose, r.Model)
 		}
@@ -445,8 +506,11 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 	if len(manifest.Folds) == 0 || manifest.Budget.ContextTokens != 40000 || lastID(manifest.HistoryIDs) != inputID(t, e, id, "first") {
 		t.Fatalf("steered retry accepted no fold: %+v", manifest)
 	}
-	fold, err := e.Store.FoldAt(ctx, id, 1, inputID(t, e, id, "seed-a"))
-	if err != nil || fold.Model != "anthropic/model-a→served-a" {
+	if requestSize(t, sent[1]) >= requestSize(t, sent[0]) {
+		t.Fatalf("overflow retry not smaller: %d then %d bytes", requestSize(t, sent[0]), requestSize(t, sent[1]))
+	}
+	fold, err := e.Store.Summary(ctx, manifest.Folds[0])
+	if err != nil || fold.Level != 1 || fold.FromID <= inputID(t, e, id, "seed-0 ") || fold.Model != "anthropic/model-a→served-a" || !hasFoldPair(sent[2], fold) {
 		t.Fatalf("fold %+v %v", fold, err)
 	}
 
