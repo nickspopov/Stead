@@ -5,6 +5,7 @@
 ### Changes by default
 
 - Each streaming model request through the Node bridge now gets its own first-output timer. After 60 seconds without progress, Desktop and web show a delay. After five minutes Stead ends that request without retrying it. Reasoning, tool calls and text count as progress. Time in the queue, tool execution, ongoing generation and CLI providers are not subject to this limit. Run details explain a first-output timeout.
+- `files.send` on a local run returns a `stored` receipt with the path of the local copy. It does not deliver a chat attachment. Use `artifacts.publish` on the original supported image or video for a preview. Slack still returns `queued for delivery`, not a delivery confirmation.
 
 ## v0.2.7-alpha
 

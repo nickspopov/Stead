@@ -41,8 +41,8 @@ func TestPostedReplyRouteKeepsDesktopConversationLocal(t *testing.T) {
 	if err = os.WriteFile(staged, []byte("report"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.h.SendFile(ctx, local, staged, "Report"); err != nil {
-		t.Fatal(err)
+	if receipt, err := f.h.SendFile(ctx, local, staged, "Report"); err != nil || receipt == nil {
+		t.Fatalf("local receipt %+v %v", receipt, err)
 	}
 	if list, err := f.h.LocalArtifacts(ctx, local); err != nil || len(list) != 1 {
 		t.Fatalf("files.send must stay local: %+v %v", list, err)

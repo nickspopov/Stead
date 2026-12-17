@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -42,10 +43,10 @@ func (h *Host) artifactRoot(conversation string) string {
 // answer locally (owner input from a local client and work it started),
 // register a copy of a staged file in the artifact list; other Slack root runs
 // use the Slack transport; nothing local is ever handed to Slack.
-func (h *Host) SendFile(ctx context.Context, conversation, path, title string) error {
+func (h *Host) SendFile(ctx context.Context, conversation, path, title string) (*engine.LocalFile, error) {
 	origin, err := h.Origin(ctx, conversation)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if destination, ok := tasks.RunDestination(ctx, conversation); ok && destination == "" && origin == OriginSlack {
 		origin = OriginLocal
@@ -53,14 +54,17 @@ func (h *Host) SendFile(ctx context.Context, conversation, path, title string) e
 	switch origin {
 	case OriginSlack:
 		if h.SlackFile == nil {
-			return errors.New("file delivery unavailable: Slack transport disabled")
+			return nil, errors.New("file delivery unavailable: Slack transport disabled")
 		}
-		return h.SlackFile(ctx, conversation, path, title)
+		return nil, h.SlackFile(ctx, conversation, path, title)
 	case OriginLocal:
-		_, err = h.registerArtifact(conversation, path, title)
-		return err
+		a, err := h.registerArtifact(conversation, path, title)
+		if err != nil {
+			return nil, err
+		}
+		return &engine.LocalFile{Path: a.Path, Bytes: a.Bytes, SHA256: a.SHA256}, nil
 	default:
-		return errors.New("file delivery requires a root conversation")
+		return nil, errors.New("file delivery requires a root conversation")
 	}
 }
 

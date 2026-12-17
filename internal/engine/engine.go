@@ -65,7 +65,7 @@ type Engine struct {
 	ResolveModel  func(context.Context, string) (string, string, error)
 	ValidateModel func(context.Context, string, string, string) error
 	Models        []provider.Model
-	SendFile      func(context.Context, string, string, string) error
+	SendFile      func(context.Context, string, string, string) (*LocalFile, error)
 	Slack         func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
 	// ResidentSend hands a newly recorded Slack action of the Resident at epoch
 	// to the transport and returns its state: queued, rejected, not_queued or
@@ -1041,8 +1041,13 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.SendFile == nil {
 			return nil, errors.New("file delivery unavailable")
 		}
-		err = e.SendFile(ctx, id, a.Path, a.Message)
+		var local *LocalFile
+		local, err = e.SendFile(ctx, id, a.Path, a.Message)
 		value = "queued for delivery"
+		if local != nil {
+			local.Route, local.Status, local.Note = "local", "stored", localFileNote
+			value = local
+		}
 	case "memory.read":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")

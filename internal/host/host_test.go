@@ -335,19 +335,20 @@ func TestLocalSendFileRegistersArtifactNotSlack(t *testing.T) {
 	if err := os.WriteFile(staged, []byte("report"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.h.SendFile(ctx, local, staged, "Report"); err != nil {
-		t.Fatal(err)
+	receipt, err := f.h.SendFile(ctx, local, staged, "Report")
+	if err != nil || receipt == nil || receipt.Bytes != 6 {
+		t.Fatalf("local receipt %+v %v", receipt, err)
 	}
 	if err := os.WriteFile(staged, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(f.home, "secret.txt")
 	os.WriteFile(outside, []byte("x"), 0600)
-	if err := f.h.SendFile(ctx, local, outside, "no"); err == nil {
+	if _, err := f.h.SendFile(ctx, local, outside, "no"); err == nil {
 		t.Fatal("file outside the artifact directory accepted")
 	}
 	list, err := f.h.LocalArtifacts(ctx, local)
-	if err != nil || len(list) != 1 || list[0].Title != "Report" || list[0].Bytes != 6 {
+	if err != nil || len(list) != 1 || list[0].Title != "Report" || list[0].Path != receipt.Path || list[0].SHA256 != receipt.SHA256 {
 		t.Fatalf("artifacts %+v %v", list, err)
 	}
 	if data, err := os.ReadFile(list[0].Path); err != nil || string(data) != "report" {

@@ -100,15 +100,15 @@ func TestSendFileFollowsTheRunDestination(t *testing.T) {
 	if err = os.WriteFile(staged, []byte("report"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.h.SendFile(tasks.WithRunDestination(ctx, routed, ""), routed, staged, "Report"); err != nil {
-		t.Fatal(err)
+	if receipt, err := f.h.SendFile(tasks.WithRunDestination(ctx, routed, ""), routed, staged, "Report"); err != nil || receipt == nil {
+		t.Fatalf("local run receipt %+v %v", receipt, err)
 	}
 	if list, err := f.h.LocalArtifacts(ctx, routed); err != nil || len(list) != 1 || f.slack.count() != 0 {
 		t.Fatalf("local run file: artifacts %+v %v, Slack %+v", list, err, f.slack.files)
 	}
 	for _, c := range []context.Context{ctx, tasks.WithRunDestination(ctx, routed, routed)} {
-		if err = f.h.SendFile(c, routed, staged, "Report"); err != nil {
-			t.Fatal(err)
+		if receipt, err := f.h.SendFile(c, routed, staged, "Report"); err != nil || receipt != nil {
+			t.Fatalf("Slack run receipt %+v %v", receipt, err)
 		}
 	}
 	if list, _ := f.h.LocalArtifacts(ctx, routed); len(list) != 1 || len(f.slack.files) != 2 {

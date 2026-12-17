@@ -13,6 +13,20 @@ import (
 	"github.com/nickspopov/stead/internal/kernel"
 )
 
+// LocalFile is the files.send receipt of a run that answers in the local chat.
+// SendFile returns nil when it queued the file for Slack, else the local copy's
+// Path, Bytes and SHA256.
+type LocalFile struct {
+	Route  string `json:"route"`
+	Status string `json:"status"`
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	SHA256 string `json:"sha256"`
+	Note   string `json:"note"`
+}
+
+const localFileNote = "Stored on this machine only; nothing was delivered and the desktop does not list it. Give this path in the local answer. For supported images and videos, use artifacts.publish on the original to preview in Desktop."
+
 type cellImagesKey struct{}
 
 const maxCellImages = 2
