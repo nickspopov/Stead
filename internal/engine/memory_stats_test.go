@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -67,7 +68,7 @@ assert stead.memory.stats(limit=1)["total"] >= 2`)}}, nil
 	if err != nil || current.Total != stats.Total-1 {
 		t.Fatalf("deleted note: %+v %v", current, err)
 	}
-	ctx = context.WithValue(ctx, memoryRevisionKey{}, stats.Revision)
+	ctx = context.WithValue(ctx, memoryPinKey{}, &memoryPin{view: memory.Pinned(stats.Revision)})
 	raw, err := e.capability(ctx, id, "memory.stats", json.RawMessage(`{"offset":1,"limit":1}`))
 	if err != nil {
 		t.Fatal(err)

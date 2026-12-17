@@ -19,7 +19,7 @@ func TestMemorySignalsRecordMetadataOnly(t *testing.T) {
 		}
 		return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("signals", `import stead
 stead.call("memory.search", query="needle-term")
-stead.call("memory.search", query="absent-term")
+assert stead.memory.search("absent-term") == []
 try:
     stead.call("memory.read", path="private/missing.md")
 except Exception:
@@ -27,12 +27,21 @@ except Exception:
 stead.call("memory.list")
 stead.call("recall.search", query="needle-term", scope="here")
 stead.call("recall.search", query="needle-term", scope="here", page=True, limit=1)
+pages, cursor = [], {}
+while True:
+    page = stead.call("memory.search", query="oversize/", **cursor)
+    pages.append([match["Path"] for match in page])
+    if "Next" not in page[-1]:
+        break
+    cursor = {"next": page[-1]["Next"]}
+if pages != [["oversize/a.md"], ["oversize/b.md"], ["oversize/c.md"]]:
+    raise AssertionError(pages)
 try:
-    stead.call("memory.search", query="oversize/")
+    stead.call("memory.search", query="needle-term", **cursor)
 except Exception:
     pass
 else:
-    raise AssertionError("oversized result accepted")
+    raise AssertionError("next of another query accepted")
 stead.call("runtime.info")`)}}, nil
 	}))
 	root := filepath.Join(t.TempDir(), "memory")
@@ -79,7 +88,7 @@ stead.call("runtime.info")`)}}, nil
 			t.Fatalf("signal not stamped at cell start %d: %+v", cellStarted, event)
 		}
 	}
-	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "recall.search ok matches=1", "memory.search error"}
+	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "recall.search ok matches=1", "memory.search ok matches=1", "memory.search ok matches=1", "memory.search ok matches=1", "memory.search error"}
 	if len(signals) != len(want) {
 		t.Fatalf("signals %q", signals)
 	}

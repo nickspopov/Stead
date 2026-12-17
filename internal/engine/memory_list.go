@@ -31,15 +31,11 @@ func (e *Engine) memoryListCapability(ctx context.Context, args json.RawMessage)
 	if e.Memory == nil {
 		return nil, errors.New("memory unavailable")
 	}
-	revision, _ := ctx.Value(memoryRevisionKey{}).(string)
-	if revision == "" {
-		snapshot, err := e.Memory.Snapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		revision = snapshot.Revision
+	view, err := e.memoryView(ctx)
+	if err != nil {
+		return nil, err
 	}
-	listing, err := e.Memory.ListAt(ctx, revision, dir)
+	listing, err := e.Memory.ListView(ctx, view, dir)
 	if err != nil {
 		return nil, err
 	}

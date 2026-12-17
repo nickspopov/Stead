@@ -7,6 +7,8 @@
 - Each streaming model request through the Node bridge now gets its own first-output timer. After 60 seconds without progress, Desktop and web show a delay. After five minutes Stead ends that request without retrying it. Reasoning, tool calls and text count as progress. Time in the queue, tool execution, ongoing generation and CLI providers are not subject to this limit. Run details explain a first-output timeout.
 - `files.send` on a local run returns a `stored` receipt with the path of the local copy. It does not deliver a chat attachment. Use `artifacts.publish` on the original supported image or video for a preview. Slack still returns `queued for delivery`, not a delivery confirmation.
 - MCP connection checks use tool discovery rather than a separate ping. Successful discovery and tool responses refresh verification. A tool refusal is distinct from a lost connection.
+- `memory.read`, `memory.list` and `memory.search` see writes and deletes committed by the same model step, even in one Python cell. Other writers remain outside the step’s pinned view. History and statistics still use the base revision.
+- `memory.search` still matches a single case-insensitive substring in the path or text. It returns `[]` for no matches and pages of complete files for broad queries. When the last match includes `Next`, pass it as `next` with the same query. Restart the search if the memory view changes.
 
 ## v0.2.7-alpha
 

@@ -39,7 +39,7 @@ func TestMemoryDeleteMissingGivesNoHints(t *testing.T) {
 	}
 	for name, requestCtx := range map[string]context.Context{
 		"current": ctx,
-		"pinned":  context.WithValue(ctx, memoryRevisionKey{}, before.Revision),
+		"pinned":  context.WithValue(ctx, memoryPinKey{}, &memoryPin{view: memory.Pinned(before.Revision)}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := e.capability(requestCtx, "owner", "memory.delete", json.RawMessage(`{"path":"missing.md"}`))

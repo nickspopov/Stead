@@ -59,7 +59,10 @@ func (e *Engine) memoryStatsCapability(ctx context.Context, raw json.RawMessage)
 	if args.Offset < 0 || args.Limit < 1 || args.Limit > 100 {
 		return nil, errors.New("memory.stats: offset must be nonnegative and limit must be 1..100")
 	}
-	revision, _ := ctx.Value(memoryRevisionKey{}).(string)
+	revision := ""
+	if pin, ok := ctx.Value(memoryPinKey{}).(*memoryPin); ok {
+		revision = pin.get().Revision()
+	}
 	stats, err := e.MemoryStats(ctx, revision)
 	if err != nil {
 		return nil, err

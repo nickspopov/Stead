@@ -131,7 +131,7 @@ func TestMemoryListCapabilityRejectsInvalidArguments(t *testing.T) {
 	if _, err := e.capability(ctx, "owner", "memory.list", json.RawMessage(`{"dir":"missing"}`)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing directory: %v", err)
 	}
-	badRevision := context.WithValue(ctx, memoryRevisionKey{}, "not-a-commit")
+	badRevision := context.WithValue(ctx, memoryPinKey{}, &memoryPin{view: memory.Pinned("not-a-commit")})
 	if _, err := e.capability(badRevision, "owner", "memory.list", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("invalid request revision silently fell back to current main")
 	}
@@ -150,11 +150,10 @@ func TestMemoryListRequestPinning(t *testing.T) {
 old = stead.call("memory.list", dir="projects")
 written = stead.call("memory.write", path="projects/new.md", content="# New\n")
 assert set(written) == {"revision", "path"} and written["path"] == "projects/new.md" and len(written["revision"]) >= 40, written
-pinned = stead.call("memory.list", dir="projects")
-assert pinned == old, (old, pinned)
-assert pinned["Total"] == 1
-assert pinned["Entries"][0]["Path"] == "projects/old.md"
-print("list pinned across committed write")`)
+own = stead.call("memory.list", dir="projects")
+assert own["Revision"] == old["Revision"], (old, own)
+assert [entry["Path"] for entry in own["Entries"]] == ["projects/new.md", "projects/old.md"], own
+print("list sees own committed write")`)
 	if len(requests) != 2 || !strings.Contains(requests[1].System, "projects/new.md") {
 		t.Fatal("next inference did not advance to committed write")
 	}

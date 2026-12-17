@@ -441,7 +441,7 @@ func TestReviewTaskRecoveryAfterEngineCommitBeforeWorkOutboxNeverReexecutes(t *t
 	}
 }
 
-func TestReviewSameCellWriteRetainsRequestReadsAndNextRequestAdvances(t *testing.T) {
+func TestReviewSameCellWriteIsReadAndNextRequestAdvances(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
 	p := reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
@@ -457,8 +457,8 @@ print("SEARCH=" + str(stead.call("memory.search", query="written-new")))`)}}, ni
 			if err := json.Unmarshal([]byte(r.Messages[len(r.Messages)-1].Text), &output); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(output.Stdout, "READ=original-old") || !(strings.Contains(output.Stdout, "SEARCH=[]") || strings.Contains(output.Stdout, "SEARCH=None")) {
-				t.Errorf("same-cell reads not pinned: %#v", output)
+			if !strings.Contains(output.Stdout, "READ=written-new") || !strings.Contains(output.Stdout, "'Path': 'deferred/pinned.md'") {
+				t.Errorf("same-cell reads miss the cell's own write: %#v", output)
 			}
 			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("read-new", `print(stead.call("memory.read", path="deferred/pinned.md")); print(stead.call("memory.search", query="written-new"))`)}}, nil
 		case 3:

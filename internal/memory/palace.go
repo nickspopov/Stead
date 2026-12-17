@@ -223,6 +223,12 @@ func (m *Memory) List(ctx context.Context, dir string) (Listing, error) {
 // children with derived descriptions, most recently edited first. It never
 // recurses; deeper levels are separate calls.
 func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, error) {
+	return m.ListView(ctx, Pinned(revision), dir)
+}
+
+// ListView lists a View; its own files count as edited when committed.
+func (m *Memory) ListView(ctx context.Context, view View, dir string) (Listing, error) {
+	revision := view.revision
 	if err := m.validateRepository(); err != nil {
 		return Listing{}, err
 	}
@@ -233,7 +239,7 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 	if err := m.validateRevision(ctx, revision); err != nil {
 		return Listing{}, err
 	}
-	entries, err := m.entries(ctx, revision)
+	entries, err := view.entries(ctx, m)
 	if err != nil {
 		return Listing{}, err
 	}
@@ -275,6 +281,12 @@ func (m *Memory) ListAt(ctx context.Context, revision, dir string) (Listing, err
 	edited, err := m.lastEdited(ctx, revision, dir)
 	if err != nil {
 		return Listing{}, err
+	}
+	for path, f := range view.own {
+		if rest, ok := strings.CutPrefix(path, prefix); ok {
+			name := strings.SplitN(rest, "/", 2)[0]
+			edited[name] = max(edited[name], f.edited)
+		}
 	}
 	names := make([]string, 0, len(children))
 	for name := range children {

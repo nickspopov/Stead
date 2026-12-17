@@ -482,6 +482,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			memoryRevision = snapshot.Revision
 			system += "\n\n" + snapshot.Text
 		}
+		pin := &memoryPin{view: memory.Pinned(memoryRevision)}
 		messages := make([]provider.Message, len(history))
 		for i, m := range history {
 			native, projectionErr := projectProviderData(m.ProviderData, config.Provider, config.Model)
@@ -759,7 +760,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			capturedImages := e.newCellImages(config)
 			cellStarted := toolStarted
 			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
-				callCtx = context.WithValue(callCtx, memoryRevisionKey{}, memoryRevision)
+				callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
 				callCtx = carryProjectInstructions(callCtx, ctx)
 				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
 				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
@@ -1015,6 +1016,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		Content      string `json:"content"`
 		Message      string `json:"message"`
 		Query        string `json:"query"`
+		Next         string `json:"next"`
 		Instructions string `json:"instructions"`
 		Limit        *int   `json:"limit"`
 	}
@@ -1052,11 +1054,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
-		if revision, ok := ctx.Value(memoryRevisionKey{}).(string); ok && revision != "" {
-			value, err = e.Memory.ReadAt(ctx, revision, a.Path)
-		} else {
-			value, err = e.Memory.Read(ctx, a.Path)
+		var view memory.View
+		if view, err = e.memoryView(ctx); err != nil {
+			return nil, err
 		}
+		value, err = e.Memory.ReadView(ctx, view, a.Path)
 		// Usage is best effort. A metrics failure must not block a committed read.
 		if err == nil && e.Store != nil && ctx.Err() == nil {
 			_ = e.Store.RecordMemoryRead(ctx, a.Path, time.Now())
@@ -1072,7 +1074,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			return nil, err
 		}
 		var revision string
-		revision, err = e.Memory.WriteAt(ctx, "", a.Path, a.Content, a.Message)
+		revision, err = pinnedCommit(ctx, func() (string, error) {
+			return e.Memory.WriteAt(ctx, "", a.Path, a.Content, a.Message)
+		}, func(v memory.View, commit string) memory.View { return v.Wrote(commit, a.Path, a.Content) })
 		if err == nil {
 			e.observe(Event{Kind: EventMemoryCommitted})
 			err = e.noteReflectorCommit(ctx, id)
@@ -1082,15 +1086,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
-		if revision, ok := ctx.Value(memoryRevisionKey{}).(string); ok && revision != "" {
-			value, err = e.Memory.SearchAt(ctx, revision, a.Query)
-		} else {
-			snapshot, readErr := e.Memory.Snapshot(ctx)
-			if readErr != nil {
-				return nil, readErr
-			}
-			value, err = e.Memory.SearchAt(ctx, snapshot.Revision, a.Query)
+		var view memory.View
+		if view, err = e.memoryView(ctx); err != nil {
+			return nil, err
 		}
+		value, err = e.Memory.SearchPage(ctx, view, a.Query, a.Next)
 	case "memory.delete":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
@@ -1101,7 +1101,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {
 			return nil, err
 		}
-		err = e.Memory.Delete(ctx, a.Path, a.Message)
+		_, err = pinnedCommit(ctx, func() (string, error) {
+			return e.Memory.DeleteAt(ctx, "", a.Path, a.Message)
+		}, func(v memory.View, commit string) memory.View { return v.Deleted(commit, a.Path) })
 		if err == nil {
 			e.observe(Event{Kind: EventMemoryCommitted})
 			err = e.noteReflectorCommit(ctx, id)
@@ -1111,15 +1113,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
-		revision, _ := ctx.Value(memoryRevisionKey{}).(string)
-		if revision == "" {
-			snapshot, readErr := e.Memory.Snapshot(ctx)
-			if readErr != nil {
-				return nil, readErr
-			}
-			revision = snapshot.Revision
+		var view memory.View
+		if view, err = e.memoryView(ctx); err != nil {
+			return nil, err
 		}
-		value, err = e.Memory.LogAt(ctx, revision, a.Path, intOr(a.Limit, 20))
+		value, err = e.Memory.LogAt(ctx, view.Revision(), a.Path, intOr(a.Limit, 20))
 	case "kernel.checkpoint":
 		data, err := e.Store.GetState(ctx, "kernel/"+id)
 		if err != nil || len(data) <= spillThreshold {
@@ -1202,8 +1200,6 @@ func (e *Engine) reconcileTools(ctx context.Context, id string) error {
 	}
 	return nil
 }
-
-type memoryRevisionKey struct{}
 
 // recordRunEvent stores timing metadata after a call completes. It is
 // diagnostic only: a failed write never changes the run. A tool call whose
