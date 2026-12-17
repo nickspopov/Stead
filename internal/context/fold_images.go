@@ -18,8 +18,8 @@ const (
 	// maxFoldImages is the provider bridge's image limit for one user row,
 	// the row a summary call carries its images on.
 	maxFoldImages = 10
-	// maxFoldEncodedBytes bounds the base64 of a summary call's images, so a
-	// fold prompt still fits the bridge's 16 MiB request frame.
+	// maxFoldEncodedBytes caps the base64 of a summary call's images
+	// independently of the bridge request limit.
 	maxFoldEncodedBytes = 12 << 20
 )
 

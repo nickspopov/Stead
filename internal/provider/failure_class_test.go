@@ -24,6 +24,9 @@ func TestFailureClassAndOverflow(t *testing.T) {
 		{rejected, "provider_failed: HTTP 400, invalid_request_error", false},
 		{unsupported, "agy_summary_unsupported", false},
 		{errors.New("goal usage: disk full"), "", false},
+		{fmt.Errorf("compaction: %w", fmt.Errorf("%w: request frame is 9 bytes, limit 8 bytes", ErrRequestTooLarge)), "request_too_large", true},
+		{&bridgeFailure{"frame_too_large", "Provider response exceeds frame limit", ""}, "frame_too_large", false},
+		{errors.New("provider response framing: bufio.Scanner: token too long"), "", false},
 	} {
 		if got := FailureClass(c.err); got != c.class || ContextOverflow(c.err) != c.overflow {
 			t.Errorf("%v: class %q overflow %v", c.err, got, ContextOverflow(c.err))

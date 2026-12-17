@@ -9,6 +9,16 @@
 - Reply is also available on visible agent text in writable ordinary conversations. The host passes a linked excerpt to the model. The link does not change delivery: local replies stay local. Desktop and web clients use the new submit argument together with the matching host.
 - The Memory reader can show earlier revisions of a file and compare them, including text since removed. The read-only history and version endpoints use the selected profile's memory repository.
 
+## v0.2.10-alpha
+
+### Changes by default
+
+- The local provider bridge accepts requests up to 64 MiB instead of 16 MiB. Response, attachment and model token limits are unchanged.
+
+### Fixed
+
+- Large histories with images or provider metadata could fail before reaching the model with a misleading response correlation error. Stead now checks the encoded request size before sending it. An oversized chat request triggers the existing one-time compaction retry. If the retry is still too large, the error reports the request size and limit.
+
 ## v0.2.9-alpha
 
 ### Changes by default

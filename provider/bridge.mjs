@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { complete, prewarm, listModels, validateModel, validateAuthorization, BridgeError, MAX_FRAME_BYTES, publicError } from "./core.mjs";
+import { complete, prewarm, listModels, validateModel, validateAuthorization, BridgeError, MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES, publicError } from "./core.mjs";
 import { parseAuthArgs } from "./auth.mjs";
 import { createAdapter } from "./pi.mjs";
 import { videoRequest } from "./video.mjs";
@@ -13,7 +13,7 @@ export async function serve(input, output, adapter) {
   const wireID = (request) => typeof request?.id === "string" && request.id.length <= 256 ? request.id : null;
   const send = async (response) => {
     let encoded = JSON.stringify(response);
-    if (Buffer.byteLength(encoded) > MAX_FRAME_BYTES) {
+    if (Buffer.byteLength(encoded) > MAX_RESPONSE_FRAME_BYTES) {
       encoded = JSON.stringify({ id: response.id, ok: false,
         error: { code: "frame_too_large", message: "Provider response exceeds frame limit" } });
     }
@@ -38,7 +38,7 @@ export async function serve(input, output, adapter) {
       let rest = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       let index;
       while ((index = rest.indexOf(10)) !== -1) {
-        if (pendingBytes + index > MAX_FRAME_BYTES) throw new BridgeError("frame_too_large", "Request exceeds frame limit");
+        if (pendingBytes + index > MAX_REQUEST_FRAME_BYTES) throw new BridgeError("frame_too_large", "Request exceeds frame limit");
         const frame = Buffer.concat([...pending, rest.subarray(0, index)]);
         pending = []; pendingBytes = 0; rest = rest.subarray(index + 1);
         let request;
@@ -51,7 +51,7 @@ export async function serve(input, output, adapter) {
         }
       }
       if (rest.length) { pending.push(rest); pendingBytes += rest.length; }
-      if (pendingBytes > MAX_FRAME_BYTES) throw new BridgeError("frame_too_large", "Request exceeds frame limit");
+      if (pendingBytes > MAX_REQUEST_FRAME_BYTES) throw new BridgeError("frame_too_large", "Request exceeds frame limit");
     }
     if (pendingBytes) await send({ id: null, ok: false, error: { code: "truncated_frame", message: "Input ended without newline" } });
     await active;
