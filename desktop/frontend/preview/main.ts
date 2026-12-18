@@ -14,7 +14,9 @@ import { selectConversation, switchProfile } from "../src/shell/data";
 import { newAgentOpen } from "../src/shell/agents";
 import type { Board } from "../src/board/api";
 import { boardDocument } from "../src/board/document";
-import { section, sections } from "../src/shell/state";
+import { slots } from "../src/shell/slots";
+import { NotificationSettings } from "../src/notifications/settings";
+import { section, sections, settingsOpen } from "../src/shell/state";
 import { prefsKey } from "../src/state/prefs";
 import { profileStore } from "../src/state/profile";
 import { openMemoryFile } from "../src/memory/state";
@@ -37,6 +39,7 @@ declare global {
   }
 }
 
+slots.notifications = NotificationSettings;
 boot(document.getElementById("app")!);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -88,6 +91,7 @@ const surfaces: Record<string, () => void> = {
   agent: () => openAgent("identity"),
   switcher: () => document.querySelector<HTMLButtonElement>("button.tile")!.click(),
   "new-agent": () => (newAgentOpen.value = true),
+  settings: () => { settingsOpen.value = true; },
   resident: openResidentSettings,
   /** resident-off presses "Turn off…" in the open Resident sheet: the confirmation, before any call. */
   "resident-off": () => {

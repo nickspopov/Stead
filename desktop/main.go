@@ -34,6 +34,7 @@ func main() {
 		os.Exit(1)
 	}
 	app := newApp(*home, filepath.Join(configDir, "Stead Desktop", "home"))
+	installNotifications(app.notificationClick, app.notificationFailure)
 	err = wails.Run(&options.App{
 		Title:       "Stead",
 		Width:       1280,

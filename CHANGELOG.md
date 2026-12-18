@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.13-alpha
+
+### Changes by default
+
+- Desktop notifications are off by default. The live `run.finished` event can now include a local reply or failure hint. No new service runs in the background.
+
+### Added
+
+- On macOS, enable Notifications in Desktop Settings for local replies and failed runs across agents while Stead is open. Banners show the agent name, not message text, and stay quiet while you are reading the latest messages in that chat. Clicking a recent notification opens the chat in the same running app and attached home. Slack-only replies, reactions and silent background runs do not notify.
+
 ## v0.2.12-alpha
 
 ### Changes by default

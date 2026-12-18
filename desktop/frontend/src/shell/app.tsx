@@ -13,6 +13,7 @@ import { activeStore } from "../state/profile";
 import { isArchive, loadHome, onEnvelope, shownConversation } from "./data";
 import { Detail } from "./detail";
 import { installKeys } from "./keys";
+import { NoticeBar } from "./notice";
 import { installPhoneHistory } from "./phone";
 import { Resizer } from "./resizer";
 import { AgentSheet, CreateSheet, SettingsSheet } from "./sheets";
@@ -64,6 +65,7 @@ export function App() {
       {slots.overlays.map((Overlay, i) => (
         <Overlay key={i} />
       ))}
+      <NoticeBar />
     </div>
   );
 }

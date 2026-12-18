@@ -77,7 +77,11 @@ const available = (id: string) => {
   }
 };
 
+let notify = false;
 install(daemon, {
+  VoiceSettings: () => ({ configured: false, voices: [], voice: "" }),
+  NotificationStatus: () => ({ enabled: notify, status: notify ? "authorized" : "off" }),
+  SetNotifications: (enabled: boolean) => ({ enabled: (notify = enabled), status: enabled ? "authorized" : "off" }),
   Home: homeState,
   ChooseHome: homeState,
   KnownHomes: () => scenario.known ?? [],

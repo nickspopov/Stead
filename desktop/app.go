@@ -29,6 +29,7 @@ type App struct {
 
 	emit func(Update) // sends one envelope to the page
 
+	notices    notifications
 	mu         sync.Mutex
 	home       string // the attached root or single home
 	root       bool   // home is a host root (host.json): one socket for every profile
@@ -75,6 +76,7 @@ const codeStaleGeneration = "stale_generation"
 
 func newApp(home, configPath string) *App {
 	a := &App{home: home, configPath: configPath}
+	a.notices.init(configPath)
 	a.emit = func(u Update) { runtime.EventsEmit(a.ctx, updateEvent, u) }
 	return a
 }
@@ -99,6 +101,9 @@ func (a *App) startup(ctx context.Context) {
 // background work are not ours to stop.
 func (a *App) shutdown(context.Context) {
 	a.mu.Lock()
+	a.notices.change++
+	a.notices.enabled = false
+	a.notices.resetHome()
 	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
@@ -180,6 +185,7 @@ func (a *App) attach(home string) error {
 		a.home = home
 	}
 	a.generation++
+	a.notices.resetHome()
 	a.state = ""
 	if err != nil {
 		return err
@@ -213,6 +219,7 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 				// The page may load after the first update; Home() reports it then.
 				a.state = u.State
 			}
+			a.notices.observe(generation, u.Event)
 			a.emit(out)
 		}
 		a.mu.Unlock()
@@ -246,7 +253,18 @@ func (a *App) Home() HomeState {
 
 // Profiles lists the agents the daemon serves (daemon-wide).
 func (a *App) Profiles() (Reply[localapi.ProfileList], error) {
-	return call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.ProfileList, error) { return c.Profiles(ctx) })
+	reply, err := call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.ProfileList, error) { return c.Profiles(ctx) })
+	if err == nil {
+		a.mu.Lock()
+		if reply.Generation == a.generation {
+			a.notices.profiles = nil
+			for _, p := range reply.Data.Profiles {
+				a.notices.profileChanged(p)
+			}
+		}
+		a.mu.Unlock()
+	}
+	return reply, err
 }
 
 // KnownHome is a root or home the launcher offers without a dialog.

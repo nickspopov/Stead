@@ -10,6 +10,7 @@ import type { ApiEvent, ChatItem, ChatPage, Conversation, Envelope, Info } from 
 import { replyRequest } from "../src/composer/reply";
 import { cancelChatJump, leaveChatJumps } from "../src/transcript/resident-chat";
 import { ArtifactCards } from "../src/media/thumbnail";
+import { openNotice } from "../src/notifications/route";
 import { info } from "../src/shell/data";
 import { attention, attentionState, ingest, observe } from "../src/state/attention";
 import { profiles, profileStore } from "../src/state/profile";
@@ -164,6 +165,23 @@ function hold(): () => void {
   };
   return release;
 }
+
+test("a notification from Activity leaves the saved Chat anchor for the latest reply", async () => {
+  all = [input(1), input(3), input(5), final(6, 1)];
+  profileStore("default").conversations.value = [conv()];
+  const off = await mount();
+  readAt(1);
+  await act(() => setResidentView("default", id, "activity"));
+  await flush();
+  const key = readingKey("default", id);
+  expect(savedReading(key)).toMatchObject({ state: "reading", anchorKey: "m:3" });
+  await act(async () => openNotice({ generation: gen, profile_id: "default", conversation_id: id }));
+  await flush();
+  expect(residentView("default", id)).toBe("chat");
+  expect(mode()).toBe("following");
+  expect(savedReading(key)?.state).toBe("following");
+  off();
+});
 
 test("a quote of a loaded original scrolls to it in Chat; Back returns to the reading position and Activity's stays", async () => {
   all = [input(1), input(3), input(5), final(6, 1)];

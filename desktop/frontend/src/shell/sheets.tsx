@@ -89,6 +89,7 @@ export function SettingsSheet() {
         </label>
         <input id="pref-hints" type="checkbox" checked={p.keyHints} onChange={(e) => setPref("keyHints", (e.target as HTMLInputElement).checked)} />
       </div>
+      {slots.notifications && <slots.notifications />}
       <h3 class="t-caption muted">Connection</h3>
       <div class="form-row">
         <span class="mono connection-home">{home.value?.home ? `${home.value.root ? "Stead root " : ""}${home.value.home}` : "No Stead root or home selected"}</span>

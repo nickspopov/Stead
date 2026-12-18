@@ -102,6 +102,8 @@
 .sidebar > .resizer{right:0}
 .panel-col > .resizer{left:0}
 /* ---- sheets ---- */
+/* above sheets (30) and the lightbox (100): the notice explains what an open dialog holds back */
+.shell-notice{position:fixed;top:var(--s3);left:50%;transform:translateX(-50%);z-index:110;display:flex;align-items:center;gap:var(--s2);max-width:min(var(--measure),calc(100vw - 2 * var(--s4)));padding:var(--s2) var(--s2) var(--s2) var(--s3);border-radius:var(--r-md);background:var(--bg-overlay);box-shadow:var(--shadow-pop);font:var(--t-small);color:var(--text)}
 .sheet.agent-sheet{width:min(var(--measure), calc(100vw - 2 * var(--s7)))}
 .conn{display:inline-flex;align-items:center;gap:var(--s2)}
 /* ---- phone (web page below phoneWidth, src/shell/phone.tsx): one screen at a time, touch-size rows,

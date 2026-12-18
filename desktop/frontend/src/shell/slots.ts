@@ -27,6 +27,7 @@ export interface Slots {
   resources?: ComponentType;
   /** Replaces the home chooser under Settings, Connection (the web page's sign-out). */
   connection?: ComponentType;
+  notifications?: ComponentType;
   /** Voice controls beside Send and the floating voice panel; available in desktop and web. */
   voice?: { controls: ComponentType<ConversationProps>; panel: ComponentType; end: () => Promise<void> | undefined };
   /** Always-mounted overlays (stop and cancel sheets). */

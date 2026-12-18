@@ -1,0 +1,31 @@
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { expect, test, vi } from "vitest";
+import { NotificationSettings } from "../src/notifications/settings";
+
+test("only Enable asks; cancelling even after reopening wins over a late permission", async () => {
+  const root = document.createElement("div");
+  const off = { enabled: false, status: "off" };
+  let allow!: (value: unknown) => void;
+  const prompt = new Promise((resolve) => { allow = resolve; });
+  const change = vi.fn(async (enable: unknown) => enable ? prompt : off);
+  window.go = { main: { App: { NotificationStatus: async () => off, SetNotifications: change } } };
+  const click = () => act(async () => { root.querySelector("button")!.click(); });
+  await act(async () => render(<NotificationSettings />, root));
+  await act(async () => { await Promise.resolve(); });
+  expect(change).not.toHaveBeenCalled();
+  await click();
+  expect(change).toHaveBeenCalledWith(true);
+  render(null, root);
+  await act(async () => render(<NotificationSettings />, root));
+  expect(root.textContent).toContain("Cancel");
+  await click();
+  expect(change).toHaveBeenLastCalledWith(false);
+  await act(async () => allow({ enabled: true, status: "authorized" }));
+  expect(root.textContent).toContain("Enable");
+  change.mockResolvedValueOnce({ enabled: false, status: "denied" });
+  await click();
+  expect(root.textContent).toContain("Blocked by macOS");
+  expect(root.querySelector("button")!.disabled).toBe(true);
+  render(null, root);
+});
