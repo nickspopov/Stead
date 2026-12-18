@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.2.12-alpha
+
+### Changes by default
+
+- None. The fix is confined to the terminal client.
 
 ### Fixed
 
