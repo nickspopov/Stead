@@ -112,7 +112,7 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 	var payload any
 	switch event.Kind {
 	case engine.EventRunStarted, engine.EventRunFinished:
-		payload = localapi.RunPayload{RunID: event.RunID, Status: event.Status}
+		payload = localapi.RunPayload{RunID: event.RunID, Status: event.Status, Notice: event.Notice}
 	case engine.EventMessageAppended:
 		payload = localapi.MessagePayload{ID: event.MessageID, Role: event.Role, ToolCallID: event.ToolCallID}
 	case engine.EventToolStarted, engine.EventToolFinished:

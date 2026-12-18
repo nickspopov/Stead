@@ -137,7 +137,8 @@
     "kind": "run.finished",
     "payload": {
       "run_id": "a11ce000000000000000000000000010",
-      "status": "completed"
+      "status": "completed",
+      "notice": "reply"
     }
   },
   {

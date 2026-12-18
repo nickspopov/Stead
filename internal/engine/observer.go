@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,9 @@ type Event struct {
 	MessageID int64
 	ToolName  string
 	Status    string
+	// Notice is set on run.finished when the run concerns the owner in the
+	// local chat: NoticeReply or NoticeFailed.
+	Notice string
 	// Sections names the client views to refetch for snapshot.invalidate.
 	Sections []string
 	// DurationNS is set on tool.finished for an executed cell; zero is unknown.
@@ -95,12 +99,40 @@ func (e *Engine) observe(event Event) {
 	e.Observer.Observe(event)
 }
 
+// Run notices on run.finished.
+const (
+	// NoticeReply: a completed ordinary run whose nonempty final answers in
+	// the local chat. Resident replies are reported by resident.reply.
+	NoticeReply = "reply"
+	// NoticeFailed: a failed local or Resident run with direct local owner input.
+	NoticeFailed = "failed"
+)
+
+// replyNotice follows the run's reply route: child, Slack and Resident routes
+// do not answer in the local chat, and an empty final is silence.
+func replyNotice(route, final string) string {
+	if (route == routeLocalOwner || route == routeLocal) && strings.TrimSpace(final) != "" {
+		return NoticeReply
+	}
+	return ""
+}
+
+// failureNotice excludes failures of purely background work. Unlike the
+// Slack failure notice it does not follow the Resident's reply mode: the
+// local owner learns that a run with their input failed.
+func (e *Engine) failureNotice(ctx context.Context, run string) string {
+	if local, err := e.Store.RunLocalInput(ctx, run); err != nil || !local {
+		return ""
+	}
+	return NoticeFailed
+}
+
 // observeRun also notifies a parent conversation that its child changed state.
-func (e *Engine) observeRun(ctx context.Context, kind, id, run, status string) {
+func (e *Engine) observeRun(ctx context.Context, kind, id, run, status, notice string) {
 	if e.Observer == nil {
 		return
 	}
-	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status})
+	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice})
 	if kind == EventRunFinished && status == "completed" {
 		e.observeResidentFinal(context.WithoutCancel(ctx), id, run)
 	}

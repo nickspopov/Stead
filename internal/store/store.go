@@ -985,6 +985,15 @@ WHERE m.role='user' AND m.id IN (SELECT input_message_id FROM runs WHERE id=?1 U
 	return inputs, rows.Err()
 }
 
+// RunLocalInput reports whether run admitted a direct local owner input.
+func (s *Store) RunLocalInput(ctx context.Context, runID string) (bool, error) {
+	inputs, err := runInputs(ctx, s.db, runID)
+	if err != nil {
+		return false, fmt.Errorf("run local input: %w", err)
+	}
+	return slices.ContainsFunc(inputs, func(in ResidentInput) bool { return in.Audience == "local" }), nil
+}
+
 var errAmbiguousTarget = fmt.Errorf("resident run has more than one audience: %w", ErrInvalidState)
 
 // runTarget is the newest direct input. A Slack input must be the only direct

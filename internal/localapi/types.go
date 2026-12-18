@@ -818,9 +818,14 @@ type Event struct {
 }
 
 // RunPayload is run.started and run.finished (Status set on finish).
+// Notice, on run.finished only, marks a run that concerns the owner in the
+// local chat: reply (a completed ordinary run's nonempty final answers there)
+// or failed (a failed run that admitted direct local owner input). Resident
+// replies are resident.reply events instead.
 type RunPayload struct {
 	RunID  string `json:"run_id"`
 	Status string `json:"status,omitempty"`
+	Notice string `json:"notice,omitempty"`
 }
 
 // MessagePayload is message.appended: a committed store.Message. ID is its

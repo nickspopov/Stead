@@ -327,7 +327,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		return "", started, err
 	}
 	e.observeMessages(id, run, []store.Message{{ID: inputID, Role: "user"}})
-	e.observeRun(ctx, EventRunStarted, id, run, "running")
+	e.observeRun(ctx, EventRunStarted, id, run, "running", "")
 	onWait := func(delayed bool) {
 		if delayed {
 			e.modelWaits.Store(run, true)
@@ -357,7 +357,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if finishErr != nil {
 				err = errors.Join(err, finishErr)
 			} else {
-				e.observeRun(ctx, EventRunFinished, id, run, status)
+				notice := ""
+				if status == "failed" && !facts.child && e.Observer != nil {
+					notice = e.failureNotice(context.WithoutCancel(ctx), run)
+				}
+				e.observeRun(ctx, EventRunFinished, id, run, status, notice)
 			}
 		}
 	}()
@@ -687,7 +691,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			finished = true
 			e.observeMessages(id, run, []store.Message{assistant})
-			e.observeRun(ctx, EventRunFinished, id, run, "completed")
+			e.observeRun(ctx, EventRunFinished, id, run, "completed", replyNotice(route, assistant.Text))
 			prepared = resident
 			if resident != nil && len(routingAccept) == 0 && !notice.MemoryChanged && notes.size(history) == 0 {
 				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemorySHA, notice.Notes, runSystem)
@@ -846,7 +850,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	finished = true
 	e.observeMessages(id, run, []store.Message{final})
-	e.observeRun(ctx, EventRunFinished, id, run, "completed")
+	e.observeRun(ctx, EventRunFinished, id, run, "completed", replyNotice(route, final.Text))
 	prepared = resident
 	e.maybeReflect(context.WithoutCancel(ctx), id)
 	return final.Text, started, nil
