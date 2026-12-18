@@ -154,10 +154,13 @@ func TestSteerWhileRunningKeepsUnicodeAndPaste(t *testing.T) {
 	if !strings.Contains(screen(m), "next safe point") {
 		t.Fatalf("pending steer not shown:\n%s", screen(m))
 	}
-	// The transcript proves consumption: the pending line goes away.
+	// The matching history row replaces the pending line.
 	f.mu.Lock()
 	s := f.snapshots[localID]
-	s.Rows = append(s.Rows, localapi.Row{ID: 120, Kind: localapi.RowUser, Text: &localapi.BoundedText{Text: want, Bytes: len(want)}})
+	s.Rows = append(s.Rows, localapi.Row{
+		ID: 120, Kind: localapi.RowUser, Text: &localapi.BoundedText{Text: want, Bytes: len(want)},
+		Source: &localapi.Source{Kind: "owner", Via: "local", RequestID: got.requestID},
+	})
 	f.snapshots[localID] = s
 	f.mu.Unlock()
 	deliver(m, event(localapi.EventMessageAppended, localID, `{"id":120,"role":"user"}`))
@@ -223,6 +226,40 @@ func TestSlackConversationIsWritableLocally(t *testing.T) {
 	// A running Slack turn is never steered from here.
 	if len(f.submits) != 1 || f.submits[0].conversation != slackID || f.submits[0].text != "hello" || f.submits[0].mode != localapi.ModeFollowUp {
 		t.Fatalf("submits = %+v", f.submits)
+	}
+}
+
+func TestSnapshotConfirmsOnlyMatchingSubmissions(t *testing.T) {
+	m, f := newTestModel(t)
+	openLocalComposer(t, m)
+	for _, work := range []string{"work-1", "work-2"} {
+		f.receipt = localapi.Receipt{Status: localapi.ReceiptAccepted, WorkID: work}
+		typeText(m, "yes", false)
+		press(m, "enter")
+	}
+	if len(f.submits) != 2 {
+		t.Fatalf("submits = %+v", f.submits)
+	}
+	first, second := f.submits[0].requestID, f.submits[1].requestID
+	snap := *m.snap
+	appendInput := func(source *localapi.Source, text string) {
+		snap.Rows = append(snap.Rows, localapi.Row{ID: snap.Rows[len(snap.Rows)-1].ID + 1, Kind: localapi.RowUser, Source: source, Text: &localapi.BoundedText{Text: text}})
+	}
+	appendInput(nil, "yes")
+	appendInput(&localapi.Source{Kind: "owner", RequestID: "another-client"}, "yes")
+	m.applySnapshot(snap)
+	if !reflect.DeepEqual(m.order, []string{first, second}) {
+		t.Fatalf("unrelated rows changed pending order: %v", m.order)
+	}
+	appendInput(&localapi.Source{Kind: "owner", RequestID: first}, "yes")
+	m.applySnapshot(snap)
+	if !reflect.DeepEqual(m.order, []string{second}) || m.pending[first] != nil || m.pending[second] == nil {
+		t.Fatalf("after first input: %v, %v", m.order, m.pending)
+	}
+	appendInput(&localapi.Source{Kind: "owner", WorkID: "work-2"}, "yes (with a host note)")
+	m.applySnapshot(snap)
+	if len(m.order) != 0 || len(m.pending) != 0 {
+		t.Fatalf("both inputs recorded: %v, %v", m.order, m.pending)
 	}
 }
 

@@ -384,7 +384,7 @@ func (m *Model) submit(mode string) tea.Cmd {
 	}
 	m.composer.Reset()
 	m.follow = true
-	return m.send(&pending{kind: localapi.CommandInputSubmit, conversation: m.open, text: text, mode: mode, afterID: m.lastRowID()})
+	return m.send(&pending{kind: localapi.CommandInputSubmit, conversation: m.open, text: text, mode: mode})
 }
 
 func (m *Model) askStop() tea.Cmd {

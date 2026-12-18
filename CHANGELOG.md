@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The terminal client no longer crashes when a history update confirms one of several pending messages. It matches submissions by request or work ID, so identical text from another message cannot clear a pending entry.
+
 ## v0.2.11-alpha
 
 ### Changes by default

@@ -43,7 +43,7 @@ const (
 )
 
 // pending is a command the TUI sent and still reports on. A submit stays
-// until a newer transcript row shows its text.
+// until an owner row identifies it by request or work ID.
 type pending struct {
 	requestID    string
 	kind         string
@@ -55,7 +55,6 @@ type pending struct {
 	model        localapi.ModelSelection // create (optional) and model.set
 	state        string
 	receipt      localapi.Receipt
-	afterID      int64
 	note         string
 	// lookupScheduled: the one early receipt lookup was already started.
 	lookupScheduled bool
@@ -479,18 +478,23 @@ func (m *Model) applySnapshot(s localapi.Snapshot) {
 	} else {
 		m.row = min(m.row, max(0, len(rows)-1))
 	}
-	for _, id := range m.order {
+	m.order = slices.DeleteFunc(m.order, func(id string) bool {
 		p := m.pending[id]
 		if p.kind != localapi.CommandInputSubmit || p.conversation != m.open || p.state != pendingAccepted {
-			continue
+			return false
 		}
 		for _, row := range s.Rows {
-			if row.ID > p.afterID && row.Kind == localapi.RowUser && row.Text != nil && strings.TrimSpace(row.Text.Text) == strings.TrimSpace(p.text) {
-				m.drop(id)
-				break
+			src := row.Source
+			if row.Kind != localapi.RowUser || src == nil || src.Kind != "owner" {
+				continue
+			}
+			if src.RequestID == id || (p.receipt.WorkID != "" && src.WorkID == p.receipt.WorkID) {
+				delete(m.pending, id)
+				return true
 			}
 		}
-	}
+		return false
+	})
 }
 
 func (m *Model) rows() []localapi.Row {
@@ -501,18 +505,6 @@ func (m *Model) rows() []localapi.Row {
 		return m.snap.Rows
 	}
 	return append(slices.Clone(m.older), m.snap.Rows...)
-}
-
-func (m *Model) lastRowID() int64 {
-	rows := m.rows()
-	if len(rows) == 0 {
-		return 0
-	}
-	last := rows[len(rows)-1]
-	if last.Step != nil && last.Step.ResultMessageID > last.ID {
-		return last.Step.ResultMessageID
-	}
-	return last.ID
 }
 
 func (m *Model) drop(id string) {
