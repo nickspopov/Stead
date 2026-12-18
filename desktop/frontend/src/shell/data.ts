@@ -18,6 +18,8 @@ export const info = signal<Info | null>(null);
 export const listsLoaded = signal<string[]>([]);
 
 export const listKey = (store: ProfileStore) => `${store.generation}/${store.profileId}`;
+/** Keys whose last selected conversation was restored; that happens on the first list read while the profile is active. */
+const restored = new Set<string>();
 
 /** isArchive tells an imported, read-only history conversation by its id. */
 export const isArchive = (id: string | null | undefined) => !!id?.startsWith("archive-");
@@ -30,7 +32,10 @@ function report(store: ProfileStore | null, err: unknown): void {
   if (store && isCurrent(store)) {
     store.error.value = message;
   }
-  announce(message);
+  // Another agent's list is read in the background; its errors are not this page's.
+  if (!store || store === activeStore.value) {
+    announce(message);
+  }
 }
 
 // A burst of run events during paging needs one more pass, not one scan per event.
@@ -69,15 +74,21 @@ async function readList(store: ProfileStore): Promise<void> {
     store.error.value = "";
     observe(store.profileId, conversations);
     seedRunning(store.profileId, conversations);
-    if (!listsLoaded.value.includes(listKey(store))) {
+    // Another agent's list is read for its attention only; the selection is restored once the agent is on screen.
+    if (store === activeStore.value && !restored.has(listKey(store))) {
+      restored.add(listKey(store));
       const last = lastSelected[homeScope(store.profileId)];
       // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
       if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !attention(store.profileId, last)) {
         store.selected.value = last;
       }
+    }
+    if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
-    markForegroundSeen();
+    if (store === activeStore.value) {
+      markForegroundSeen();
+    }
   } catch (err) {
     report(store, err);
   }
@@ -90,7 +101,7 @@ export function markForegroundSeen(): void {
     return;
   }
   const conversation = profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId);
-  seen(front.profileId, front.conversationId, 0, conversation?.last_run?.id ?? "");
+  seen(front.profileId, front.conversationId, 0, conversation?.last_run);
 }
 
 let pickedGeneration = -1;
@@ -120,6 +131,7 @@ export async function loadHome(): Promise<void> {
       activeProfileId.value = pick;
     }
     const active = list.profiles.find((p) => p.id === activeProfileId.value);
+    refreshOthers();
     if (!active || stateOf(active) === "running") {
       await refreshList(activeStore.value);
     }
@@ -357,6 +369,19 @@ function childChanged(store: ProfileStore, envelope: Envelope): boolean {
   return (event.kind === "run.started" || event.kind === "run.finished") && event.conversation_id === id;
 }
 
+/**
+ * refreshOthers reads the conversation lists of the other running agents. The
+ * tile counts only listed conversations, so an agent's attention needs its list;
+ * list-changing events of that agent refresh it again (onEnvelope).
+ */
+function refreshOthers(): void {
+  for (const p of profiles.value) {
+    if (p.id !== activeProfileId.value && stateOf(p) === "running") {
+      void refreshList(profileStore(p.id));
+    }
+  }
+}
+
 export function switchProfile(id: string): void {
   const from = activeProfileId.value;
   if (id === from) {
@@ -393,14 +418,13 @@ function listChanged(envelope: Envelope): boolean {
 export function onEnvelope(envelope: Envelope): void {
   handleEnvelope(envelope);
   if (envelope.generation === generation.value && envelope.event?.kind === "profile.changed") {
-    const wasActive = activeStore.value.profileId;
     applyProfileChange(envelope.event.payload as Profile);
     // A profile that just became running has a list to load now.
     if ((envelope.event.payload as Profile).state === "running" && !info.value) {
       void loadInfo();
     }
-    if ((envelope.event.payload as Profile).id === wasActive && (envelope.event.payload as Profile).state === "running") {
-      void refreshList(activeStore.value);
+    if ((envelope.event.payload as Profile).state === "running") {
+      void refreshList(profileStore((envelope.event.payload as Profile).id));
     }
     return;
   }
@@ -413,9 +437,19 @@ export function onEnvelope(envelope: Envelope): void {
     void refreshChild(store);
     return;
   }
-  if (envelope.event && (!envelope.profile_id || envelope.profile_id === store.profileId)) {
+  if (envelope.event && envelope.profile_id && envelope.profile_id !== store.profileId) {
+    const other = profiles.value.find((p) => p.id === envelope.profile_id);
+    if (other && stateOf(other) === "running" && listChanged(envelope)) {
+      void refreshList(profileStore(other.id));
+    }
+    return;
+  }
+  if (envelope.event) {
     if (listChanged(envelope)) {
       void refreshList(store);
+      if (!envelope.profile_id) {
+        refreshOthers();
+      }
     }
     if (childChanged(store, envelope)) {
       void refreshChild(store);

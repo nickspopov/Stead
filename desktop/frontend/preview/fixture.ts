@@ -111,9 +111,10 @@ export class Daemon {
     return () => this.handlers.splice(this.handlers.indexOf(fn), 1);
   }
 
-  emit(conversationId: string, kind: EventKind, payload: unknown): void {
+  /** emit sends an event of the preview profile, or of another agent sharing this fixture's conversations. */
+  emit(conversationId: string, kind: EventKind, payload: unknown, profile = profileId): void {
     const seq = ++this.seq;
-    const envelope: Envelope = { generation, profile_id: profileId, event: { seq, cursor: String(seq), profile_id: profileId, conversation_id: conversationId, kind, payload } };
+    const envelope: Envelope = { generation, profile_id: profile, event: { seq, cursor: String(seq), profile_id: profile, conversation_id: conversationId, kind, payload } };
     this.handlers.forEach((h) => h(structuredClone(envelope)));
   }
 

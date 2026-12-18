@@ -1,11 +1,17 @@
 // Attention (spec §3.5): client state, no daemon store. Each (profile,
 // conversation) keeps a last-seen watermark {messageId, runId} in localStorage
-// next to what the client last learned about it; attention is the difference.
+// next to what the client last learned about it; attention is the difference
+// in runs and marks, and the message id is where reading resumes.
 // A Resident conversation is quiet by design: only its local-audience replies
-// raise unread, failures stay separate, and nothing else lights it.
+// raise unread, failures stay separate, and nothing else lights it. An
+// ordinary conversation is unread only when a run answered in its local chat
+// (run.finished notice "reply"); raw messages and child results are not. Seeing a
+// conversation clears its attention, a failed run included; the run keeps its
+// outcome in the conversation itself.
 
 import { signal } from "@preact/signals";
 import type { ApiEvent, Conversation, RunStatus } from "../bridge/types";
+import { profileStore } from "./profile";
 import { readLocal, writeLocal } from "./storage";
 
 export type AttentionKind = "failed" | "finished" | "unread";
@@ -15,7 +21,7 @@ interface Entry {
   known: { messageId: number; runId: string; status: string };
   /** The run present when the conversation was first observed; it never raises attention. */
   quiet: string;
-  /** Unseen child results and job failures, one key each. */
+  /** Unseen failed jobs (job:<occurrence>) and runs that replied in the local chat (reply:<run>). */
   marks: string[];
   /** Set from the conversation list; absent for ordinary conversations. */
   resident?: boolean;
@@ -40,7 +46,9 @@ export const attentionKey = "stead.attention.v1";
 
 const failedStatuses = new Set<string>(["failed", "interrupted"] satisfies RunStatus[]);
 const finishedStatuses = new Set<string>(["completed", "cancelled"] satisfies RunStatus[]);
-const childResults = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const terminalStatuses = new Set([...failedStatuses, ...finishedStatuses]);
+/** A run that has ended: only its outcome can be seen. */
+const ended = (run: { status: string } | undefined) => !!run && terminalStatuses.has(run.status);
 
 function load(): State {
   try {
@@ -87,7 +95,8 @@ export function observe(profileId: string, conversations: Conversation[]): void 
       profileId,
       c.id,
       (e) => {
-        if (run) {
+        // A list read before a run's end event arrived does not take the outcome back.
+        if (run && !(run.id === e.known.runId && ended(e.known) && !ended(run))) {
           e.known.runId = run.id;
           e.known.status = run.status;
         }
@@ -106,7 +115,11 @@ export function observe(profileId: string, conversations: Conversation[]): void 
         }
         raise(reply.known, listed);
       },
-      () => ({ ...blank(), quiet: run?.id ?? "", seen: { messageId: 0, runId: run?.id ?? "" } }),
+      // A run still going at first sight is not history: its outcome is still to come.
+      () => {
+        const past = ended(run) ? run!.id : "";
+        return { ...blank(), quiet: past, seen: { messageId: 0, runId: past } };
+      },
     );
   }
 }
@@ -128,11 +141,19 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
     case "run.finished": {
       const runId = String(payload.run_id ?? "");
       const status = event.kind === "run.started" ? "running" : String(payload.status ?? "");
+      const notice = String(payload.notice ?? "");
       update(profileId, conversationId, (e) => {
         e.known.runId = runId;
         e.known.status = status;
-        if (front) {
+        if (event.kind !== "run.finished") {
+          return;
+        }
+        // Watching a run start is not seeing its outcome. A finished run says whether it
+        // answered in the local chat; one that did not is nothing to read.
+        if (front || (finishedStatuses.has(status) && notice !== "reply")) {
           e.seen.runId = runId;
+        } else if (notice === "reply" && !e.marks.includes(`reply:${runId}`)) {
+          e.marks.push(`reply:${runId}`);
         }
       });
       break;
@@ -147,11 +168,6 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       });
       break;
     }
-    case "child.changed":
-      if (!front && childResults.has(String(payload.status))) {
-        mark(profileId, conversationId, `child:${payload.child_id}:${payload.status}`);
-      }
-      break;
     case "resident.reply":
       if (payload.audience === "local") {
         update(profileId, conversationId, (e) => {
@@ -177,15 +193,15 @@ function mark(profileId: string, conversationId: string, key: string): void {
 
 /**
  * seen advances the watermark when a foreground conversation rendered its rows.
- * It clears unread output, finished-while-away and marks; a failed or
- * interrupted run stays flagged until a newer run starts.
+ * It clears replies, failed job marks and the outcome of an ended run, failed
+ * included; a run still going keeps its outcome to be seen.
  */
-export function seen(profileId: string, conversationId: string, messageId: number, runId: string): void {
+export function seen(profileId: string, conversationId: string, messageId: number, run: { id: string; status: string } | undefined): void {
   update(profileId, conversationId, (e) => {
     e.known.messageId = Math.max(e.known.messageId, messageId);
     e.seen.messageId = e.known.messageId;
-    if (runId) {
-      e.seen.runId = runId;
+    if (ended(run)) {
+      e.seen.runId = run!.id;
     }
     e.marks = [];
   });
@@ -209,41 +225,46 @@ export function attention(profileId: string, conversationId: string): AttentionK
   if (!e) {
     return null;
   }
-  const fresh = e.known.runId !== "" && e.known.runId !== e.quiet;
-  if (fresh && failedStatuses.has(e.known.status)) {
+  const unseen = e.known.runId !== "" && e.known.runId !== e.quiet && e.known.runId !== e.seen.runId;
+  if ((unseen && failedStatuses.has(e.known.status)) || e.marks.some((m) => m.startsWith("job:"))) {
     return "failed";
   }
   if (e.resident) {
-    if (e.marks.some((m) => m.startsWith("job:"))) {
-      return "failed";
-    }
     const r = e.reply;
     return r && (r.known.message_id > r.seen.message_id || r.known.action_seq > r.seen.action_seq) ? "unread" : null;
   }
-  if (fresh && finishedStatuses.has(e.known.status) && e.known.runId !== e.seen.runId) {
-    return "finished";
-  }
-  if (e.known.messageId > e.seen.messageId || e.marks.length > 0) {
+  // Only a run that answered in the local chat is a reply; tool output and child results are not.
+  if (e.marks.some((m) => m.startsWith("reply:"))) {
     return "unread";
   }
-  return null;
+  // A run that ended while the app was away (seen in a list, not as an event) says only that it finished.
+  return unseen && finishedStatuses.has(e.known.status) ? "finished" : null;
+}
+
+export interface AttentionRow {
+  conversation: Conversation;
+  kind: AttentionKind;
 }
 
 /**
- * profileAttention counts the conversations of a profile that need attention.
- * Events also create entries for subagent conversations, which no list shows,
- * so the active profile passes its listed ids; another profile's list is not
- * loaded and falls back to every stored entry.
+ * attentionRows lists the conversations of a profile that need the owner,
+ * newest first. Only the profile's loaded conversation list counts: events
+ * also create entries for subagent conversations and for conversations gone
+ * since, which nobody can open. A profile whose list is not loaded has none.
  */
-export function profileAttention(profileId: string, ids?: readonly string[]): { total: number; failed: number } {
-  let total = 0;
-  let failed = 0;
-  for (const id of ids ?? Object.keys(attentionState.value[profileId] ?? {})) {
-    const kind = attention(profileId, id);
+export function attentionRows(profileId: string): AttentionRow[] {
+  const rows: AttentionRow[] = [];
+  for (const conversation of profileStore(profileId).conversations.value) {
+    const kind = attention(profileId, conversation.id);
     if (kind) {
-      total++;
-      failed += kind === "failed" ? 1 : 0;
+      rows.push({ conversation, kind });
     }
   }
-  return { total, failed };
+  const at = (r: AttentionRow) => Date.parse(r.conversation.last_activity_at ?? "") || 0;
+  return rows.sort((a, b) => at(b) - at(a));
+}
+
+/** profileAttention counts the conversations of a profile that need the owner: the tile, its dot and the agent menu. */
+export function profileAttention(profileId: string): number {
+  return attentionRows(profileId).length;
 }

@@ -249,6 +249,7 @@ test("reconnect keeps selection, draft and scroll; the tile says Offline; no ban
 
 test("an inactive profile with a failed run shows a dot on the tile and no toast", async () => {
   const root = await mount();
+  lists.other[0].last_run = { id: "or2", status: "failed" };
   fire(event("other", "o1", "run.started", { run_id: "or2" }));
   fire(event("other", "o1", "run.finished", { run_id: "or2", status: "failed" }));
   await until(() => root.querySelector(".tile .dot.new"));
@@ -274,8 +275,9 @@ test("the attention watermark survives a reload", async () => {
   let root = await mount();
   lists.default[1].last_run = { id: "r5", status: "completed" };
   fire(event("default", "c2", "run.started", { run_id: "r5" }));
-  fire(event("default", "c2", "run.finished", { run_id: "r5", status: "completed" }));
-  fire(event("default", "c1", "message.appended", { id: 41, role: "assistant" }));
+  fire(event("default", "c2", "run.finished", { run_id: "r5", status: "completed", notice: "reply" }));
+  lists.default[0] = { ...lists.default[0], active: false, last_run: { id: "r1", status: "completed" } };
+  fire(event("default", "c1", "run.finished", { run_id: "r1", status: "completed", notice: "reply" }));
   await until(() => conv(root, "c2").classList.contains("unread") && conv(root, "c1").classList.contains("unread"));
   row(root, "c2").click();
   await until(() => !conv(root, "c2").classList.contains("unread"));
@@ -352,4 +354,92 @@ test("on Now no conversation row looks selected; the resizer is keyboard-operabl
   setPref("sidebarWidth", 320);
   setPref("panelWidth", 480);
   expect(panelMode.value).toBe("overlay"); // main would be 1240 - 320 - 480 = 440 < 632
+});
+
+test("another agent's line: two separate targets, the list unfolds in place, a row opens its chat", async () => {
+  lists.other.push(conversation("o2", { title: "a very long conversation title that does not fit the narrow sidebar line", last_run: { id: "or3", status: "completed" } }));
+  const root = await mount();
+  await until(() => calls.includes("Conversations:other"));
+  expect(root.querySelector(".attn")).toBeNull();
+  expect(root.querySelector(".tile .dot.new")).toBeNull();
+
+  // Subagent conversations of the other agent are not listed and never light it.
+  fire(event("other", "child", "run.started", { run_id: "k1" }));
+  fire(event("other", "child", "run.finished", { run_id: "k1", status: "completed" }));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(root.querySelector(".attn")).toBeNull();
+  expect(root.querySelector(".tile .dot.new")).toBeNull();
+
+  fire(event("other", "o1", "run.finished", { run_id: "or1", status: "completed", notice: "reply" }));
+  lists.other[1].last_run = { id: "or4", status: "failed" };
+  fire(event("other", "o2", "run.started", { run_id: "or4" }));
+  fire(event("other", "o2", "run.finished", { run_id: "or4", status: "failed" }));
+  const line = await until(() => root.querySelector<HTMLElement>(".attn") && root.querySelector(".attn .count")?.textContent === "2" && root.querySelector<HTMLElement>(".attn"));
+  expect(root.querySelector(".tile .dot.new")).not.toBeNull();
+  const [agent, toggle] = Array.from(line.querySelectorAll<HTMLButtonElement>(".attn-line > button"));
+  expect(agent.getAttribute("aria-label")).toBe("Switch to Other");
+  expect(toggle.getAttribute("aria-label")).toBe("Other: 2 conversations need you");
+  expect(toggle.hasAttribute("aria-controls")).toBe(false);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+  toggle.click();
+  await until(() => toggle.getAttribute("aria-expanded") === "true");
+  const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+  const rows = Array.from(list.querySelectorAll<HTMLButtonElement>(".attn-row"));
+  expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
+    "other-1 · New reply · now",
+    "a very long conversation title that does not fit the narrow sidebar line · Run failed · now",
+  ]);
+  // Unfolding is not reading.
+  expect(line.querySelector(".count")!.textContent).toBe("2");
+
+  rows[1].click();
+  const { activeProfileId, activeStore } = await import("../src/state/profile");
+  await until(() => activeProfileId.value === "other" && activeStore.value.selected.value === "o2");
+  // Only the opened conversation is seen; the switch clears nothing else.
+  const { profileAttention, attention } = await import("../src/state/attention");
+  await until(() => !attention("other", "o2"));
+  expect(attention("other", "o1")).toBe("unread");
+  expect(profileAttention("other")).toBe(1);
+  expect(root.querySelector(".attn")).toBeNull();
+});
+
+test("the agent name switches agents like the menu and clears nothing", async () => {
+  const root = await mount();
+  await until(() => calls.includes("Conversations:other"));
+  fire(event("other", "o1", "run.finished", { run_id: "or1", status: "completed", notice: "reply" }));
+  const agent = await until(() => root.querySelector<HTMLButtonElement>(".attn-agent"));
+  agent.click();
+  const { activeProfileId } = await import("../src/state/profile");
+  await until(() => activeProfileId.value === "other");
+  const { attention } = await import("../src/state/attention");
+  expect(attention("other", "o1")).toBe("unread");
+  // The previous agent has nothing to show.
+  expect(root.querySelector(".attn")).toBeNull();
+});
+
+test("another agent's list read in the background restores its last conversation only once it is active", async () => {
+  let root = await mount();
+  await until(() => calls.includes("Conversations:other"));
+  let profile = await import("../src/state/profile");
+  let data = await import("../src/shell/data");
+  data.switchProfile("other");
+  await until(() => row(root, "o1"));
+  row(root, "o1").click();
+  await until(() => profile.activeStore.value.selected.value === "o1");
+  data.switchProfile("default");
+  await until(() => profile.activeProfileId.value === "default");
+
+  dispose!();
+  dispose = null;
+  document.body.innerHTML = "";
+  vi.resetModules();
+  installBridge();
+  root = await mount();
+  profile = await import("../src/state/profile");
+  data = await import("../src/shell/data");
+  await until(() => calls.includes("Conversations:other") && data.listsLoaded.value.some((k) => k.endsWith("/other")));
+  expect(profile.profileStore("other").selected.value).toBeNull();
+  data.switchProfile("other");
+  await until(() => profile.activeStore.value.selected.value === "o1");
 });

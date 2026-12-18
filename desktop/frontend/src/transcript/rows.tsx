@@ -279,7 +279,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   const newest = store.newest.value;
   useEffect(() => {
     if (newest > 0) {
-      seen(profile.profileId, conversation.id, newest, conversation.last_run?.id ?? "");
+      seen(profile.profileId, conversation.id, newest, conversation.last_run);
     }
   }, [newest]);
   const items = store.items.value;

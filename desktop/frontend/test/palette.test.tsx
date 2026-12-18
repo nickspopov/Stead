@@ -303,7 +303,7 @@ test("⌘K finds an empty conversation by title beyond the first two pages", asy
 });
 
 test("an empty query lists needs-you, recent and running work; a running shell opens its conversation and panel", async () => {
-  const unread = { seen: { messageId: 0, runId: "" }, known: { messageId: 5, runId: "", status: "" }, quiet: "", marks: [] };
+  const unread = { seen: { messageId: 0, runId: "" }, known: { messageId: 5, runId: "", status: "" }, quiet: "", marks: ["reply:r9"] };
   localStorage.setItem("stead.attention.v1", JSON.stringify({ default: { c2: unread } }));
   const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
   conversations = [conversation("c1", { title: "core", last_activity_at: ago(5) }), conversation("c2", { title: "Astra review", last_activity_at: ago(40) }), conversation("c3", { title: "old", last_activity_at: ago(300) })];

@@ -76,12 +76,14 @@ let opening = 0;
  * a conversation no longer listed. While a dialog is open (it may hold a draft), or while a voice call
  * runs and the target belongs to another agent (switching would end the call), the notice offers Open,
  * which checks everything again. A later click, or the owner navigating while the list loads, wins.
+ * The agent tile's attention rows open conversations through it too; only the notice wording differs.
  */
-export async function openNotice(target: NoticeTarget): Promise<void> {
+export async function openNotice(target: NoticeTarget, from: "notification" | "attention" = "notification"): Promise<void> {
   const ticket = ++opening;
   notice.value = null;
   const { profile_id: profileId, conversation_id: id } = target;
-  const gone = () => (notice.value = { text: "This notification's conversation is no longer available." });
+  const what = from === "notification" ? "this notification" : "this conversation";
+  const gone = () => (notice.value = { text: from === "notification" ? "This notification's conversation is no longer available." : "This conversation is no longer available." });
   if (target.generation !== generation.value || isArchive(id)) {
     gone();
     return;
@@ -101,7 +103,7 @@ export async function openNotice(target: NoticeTarget): Promise<void> {
   if (!profile || !conversation) {
     const known = profiles.value.find((p) => p.id === profileId);
     if (known && !profile) {
-      notice.value = { text: `${known.name} is ${stateOf(known)}; start it to open this notification.` };
+      notice.value = { text: `${known.name} is ${stateOf(known)}; start it to open ${what}.` };
     } else {
       gone();
     }
@@ -115,7 +117,7 @@ export async function openNotice(target: NoticeTarget): Promise<void> {
       ? `${label} belongs to another agent; end the voice call, then Open.`
       : "";
   if (wait) {
-    notice.value = { text: wait, action: { label: "Open", run: () => void openNotice(target) } };
+    notice.value = { text: wait, action: { label: "Open", run: () => void openNotice(target, from) } };
     return;
   }
   if (other) {

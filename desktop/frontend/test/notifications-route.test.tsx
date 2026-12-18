@@ -283,8 +283,9 @@ test("while the list loads, a later click wins", async () => {
   const t = await load();
   t.selectConversation("a2");
   let release!: () => void;
+  lists.juniper = [...lists.juniper, conversation("j3")];
   hold.juniper = new Promise((r) => (release = r));
-  const first = t.openNotice({ generation: 1, ...at("juniper", "j1") });
+  const first = t.openNotice({ generation: 1, ...at("juniper", "j3") });
   const second = t.openNotice({ generation: 1, ...at("juniper", "j2") });
   release();
   await Promise.all([first, second]);
@@ -296,8 +297,10 @@ test("while the list loads, the owner's own navigation wins", async () => {
   const t = await load();
   t.selectConversation("a2");
   let release!: () => void;
+  // Another agent's list is loaded at attach; a conversation it does not list yet is read first.
+  lists.juniper = [...lists.juniper, conversation("j3")];
   hold.juniper = new Promise((r) => (release = r));
-  const late = t.openNotice({ generation: 1, ...at("juniper", "j2") });
+  const late = t.openNotice({ generation: 1, ...at("juniper", "j3") });
   t.selectConversation("a1");
   release();
   await late;

@@ -5,10 +5,17 @@
 ### Changes by default
 
 - Notifications remain off until enabled. On macOS 12 or later, Desktop offers **Show previews** checked before first enable. If notifications were already on, previews stay off until you select them in Settings.
+- Desktop and web refresh the conversation lists of other running agents on connection and on relevant changes. The attention indicator counts only conversations you can open. It does not poll or read their transcripts.
 
 ### Added
 
+- A line below the agent tile shows other agents with conversations that need attention. Select a name to switch agents, or expand the count to see what happened and jump directly to a chat. Expanding the list does not mark anything as read.
 - With previews on, macOS receives the agent and conversation names plus up to 180 characters of the specific reply. Failed runs show the conversation name without error details. macOS can keep previews in Notification Center and show them on the lock screen. With previews off, Desktop does not request the text and keeps banners generic.
+
+### Fixed
+
+- Hidden subagents and conversations no longer listed cannot keep the attention dot lit. Opening the conversation clears the failure signal without hiding the failure in the transcript. Watching a run start does not mark its outcome as seen.
+- Tool output and child results are not new replies. A run that ended while the app was closed can show as finished without claiming it replied.
 
 ## v0.2.13-alpha
 
