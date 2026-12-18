@@ -174,6 +174,9 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 	for pattern, handle := range s.liveRoutes(network) {
 		scoped[pattern] = handle
 	}
+	if !network {
+		scoped["GET /conversations/{id}/runs/{run}/notification-preview"] = s.notificationPreview
+	}
 	for pattern, handle := range scoped {
 		method, path, _ := strings.Cut(pattern, " ")
 		if network && hostPathRoutes[pattern] {
