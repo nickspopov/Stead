@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/localclient"
+)
+
+// The event identifies exactly one committed run or visible Resident item.
+// Its content is read privately, never sent through the window event bridge.
+type liveNotice struct {
+	run    string
+	failed bool
+	reply  *localapi.ResidentReplyPayload
+}
+
+func (e liveNotice) generic() string {
+	if e.failed {
+		return "Run failed"
+	}
+	return "New reply"
+}
+
+func (n *notifications) cancelPreviews() {
+	if n.cancelPreview != nil {
+		n.cancelPreview()
+		n.previewCtx, n.cancelPreview = nil, nil
+	}
+	invalidatePendingNotifications()
+}
+
+// preparePreview runs off the subscription and window threads. Only an
+// authorized, still-current opt-in can release content to Notification Center.
+func (a *App) preparePreview(scope context.Context, c *localclient.Client, token string, target noticeTarget, agent string, event liveNotice) {
+	n := &a.notices
+	ctx, cancel := context.WithTimeout(scope, 3*time.Second)
+	defer cancel()
+	var title, text string
+	authorized := scope.Err() == nil && n.permission(false) == "authorized"
+	if authorized && c != nil && ctx.Err() == nil {
+		title, text = event.preview(ctx, c, target.ConversationID)
+		// The owner could have revoked permission during the socket read.
+		authorized = scope.Err() == nil && n.permission(false) == "authorized"
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c != nil {
+		n.pending--
+	}
+	if !authorized || scope.Err() != nil || n.routes[token] != target || !n.enabled {
+		delete(n.routes, token)
+		return
+	}
+	body := event.generic()
+	if n.previews && !n.failed && ctx.Err() == nil && title != "" {
+		agent += " · " + title
+		if text != "" {
+			body = text
+		}
+	}
+	n.post(token, agent, body, n.reading == target)
+}
+
+// As in the sidebar, a raw Slack mention is not a useful conversation name.
+var slackTitleMention = regexp.MustCompile(`<@[A-Z0-9]+>\s*|<@[A-Z0-9]*…?$`)
+
+func (e liveNotice) preview(ctx context.Context, c *localclient.Client, conv string) (string, string) {
+	if p := e.reply; p != nil {
+		key := "f:" + strconv.FormatInt(p.MessageID, 10)
+		if p.Kind == localapi.ChatMessage {
+			key = "a:" + strconv.FormatInt(p.ActionSeq, 10)
+		}
+		page, err := c.ChatAround(ctx, conv, key, 1)
+		if err != nil || page.ConversationID != conv || len(page.Items) != 1 {
+			return "", ""
+		}
+		item := page.Items[0]
+		if item.Key != key || item.RunID != e.run || item.Kind != p.Kind || item.Audience != localapi.AudienceLocal ||
+			item.MessageID != p.MessageID || item.ActionID != p.ActionID || item.ActionSeq != p.ActionSeq {
+			return "", ""
+		}
+		if len(item.Artifacts) > 0 && (item.Text == nil || strings.TrimSpace(item.Text.Text) == "") {
+			return "Resident", "Sent media"
+		}
+		return replyPreview("Resident", item.Text)
+	}
+	v, err := c.NotificationPreview(ctx, conv, e.run)
+	if err != nil || v.ConversationID != conv || v.RunID != e.run || (v.Origin != localapi.OriginLocal && v.Origin != localapi.OriginSlack) {
+		return "", ""
+	}
+	title := v.Title
+	if v.Resident {
+		title = "Resident"
+	} else if v.Origin == localapi.OriginSlack {
+		title = slackTitleMention.ReplaceAllString(title, "")
+	}
+	if v.Status == "failed" && e.failed {
+		return previewTitle(title), ""
+	}
+	if v.Status != "completed" || e.failed || v.Resident {
+		return "", ""
+	}
+	return replyPreview(previewTitle(title), v.Text)
+}
+
+func replyPreview(title string, raw *localapi.BoundedText) (string, string) {
+	if title == "" || raw == nil {
+		return "", ""
+	}
+	text := previewText(raw.Text, raw.Truncated)
+	if text == "" {
+		return "", ""
+	}
+	return title, text
+}

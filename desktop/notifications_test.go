@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
@@ -60,7 +61,13 @@ func TestLateNotificationPermission(t *testing.T) {
 }
 
 func TestNotificationStream(t *testing.T) {
+	synctest.Test(t, testNotificationStream)
+}
+
+func testNotificationStream(t *testing.T) {
 	a := newApp("", filepath.Join(t.TempDir(), "home"))
+	a.ctx = t.Context()
+	a.notices.permission = func(bool) string { return "authorized" }
 	a.generation = 3
 	a.emit = func(Update) {}
 	n := &a.notices
@@ -82,6 +89,7 @@ func TestNotificationStream(t *testing.T) {
 		stream <- localclient.Update{Event: &localapi.Event{ProfileID: profile, ConversationID: "chat", Kind: kind, Payload: []byte(payload)}}
 		close(stream)
 		a.forward(g, stream)
+		synctest.Wait()
 	}
 	const reply = `{"notice":"reply","status":"completed","run_id":"r","content":"secret"}`
 	event(3, "p", "run.finished", reply)
@@ -97,8 +105,8 @@ func TestNotificationStream(t *testing.T) {
 	event(3, "p", "resident.reply", `{"kind":"reaction","action_id":"a","audience":"local"}`)
 	event(3, "p", "run.finished", reply)
 	event(3, "q", "run.finished", `{"notice":"failed","status":"failed","run_id":"r","error":"private"}`)
-	event(3, "q", "resident.reply", `{"kind":"message","action_id":"a","audience":"local"}`)
-	event(3, "q", "resident.reply", `{"kind":"final","message_id":4,"audience":"local"}`)
+	event(3, "q", "resident.reply", `{"kind":"message","action_id":"a","action_seq":1,"run_id":"r","audience":"local"}`)
+	event(3, "q", "resident.reply", `{"kind":"final","message_id":4,"run_id":"r","audience":"local"}`)
 	want := []banner{{"Pilot", "New reply", true}, {"Quill", "Run failed", false}, {"Quill", "New reply", false}, {"Quill", "New reply", false}}
 	if len(got) != len(want) || len(n.routes) != len(want) {
 		t.Fatal(got)

@@ -2,6 +2,7 @@
 #import <UserNotifications/UserNotifications.h>
 
 #include "_cgo_export.h"
+#include <os/lock.h>
 
 // wails build compiles cgo with -mmacosx-version-min=10.13, below the
 // UserNotifications APIs used here, so they sit behind availability checks.
@@ -125,6 +126,16 @@ static BOOL ownerReading(void) {
 	       ![window isMiniaturized] && ([window occlusionState] & NSWindowOcclusionStateVisible);
 }
 
+// The main queue may still have a request when consent or the attached
+// home changes. This fence covers the hop after Go's last validity check.
+static os_unfair_lock deliveryLock = OS_UNFAIR_LOCK_INIT;
+static unsigned long deliveryEpoch;
+void steadInvalidateNotifications(void) {
+	os_unfair_lock_lock(&deliveryLock);
+	deliveryEpoch++;
+	os_unfair_lock_unlock(&deliveryLock);
+}
+
 API_AVAILABLE(macos(11.0))
 static void post(NSString *token, NSString *title, NSString *body, BOOL reading) {
 	UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
@@ -132,16 +143,24 @@ static void post(NSString *token, NSString *title, NSString *body, BOOL reading)
 	content.body = body;
 	UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:token content:content trigger:nil];
 	[content release];
+	os_unfair_lock_lock(&deliveryLock);
+	unsigned long epoch = deliveryEpoch;
+	os_unfair_lock_unlock(&deliveryLock);
 	dispatch_async(dispatch_get_main_queue(), ^{
 		if (reading && ownerReading()) {
 			return;
 		}
-		[[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request
-		                                                       withCompletionHandler:^(NSError *error) {
-			if (error != nil) {
-				steadNotificationFailed();
-			}
-		}];
+		UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+		// Serialize only the handoff with invalidation, never its completion.
+		os_unfair_lock_lock(&deliveryLock);
+		if (epoch == deliveryEpoch) {
+			[center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+				if (error != nil) {
+					steadNotificationFailed();
+				}
+			}];
+		}
+		os_unfair_lock_unlock(&deliveryLock);
 	});
 }
 

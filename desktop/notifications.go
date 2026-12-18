@@ -1,27 +1,21 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Only the opt-in survives a launch. Notification Center sees a random
-// identifier, never a path, conversation id, error or message preview.
+// identifier for navigation, never a path or conversation id.
 type noticeTarget struct {
 	Generation     uint64 `json:"generation"`
 	ProfileID      string `json:"profile_id"`
 	ConversationID string `json:"conversation_id"`
-}
-
-type notificationState struct {
-	Enabled bool   `json:"enabled"`
-	Status  string `json:"status"`
 }
 
 // Protected by App.mu. Never hold it while waiting for macOS.
@@ -31,70 +25,21 @@ type notifications struct {
 	permission      func(bool) string
 	post            func(string, string, string, bool)
 	enabled, failed bool
+	previews        bool
+	previewCtx      context.Context
+	cancelPreview   context.CancelFunc
+	pending         int
 	reading         noticeTarget
 	profiles        map[string]string
 	routes          map[string]noticeTarget
 	order           []string
 }
 
-func (n *notifications) init(configPath string) {
-	n.path = configPath + ".notifications"
-	n.permission = notificationPermission
-	n.post = postNotification
-	data, _ := os.ReadFile(n.path)
-	n.enabled = string(data) == "on"
-}
-
 func (n *notifications) resetHome() {
+	n.cancelPreviews()
 	n.reading = noticeTarget{}
 	n.profiles = nil
 	n.routes, n.order = nil, nil
-}
-
-func (a *App) NotificationStatus() notificationState {
-	n := &a.notices
-	status := n.permission(false)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if n.failed && status == "authorized" {
-		status = "unavailable"
-	}
-	return notificationState{n.enabled, status}
-}
-
-// SetNotifications is the only permission request path, called by the
-// Settings control. A refusal never creates a new opt-in.
-func (a *App) SetNotifications(enable bool) (notificationState, error) {
-	n := &a.notices
-	a.mu.Lock()
-	n.change++
-	change := n.change
-	status := "off"
-	if enable {
-		a.mu.Unlock()
-		status = n.permission(true)
-		a.mu.Lock()
-	}
-	defer a.mu.Unlock()
-	// A late OS response cannot undo a later opt-out or shutdown.
-	if change != n.change || (enable && status != "authorized") {
-		return notificationState{n.enabled, status}, nil
-	}
-	if enable {
-		if err := os.MkdirAll(filepath.Dir(n.path), 0700); err != nil {
-			return notificationState{}, errors.New("cannot save notification preference")
-		}
-		if err := os.WriteFile(n.path, []byte("on"), 0600); err != nil {
-			return notificationState{}, errors.New("cannot save notification preference")
-		}
-	} else if err := os.Remove(n.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return notificationState{}, errors.New("cannot save notification preference")
-	}
-	n.enabled, n.failed = enable, false
-	if !enable {
-		n.routes, n.order = nil, nil
-	}
-	return notificationState{enable, status}, nil
 }
 
 func (a *App) ReadingChat(generation uint64, profile, conversation string) {
@@ -141,28 +86,30 @@ func (n *notifications) profileChanged(p localapi.Profile) {
 
 // Subscribe carries live events only. Lists, snapshots, resyncs and history
 // never enter this decision, even while the web view is suspended.
-func noticeBody(e *localapi.Event) string {
+func parseNotice(e *localapi.Event) liveNotice {
 	switch e.Kind {
 	case localapi.EventRunFinished:
 		var p localapi.RunPayload
 		if json.Unmarshal(e.Payload, &p) == nil && p.RunID != "" {
 			if p.Notice == "reply" && p.Status == "completed" {
-				return "New reply"
+				return liveNotice{run: p.RunID}
 			}
 			if p.Notice == "failed" && p.Status == "failed" {
-				return "Run failed"
+				return liveNotice{run: p.RunID, failed: true}
 			}
 		}
 	case localapi.EventResidentReply:
 		var p localapi.ResidentReplyPayload
-		if json.Unmarshal(e.Payload, &p) == nil && p.Audience == "local" && ((p.Kind == "message" && p.ActionID != "") || (p.Kind == "final" && p.MessageID > 0)) {
-			return "New reply"
+		if json.Unmarshal(e.Payload, &p) == nil && p.Audience == localapi.AudienceLocal && p.RunID != "" &&
+			((p.Kind == localapi.ChatMessage && p.ActionID != "" && p.ActionSeq > 0) || (p.Kind == localapi.ChatFinal && p.MessageID > 0)) {
+			return liveNotice{run: p.RunID, reply: &p}
 		}
 	}
-	return ""
+	return liveNotice{}
 }
 
-func (n *notifications) observe(generation uint64, e *localapi.Event) {
+func (a *App) observeNotice(generation uint64, e *localapi.Event) {
+	n := &a.notices
 	if e == nil || e.ProfileID == "" {
 		return
 	}
@@ -176,8 +123,8 @@ func (n *notifications) observe(generation uint64, e *localapi.Event) {
 	if !n.enabled || e.ConversationID == "" {
 		return
 	}
-	body := noticeBody(e)
-	if body == "" {
+	event := parseNotice(e)
+	if event.run == "" {
 		return
 	}
 	title := n.profiles[e.ProfileID]
@@ -196,5 +143,15 @@ func (n *notifications) observe(generation uint64, e *localapi.Event) {
 	token := rand.Text()
 	n.routes[token] = target
 	n.order = append(n.order, token)
-	n.post(token, title, body, n.reading == target)
+	var reader *localclient.Client
+	// Bound concurrent content reads, not alerts. Bursts still get
+	// permission-checked generic banners instead of queuing stale previews.
+	if n.previews && !n.failed && a.client != nil && n.pending < 8 && previewsSupported() {
+		n.pending++
+		reader = a.client.Profile(e.ProfileID)
+	}
+	if n.previewCtx == nil {
+		n.previewCtx, n.cancelPreview = context.WithCancel(a.ctx)
+	}
+	go a.preparePreview(n.previewCtx, reader, token, target, title, event)
 }

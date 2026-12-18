@@ -219,7 +219,10 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 				// The page may load after the first update; Home() reports it then.
 				a.state = u.State
 			}
-			a.notices.observe(generation, u.Event)
+			if u.State == localclient.StateReconnecting {
+				a.notices.cancelPreviews()
+			}
+			a.observeNotice(generation, u.Event)
 			a.emit(out)
 		}
 		a.mu.Unlock()

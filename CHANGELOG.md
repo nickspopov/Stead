@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.14-alpha
+
+### Changes by default
+
+- Notifications remain off until enabled. On macOS 12 or later, Desktop offers **Show previews** checked before first enable. If notifications were already on, previews stay off until you select them in Settings.
+
+### Added
+
+- With previews on, macOS receives the agent and conversation names plus up to 180 characters of the specific reply. Failed runs show the conversation name without error details. macOS can keep previews in Notification Center and show them on the lock screen. With previews off, Desktop does not request the text and keeps banners generic.
+
 ## v0.2.13-alpha
 
 ### Changes by default

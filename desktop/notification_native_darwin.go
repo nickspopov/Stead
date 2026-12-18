@@ -5,6 +5,7 @@ package main
 #include <stdlib.h>
 
 void steadInstallNotifications(void);
+void steadInvalidateNotifications(void);
 const char *steadNotificationPermission(int request);
 void steadPostNotification(const char *token, const char *title, const char *body, int reading);
 */
@@ -36,6 +37,8 @@ func notificationPermission(request bool) string {
 	}
 	return C.GoString(C.steadNotificationPermission(r))
 }
+
+func invalidatePendingNotifications() { C.steadInvalidateNotifications() }
 
 // postNotification shows a banner whose request identifier is token, also
 // while Stead is in front. With reading set it is dropped when the owner is

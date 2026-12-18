@@ -12,6 +12,8 @@ func installNotifications(click func(token string), failure func()) {
 
 func notificationPermission(request bool) string { return "unavailable" }
 
+func invalidatePendingNotifications() {}
+
 func postNotification(token, title, body string, reading bool) {
 	go notificationFailure()
 }
