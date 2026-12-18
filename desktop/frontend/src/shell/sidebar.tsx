@@ -2,14 +2,16 @@
 // three destinations, the conversation list and host resources at the bottom.
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Conversation } from "../bridge/types";
+import { generation } from "../bridge/events";
+import type { Conversation, Profile } from "../bridge/types";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
-import { attention, attentionState, profileAttention, type AttentionKind } from "../state/attention";
+import { openNotice } from "../notifications/route";
+import { attention, attentionRows, attentionState, profileAttention, type AttentionKind } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/icons";
-import { Count } from "../ui/labels";
+import { Avatar, Count } from "../ui/labels";
 import { List } from "../ui/List";
 import { Mark } from "../ui/Mark";
 import { Menu, type MenuItem } from "../ui/Popover";
@@ -39,9 +41,10 @@ export function AgentTile() {
   // A host profile that is not running says its lifecycle state instead of Offline.
   const { word, rest } =
     lifecycle === "running" || connection.value !== "connected"
-      ? stateSentence({ online, running: titles, subagents: slots.counts.subagents?.() ?? 0, needYou: profileAttention(store.profileId, store.conversations.value.map((c) => c.id)).total })
+      ? stateSentence({ online, running: titles, subagents: slots.counts.subagents?.() ?? 0, needYou: profileAttention(store.profileId) })
       : { word: lifecycle[0].toUpperCase() + lifecycle.slice(1), rest: "" };
-  const others = list.filter((p) => p.id !== activeProfileId.value).some((p) => profileAttention(p.id).total > 0);
+  // Another running agent with listed conversations that need the owner: the dot, the menu hint and a line each.
+  const others = list.filter((p) => p.id !== activeProfileId.value && stateOf(p) === "running" && profileAttention(p.id) > 0);
   const items: MenuItem[] = [
     { id: "agent", icon: "info", label: "Agent details…", hint: phone.value ? undefined : "⌘,", onSelect: () => (agentOpen.value = true) },
     { id: "settings", icon: "sliders", label: "Settings", onSelect: () => (settingsOpen.value = true) },
@@ -53,7 +56,7 @@ export function AgentTile() {
       label: p.name,
       checked: p.id === activeProfileId.value,
       hint:
-        [stateHint(p), p.id !== activeProfileId.value && profileAttention(p.id).total > 0 ? "needs you" : "", !phone.value && i < 9 ? `⌥⌘${i + 1}` : ""].filter(Boolean).join(" · ") ||
+        [stateHint(p), others.includes(p) ? "needs you" : "", !phone.value && i < 9 ? `⌥⌘${i + 1}` : ""].filter(Boolean).join(" · ") ||
         undefined,
       onSelect: () => switchProfile(p.id),
     })),
@@ -70,11 +73,72 @@ export function AgentTile() {
             {titles.length && word === "Working" ? ` · ${titles.length} active` : rest}
           </span>
         </span>
-        {others && <span class="dot new" aria-label="Another agent needs attention" />}
+        {others.length > 0 && <span class="dot new" aria-label="Another agent needs attention" />}
         <Icon name="chevronUpDown" size={14} />
       </button>
       {open && <Menu label="Agent" items={items} anchor={tile.current} onClose={() => setOpen(false)} />}
+      {others.length > 0 && (
+        <div class="attn-stack">
+          {others.map((p) => (
+            <AgentAttention key={p.id} profile={p} />
+          ))}
+        </div>
+      )}
     </>
+  );
+}
+
+const reasons: Record<AttentionKind, string> = { failed: "Run failed", finished: "Run finished", unread: "New reply" };
+
+/**
+ * AgentAttention is the line under the tile for another agent whose conversations
+ * need the owner. The agent's name switches to it as the agent menu does; the
+ * count unfolds the conversations in place, and opening one is seeing it.
+ */
+function AgentAttention({ profile }: { profile: Profile }) {
+  const [open, setOpen] = useState(false);
+  const rows = attentionRows(profile.id);
+  const list = `attention-${profile.id}`;
+  const count = `${rows.length} ${rows.length === 1 ? "conversation needs" : "conversations need"} you`;
+  const label = `${profile.name}: ${count}`;
+  return (
+    <section class={`attn${open ? " open" : ""}`} aria-label={label}>
+      <div class="attn-line">
+        <button type="button" class="attn-agent" aria-label={`Switch to ${profile.name}`} onClick={() => switchProfile(profile.id)}>
+          <Avatar name={profile.name} size={20} />
+          <b class="t1">{profile.name}</b>
+        </button>
+        <button type="button" class="attn-toggle" aria-label={label} aria-expanded={open} aria-controls={open ? list : undefined} onClick={() => setOpen(!open)}>
+          <Count n={rows.length} />
+          <Icon name="chevronDown" size={12} />
+        </button>
+      </div>
+      {open && (
+        <ul id={list} class="attn-list">
+          {rows.map(({ conversation: c, kind }) => {
+            const title = conversationTitle(c, profile.id);
+            const when = relative(c.last_activity_at);
+            return (
+              <li key={c.id}>
+                <button
+                  type="button"
+                  class="attn-row"
+                  aria-label={`${title} · ${reasons[kind]}${when ? ` · ${when}` : ""}`}
+                  onClick={() => void openNotice({ generation: generation.value, profile_id: profile.id, conversation_id: c.id }, "attention")}
+                >
+                  <span class={`dot ${kind === "failed" ? "err" : "new"}`} aria-hidden="true" />
+                  <span class="attn-text">
+                    <span class="t1">{title}</span>
+                    <small class={kind === "failed" ? "err" : undefined}>{reasons[kind]}</small>
+                  </span>
+                  <span class="attn-time num">{when}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 

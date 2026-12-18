@@ -387,8 +387,36 @@ function navigationScenario(): Scenario {
   };
 }
 
+/**
+ * attention: Juniper, the other agent, has three conversations that need the owner (two replies, one failed
+ * run); a finished subagent, tool output and a Slack-only run raise nothing. The preview's agents share one conversation list.
+ */
+function attentionScenario(): Scenario {
+  const s = navigationScenario();
+  const d = s.daemon;
+  return {
+    ...s,
+    after: () => {
+      s.after?.();
+      d.emit("child-1", "run.started", { run_id: "k1" }, "juniper");
+      d.emit("child-1", "run.finished", { run_id: "k1", status: "completed" }, "juniper");
+      d.emit("c-release", "run.finished", { run_id: "r-j1", status: "completed", notice: "reply" }, "juniper");
+      d.emit("c-yesterday", "run.finished", { run_id: "r-j2", status: "completed", notice: "reply" }, "juniper");
+      // Tool output and a Slack-only run are not replies.
+      d.emit("c-slack-ch", "message.appended", { id: 9002 }, "juniper");
+      d.emit("c-slack-ch", "run.finished", { run_id: "r-j3", status: "completed" }, "juniper");
+      const failed = d.conversations.get("c-research")!.meta;
+      failed.last_run = { id: "r-j", status: "failed" };
+      failed.last_activity_at = new Date(Date.now() - 8 * 60_000).toISOString();
+      d.emit("c-research", "run.started", { run_id: "r-j" }, "juniper");
+      d.emit("c-research", "run.finished", { run_id: "r-j", status: "failed" }, "juniper");
+    },
+  };
+}
+
 export const scenarios: Record<string, () => Scenario> = {
   navigation: navigationScenario,
+  attention: attentionScenario,
   agents: agentsScenario,
   "long-run": longRunScenario,
   running: runningScenario,

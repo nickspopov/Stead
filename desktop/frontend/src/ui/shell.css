@@ -22,6 +22,27 @@
 .tile-state{font:var(--t-small)}
 .tile-state em{font-style:normal}
 .tile-state em.working{color:var(--accent)}
+/* another agent's conversations that need the owner, under the tile: the name switches agents, the count unfolds the list */
+.attn-stack{display:flex;flex-direction:column;gap:var(--s2);flex:none;max-height:40vh;overflow:auto;margin:0 var(--s2) var(--s2)}
+.attn{flex:none;border:1px solid var(--fill-accent);border-radius:var(--r-md);background:color-mix(in srgb,var(--fill-accent) 50%,transparent);overflow:hidden}
+.attn-line{display:flex;align-items:center;height:var(--row)}
+.attn-agent,.attn-toggle,.attn-row{display:flex;align-items:center;border:0;background:none;color:var(--text);text-align:left;transition:background-color var(--d-fast) var(--ease)}
+.attn-agent{gap:var(--s2);flex:1 1 0;min-width:0;height:100%;padding:0 var(--s2)}
+.attn-agent b{font:var(--t-small);font-weight:600}
+.attn-toggle{gap:var(--s1);flex:none;height:100%;padding:0 var(--s2);color:var(--text-2)}
+.attn-toggle .count{color:var(--accent);background:var(--fill-accent)}
+.attn-toggle .icon{transition:transform var(--d-fast) var(--ease)}
+.attn.open .attn-toggle .icon{transform:rotate(180deg)}
+.attn-agent:hover,.attn-toggle:hover,.attn-row:hover{background:var(--fill-hover)}
+.attn-agent:focus-visible,.attn-toggle:focus-visible,.attn-row:focus-visible{box-shadow:var(--focus-inset)}
+.attn-list{margin:0;padding:0;list-style:none;max-height:calc(5 * (var(--row) + var(--s4)));overflow:auto}
+.attn-list li{border-top:1px solid var(--line)}
+.attn-row{align-items:flex-start;gap:var(--s2);width:100%;padding:var(--s2)}
+.attn-row .dot{margin-top:calc((1lh - var(--dot)) / 2)}
+.attn-text{display:flex;flex-direction:column;flex:1 1 0;min-width:0;font:var(--t-small)}
+.attn-text small{font:var(--t-caption);color:var(--text-2)}
+.attn-text small.err{color:var(--err)}
+.attn-time{flex:none;font:var(--t-caption);color:var(--text-3);line-height:inherit}
 .nav{display:flex;flex-direction:column;flex:none;padding:0 var(--s2) var(--s2)}
 .nav-item{display:flex;align-items:center;gap:var(--s2);width:100%;height:var(--row);padding:0 var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text-2);text-align:left;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
 .nav-item:hover{background:var(--fill-hover)}
