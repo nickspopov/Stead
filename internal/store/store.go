@@ -437,6 +437,12 @@ func (s *Store) AppendBatch(ctx context.Context, conversationID string, messages
 // AppendBatchStates is AppendBatch that also writes states in the same
 // transaction, so a step's rows and the state it accepts commit together.
 func (s *Store) AppendBatchStates(ctx context.Context, conversationID string, messages []Message, states map[string]json.RawMessage) ([]int64, error) {
+	return s.AppendBatchWith(ctx, conversationID, messages, func([]int64) (map[string]json.RawMessage, error) { return states, nil })
+}
+
+// AppendBatchWith is AppendBatchStates for states that name the new rows:
+// states receives their IDs inside the transaction.
+func (s *Store) AppendBatchWith(ctx context.Context, conversationID string, messages []Message, states func(ids []int64) (map[string]json.RawMessage, error)) ([]int64, error) {
 	for _, message := range messages {
 		if err := validMessage(message); err != nil {
 			return nil, err
@@ -461,7 +467,10 @@ func (s *Store) AppendBatchStates(ctx context.Context, conversationID string, me
 		}
 	}
 	if err == nil {
-		err = putStatesTx(ctx, tx, states)
+		var values map[string]json.RawMessage
+		if values, err = states(ids); err == nil {
+			err = putStatesTx(ctx, tx, values)
+		}
 	}
 	if err == nil {
 		err = tx.Commit()
