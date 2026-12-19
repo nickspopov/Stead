@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Mermaid diagrams render in the macOS app. The sandboxed diagram page now allows the app's own scheme for its scripts, which WebKit did not match to 'self'. A diagram first drawn in a hidden card now renders at its real size once shown.
+
 ## v0.2.14-alpha
 
 ### Changes by default

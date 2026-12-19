@@ -13,7 +13,14 @@ interface Request {
 
 let count = 0;
 
+// Inside a hidden card the frame has no layout, so the height measured after
+// drawing is 0; drawing waits until the frame is laid out.
+function laidOut(): Promise<void> {
+  return window.innerWidth > 0 ? Promise.resolve() : new Promise((done) => window.addEventListener("resize", () => done(), { once: true }));
+}
+
 async function draw(req: Request): Promise<void> {
+  await laidOut();
   // The frame's scheme must equal the embedder's, else the browser paints an opaque canvas behind the diagram.
   document.documentElement.style.colorScheme = req.dark ? "dark" : "light";
   mermaid.initialize({

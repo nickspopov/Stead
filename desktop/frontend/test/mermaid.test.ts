@@ -7,6 +7,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { renderMarkdown } from "../src/markdown/render";
 import { installMermaid, MermaidCard, maxSourceBytes } from "../src/markdown/mermaid";
 
+const fsModule = "node:fs";
+const { readFileSync } = (await import(fsModule)) as { readFileSync(path: string, encoding: "utf8"): string };
+
 let root: HTMLElement;
 
 beforeEach(() => {
@@ -93,4 +96,11 @@ test("installMermaid upgrades rendered fences and unmounts replaced cards", asyn
   await new Promise((r) => setTimeout(r, 0));
   expect(md.querySelector(".mermaid-card")).toBeNull();
   dispose();
+});
+
+test("mermaid.html allows the app scheme for its module scripts", () => {
+  // The sandboxed page has an opaque origin; WKWebView matches 'self' to nothing for wails://.
+  const page = readFileSync("mermaid.html", "utf8"); // npm test runs in desktop/frontend
+  const csp = /Content-Security-Policy" content="([^"]+)"/.exec(page)![1];
+  expect(csp.split(";").map((d) => d.trim()).find((d) => d.startsWith("script-src"))).toBe("script-src 'self' wails://wails/assets/");
 });
