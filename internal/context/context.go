@@ -23,7 +23,8 @@ import (
 
 type Source interface {
 	Snapshot(context.Context) (memory.Snapshot, error)
-	ChangesAt(context.Context, string, string) (memory.Changes, error)
+	SnapshotAt(context.Context, string) (memory.Snapshot, error)
+	Revision(context.Context) (string, error)
 }
 
 type State interface {
@@ -172,7 +173,10 @@ func (b Budget) Level() int {
 }
 
 type Manifest struct {
+	// MemorySHA is the memory revision tool reads are pinned to. For the
+	// Resident MemoryBase is the one its system text shows.
 	MemorySHA      string  `json:"memorySHA"`
+	MemoryBase     string  `json:"memoryBase,omitempty"`
 	PromptVersion  string  `json:"promptVersion"`
 	HistoryIDs     []int64 `json:"historyIDs"`
 	SummaryID      int64   `json:"summaryId,omitempty"`
@@ -192,12 +196,11 @@ type Manifest struct {
 
 type Assembly struct {
 	measure *systemMeasure
-	// Resident-only inputs for checking whether the accepted prefix is reusable.
-	MemoryChanged bool
-	Notes         string
-	System        string
-	History       []store.Message
-	Manifest      Manifest
+	// Notes are the session notes the Resident's system text shows.
+	Notes    string
+	System   string
+	History  []store.Message
+	Manifest Manifest
 	// Warning is a host notice for the model with this request: compaction
 	// is near, or automatic compaction stopped. Notice names it; the caller
 	// reports delivery with Manager.Delivered.

@@ -176,6 +176,7 @@ func (e *Engine) prewarmResident(ctx context.Context, now time.Time) error {
 			} else {
 				w.at = now.UTC()
 				w.cancel = nil
+				s.warmHit = w.at
 			}
 			s.warmReason = reason
 		}
@@ -195,16 +196,14 @@ func (e *Engine) prewarmResident(ctx context.Context, now time.Time) error {
 	if !ok {
 		return nil
 	}
-	notes, err := e.Context.Notes(ctx, id)
-	if err != nil || notes != w.notes {
+	// The prefix holds the pinned memory and notes, not the current ones:
+	// commits since the turn arrive as later rows and leave it intact.
+	cursor, found, err := e.Context.MemoryCursor(ctx, id)
+	if err != nil || !found || cursor.Base != w.revision || cursor.Notes != w.notes {
 		return err
 	}
 	base, err := e.residentPrompt(ctx, id, cfg, w.state.Settings)
 	if err != nil || base != w.base {
-		return err
-	}
-	rev, err := e.Memory.Revision(ctx)
-	if err != nil || rev != w.revision {
 		return err
 	}
 	var reserved PrewarmUsage

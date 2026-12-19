@@ -304,8 +304,7 @@ func TestPrewarmReplaysFinalAcceptedRequestOnly(t *testing.T) {
 	}
 }
 
-// After a change to settings, model selection or Git memory the next real
-// prefix differs, so no maintenance request is paid for.
+// After a change to settings or model selection the next real prefix differs, so no maintenance request is paid for.
 func TestPrewarmSkipsChangedPrefix(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -329,9 +328,6 @@ func TestPrewarmSkipsChangedPrefix(t *testing.T) {
 		{"retention", func(f *warmFixture) error {
 			f.e.Config.CacheRetention = "short"
 			return nil
-		}},
-		{"memory", func(f *warmFixture) error {
-			return f.mem.Write(ctx, "facts.md", "# Facts\n\nA new fact.\n", "another conversation")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

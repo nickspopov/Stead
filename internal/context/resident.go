@@ -384,22 +384,18 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if cfg.NoCompaction {
 		return Assembly{}, errors.New("the Resident needs a context that Stead folds; this model's provider keeps its own")
 	}
-	snapshot, err := m.memory.Snapshot(ctx)
+	head, err := m.memory.Revision(ctx)
+	if err != nil {
+		return Assembly{}, fmt.Errorf("committed memory: %w", err)
+	}
+	snapshot, notes, err := m.pinnedMemory(ctx, id)
 	if err != nil {
 		return Assembly{}, fmt.Errorf("committed memory: %w", err)
 	}
 	if snapshot.Revision == "" || strings.TrimSpace(snapshot.Text) == "" {
 		return Assembly{}, errors.New("empty committed memory snapshot")
 	}
-	var notes string
-	if err = m.get(ctx, "context:notes:"+id, &notes); err != nil {
-		return Assembly{}, err
-	}
 	p, err := m.loadProjection(ctx, id)
-	if err != nil {
-		return Assembly{}, err
-	}
-	snapshot, err = m.residentMemory(ctx, p.Manifest.MemorySHA, snapshot)
 	if err != nil {
 		return Assembly{}, err
 	}
@@ -409,9 +405,8 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if err != nil {
 		return Assembly{}, err
 	}
-	a.Manifest.MemorySHA = snapshot.Revision
+	a.Manifest.MemorySHA, a.Manifest.MemoryBase = head, snapshot.Revision
 	a.Notes = notes
-	a.MemoryChanged = p.Manifest.MemorySHA != "" && p.Manifest.MemorySHA != snapshot.Revision
 	data, err := json.Marshal(projection{Manifest: a.Manifest, Measure: a.measure})
 	if err != nil {
 		return Assembly{}, err

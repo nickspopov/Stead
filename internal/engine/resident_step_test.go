@@ -657,6 +657,11 @@ func TestResidentFoldCallIsTheResidentAndInert(t *testing.T) {
 	}
 }
 
-func (*stepMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
-	return memory.Changes{From: from, To: to}, ctx.Err()
+func (m *stepMemory) SnapshotAt(ctx context.Context, revision string) (memory.Snapshot, error) {
+	return m.Snapshot(ctx)
+}
+
+func (m *stepMemory) Revision(ctx context.Context) (string, error) {
+	snapshot, err := m.Snapshot(ctx)
+	return snapshot.Revision, err
 }

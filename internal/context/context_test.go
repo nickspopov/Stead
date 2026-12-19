@@ -899,10 +899,16 @@ func TestNoCompactionReturnsWholeHistoryAndRefusesCompact(t *testing.T) {
 	}
 }
 
-func (*fixedMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
-	return memory.Changes{From: from, To: to}, ctx.Err()
+func (f *fixedMemory) SnapshotAt(ctx context.Context, revision string) (memory.Snapshot, error) {
+	return f.Snapshot(ctx)
 }
 
-func (staticMemory) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
-	return memory.Changes{From: from, To: to}, ctx.Err()
+func (f *fixedMemory) Revision(ctx context.Context) (string, error) {
+	return f.snapshot.Revision, ctx.Err()
 }
+
+func (m staticMemory) SnapshotAt(ctx context.Context, revision string) (memory.Snapshot, error) {
+	return m.Snapshot(ctx)
+}
+
+func (staticMemory) Revision(ctx context.Context) (string, error) { return "root", ctx.Err() }

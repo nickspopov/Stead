@@ -23,7 +23,7 @@ func TestResidentSystemPromptIsTheRootHouseWithoutSessionSections(t *testing.T) 
 				t.Errorf("Slack %v: resident house contains %q", slack, absent)
 			}
 		}
-		for _, rule := range []string{"A promise needs a wake-up", "A result that says queued, accepted or admitted means only that", "needs a grant the owner actually made, within its scope", "[python-state-restored], [host context].", "A child knows only its brief"} {
+		for _, rule := range []string{"A promise needs a wake-up", "A result that says queued, accepted or admitted means only that", "needs a grant the owner actually made, within its scope", "[python-state-restored], [host context], [host memory-update].", "A child knows only its brief"} {
 			if !strings.Contains(resident, rule) {
 				t.Errorf("Slack %v: resident house lacks %q", slack, rule)
 			}

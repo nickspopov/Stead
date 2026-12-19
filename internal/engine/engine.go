@@ -98,6 +98,7 @@ type Engine struct {
 	residentControl   residentControl
 	residentStopMu    sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
 	residentChangedMu sync.Mutex // order the state read and publication of resident.changed
+	memoryEventsMu    sync.Mutex // the Resident's memory cursor and its rows, resident_memory_events.go
 	// residentVoice holds the cancel funcs of in-flight Resident voice session
 	// requests by conversation; guarded by residentStopMu.
 	residentVoice map[string]map[*int]context.CancelFunc
@@ -118,6 +119,8 @@ type session struct {
 	prep       bool
 	waiting    int
 	warmReason string // current maintenance pause, guarded by e.mu
+	// warmHit is when a prewarm last found the whole prefix cached, guarded by e.mu.
+	warmHit time.Time
 }
 
 func (e *Engine) get(id string) *session {
@@ -395,6 +398,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	var overflowErr error
 	var rejectedTokens int
 	overflowRetried := false
+	// memoryPinned is set once the first step decided whether to rebase the
+	// Resident's memory snapshot.
+	memoryPinned := false
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
@@ -411,6 +417,19 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if _, err = next(ctx, run, false); err != nil {
 				return "", started, err
 			}
+		}
+		if resident != nil && e.Memory != nil {
+			var start *memoryStart
+			if !memoryPinned {
+				start = &memoryStart{prefix: memoryPrefix(config, runSystem)}
+				if start.cold, err = e.residentCacheCold(ctx, id, config, time.Now()); err != nil {
+					return "", started, err
+				}
+			}
+			if err = e.reconcileMemory(ctx, id, run, start); err != nil {
+				return "", started, err
+			}
+			memoryPinned = true
 		}
 		hostStarted := time.Now()
 		var history []store.Message
@@ -693,8 +712,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			e.observeMessages(id, run, []store.Message{assistant})
 			e.observeRun(ctx, EventRunFinished, id, run, "completed", replyNotice(route, assistant.Text))
 			prepared = resident
-			if resident != nil && len(routingAccept) == 0 && !notice.MemoryChanged && notes.size(history) == 0 {
-				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemorySHA, notice.Notes, runSystem)
+			if resident != nil && len(routingAccept) == 0 && notes.size(history) == 0 {
+				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemoryBase, notice.Notes, runSystem)
 			}
 			e.maybeReflect(context.WithoutCancel(ctx), id)
 			return assistant.Text, started, nil
@@ -1085,10 +1104,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		}
 		var revision string
 		revision, err = pinnedCommit(ctx, func() (string, error) {
-			return e.Memory.WriteAt(ctx, "", a.Path, a.Content, a.Message)
+			return e.Memory.WriteAt(ctx, "", a.Path, a.Content, withWriter(a.Message, id))
 		}, func(v memory.View, commit string) memory.View { return v.Wrote(commit, a.Path, a.Content) })
 		if err == nil {
 			e.observe(Event{Kind: EventMemoryCommitted})
+			e.noteMemoryChange(context.WithoutCancel(ctx))
 			err = e.noteReflectorCommit(ctx, id)
 		}
 		value = map[string]string{"revision": revision, "path": a.Path}
@@ -1112,10 +1132,11 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			return nil, err
 		}
 		_, err = pinnedCommit(ctx, func() (string, error) {
-			return e.Memory.DeleteAt(ctx, "", a.Path, a.Message)
+			return e.Memory.DeleteAt(ctx, "", a.Path, withWriter(a.Message, id))
 		}, func(v memory.View, commit string) memory.View { return v.Deleted(commit, a.Path) })
 		if err == nil {
 			e.observe(Event{Kind: EventMemoryCommitted})
+			e.noteMemoryChange(context.WithoutCancel(ctx))
 			err = e.noteReflectorCommit(ctx, id)
 		}
 		value = "committed"
@@ -1162,7 +1183,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		return raw, nil
 	case "session.notes.write":
 		if e.Context != nil {
-			err = e.Context.SetNotes(ctx, id, a.Content)
+			if err = e.Context.SetNotes(ctx, id, a.Content); err == nil {
+				e.noteMemoryChange(context.WithoutCancel(ctx))
+			}
 			value = "saved"
 			break
 		}

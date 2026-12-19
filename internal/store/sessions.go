@@ -222,7 +222,7 @@ func conversationStateKeys(id string) []string {
 	hashed := hex.EncodeToString(sum[:])
 	return []string{
 		"model/" + id, "cache-retention/" + id, "kernel/" + id, "notes/" + id, "process-generation/" + id,
-		"context:notes:" + id, "context:summary:" + id, "context:manifest:" + id, "context:projection:" + id, "context:pending:" + id, "context:compaction:" + id,
+		"context:notes:" + id, "context:summary:" + id, "context:manifest:" + id, "context:projection:" + id, "context:pending:" + id, "context:compaction:" + id, "context:memory-cursor:" + id,
 		"reflection:cursor:" + id, "reflection:child:" + id, "harness/v1/session/" + hashed, "continual/v1/goal/" + hashed,
 	}
 }

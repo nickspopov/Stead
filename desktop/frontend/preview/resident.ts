@@ -72,7 +72,7 @@ const notes: [keyof ResidentSettings["instructions"], string][] = [
   ["communication", "Communication: your final text answers the input it belongs to while automatic replies are on. Otherwise only an explicit message or reaction is published; silence is a valid outcome."],
   ["folding", "Folding: older history is folded into dated first-person summaries. The originals stay searchable and are the source for exact quotes."],
   ["recall", "Recall: search finds earlier messages of this and other allowed conversations; read the original before quoting it."],
-  ["memory", "Memory: the shared memory changes between your runs. New edits of other conversations are listed at your next run."],
+  ["memory", "Memory: the memory and notes in your prompt are pinned. Later commits, yours included, arrive as host memory-update messages."],
   ["heartbeat", "Heartbeat: a scheduled heartbeat is a real run. You may stay silent."],
   ["selfManagement", "Self-management: you can read and change your own settings and turn yourself off. You cannot turn yourself on."],
 ];

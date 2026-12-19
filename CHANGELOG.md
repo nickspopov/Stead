@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- The Resident's system prompt pins committed memory and session notes. A memory or notes commit by any writer no longer rewrites the prompt: it reaches the Resident as a `[host memory-update]` message appended to its history, so the cached prefix stays valid. The message is written when the commit lands if the Resident is idle, otherwise at its next step; it starts no run. Off writes nothing.
+- The pinned snapshot moves only when the prefix is rebuilt anyway: a new epoch, another base prompt, model or thinking level, a new binary, or a cache older than its retention (5 minutes short, 60 long) with no prewarm hit since. The first message after such a rebase names what changed.
+- Prewarm is armed after every completed Resident turn, including turns that wrote memory, and a later commit no longer cancels it.
+- Memory commits made through Stead carry a `Stead-Conversation: <id>` trailer.
+
+### Added
+
+- A memory-update message names each changed path with its writer as a class (you, another conversation, a subagent, reflection, an unknown writer). Changes by others carry their diff or new text; your own are named by path. When a fold covers such a message, the next one restates every change since the snapshot. One message is at most 12,000 characters; what does not fit is named with a pointer to read it.
+
 ## v0.2.15-alpha
 
 ### Changes by default

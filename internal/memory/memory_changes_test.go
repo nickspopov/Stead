@@ -41,18 +41,13 @@ func TestChangesAtListsNetPathsOfManyExternalEdits(t *testing.T) {
 		t.Fatalf("the deferred listing must stay unchanged:\n%s", current.Text)
 	}
 
-	want := "- AGREEMENT.md — new\n- human.md — deleted\n- notes/topic.md — changed\n- persona.md — changed\n"
+	want := "AGREEMENT.md new external AGREEMENT.md|human.md deleted external human removal|persona.md changed external persona.md|notes/topic.md changed external notes/topic.md|"
 	changes, err := m.ChangesAt(ctx, base.Revision, current.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changes.Text != want || changes.From != base.Revision || changes.To != current.Revision {
-		t.Fatalf("changes %+v, want text\n%s", changes, want)
-	}
-	for _, body := range []string{"REPLACED-RULE", "NEW-TERMS", "second body", "No personal facts"} {
-		if strings.Contains(changes.Text, body) {
-			t.Fatalf("changes carry file content %q", body)
-		}
+	if got := listed(changes); got != want || changes.From != base.Revision || changes.To != current.Revision || changes.Missing {
+		t.Fatalf("changes %+v, want\n%s\ngot\n%s", changes, want, got)
 	}
 
 	cancelled, cancel := context.WithCancel(ctx)
@@ -65,11 +60,11 @@ func TestChangesAtListsNetPathsOfManyExternalEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := reopened.ChangesAt(ctx, base.Revision, current.Revision)
-	if err != nil || again != changes {
+	if err != nil || listed(again) != listed(changes) {
 		t.Fatalf("retry after restart %+v %v, want %+v", again, err, changes)
 	}
 	same, err := m.ChangesAt(ctx, current.Revision, current.Revision)
-	if err != nil || same.Text != "" {
+	if err != nil || len(same.Files) != 0 {
 		t.Fatalf("unchanged revision %+v %v", same, err)
 	}
 }
@@ -91,29 +86,44 @@ func TestChangesAtSaysWhenTheEarlierRevisionIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changes.Text != "- Comparison unavailable: the earlier memory revision is no longer in the repository.\n" {
-		t.Fatalf("changes %q", changes.Text)
+	if !changes.Missing || len(changes.Files) != 0 {
+		t.Fatalf("changes %+v", changes)
 	}
 }
 
-func TestChangesAtIsBounded(t *testing.T) {
+func listed(c Changes) string {
+	var out strings.Builder
+	for _, f := range c.Files {
+		fmt.Fprintf(&out, "%s %s %s%s|", f.Path, f.Status, f.Conversation, f.Subject)
+	}
+	return out.String()
+}
+
+// The newest commit touching a path names its writer; DiffAt shows only hunks.
+func TestChangesAtNamesTheNewestWriterAndDiffAtShowsHunks(t *testing.T) {
 	ctx := context.Background()
 	m := fresh(t)
 	base := mustSnapshot(t, m)
-	files := map[string]string{}
-	for i := range 60 {
-		files[fmt.Sprintf("imports/batch/%03d-%s.md", i, strings.Repeat("x", 150))] = "body\n"
+	if err := m.Write(ctx, "persona.md", "# Persona\n\nFIRST\n", "first\n\n"+ConversationTrailer+": conv-a"); err != nil {
+		t.Fatal(err)
 	}
-	revision, err := m.CommitAt(ctx, base.Revision, files, nil, "bulk import")
+	if err := m.Write(ctx, "persona.md", "# Persona\n\nSECOND\n", "second\n\n"+ConversationTrailer+": conv-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Write(ctx, "notes/x.md", "x\n", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	current := mustSnapshot(t, m)
+	changes, err := m.ChangesAt(ctx, base.Revision, current.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changes, err := m.ChangesAt(ctx, base.Revision, revision)
-	if err != nil {
-		t.Fatal(err)
+	if got := listed(changes); got != "persona.md changed conv-bsecond|notes/x.md new manual|" {
+		t.Fatalf("changes %s", got)
 	}
-	if len([]rune(changes.Text)) > maxDeferredChars+100 || !strings.HasSuffix(changes.Text, " more changed files\n") {
-		t.Fatalf("unbounded changes: %d runes, tail %q", len([]rune(changes.Text)), changes.Text[len(changes.Text)-60:])
+	diff, err := m.DiffAt(ctx, base.Revision, current.Revision, "persona.md")
+	if err != nil || !strings.HasPrefix(diff, "@@") || !strings.Contains(diff, "+SECOND\n") || strings.Contains(diff, "diff --git") {
+		t.Fatalf("diff %q %v", diff, err)
 	}
 }
 
@@ -140,7 +150,7 @@ func TestChangesAtFailsOnEverythingButAMissingCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.git = wrapper
-	if changes, err := m.ChangesAt(ctx, base.Revision, current.Revision); err == nil || changes.Text != "" {
+	if changes, err := m.ChangesAt(ctx, base.Revision, current.Revision); err == nil || len(changes.Files) != 0 {
 		t.Fatalf("a Git failure must be an error, got %+v %v", changes, err)
 	}
 }

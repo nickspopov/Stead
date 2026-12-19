@@ -37,12 +37,22 @@ func (s memorySource) Snapshot(ctx context.Context) (memory.Snapshot, error) {
 	return snapshot, nil
 }
 
-// ChangesAt lists committed files changed between two revisions; a memory
-// "none" conversation learns nothing about them.
-func (s memorySource) ChangesAt(ctx context.Context, from, to string) (memory.Changes, error) {
-	none, err := s.none(ctx)
-	if err != nil || none {
-		return memory.Changes{From: from, To: to}, err
+// SnapshotAt serves a pinned snapshot like Snapshot.
+func (s memorySource) SnapshotAt(ctx context.Context, revision string) (memory.Snapshot, error) {
+	snapshot, err := s.engine.Memory.SnapshotAt(ctx, revision)
+	if err != nil {
+		return memory.Snapshot{}, err
 	}
-	return s.engine.Memory.ChangesAt(ctx, from, to)
+	none, err := s.none(ctx)
+	if err != nil {
+		return memory.Snapshot{}, err
+	}
+	if none {
+		return memory.Snapshot{Revision: snapshot.Revision, Text: noMemoryNotice}, nil
+	}
+	return snapshot, nil
+}
+
+func (s memorySource) Revision(ctx context.Context) (string, error) {
+	return s.engine.Memory.Revision(ctx)
 }

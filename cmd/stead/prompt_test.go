@@ -33,7 +33,7 @@ func TestSystemPromptKeyRules(t *testing.T) {
 		"You persist in two ways. History is everything that happened, kept whole by the host",
 		"At 75% of the window the host tells you compaction is near. At 80% older messages are replaced",
 		"recall.read(message_id) returns the full message",
-		"[python-state-restored], [host context].",
+		"[python-state-restored], [host context], [host memory-update].",
 	} {
 		if !strings.Contains(prompt, rule) {
 			t.Errorf("system prompt lacks %q", rule)
