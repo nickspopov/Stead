@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- A watch interrupted by a crash or forced stop no longer posts an "execution interrupted" notice to its destination after restart, matching a graceful shutdown. The run stays marked interrupted and the watch observes again at its next interval.
+
+### Fixed
+
+- The task store opens SQLite with its busy timeout and synchronous mode in the connection string, so they hold on every connection, and a home path containing `?` opens the intended file.
+
 ## v0.2.16-alpha
 
 ### Changes by default

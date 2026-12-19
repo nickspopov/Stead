@@ -200,9 +200,7 @@ func TestFileWatchChangeOnlyAndDurableBaseline(t *testing.T) {
 	defer ledger.Close()
 	state := func() string {
 		var s string
-		if err := ledger.QueryRow("SELECT watch_state FROM jobs WHERE id=?", job.ID).Scan(&s); err != nil {
-			return ""
-		}
+		_ = ledger.QueryRow("SELECT watch_state FROM jobs WHERE id=?", job.ID).Scan(&s)
 		return s
 	}
 	replaceTarget := func(body string) {
