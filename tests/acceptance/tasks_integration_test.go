@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,26 +192,37 @@ func TestFileWatchChangeOnlyAndDurableBaseline(t *testing.T) {
 		}
 		return count >= n
 	}
-	ledger, err := sql.Open("sqlite", cfg.Path)
+	ledgerDSN := (&url.URL{Scheme: "file", Path: cfg.Path}).String() + "?_pragma=busy_timeout(5000)"
+	ledger, err := sql.Open("sqlite", ledgerDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ledger.Close()
 	state := func() string {
 		var s string
-		_ = ledger.QueryRow("SELECT watch_state FROM jobs WHERE id=?", job.ID).Scan(&s)
+		if err := ledger.QueryRow("SELECT watch_state FROM jobs WHERE id=?", job.ID).Scan(&s); err != nil {
+			return ""
+		}
 		return s
+	}
+	replaceTarget := func(body string) {
+		t.Helper()
+		tmp := target + ".tmp"
+		if err := os.WriteFile(tmp, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, target); err != nil {
+			t.Fatal(err)
+		}
 	}
 	eventually(t, func() bool { return completed(3) })
 	baseline := state()
 	if baseline == "" {
 		t.Fatal("watch baseline not persisted")
 	}
-	if err = os.WriteFile(target, []byte("changed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, func() bool { s := state(); return s != "" && s != baseline })
-	changed := state()
+	replaceTarget("changed")
+	var changed string
+	eventually(t, func() bool { s := state(); changed = s; return s != "" && s != baseline })
 	if err = service.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -230,12 +242,10 @@ func TestFileWatchChangeOnlyAndDurableBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return completed(len(prior) + 2) })
-	if state() != changed {
-		t.Fatal("restart lost watch baseline")
+	if got := state(); got != changed {
+		t.Fatalf("restart lost watch baseline: got %q want %q", got, changed)
 	}
-	if err = os.WriteFile(target, []byte("changed again"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	replaceTarget("changed again")
 	eventually(t, func() bool { s := state(); return s != "" && s != changed })
 	if err = service.Stop(ctx); err != nil {
 		t.Fatal(err)
