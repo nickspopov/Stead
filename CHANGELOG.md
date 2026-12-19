@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.2.15-alpha
+
+### Changes by default
+
+- None.
 
 ### Fixed
 
