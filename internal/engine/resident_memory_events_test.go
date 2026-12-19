@@ -525,3 +525,54 @@ func TestPrewarmHitKeepsTheCacheWarm(t *testing.T) {
 		t.Fatal("long retention expired early")
 	}
 }
+
+// A burst of commits by another writer while the Resident is idle, as a
+// reflection run makes: one bounded row per commit, none of them in Chat or
+// moving the local-reply mark that raises unread, and one request later the
+// prefix still extends.
+func TestIdleCommitBurstRowsStayOutOfChat(t *testing.T) {
+	ctx := context.Background()
+	e, id, requests := residentMemoryEngine(t, answer)
+	if _, err := e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	chat, _, _, err := e.Store.ResidentChat(ctx, id, store.ResidentChatCursor{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, action, err := e.Store.ResidentLocalReply(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const commits = 8
+	for i := range commits {
+		foreignWrite(t, e, other, "notes/lesson.md", strings.Repeat("A lesson line.\n", 20)+strings.Repeat("Added.\n", i+1))
+	}
+	rows := memoryRows(t, e, id)
+	total := 0
+	for _, row := range rows {
+		total += len(row.Text)
+		if len(row.Text) > memoryUpdateLimit*3 {
+			t.Fatalf("row of %d bytes", len(row.Text))
+		}
+	}
+	t.Logf("%d commits -> %d rows, %d bytes in total, largest under %d characters", commits, len(rows), total, memoryUpdateLimit)
+	if len(rows) != commits {
+		t.Fatalf("%d rows for %d commits", len(rows), commits)
+	}
+	after, _, _, err := e.Store.ResidentChat(ctx, id, store.ResidentChatCursor{}, 100)
+	if err != nil || len(after) != len(chat) {
+		t.Fatalf("Chat grew from %d to %d entries (%v)", len(chat), len(after), err)
+	}
+	if f, a, err := e.Store.ResidentLocalReply(ctx, id); err != nil || f != final || a != action {
+		t.Fatalf("local-reply mark moved: %d/%d -> %d/%d (%v)", final, action, f, a, err)
+	}
+	if _, err = e.Respond(ctx, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	requireExtension(t, "after the burst", (*requests)[0], (*requests)[1])
+}
