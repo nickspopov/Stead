@@ -255,6 +255,10 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		e.mu.Unlock()
+		if prepared != nil {
+			// A commit during the final step found the run busy; tell it now.
+			e.noteMemoryChange(context.WithoutCancel(ctx))
+		}
 	}()
 	incomingEpoch := input.ResidentEpoch(ctx)
 	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
@@ -1096,7 +1100,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
-		if a.Message == "" {
+		if strings.TrimSpace(a.Message) == "" {
 			a.Message = "Update agent memory"
 		}
 		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {
@@ -1125,7 +1129,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
-		if a.Message == "" {
+		if strings.TrimSpace(a.Message) == "" {
 			a.Message = "Delete agent memory file"
 		}
 		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {

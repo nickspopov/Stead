@@ -50,19 +50,10 @@ func (m *Memory) ChangesAt(ctx context.Context, from, to string) (Changes, error
 	if err := revisionSyntax(from); err != nil {
 		return changes, err
 	}
-	// Only Git's own "missing" record means the commit is gone; any other
-	// failure is an error, so the caller never advances past unseen changes.
-	out, err := m.command(ctx, []byte(from+"\n"), nil, "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
+	gone, err := m.missing(ctx, from)
+	if err != nil || gone {
+		changes.Missing = gone
 		return changes, err
-	}
-	switch out {
-	case from + " missing\n":
-		changes.Missing = true
-		return changes, nil
-	case from + " commit\n":
-	default:
-		return changes, fmt.Errorf("earlier memory revision %s is not a commit", from)
 	}
 	before, err := m.entries(ctx, from)
 	if err != nil {
@@ -165,4 +156,33 @@ func (m *Memory) SnapshotAt(ctx context.Context, revision string) (Snapshot, err
 		return Snapshot{}, err
 	}
 	return m.snapshotAt(ctx, revision)
+}
+
+// HasCommit reports whether Git still has the commit revision.
+func (m *Memory) HasCommit(ctx context.Context, revision string) (bool, error) {
+	if err := m.validateRepository(); err != nil {
+		return false, err
+	}
+	if err := revisionSyntax(revision); err != nil {
+		return false, err
+	}
+	gone, err := m.missing(ctx, revision)
+	return !gone, err
+}
+
+// missing reports whether Git records revision as missing. Only Git's own
+// "missing" record counts; any other failure is an error, so a caller never
+// advances past unseen changes.
+func (m *Memory) missing(ctx context.Context, revision string) (bool, error) {
+	out, err := m.command(ctx, []byte(revision+"\n"), nil, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return false, err
+	}
+	switch out {
+	case revision + " missing\n":
+		return true, nil
+	case revision + " commit\n":
+		return false, nil
+	}
+	return false, fmt.Errorf("memory revision %s is not a commit", revision)
 }

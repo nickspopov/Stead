@@ -3,10 +3,12 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/provider"
@@ -224,6 +226,63 @@ func TestCommitDuringRunJoinsTheNextStep(t *testing.T) {
 	tail := r[1].Messages[len(r[0].Messages):]
 	if len(tail) != 4 || tail[1].ToolCallID != "c1" || tail[2].Role != "tool" || !strings.Contains(tail[3].Text, "MID-RUN") {
 		t.Fatalf("step rows %+v", tail)
+	}
+}
+
+// A commit during the run's final step is told when the run ends, and a
+// blank commit message still leaves the row with a class, not an ID.
+func TestCommitDuringFinalStepIsToldAtRunEnd(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	var other string
+	e, id, _ := residentMemoryEngine(t, func(n int, r provider.Request) provider.Result {
+		args, _ := json.Marshal(map[string]string{"path": "facts.md", "content": "# Facts\n\nLATE\n", "message": "  \n"})
+		if _, err := e.capability(context.Background(), other, "memory.write", args); err != nil {
+			t.Error(err)
+		}
+		return provider.Result{Text: "ok"}
+	})
+	var err error
+	if other, err = e.StartConversation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Respond(ctx, id, "answer"); err != nil {
+		t.Fatal(err)
+	}
+	rows := memoryRows(t, e, id)
+	if len(rows) != 1 || !strings.Contains(rows[0].Text, "- facts.md — new by another conversation (\"Update agent memory\")") || strings.Contains(rows[0].Text, other) {
+		t.Fatalf("rows %+v", rows)
+	}
+	if c := memoryCursor(t, e, id); c.Seen != head(t, e) {
+		t.Fatalf("cursor %+v", c)
+	}
+}
+
+// One row stays within memoryUpdateLimit however many files changed.
+func TestMemoryUpdateRowIsBounded(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := residentMemoryEngine(t, answer)
+	if _, err := e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := e.Memory.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for i := range 150 {
+		files[fmt.Sprintf("imports/batch/%03d-%s.md", i, strings.Repeat("x", 90))] = strings.Repeat("body line\n", 30)
+	}
+	if _, err = e.Memory.CommitAt(ctx, snapshot.Revision, files, nil, "bulk import"); err != nil {
+		t.Fatal(err)
+	}
+	e.noteMemoryChange(ctx)
+	rows := memoryRows(t, e, id)
+	if len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	if n := utf8.RuneCountInString(rows[0].Text); n > memoryUpdateLimit || !strings.Contains(rows[0].Text, " more changed files;") {
+		t.Fatalf("row of %d characters:\n%s", n, rows[0].Text[len(rows[0].Text)-300:])
 	}
 }
 
@@ -556,7 +615,7 @@ func TestIdleCommitBurstRowsStayOutOfChat(t *testing.T) {
 	total := 0
 	for _, row := range rows {
 		total += len(row.Text)
-		if len(row.Text) > memoryUpdateLimit*3 {
+		if utf8.RuneCountInString(row.Text) > memoryUpdateLimit {
 			t.Fatalf("row of %d bytes", len(row.Text))
 		}
 	}
