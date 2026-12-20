@@ -390,7 +390,6 @@ test("another agent's line: two separate targets, the list unfolds in place, a r
   await until(() => toggle.getAttribute("aria-expanded") === "true");
   const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
   const rows = Array.from(list.querySelectorAll<HTMLButtonElement>(".attn-row"));
-  // attentionRows sorts newest first by last_activity_at (o2 is newer than o1).
   expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
     "a very long conversation title that does not fit the narrow sidebar line · Run failed · now",
     "other-1 · New reply · now",
