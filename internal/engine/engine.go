@@ -50,6 +50,9 @@ type Config struct {
 	ContextTailTokens int
 	// VoiceName is the agent's name in the instructions of its voice calls.
 	VoiceName string
+	// ShellEnv adds default environment variables to this profile's Python
+	// kernels and managed shells; explicit env passed to shell.start overrides it.
+	ShellEnv map[string]string
 }
 type Engine struct {
 	Context       *contextmanager.Manager

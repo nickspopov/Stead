@@ -5,6 +5,11 @@
 ### Changes by default
 
 - A watch interrupted by a crash or forced stop no longer posts an "execution interrupted" notice to its destination after restart, matching a graceful shutdown. The run stays marked interrupted and the watch observes again at its next interval.
+- `shellEnv` is empty by default, so shells and kernels see no new variables.
+
+### Added
+
+- Per-profile `shellEnv` in `config.json`: adds default environment variables to the profile's Python kernels (so `os.environ`, `subprocess` and `os.system` inherit them) and to every managed shell (`bash()` / `shell.start`); explicit caller `env` overrides `shellEnv`.
 
 ### Fixed
 

@@ -46,6 +46,9 @@ type config struct {
 	// ContextTailTokens is the estimated size of recent history kept verbatim
 	// after compaction; 0 selects the default (25000).
 	ContextTailTokens int `json:"contextTailTokens,omitempty"`
+	// ShellEnv adds default environment variables to this profile's Python
+	// kernels and managed shells; explicit env passed to shell.start overrides it.
+	ShellEnv map[string]string `json:"shellEnv,omitempty"`
 
 	Web *webConfig `json:"web,omitempty"`
 
