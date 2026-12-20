@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- None. `shellEnv` is empty by default.
+
+### Added
+
+- Per-profile `shellEnv` in `config.json`: adds default environment variables to the profile's Python kernels (so `os.environ`, `subprocess` and `os.system` inherit them) and to every managed shell (`bash()` / `shell.start`); explicit caller `env` overrides `shellEnv`.
+
 ## v0.2.16-alpha
 
 ### Changes by default

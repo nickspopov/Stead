@@ -41,7 +41,7 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		if loadErr != nil {
 			return nil, loadErr
 		}
-		options := processes.Options{Cwd: a.Cwd, Env: a.Env, Persistent: a.Persistent, Generation: generation}
+		options := processes.Options{Cwd: a.Cwd, Env: mergeShellEnv(e.Config.ShellEnv, a.Env), Persistent: a.Persistent, Generation: generation}
 		// The [bash-done] follow-up reports where the starting run answers.
 		if d, ok := tasks.RunDestination(ctx, owner); ok {
 			options.Destination = &d
@@ -169,7 +169,7 @@ func boundedShellTail(text string, truncated bool) (json.RawMessage, error) {
 
 func init() {
 	registerCapabilities(
-		Capability{"shell.start", "Start a managed local bash command; returns immediately. Fresh shell, explicit cwd/env; persistent only for jobs that must survive runtime restart.", map[string]string{"command": "string required", "cwd": "absolute path", "env": "string map", "persistent": "bool default false"}},
+		Capability{"shell.start", "Start a managed local bash command; returns immediately. Fresh shell, explicit cwd/env (merged over profile shellEnv); persistent only for jobs that must survive runtime restart.", map[string]string{"command": "string required", "cwd": "absolute path", "env": "string map", "persistent": "bool default false"}},
 		Capability{"shell.wait", "Wait at most yield_seconds; a running result does not cancel the command.", map[string]string{"id": "process handle ID", "yield_seconds": "number default 10, max 15; end the turn for longer work"}},
 		Capability{"shell.poll", "Read current process state without waiting.", map[string]string{"id": "process ID"}},
 		Capability{"shell.output", "Read bounded captured stdout/stderr and truncation flag.", map[string]string{"id": "process ID"}},

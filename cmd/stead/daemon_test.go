@@ -274,3 +274,35 @@ func TestComposeContextWindowsOverrideCatalogAndRejectInvalid(t *testing.T) {
 		t.Fatalf("models=%+v", d.engine.Models)
 	}
 }
+
+func TestComposeShellEnvValidationAndWiring(t *testing.T) {
+	for _, bad := range []map[string]string{{"": "1"}, {"A=B": "1"}, {"A B": "1"}, {"OK": "x\x00y"}} {
+		home, c := daemonHome(t, false)
+		c.ShellEnv = bad
+		owner, err := service.Acquire(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &daemonRuntime{command: "chat", home: home, config: c, owner: owner}
+		if err = d.compose(context.Background()); err == nil || !strings.Contains(err.Error(), "shellEnv") {
+			t.Fatalf("shellEnv %v accepted: %v", bad, err)
+		}
+		d.Close()
+		owner.Close()
+	}
+	home, c := daemonHome(t, false)
+	c.ShellEnv = map[string]string{"npm_config_offline": "true", "PIP_NO_INDEX": "1"}
+	owner, err := service.Acquire(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	d := &daemonRuntime{command: "chat", home: home, config: c, owner: owner}
+	defer d.Close()
+	if err = d.compose(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.engine.Config.ShellEnv["npm_config_offline"] != "true" || d.engine.Config.ShellEnv["PIP_NO_INDEX"] != "1" {
+		t.Fatalf("ShellEnv=%v", d.engine.Config.ShellEnv)
+	}
+}

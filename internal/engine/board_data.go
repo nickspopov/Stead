@@ -33,7 +33,7 @@ func (e *Engine) closeBoardData() {
 func (e *Engine) boardManager() *boardsource.Manager {
 	if e.boardData.manager == nil {
 		m := boardsource.New(e.Store, e.Config.Python)
-		m.Env = append(append([]string{}, e.Config.KernelEnv...), "STEAD_HOME="+e.Config.BoardHome)
+		m.Env = append(append([]string{}, kernelEnvironment(e.Config)...), "STEAD_HOME="+e.Config.BoardHome)
 		e.boardData.manager = m
 	}
 	return e.boardData.manager

@@ -109,7 +109,7 @@ func (e *Engine) ensureKernel(ctx context.Context, id string, s *session, config
 			return err
 		}
 	}
-	worker, err := kernel.StartInDirectory(ctx, config.Python, config.KernelScript, config.WorkingDirectory, config.KernelEnv...)
+	worker, err := kernel.StartInDirectory(ctx, config.Python, config.KernelScript, config.WorkingDirectory, kernelEnvironment(config)...)
 	if err != nil {
 		return &kernelStartError{stage: kernelStageStart, err: err}
 	}
