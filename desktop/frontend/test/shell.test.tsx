@@ -114,6 +114,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   dispose?.();
   dispose = null;
   document.body.innerHTML = "";
@@ -357,6 +358,9 @@ test("on Now no conversation row looks selected; the resizer is keyboard-operabl
 });
 
 test("another agent's line: two separate targets, the list unfolds in place, a row opens its chat", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-20T12:00:00.000Z"), toFake: ["Date"] });
+  lists.other[0].last_activity_at = new Date().toISOString();
+  vi.setSystemTime(Date.parse("2026-12-20T12:00:01.000Z"));
   lists.other.push(conversation("o2", { title: "a very long conversation title that does not fit the narrow sidebar line", last_run: { id: "or3", status: "completed" } }));
   const root = await mount();
   await until(() => calls.includes("Conversations:other"));
@@ -387,13 +391,13 @@ test("another agent's line: two separate targets, the list unfolds in place, a r
   const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
   const rows = Array.from(list.querySelectorAll<HTMLButtonElement>(".attn-row"));
   expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
-    "other-1 · New reply · now",
     "a very long conversation title that does not fit the narrow sidebar line · Run failed · now",
+    "other-1 · New reply · now",
   ]);
   // Unfolding is not reading.
   expect(line.querySelector(".count")!.textContent).toBe("2");
 
-  rows[1].click();
+  rows[0].click();
   const { activeProfileId, activeStore } = await import("../src/state/profile");
   await until(() => activeProfileId.value === "other" && activeStore.value.selected.value === "o2");
   // Only the opened conversation is seen; the switch clears nothing else.
