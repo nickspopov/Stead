@@ -6,6 +6,7 @@
 
 - A watch interrupted by a crash or forced stop no longer posts an "execution interrupted" notice to its destination after restart, matching a graceful shutdown. The run stays marked interrupted and the watch observes again at its next interval.
 - `shellEnv` is empty by default, so shells and kernels see no new variables.
+- Live voice calls and previews now use `gpt-live-1.2` instead of `gpt-live-1.1`.
 
 ### Added
 

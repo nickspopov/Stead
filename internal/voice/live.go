@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	LiveModel    = "gpt-live-1.1"
+	LiveModel    = "gpt-live-1.2"
 	DefaultVoice = "marin"
 )
 

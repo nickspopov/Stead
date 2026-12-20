@@ -55,11 +55,11 @@ func TestSessionAndPreviewRequests(t *testing.T) {
 		t.Fatalf("preview: %q %v", got, err)
 	}
 	data, _ := json.Marshal(*requests)
-	want := `[{"authorization":"Bearer ` + testLiveKey + `","session":{"audio":{"output":{"voice":"cedar"}},"client":{"data_channel":{"allowed_client_events":["session.close","session.commentary.append","session.thinking.append"]}},"delegation":{"type":"client"},"instructions":"be brief","model":"gpt-live-1.1"},"transport":{"sdp":"v=0 offer","type":"webrtc"}},` +
+	want := `[{"authorization":"Bearer ` + testLiveKey + `","session":{"audio":{"output":{"voice":"cedar"}},"client":{"data_channel":{"allowed_client_events":["session.close","session.commentary.append","session.thinking.append"]}},"delegation":{"type":"client"},"instructions":"be brief","model":"gpt-live-1.2"},"transport":{"sdp":"v=0 offer","type":"webrtc"}},` +
 		`{"authorization":"Bearer ` + testLiveKey + `","session":{"audio":{"output":{"voice":"juni"}},` +
 		`"client":{"data_channel":{"allowed_client_events":["session.close"],"allowed_server_events":[{"type":"session.started"},{"type":"session.closed"},{"type":"error"}]}},` +
 		`"input":[{"content":[{"text":"` + previewGreeting + `","type":"input_text"}],"role":"developer","type":"message"}],` +
-		`"instructions":"` + previewInstructions + `","model":"gpt-live-1.1"},"transport":{"sdp":"v=0 preview","type":"webrtc"}}]`
+		`"instructions":"` + previewInstructions + `","model":"gpt-live-1.2"},"transport":{"sdp":"v=0 preview","type":"webrtc"}}]`
 	if string(data) != want {
 		t.Fatalf("requests\n got %s\nwant %s", data, want)
 	}
