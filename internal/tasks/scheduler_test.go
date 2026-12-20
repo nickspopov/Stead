@@ -505,3 +505,33 @@ func TestExecWatchShutdownDiscardsOutput(t *testing.T) {
 		t.Fatalf("unexpected payload, delivery or wake: %d %v", n, err)
 	}
 }
+
+func TestWatchInterruptedOnRestartDoesNotQueueDelivery(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, newFake(), nil)
+	now := time.Now()
+	_, err := s.Schedule(ctx, JobSpec{Name: "file", Kind: "watch", Interval: time.Hour, At: now, Timezone: "UTC", Destination: "root", Watch: &WatchSpec{Kind: "file", Target: filepath.Join(t.TempDir(), "watched.txt")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.admitDue(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var status, delivery string
+	if err := s.db.QueryRow(`SELECT status,delivery_status FROM work WHERE id=?`, w.id).Scan(&status, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if status != "interrupted" || delivery != "" {
+		t.Fatalf("interrupted watch recovery = status %q delivery_status %q, want interrupted and empty", status, delivery)
+	}
+}

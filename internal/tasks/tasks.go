@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,14 +300,20 @@ func Open(cfg Config) (*Service, error) {
 		lock.Close()
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", cfg.Path)
+	absPath, err := filepath.Abs(cfg.Path)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	dsn := (&url.URL{Scheme: "file", Path: absPath}).String() + "?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		lock.Close()
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	s := &Service{db: db, cfg: cfg, lock: lock, active: make(map[string]execution)}
-	_, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+	_, err = db.Exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY,parent_id TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',parent_destination TEXT NOT NULL DEFAULT '',UNIQUE(parent_id,name));
  CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY,name TEXT NOT NULL,prompt TEXT NOT NULL,conversation_id TEXT NOT NULL,destination TEXT NOT NULL,timezone TEXT NOT NULL,missed_policy TEXT NOT NULL,interval_ns INTEGER NOT NULL,next_ns INTEGER NOT NULL,enabled INTEGER NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL DEFAULT 'once',cron TEXT NOT NULL DEFAULT '',overlap_policy TEXT NOT NULL DEFAULT 'skip',dst_policy TEXT NOT NULL DEFAULT 'cron_standard',watch_spec TEXT NOT NULL DEFAULT '',watch_state TEXT NOT NULL DEFAULT '',watch_initialized INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS work (id TEXT PRIMARY KEY,sender_id TEXT NOT NULL DEFAULT '',conversation_id TEXT NOT NULL,dedup_key TEXT,job_id TEXT NOT NULL DEFAULT '',prompt TEXT NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',scheduled_ns INTEGER NOT NULL,created_ns INTEGER NOT NULL,destination TEXT NOT NULL DEFAULT '',delivery_status TEXT NOT NULL DEFAULT '',delivery_error TEXT NOT NULL DEFAULT '',delivery_text TEXT NOT NULL DEFAULT '',delivery_after_ns INTEGER NOT NULL DEFAULT 0,kind TEXT NOT NULL DEFAULT 'engine',watch_spec TEXT NOT NULL DEFAULT '',notified INTEGER NOT NULL DEFAULT 0,notify_parent INTEGER NOT NULL DEFAULT 0,UNIQUE(sender_id,conversation_id,dedup_key));
@@ -358,7 +365,7 @@ func (s *Service) Start(parent context.Context) error {
 	if _, err = tx.ExecContext(parent, `UPDATE agents SET deferred_work='' WHERE deferred_work<>'' AND EXISTS (SELECT 1 FROM work WHERE conversation_id=agents.id AND status IN ('running','receipt_unknown'))`); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(parent, `UPDATE work SET finished_ns=?,status='interrupted',error='execution interrupted; effects may have occurred',delivery_status=CASE WHEN destination<>'' THEN 'pending' ELSE '' END WHERE status IN ('running','receipt_unknown')`, time.Now().UnixNano()); err != nil {
+	if _, err = tx.ExecContext(parent, `UPDATE work SET finished_ns=?,status='interrupted',error='execution interrupted; effects may have occurred',delivery_status=CASE WHEN destination<>'' AND kind<>'watch' THEN 'pending' ELSE '' END WHERE status IN ('running','receipt_unknown')`, time.Now().UnixNano()); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(parent, `UPDATE work SET finished_ns=?,status='cancelled',error='cancelled execution interrupted; effects may have occurred' WHERE status='cancelling'`, time.Now().UnixNano()); err != nil {
