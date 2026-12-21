@@ -4,10 +4,10 @@
 
 ### Changes by default
 
-- The deferred memory listing in the system prompt now shows the whole tree: every directory at any depth, with its files and their descriptions under it. Before, a group of more than 10 files showed only a file count. Prompts grow for agents with many nested notes, by up to about 10,000 tokens, and existing conversations rewrite their prompt cache once.
+- The deferred memory listing in the system prompt now shows the whole tree: every directory at any depth, with its files and their descriptions under it. Before, a group of more than 10 files showed only a file count. Prompts grow for agents with many nested notes, by up to about 10,000 tokens, and existing conversations rewrite their prompt cache once. Outside Resident conversations, the hard input limit counts one token per byte, so a full listing takes up to 30,000 tokens of it. If a model with a small context window then reports that root memory and system text cannot fit, use a larger window or keep fewer nested notes.
 - A file without a frontmatter `description:` is now described by its first heading or prose line, as in `memory.list`. A directory is described by its `MEMORY.md`: frontmatter description, else first prose line, else heading.
-- The listing has its own budget of 10,000 estimated tokens. Over it, the directories whose files take the most space fold first to one line with a file count. The 64,000-character limit on core memory now covers root files only. Folded directories no longer show a date range.
-- `memory.list` and the memory views describe a directory by the first prose line of its `MEMORY.md` before its heading.
+- The listing has its own budget of 10,000 estimated tokens. Over it, the directories whose files take the most space fold first to one line with a file count. The 64,000-character limit on core memory now covers root files only. When names alone exceed the budget, the first folds go by name length, so the number of files read stays bounded. Folded directories no longer show a date range.
+- `memory.list` and the memory views describe a directory by the first prose line of its `MEMORY.md` before its heading. Derived descriptions skip fenced code blocks and wrapped list lines, and read frontmatter with CRLF line endings.
 
 ## v0.2.22-alpha
 

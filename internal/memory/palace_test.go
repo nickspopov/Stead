@@ -16,6 +16,9 @@ func TestDescribeContent(t *testing.T) {
 		{"heading", "# Release notes\n\nText.\n", "Release notes"},
 		{"prose", "\n\nSome durable fact line.\n- item\n", "Some durable fact line."},
 		{"skip markup", "# \n- bullet\n| table |\nReal prose here.\n", "Real prose here."},
+		{"wrapped item", "- item\n  wrapped tail\n", ""},
+		{"crlf", "---\r\nname: x\r\ndescription: Read first\r\n---\r\n", "Read first"},
+		{"code block", "```sh\n# comment\nmake run\n```\nRun it.\n", "Run it."},
 		{"empty", "---\nname: x\n---\n- only a list\n| table |\n", ""},
 	}
 	for _, tc := range cases {

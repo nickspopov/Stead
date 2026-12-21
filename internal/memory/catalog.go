@@ -13,12 +13,13 @@ import (
 // exceeds its budget, the directory whose file lines cost most folds to one
 // line with its file count, then the next, until the listing fits.
 const (
-	// maxCatalogBytes is 10,000 tokens at the three bytes per token that
-	// context budgets assume. The catalog does not count toward MaxCoreChars.
+	// maxCatalogBytes is 10,000 tokens at three bytes per token, the Resident
+	// estimate; the ordinary hard input limit counts every byte as a token.
+	// The catalog does not count toward MaxCoreChars.
 	maxCatalogBytes            = 3 * 10_000
 	maxCatalogDescriptionChars = 120
 	maxDescribedBytes          = utf8.UTFMax * MaxFileChars // a larger file cannot be valid
-	catalogHeader              = "\n## Deferred memory\nA file's path is its directory line's path plus its name. Open files with memory.read. \"(N files)\" are not named here: list them with memory.list.\n"
+	catalogHeader              = "\n## Deferred memory\nA file's path is its directory line's path plus its name; a directory's description comes from its MEMORY.md. Open files with memory.read. \"(N files)\" are not named here: browse them with memory.list or memory.search.\n"
 )
 
 type catalogDir struct {
@@ -111,7 +112,7 @@ func foldCatalog(dirs []*catalogDir, describe describer) {
 	}
 }
 
-// catalogReads folds dirs by paths alone and returns the files whose
+// catalogReads folds dirs by paths alone, before any file is read, and returns the files whose
 // descriptions the listing can still show. Descriptions only lengthen lines,
 // so the budget bounds the reads however many files memory holds.
 func catalogReads(dirs []*catalogDir) []*entry {

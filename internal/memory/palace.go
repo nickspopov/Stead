@@ -64,7 +64,7 @@ func validDir(dir string) error {
 // frontmatterDescription returns the single-line "description:" scalar of a
 // leading frontmatter block and the lines after that block.
 func frontmatterDescription(content string) (string, []string) {
-	lines := strings.Split(content, "\n")
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) > 0 && lines[0] == "---" {
 		var description string
 		for i := 1; i < len(lines) && i < 64; i++ {
@@ -104,10 +104,14 @@ func describe(content string, index bool) string {
 	if description != "" {
 		return clipRunes(description, maxDescriptionChars)
 	}
-	heading := ""
+	heading, fenced := "", false
 	for _, line := range body {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "---") {
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || trimmed == "" || strings.HasPrefix(trimmed, "---") {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "#") {
@@ -124,7 +128,7 @@ func describe(content string, index bool) string {
 			strings.HasPrefix(trimmed, "<") {
 			continue
 		}
-		if index && strings.TrimLeft(line, " \t") != line {
+		if strings.TrimLeft(line, " \t") != line {
 			continue // the wrapped rest of a list item
 		}
 		return clipRunes(trimmed, maxDescriptionChars)

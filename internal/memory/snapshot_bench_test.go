@@ -25,9 +25,9 @@ func benchMemory(b *testing.B, count, topics int) *Memory {
 	if err = m.Init(ctx); err != nil {
 		b.Fatal(err)
 	}
-	for i := 0; i < count-3; i++ {
+	for i := 0; i < count-4; i++ {
 		path := fmt.Sprintf("notes/topic-%d/file-%d.md", i%topics, i)
-		if i < 7 {
+		if i < 6 {
 			path = fmt.Sprintf("root-%d.md", i)
 		}
 		target := filepath.Join(m.root, filepath.FromSlash(path))
