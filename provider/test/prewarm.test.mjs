@@ -173,13 +173,67 @@ test("Opus prewarm keeps the thinking the foreground request would send, with or
 
 test("bridge dispatches prewarm with a usage-only result and refuses unknown methods", async () => {
   const run = async (frames) => {
-    const input = new PassThrough(); const output = new PassThrough(); let text = "";
-    output.on("data", (chunk) => { text += chunk; });
+    const input = new PassThrough(); const output = new PassThrough();
+    output.setEncoding("utf8");
+    let buffer = "";
+    const queue = [];
+    let closedError = null;
+    let waiter = null;
+    const settleWaiter = (kind, value) => {
+      if (!waiter) return;
+      const current = waiter; waiter = null;
+      clearTimeout(current.timer);
+      current[kind](value);
+    };
+    const close = (err) => {
+      closedError ??= err;
+      settleWaiter("reject", closedError);
+    };
+    output.on("data", (chunk) => {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        let parsed;
+        try { parsed = JSON.parse(line); }
+        catch (err) { close(err); return; }
+        if (waiter) settleWaiter("resolve", parsed);
+        else queue.push(parsed);
+      }
+    });
+    output.on("end", () => close(new Error("bridge closed before responding")));
+    output.on("error", close);
     const adapter = createAdapter({ authFile: anthropicAuth, env: {}, fetch: async () => anthropicWarm() });
     const running = serve(input, output, adapter);
-    for (const frame of frames) { input.write(JSON.stringify(frame) + "\n"); await new Promise((r) => setTimeout(r, 50)); }
-    input.end(); await running; cleanupSessionResources(conversation);
-    return text.trim().split("\n").map((line) => JSON.parse(line));
+    running.then(() => close(new Error("bridge exited before responding")), close);
+    const nextFrame = () => {
+      if (queue.length) return Promise.resolve(queue.shift());
+      if (closedError) return Promise.reject(closedError);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          settleWaiter("reject", new Error("timed out waiting for bridge response"));
+        }, 5_000);
+        timer.unref();
+        waiter = { resolve, reject, timer };
+      });
+    };
+    const results = [];
+    try {
+      for (const frame of frames) {
+        input.write(JSON.stringify(frame) + "\n");
+        results.push(await nextFrame());
+        await new Promise((r) => setImmediate(r));
+      }
+      input.end();
+      await running;
+      results.push(...queue);
+      assert.equal(buffer, "");
+      return results;
+    } finally {
+      input.end();
+      cleanupSessionResources(conversation);
+    }
   };
   const [ok, unknown, missing] = await run([warm(opus), { ...opus, id: "w2", method: "warm" }, { ...opus, id: "w3", method: undefined }]);
   assert.deepEqual(ok, { id: "w1", ok: true, result: { usage: { input: 5, output: 0, cacheRead: 9000, cacheWrite: 40, totalTokens: 9045 } } });
