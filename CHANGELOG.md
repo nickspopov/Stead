@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- None.
+
+### Fixed
+
+- Resident fold transitions (ordinary and overflow) that hide a live `[host memory-update]` message now append the cumulative restatement and rebuild the step's layout before calling the model, keeping the pinned snapshot intact and failing closed with a budget error if the restatement cannot fit. Reverts back to the pinned snapshot also emit a superseding reset message so an earlier visible update cannot remain unopposed.
+
 ## v0.2.17-alpha
 
 ### Changes by default

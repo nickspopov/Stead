@@ -481,18 +481,42 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		baseSystem := system
 		var notice contextmanager.Assembly
 		if e.Context != nil {
-			buildStarted := time.Now()
-			var assembly contextmanager.Assembly
-			var buildErr error
-			switch {
-			case resident == nil:
-				assembly, buildErr = e.Context.Build(ctx, id, system)
-			case overflowErr != nil:
-				assembly, buildErr = e.Context.BuildOverflowStep(ctx, id, system, resident.Settings, rejectedTokens)
-			default:
-				assembly, buildErr = e.Context.BuildStep(ctx, id, system, resident.Settings)
+			buildContext := func() (contextmanager.Assembly, error) {
+				buildStarted := time.Now()
+				var a contextmanager.Assembly
+				var err error
+				switch {
+				case resident == nil:
+					a, err = e.Context.Build(ctx, id, baseSystem)
+				case overflowErr != nil:
+					a, err = e.Context.BuildOverflowStep(ctx, id, baseSystem, resident.Settings, rejectedTokens)
+				default:
+					a, err = e.Context.BuildStep(ctx, id, baseSystem, resident.Settings)
+				}
+				e.recordRunEvent(ctx, run, id, "host", "context-build", buildStarted, runEventStatus(err))
+				return a, err
 			}
-			e.recordRunEvent(ctx, run, id, "host", "context-build", buildStarted, runEventStatus(buildErr))
+			assembly, buildErr := buildContext()
+			if buildErr == nil && resident != nil && e.Memory != nil {
+				for attempt := 0; ; attempt++ {
+					rebuild, memErr := e.reconcileBuiltMemory(ctx, id, run, resident.Epoch, assembly, attempt < maxResidentMemoryRebuilds)
+					if memErr != nil {
+						buildErr = memErr
+						break
+					}
+					if !rebuild {
+						break
+					}
+					if attempt >= maxResidentMemoryRebuilds {
+						buildErr = errors.New("resident memory update did not settle after layout rebuild")
+						break
+					}
+					assembly, buildErr = buildContext()
+					if buildErr != nil {
+						break
+					}
+				}
+			}
 			if buildErr != nil {
 				failure = contextFailure(buildErr, store.FailureHostInternal)
 				return "", started, errors.Join(overflowErr, buildErr)
