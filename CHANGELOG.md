@@ -4,7 +4,8 @@
 
 ### Changes by default
 
-- None.
+- Resident fold and merge prompts now tell the author "If a memory change mattered, mention what changed and when." instead of restricting `[host memory-update]` mentions to changed paths only.
+- Cumulative and zero-net reset `[host memory-update]` headers now state at the start that the message is a restatement of current memory state rather than a new edit, and that its timestamp is the restatement time rather than the edit time.
 
 ### Fixed
 

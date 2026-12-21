@@ -69,9 +69,14 @@ func (f foldTransitionFixture) driveUntilSwallowed(t *testing.T, rowID int64, ru
 	return -1
 }
 
+const wantRestatementPrefix = "[host memory-update] Restatement of current memory state (not a new edit; this message's timestamp is when it was restated, not when the edits happened)."
+
 func authorGuardFoldReply(r provider.Request) (provider.Result, error) {
-	if !strings.Contains(r.System, "note which paths changed, never restate its file text as current rules") {
-		return provider.Result{}, fmt.Errorf("fold system prompt missing authorGuard clause")
+	if !strings.Contains(r.System, "If a memory change mattered, mention what changed and when.") {
+		return provider.Result{}, fmt.Errorf("fold system prompt missing memory-change guidance")
+	}
+	if strings.Contains(r.System, "note which paths changed") {
+		return provider.Result{}, fmt.Errorf("fold system prompt still contains old path-only restriction")
 	}
 	return provider.Result{Text: "Earlier routine turns; noted that facts.md changed.", ServedModel: "fake/fold-writer"}, nil
 }
@@ -133,7 +138,11 @@ func TestResidentFoldTransitionIncludesCumulativeMemoryUpdate(t *testing.T) {
 
 	runTurn("opening " + strings.Repeat("a", 1200))
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+latestVal+"\n")
-	liveRowID := memoryRows(t, f.e, f.id)[0].ID
+	initialRows := memoryRows(t, f.e, f.id)
+	if strings.Contains(initialRows[0].Text, "Restatement of current memory state") {
+		t.Fatalf("incremental memory-update row must stay distinct from restatements: %q", initialRows[0].Text)
+	}
+	liveRowID := initialRows[0].ID
 
 	transitionIdx := f.driveUntilSwallowed(t, liveRowID, runTurn)
 	nextIdx := runTurn("next neutral check")
@@ -156,12 +165,34 @@ func TestResidentFoldTransitionIncludesCumulativeMemoryUpdate(t *testing.T) {
 	if foldCalls != 1 {
 		t.Fatalf("expected 1 fold writer call (rebuild must reuse stored fold), got %d", foldCalls)
 	}
-	if rows := memoryRows(t, f.e, f.id); len(rows) != 2 {
+	rows := memoryRows(t, f.e, f.id)
+	if len(rows) != 2 {
 		t.Fatalf("expected exactly 2 memory-update rows (initial + cumulative), got %d", len(rows))
+	}
+	if !strings.HasPrefix(rows[1].Text, wantRestatementPrefix+" All changes since the snapshot") {
+		t.Fatalf("cumulative row missing restatement header: %q", rows[1].Text)
 	}
 	_, _, nLatestMsg, nCumulativeMsg, nFoldMsg := inspectMemoryRequest(steps[nextIdx].req, staleVal, latestVal)
 	if !nFoldMsg || !nLatestMsg || !nCumulativeMsg {
 		t.Fatalf("next request missing fold or cumulative row: fold=%v latestMsg=%v cumulativeMsg=%v", nFoldMsg, nLatestMsg, nCumulativeMsg)
+	}
+
+	// A later fold swallowing the first cumulative row still emits a restatement
+	// of current state (not a new edit) and keeps the pinned snapshot.
+	secondTransitionIdx := f.driveUntilSwallowed(t, rows[1].ID, runTurn)
+	if steps[secondTransitionIdx].req.System != steps[beforeIdx].req.System {
+		t.Fatalf("system prompt changed on repeated fold transition")
+	}
+	rowsAfterSecond := memoryRows(t, f.e, f.id)
+	if len(rowsAfterSecond) != 3 {
+		t.Fatalf("expected 3 memory-update rows after repeated fold, got %d", len(rowsAfterSecond))
+	}
+	if !strings.HasPrefix(rowsAfterSecond[2].Text, wantRestatementPrefix+" All changes since the snapshot") {
+		t.Fatalf("repeated cumulative row missing restatement header: %q", rowsAfterSecond[2].Text)
+	}
+	_, _, sLatestMsg, sCumulativeMsg, sFoldMsg := inspectMemoryRequest(steps[secondTransitionIdx].req, staleVal, latestVal)
+	if !sFoldMsg || !sLatestMsg || !sCumulativeMsg {
+		t.Fatalf("repeated transition request missing cumulative restatement: fold=%v latestMsg=%v cumulativeMsg=%v", sFoldMsg, sLatestMsg, sCumulativeMsg)
 	}
 }
 
@@ -469,8 +500,7 @@ func TestResidentFoldTransitionPartialRevertSupersedesOpeningEdit(t *testing.T) 
 		if strings.Contains(m.Text, staleVal) {
 			sawStaleEdit = true
 		}
-		if strings.Contains(m.Text, "[host memory-update]") &&
-			strings.Contains(m.Text, "match the snapshot") &&
+		if strings.HasPrefix(m.Text, wantRestatementPrefix+" Committed memory and session notes match the snapshot") &&
 			strings.Contains(m.Text, "replaces earlier memory-update messages") {
 			sawSupersedingReset = true
 		}
