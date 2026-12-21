@@ -41,7 +41,6 @@ func (e *Engine) SetConversationModel(ctx context.Context, id, provider, model, 
 	if err != nil {
 		return err
 	}
-	defer e.dropWarm(id)
 	selected, err := e.resolveSelection(ctx, provider, model, thinking, current.Thinking)
 	if err != nil {
 		return err
@@ -50,8 +49,11 @@ func (e *Engine) SetConversationModel(ctx context.Context, id, provider, model, 
 	if _, managed, err := e.RootSessionConfig(ctx, id); err != nil {
 		return err
 	} else if managed {
-		_, err = e.Sessions.SetSelection(ctx, id, selected)
-		return err
+		if _, err = e.Sessions.SetSelection(ctx, id, selected); err != nil {
+			return err
+		}
+		e.noteConversationModelChange(id)
+		return nil
 	}
 	options := tasks.AgentOptions{Provider: selected.Provider, Model: selected.Model, Thinking: selected.Thinking}
 	raw, err := e.Store.GetState(ctx, "model/"+id)
@@ -71,7 +73,20 @@ func (e *Engine) SetConversationModel(ctx context.Context, id, provider, model, 
 	if err != nil {
 		return err
 	}
-	return e.Store.PutState(ctx, "model/"+id, data)
+	if err = e.Store.PutState(ctx, "model/"+id, data); err != nil {
+		return err
+	}
+	e.noteConversationModelChange(id)
+	return nil
+}
+
+func (e *Engine) noteConversationModelChange(id string) {
+	e.mu.Lock()
+	if s := e.sessions[id]; s != nil {
+		s.selectionGen++
+	}
+	e.dropWarmLocked(id)
+	e.mu.Unlock()
 }
 
 // ErrDefaultNotSaved: the new home default could not be saved; it was not applied.
@@ -157,21 +172,17 @@ func (e *Engine) SetDefaultModel(ctx context.Context, provider, model, thinking 
 			return fmt.Errorf("%w: %v", ErrDefaultNotSaved, err)
 		}
 	}
+	changed := e.Config.Provider != selected.Provider || e.Config.Model != selected.Model || e.Config.Thinking != selected.Thinking
 	e.Config.Provider, e.Config.Model, e.Config.Thinking = selected.Provider, selected.Model, selected.Thinking
 	e.defaultMu.Unlock()
 
-	e.mu.Lock()
-	w := e.warm
-	e.mu.Unlock()
-	if w != nil {
-		if cfg, err := e.modelConfig(ctx, w.req.Conversation); err != nil ||
-			cfg.Provider != w.req.Provider || cfg.Model != w.req.Model || cfg.Thinking != w.req.Thinking || cfg.CacheRetention != w.req.CacheRetention {
-			e.mu.Lock()
-			if e.warm == w {
-				e.dropWarmLocked(w.req.Conversation)
-			}
-			e.mu.Unlock()
+	if changed {
+		e.mu.Lock()
+		e.defaultSelectionGen++
+		if w := e.warm; w != nil && w.inherited {
+			e.dropWarmLocked(w.req.Conversation)
 		}
+		e.mu.Unlock()
 	}
 	return nil
 }

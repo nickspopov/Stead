@@ -17,7 +17,12 @@ type residentWarm struct {
 	state                          store.ResidentState
 	revision, notes, base, binding string
 	cached                         int64
+	inherited                      bool
 	cancel                         context.CancelFunc
+}
+
+func (w *residentWarm) matchesConfig(cfg Config) bool {
+	return cfg.Provider == w.req.Provider && cfg.Model == w.req.Model && cfg.Thinking == w.req.Thinking && cfg.CacheRetention == w.req.CacheRetention
 }
 
 func (w *residentWarm) fresh(now time.Time) bool {
@@ -189,7 +194,7 @@ func (e *Engine) prewarmResident(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Provider != w.req.Provider || cfg.Model != w.req.Model || cfg.Thinking != w.req.Thinking || cfg.CacheRetention != w.req.CacheRetention {
+	if !w.matchesConfig(cfg) {
 		return nil
 	}
 	client, ok := e.Provider.(provider.Prewarmer)

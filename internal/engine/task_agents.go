@@ -57,56 +57,64 @@ func (e *Engine) taskRecentMessages(ctx context.Context, viewer, target string, 
 // modelConfig returns a per-request copy. Concurrent children never mutate the
 // engine's default Config, and the KV entry remains authoritative after restart.
 func (e *Engine) modelConfig(ctx context.Context, id string) (Config, error) {
-	config, err := e.selectedConfig(ctx, id)
+	config, _, err := e.modelConfigWithSource(ctx, id)
+	return config, err
+}
+
+// modelConfigWithSource returns the effective config for id and whether its
+// model selection inherited the home default rather than an explicit override.
+func (e *Engine) modelConfigWithSource(ctx context.Context, id string) (Config, bool, error) {
+	if e.Tasks != nil {
+		if err := e.Tasks.RequireActive(ctx, id); err != nil {
+			return Config{}, false, err
+		}
+	}
+	config, inherited, err := e.selectionWithSource(ctx, id)
 	if err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	override, err := e.cacheRetentionOverride(ctx, id)
 	if override != "" {
 		config.CacheRetention = override
 	}
-	return config, err
-}
-
-func (e *Engine) selectedConfig(ctx context.Context, id string) (Config, error) {
-	if e.Tasks != nil {
-		if err := e.Tasks.RequireActive(ctx, id); err != nil {
-			return Config{}, err
-		}
-	}
-	return e.selection(ctx, id)
+	return config, inherited, err
 }
 
 // selection is the model selection of id, without session admission.
 func (e *Engine) selection(ctx context.Context, id string) (Config, error) {
+	config, _, err := e.selectionWithSource(ctx, id)
+	return config, err
+}
+
+func (e *Engine) selectionWithSource(ctx context.Context, id string) (Config, bool, error) {
 	config := e.runConfig(ctx, id)
 	if config.CacheRetention == "" {
 		config.CacheRetention = "long"
 	}
 	metadata, managed, err := e.RootSessionConfig(ctx, id)
 	if err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	if managed {
 		config.Provider = metadata.Provider
 		config.Model = metadata.Model
 		config.Thinking = metadata.Thinking
 		config.WorkingDirectory = metadata.CWD
-		return config, nil
+		return config, false, nil
 	}
 	raw, err := e.Store.GetState(ctx, "model/"+id)
 	if err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	if len(raw) == 0 {
-		return config, nil
+		return config, true, nil
 	}
 	var options tasks.AgentOptions
 	if err = json.Unmarshal(raw, &options); err != nil {
-		return Config{}, err
+		return Config{}, false, err
 	}
 	if options.Provider == "" || options.Model == "" {
-		return Config{}, errors.New("agent model configuration is incomplete")
+		return Config{}, false, errors.New("agent model configuration is incomplete")
 	}
 	config.Provider = options.Provider
 	config.Model = options.Model
@@ -117,7 +125,7 @@ func (e *Engine) selection(ctx context.Context, id string) (Config, error) {
 	if options.WorkingDirectory != "" {
 		config.WorkingDirectory = options.WorkingDirectory
 	}
-	return config, nil
+	return config, false, nil
 }
 
 // memoryNone reports whether a child conversation was spawned with memory "none".

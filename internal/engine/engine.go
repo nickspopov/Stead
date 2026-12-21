@@ -86,22 +86,23 @@ type Engine struct {
 	// PrepareModel, when set, loads such a model's catalog entry before its context is sized.
 	PrepareModel func(ctx context.Context, provider, model string) error
 	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
-	modelWaits        sync.Map // running IDs awaiting first model output beyond the warning threshold
-	defaultMu         sync.RWMutex
-	mu                sync.Mutex
-	kernelMu          sync.Mutex
-	reflectMu         sync.Mutex // the home's single reflection run, reflection.go
-	boardMu           sync.Mutex
-	boardData         boardDataRuntime
-	compactMu         sync.Mutex             // compaction request state, compaction.go
-	boardActed        map[string][]time.Time // accepted board actions per board in the last minute, board.go
-	closed            bool
-	sessions          map[string]*session
-	warm              *residentWarm // last eligible Resident request; guarded by mu, never persisted
-	residentControl   residentControl
-	residentStopMu    sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
-	residentChangedMu sync.Mutex // order the state read and publication of resident.changed
-	memoryEventsMu    sync.Mutex // the Resident's memory cursor and its rows, resident_memory_events.go
+	modelWaits          sync.Map // running IDs awaiting first model output beyond the warning threshold
+	defaultMu           sync.RWMutex
+	mu                  sync.Mutex
+	kernelMu            sync.Mutex
+	reflectMu           sync.Mutex // the home's single reflection run, reflection.go
+	boardMu             sync.Mutex
+	boardData           boardDataRuntime
+	compactMu           sync.Mutex             // compaction request state, compaction.go
+	boardActed          map[string][]time.Time // accepted board actions per board in the last minute, board.go
+	closed              bool
+	sessions            map[string]*session
+	warm                *residentWarm // last eligible Resident request; guarded by mu, never persisted
+	defaultSelectionGen uint64        // bumped on SetDefaultModel changes; guarded by mu
+	residentControl     residentControl
+	residentStopMu      sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
+	residentChangedMu   sync.Mutex // order the state read and publication of resident.changed
+	memoryEventsMu      sync.Mutex // the Resident's memory cursor and its rows, resident_memory_events.go
 	// residentVoice holds the cancel funcs of in-flight Resident voice session
 	// requests by conversation; guarded by residentStopMu.
 	residentVoice map[string]map[*int]context.CancelFunc
@@ -124,6 +125,8 @@ type session struct {
 	warmReason string // current maintenance pause, guarded by e.mu
 	// warmHit is when a prewarm last found the whole prefix cached, guarded by e.mu.
 	warmHit time.Time
+	// selectionGen is bumped on committed SetConversationModel calls, guarded by e.mu.
+	selectionGen uint64
 }
 
 func (e *Engine) get(id string) *session {
@@ -218,8 +221,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			prepare()
 		}
 	}()
+	e.mu.Lock()
+	startConvGen, startDefGen := s.selectionGen, e.defaultSelectionGen
+	e.mu.Unlock()
 	ctx = e.pinDefault(ctx, id)
-	config, err := e.modelConfig(ctx, id)
+	config, inherited, err := e.modelConfigWithSource(ctx, id)
 	if err != nil {
 		return "", started, err
 	}
@@ -252,7 +258,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		s.cancel = nil
 		if prepared != nil {
 			prepare = e.handOffLocked(ctx, id, s, prepared.Epoch, config)
-			if prepare != nil && candidate != nil {
+			if prepare != nil && candidate != nil &&
+				s.selectionGen == startConvGen && (!inherited || e.defaultSelectionGen == startDefGen) {
+				candidate.inherited = inherited
 				e.warm = candidate
 				s.warmReason = ""
 			}

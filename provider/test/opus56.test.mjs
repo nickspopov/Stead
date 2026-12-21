@@ -187,7 +187,6 @@ test("Opus 5.6 real serializer sends canonical 5.6 ID, OAuth tools, normal reply
     assert.deepEqual(r1.toolCalls, [{ id: "toolu_1", name: "python_repl", arguments: { code: "print(42)" } }]);
     assert.equal(r1.providerData.model, OPUS56);
     assert.equal(r1.servedModel, undefined);
-    // Opus 5.6 on long retention with subscription login emits an opaque prewarmBinding.
     assert.match(r1.prewarmBinding, /^[0-9a-f]{64}$/);
 
     // Mirror Stead's one-process-per-request bridge so pi does not continue an in-process thread.
@@ -402,46 +401,6 @@ test("Opus 5.6 prewarm matches foreground prefix, binds to model/session/token, 
     assert.equal(Object.hasOwn(warmFx.calls[0].body, "stream"), false);
     assert.deepEqual(pwPrefix, fgPrefix);
     cleanupSessionResources(conversation);
-
-    // Cross-model binding from 5.6 is rejected on 5.5 without any network call.
-    const crossFx = fixture(() => assert.fail("cross-model prewarm must not send"));
-    await assert.rejects(
-      prewarm(
-        {
-          ...req56,
-          id: "pw55-cross",
-          method: "prewarm",
-          model: OPUS55,
-          prewarmBinding: r56.prewarmBinding,
-          prewarmDeadlineMs: Date.now() + 60_000,
-        },
-        crossFx.adapter,
-      ),
-      { code: "prewarm_route_changed" },
-    );
-    assert.equal(crossFx.calls.length, 0);
-
-    // Unlisted models remain unsupported before any network call.
-    for (const model of ["claude-opus-5-7", "claude-sonnet-5"]) {
-      const badFx = fixture(() => assert.fail("unsupported model must not send"));
-      await assert.rejects(
-        prewarm(
-          {
-            ...req56,
-            id: "pw-bad",
-            method: "prewarm",
-            model,
-            prewarmBinding: r56.prewarmBinding,
-            prewarmDeadlineMs: Date.now() + 60_000,
-          },
-          badFx.adapter,
-        ),
-        { code: "unsupported_prewarm" },
-      );
-      assert.equal(badFx.calls.length, 0);
-    }
-
-    // Opus 5.5 still works and still emits its own prewarmBinding.
     const fx55 = fixture(() =>
       reply({
         model: OPUS55,

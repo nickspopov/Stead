@@ -289,8 +289,8 @@ const foregroundOpus = (request) => request.provider === "anthropic" && PREWARM_
   request.cacheRetention === "long" && nonempty(request.conversation) &&
   [request.purpose, request.toolsDisabled, request.maxOutputTokens].every((x) => x === undefined);
 // A prewarm sends the foreground request of a conversation so the provider caches its prefix, with
-// no output. Only allowlisted models are accepted, bound to the login, conversation and model of
-// the foreground turn and sent before an absolute wall-clock deadline.
+// no output. Only allowlisted models whose zero-output request was checked live are accepted, bound
+// to the login, conversation and model of the foreground turn and sent before an absolute wall-clock deadline.
 export async function prewarm(request, adapter) {
   if (!object(request) || request.method !== "prewarm") invalid();
   if (!foregroundOpus(request) || request.dumpFile !== undefined ||

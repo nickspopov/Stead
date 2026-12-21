@@ -82,7 +82,7 @@ type warmFixture struct {
 	keys int
 }
 
-// newWarmFixture opens an On Resident on the one route the contract admits,
+// newWarmFixture opens an On Resident on an eligible route (Opus 5.5 by default),
 // with real Git memory and an owner grant of 8 requests at 45 idle minutes.
 func newWarmFixture(t *testing.T) *warmFixture {
 	t.Helper()
@@ -536,4 +536,115 @@ func TestPrewarmOpus56LifecycleAndNoModelSwitchCarryover(t *testing.T) {
 	if err != nil || page2.Prewarm != "waiting" || page2.PrewarmNext != nil {
 		t.Fatalf("inspection after default switch = %q next=%v err=%v", page2.Prewarm, page2.PrewarmNext, err)
 	}
+}
+
+func TestPrewarmInFlightModelSwitchAndOverrideIsolation(t *testing.T) {
+	ctx := context.Background()
+	runHeldSwitch := func(t *testing.T, f *warmFixture, prompt string, switchFn func() error) {
+		t.Helper()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		f.p.reply = func(provider.Request) (provider.Result, error) {
+			close(entered)
+			<-release
+			return provider.Result{Text: "answer", PrewarmBinding: "test-binding", Usage: &provider.Usage{Input: 20, Output: 5, TotalTokens: 6025, CacheRead: 6000}}, nil
+		}
+		done := make(chan error, 1)
+		go func() { done <- f.turn(prompt) }()
+		<-entered
+		if err := switchFn(); err != nil {
+			close(release)
+			<-done
+			t.Fatal(err)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		setup    func(*warmFixture) error
+		switchFn func(*warmFixture) error
+	}{
+		{
+			name: "inherited-default-55-to-56",
+			switchFn: func(f *warmFixture) error {
+				return f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-6", "high")
+			},
+		},
+		{
+			name: "inherited-default-aba-55-56-55",
+			switchFn: func(f *warmFixture) error {
+				if err := f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-6", "high"); err != nil {
+					return err
+				}
+				return f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-5", "high")
+			},
+		},
+		{
+			name: "inherited-conversation-55-to-56",
+			switchFn: func(f *warmFixture) error {
+				return f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-6", "high")
+			},
+		},
+		{
+			name: "explicit-conversation-aba-55-56-55",
+			setup: func(f *warmFixture) error {
+				return f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-5", "high")
+			},
+			switchFn: func(f *warmFixture) error {
+				if err := f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-6", "high"); err != nil {
+					return err
+				}
+				return f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-5", "high")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWarmFixture(t)
+			if tc.setup != nil {
+				if err := tc.setup(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runHeldSwitch(t, f, "in-flight", func() error { return tc.switchFn(f) })
+			if _, _, ok := f.retained(); ok {
+				t.Fatal("in-flight turn re-armed warm candidate after model switch")
+			}
+			page, err := f.e.ResidentInspection(ctx)
+			if err != nil || page.Prewarm != "waiting" || page.PrewarmNext != nil {
+				t.Fatalf("inspection = %q next=%v err=%v, want waiting/nil", page.Prewarm, page.PrewarmNext, err)
+			}
+		})
+	}
+
+	t.Run("unrelated-default-change-keeps-explicit-override-warm", func(t *testing.T) {
+		f := newWarmFixture(t)
+		if err := f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-6", "high"); err != nil {
+			t.Fatal(err)
+		}
+		// 1. In-flight turn on explicit override survives an unrelated default switch.
+		runHeldSwitch(t, f, "override-in-flight", func() error {
+			return f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-6", "max")
+		})
+		req, at, ok := f.retained()
+		if !ok || req.Model != "claude-opus-5-6" || req.Thinking != "high" {
+			t.Fatalf("retained after unrelated default switch: ok=%v model=%q thinking=%q", ok, req.Model, req.Thinking)
+		}
+		// 2. Retained warm on explicit override also survives another unrelated default switch and still fires.
+		if err := f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-5", "high"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := f.retained(); !ok {
+			t.Fatal("unrelated default switch dropped explicit-override warm")
+		}
+		if err := f.tick(at.Add(46 * time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if f.warms() != 1 {
+			t.Fatalf("warms = %d, want 1", f.warms())
+		}
+	})
 }
