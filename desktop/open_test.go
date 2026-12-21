@@ -64,3 +64,42 @@ func TestOpenURLAsksBeforeOpeningAnotherHost(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenBoardURLAlwaysConfirmsAndRejectsUserinfo(t *testing.T) {
+	app := newApp("", filepath.Join(t.TempDir(), "missing"))
+	// Rejects non-web schemes, userinfo (including empty @), and control chars.
+	asked, opened := fakeNative(t, true)
+	for _, raw := range []string{
+		"javascript:alert(1)", "file:///etc/passwd", "mailto:a@b.c", "stead://open",
+		"https://user:pass@example.com/", "https://localhost@evil.example/", "https://@example.com/",
+		"\thttps://example.com/\n", "",
+	} {
+		ok, err := app.OpenBoardURL(raw)
+		var body localapi.Error
+		if ok || err == nil || json.Unmarshal([]byte(err.Error()), &body) != nil || body.Code != localapi.CodeInvalidRequest {
+			t.Fatalf("OpenBoardURL(%q) = %v, %v", raw, ok, err)
+		}
+	}
+	if len(*asked) != 0 || len(*opened) != 0 {
+		t.Fatalf("rejected board links reached dialog %v or browser %v", *asked, *opened)
+	}
+
+	// Always confirms, including loopback and IPv4-mapped IPv6 loopback.
+	for _, raw := range []string{
+		"https://example.com/a?b=c",
+		"http://localhost:8080/x",
+		"http://127.0.0.1:3000/",
+		"http://[::1]:5173/a",
+		"http://[::ffff:127.0.0.1]:8080/x",
+		"http://[::ffff:7f00:1]:8080/x",
+	} {
+		asked, opened = fakeNative(t, false)
+		if ok, err := app.OpenBoardURL(raw); ok || err != nil || len(*asked) != 1 || len(*opened) != 0 {
+			t.Fatalf("declined %q: ok=%v err=%v asked=%v opened=%v", raw, ok, err, *asked, *opened)
+		}
+		asked, opened = fakeNative(t, true)
+		if ok, err := app.OpenBoardURL(raw); !ok || err != nil || len(*asked) != 1 || len(*opened) != 1 || (*opened)[0] != raw {
+			t.Fatalf("confirmed %q: ok=%v err=%v asked=%v opened=%v", raw, ok, err, *asked, *opened)
+		}
+	}
+}

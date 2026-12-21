@@ -87,6 +87,15 @@ export async function OpenURL(url: string): Promise<boolean> {
   }
 }
 
+/** OpenBoardURL opens an http/https link from an untrusted board; Go always asks before opening. */
+export async function OpenBoardURL(url: string): Promise<boolean> {
+  try {
+    return (await window.go.main.App.OpenBoardURL(url)) as boolean;
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
 /** ChooseDirectory opens the native folder dialog; "" means cancelled. */
 export async function ChooseDirectory(): Promise<string> {
   try {

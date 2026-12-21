@@ -4,7 +4,7 @@
 // message (SteadBoard.onData), never by rewriting it, so a running board keeps its
 // state, selection and inputs.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { isStale, requestID } from "../bridge/wails";
+import { isStale, OpenBoardURL, requestID } from "../bridge/wails";
 import { announce } from "../shell/state";
 import { relative } from "../shell/time";
 import { IconButton } from "../ui/Button";
@@ -12,6 +12,7 @@ import { Spinner } from "../ui/labels";
 import { readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
 import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
+import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
 import { activationGuard, boardTick, markSeen } from "./state";
 
 /** State saves from one board are coalesced to one per interval (trailing). */
@@ -45,6 +46,39 @@ function Sources({ sources }: { sources: Record<string, BoardSource> }) {
   );
 }
 
+function BoardLinkBar({ url, onDismiss }: { url: string; onDismiss: () => void }) {
+  const { host, rest } = displayBoardLink(url);
+  const copy = () => {
+    if (!navigator.clipboard?.writeText) {
+      announce("Clipboard unavailable");
+      return;
+    }
+    void navigator.clipboard.writeText(url).then(
+      () => announce("Link copied"),
+      () => announce("Could not copy link"),
+    );
+  };
+  return (
+    <div class="board-link-bar" role="region" aria-label="External link" onKeyDown={(e) => e.key === "Escape" && onDismiss()}>
+      <span class="board-link-url" title={url}>
+        <strong class="board-link-host">{host}</strong>
+        {rest && <span class="board-link-path">{rest}</span>}
+      </span>
+      <span class="board-link-actions">
+        <a class="btn sm primary board-link-open" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" onClick={() => setTimeout(onDismiss, 0)}>
+          Open
+        </a>
+        <button type="button" class="btn sm board-link-copy" onClick={copy}>
+          Copy
+        </button>
+        <button type="button" class="btn sm ghost board-link-dismiss" aria-label="Dismiss link" onClick={onDismiss}>
+          ×
+        </button>
+      </span>
+    </div>
+  );
+}
+
 export function BoardFrame({ profileId, scope, empty }: { profileId: string; scope: string; empty: string }) {
   const tick = boardTick(profileId, scope);
   const [board, setBoard] = useState<Board | null>(null);
@@ -53,6 +87,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
   const [sources, setSources] = useState<Record<string, BoardSource>>({});
   const [reload, setReload] = useState(0);
   const [mount, setMount] = useState(0);
+  const [pendingLink, setPendingLink] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<Board | null>(null);
@@ -130,12 +165,41 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
   // A layout effect installs the bridge of a new frame at commit. A plain effect runs after the next animation
   // frame (late in a hidden window, and after a cached board.html is ready in WebKit); the frame's "ready" then
   // reached the previous bridge, which had already rendered, and the board stayed on the blank loader.
+  const frameMounted = shown && !error;
   useLayoutEffect(() => {
     rendered.current = false;
+    setPendingLink("");
+    if (!frameMounted) {
+      return;
+    }
     const guard = activationGuard();
+    const linkGuard = activationGuard(Date.now, 250);
+    let linkPort: MessagePort | null = null;
+    let renderedVersion = "";
     let pending: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const closeLinkPort = () => {
+      if (linkPort) {
+        linkPort.onmessage = null;
+        linkPort.close();
+        linkPort = null;
+      }
+    };
     const reply = (message: Record<string, unknown>) => frame.current?.contentWindow?.postMessage({ steadBoard: 1, ...message }, "*");
+    const onLinkMessage = (e: MessageEvent) => {
+      if (!frame.current || e.data?.steadBoard !== 1 || e.data?.type !== "open-link") {
+        return;
+      }
+      const url = parseExternalBoardURL(e.data.url);
+      if (!url || linkGuard.allow(userActive() && document.activeElement === frame.current)) {
+        return;
+      }
+      if (boardLinkHost.mode === "web") {
+        setPendingLink(url);
+        return;
+      }
+      void OpenBoardURL(url).catch((err: { message?: string }) => announce(err?.message ?? "The link could not be opened."));
+    };
     const save = () => {
       timer = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
@@ -149,10 +213,22 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
         if (!rendered.current && current.current) {
           rendered.current = true;
           const fresh = latest.current.revision === revision && latest.current.version !== "";
-          reply({ type: "render", doc: boardDocument(fresh ? { ...current.current, data: latest.current.data } : current.current, scheme()) });
+          renderedVersion = fresh ? latest.current.version : "";
+          const doc = boardDocument(fresh ? { ...current.current, data: latest.current.data } : current.current, scheme());
+          const ch = new MessageChannel();
+          linkPort = ch.port1;
+          linkPort.onmessage = onLinkMessage;
+          frame.current.contentWindow?.postMessage({ steadBoard: 1, type: "render", doc }, "*", [ch.port2]);
+        }
+      } else if (e.data.type === "mounted") {
+        if (rendered.current && latest.current.revision === revision && latest.current.version !== "" && latest.current.version !== renderedVersion) {
+          renderedVersion = latest.current.version;
+          reply({ type: "data", data: latest.current.data });
         }
       } else if (e.data.type === "left") {
         // The frame navigated away from the board document: replace it with a fresh board.
+        closeLinkPort();
+        setPendingLink("");
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
         pending = e.data.state;
@@ -179,19 +255,27 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     // Load 1 is board.html and load 2 the written board document (Chrome and WebKit); a later
     // load is a navigation of the frame away from the board (pagehide does not reach the parent in Chrome).
     let loads = 0;
-    const onLoad = () => ++loads > 2 && setMount((n) => n + 1);
+    const onLoad = () => {
+      if (++loads > 2) {
+        closeLinkPort();
+        setPendingLink("");
+        setMount((n) => n + 1);
+      }
+    };
     const el = frame.current;
     el?.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);
     return () => {
       el?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
+      closeLinkPort();
+      setPendingLink("");
       if (timer) {
         clearTimeout(timer);
         save();
       }
     };
-  }, [profileId, scope, revision, mount]);
+  }, [profileId, scope, revision, mount, frameMounted]);
 
   if (error) {
     return <p class="board-note err">{error}</p>;
@@ -218,6 +302,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
         )}
         <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
       </div>
+      {pendingLink && <BoardLinkBar url={pendingLink} onDismiss={() => setPendingLink("")} />}
       <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />
     </div>
   );

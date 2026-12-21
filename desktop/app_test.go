@@ -26,7 +26,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"AppendVoice", "ArchiveProfile", "AttachHome", "Board", "BoardAction", "BoardData", "Boards", "CancelAgent", "CancelQueued", "Chat", "ChatAfter", "ChatAround", "ChooseAttachments", "ChooseDirectory", "ChooseHome",
 		"Content", "Context", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info",
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemoryHistory", "MemorySearch", "MemoryStats", "MemoryTree", "MemoryVersion",
-		"Model", "Models", "NotificationStatus", "Occurrences", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
+		"Model", "Models", "NotificationStatus", "Occurrences", "OpenBoardURL", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
 		"ReadingChat", "Receipt", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
 		"Search", "SetBoardState", "SetConversationBackground", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",

@@ -13,19 +13,90 @@
 // reads the body before checking the frame, so board code must not reach them: make
 // postMessage of every handler a no-op in this realm before any board code runs.
 (function () {
+  "use strict";
   var handlers = window.webkit && window.webkit.messageHandlers;
   var handler = handlers && (handlers.external || handlers.previewHost);
   if (handler) {
     Object.defineProperty(Object.getPrototypeOf(handler), "postMessage", { value: function () {}, writable: false, configurable: false });
   }
+  // Capture pristine intrinsics before any untrusted board script exists.
+  var call = Function.prototype.call.bind(Function.prototype.call);
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var getOwnProp = Object.getOwnPropertyDescriptor;
+  var addListener = EventTarget.prototype.addEventListener;
+  var portPost = MessagePort.prototype.postMessage;
+  var openDoc = Document.prototype.open;
+  var writeDoc = Document.prototype.write;
+  var closeDoc = Document.prototype.close;
+  var preventDefault = Event.prototype.preventDefault;
+  var protoTrusted = getOwnProp(Event.prototype, "isTrusted");
+  var getTarget = getOwnProp(Event.prototype, "target").get;
+  var getButton = getOwnProp(MouseEvent.prototype, "button").get;
+  var getNodeType = getOwnProp(Node.prototype, "nodeType").get;
+  var getParentNode = getOwnProp(Node.prototype, "parentNode").get;
+  var getTagName = getOwnProp(Element.prototype, "tagName").get;
+  var getNamespaceURI = getOwnProp(Element.prototype, "namespaceURI").get;
+  var getAttribute = Element.prototype.getAttribute;
+  var trim = String.prototype.trim;
+  var toLower = String.prototype.toLowerCase;
+  var startsWith = String.prototype.startsWith;
+  var schedule = window.setTimeout;
+  var up = parent;
+  var rendered = false;
+
+  function isTrustedEvent(ev) {
+    var td = getOwnProp(ev, "isTrusted") || protoTrusted;
+    if (!td) return false;
+    if (call(hasOwn, td, "get") && typeof td.get === "function") return call(td.get, ev) === true;
+    return call(hasOwn, td, "value") && td.value === true;
+  }
+
+  function isHttpCandidate(raw) {
+    if (typeof raw !== "string") return false;
+    var lower = call(toLower, call(trim, raw));
+    return call(startsWith, lower, "http://") || call(startsWith, lower, "https://");
+  }
+
+  function installLinkBridge(linkPort) {
+    if (!linkPort) return;
+    call(addListener, document, "click", function (ev) {
+      if (!isTrustedEvent(ev) || call(getButton, ev) !== 0) return;
+      var node = call(getTarget, ev);
+      while (node) {
+        if (
+          call(getNodeType, node) === 1 &&
+          call(getTagName, node) === "A" &&
+          call(getNamespaceURI, node) === "http://www.w3.org/1999/xhtml"
+        ) {
+          var raw = call(getAttribute, node, "href");
+          if (isHttpCandidate(raw)) {
+            call(preventDefault, ev);
+            call(portPost, linkPort, { steadBoard: 1, type: "open-link", url: raw });
+          }
+          return;
+        }
+        node = call(getParentNode, node);
+      }
+    }, true);
+  }
+
+  call(addListener, window, "message", function (e) {
+    if (rendered || e.source !== up || !e.data || e.data.steadBoard !== 1 || e.data.type !== "render") return;
+    rendered = true;
+    var doc = e.data.doc;
+    var linkPort = e.ports && e.ports[0] ? e.ports[0] : null;
+    // Defer document.write to a separate task so untrusted inline scripts never run
+    // while this MessageEvent (and its transferred ports) is window.event.
+    schedule(function () {
+      call(openDoc, document);
+      installLinkBridge(linkPort);
+      call(writeDoc, document, doc);
+      call(closeDoc, document);
+      up.postMessage({ steadBoard: 1, type: "mounted" }, "*");
+    }, 0);
+  });
+  up.postMessage({ steadBoard: 1, type: "ready" }, "*");
 })();
-addEventListener("message", function (e) {
-  if (e.source !== parent || !e.data || e.data.steadBoard !== 1 || e.data.type !== "render") return;
-  document.open();
-  document.write(e.data.doc);
-  document.close();
-});
-parent.postMessage({ steadBoard: 1, type: "ready" }, "*");
 </script>
 </body>
 </html>

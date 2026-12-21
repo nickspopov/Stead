@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Board iframes keep `sandbox="allow-scripts"` and their existing CSP unchanged. Clicking or pressing Enter on a validated absolute `http(s)` link (without userinfo) inside a board routes through an isolated per-mount `MessageChannel` bootstrap to the host: macOS Desktop opens the link through `OpenBoardURL` (which always prompts in a native confirmation dialog, including for loopback hosts, before launching the default browser); Web (mobile and desktop browsers) shows a sticky trusted host link bar above the board with prominent normalized host, a native `target="_blank" rel="noopener noreferrer"` Open link, Copy, and Dismiss.
+
+### Fixed
+
+- Sandboxed boards now open validated absolute `http://` and `https://` links (including nested anchor text, `target="_blank"`, and keyboard activation) without navigating the iframe or losing board state, while preserving context-menu copy, rejecting non-`http(s)` schemes and userinfo, and ignoring synthetic clicks, prototype tampering, and forged `postMessage` calls.
+
 ## v0.2.19-alpha
 
 ### Changes by default

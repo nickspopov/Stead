@@ -4,6 +4,13 @@
 .panel .board-host{height:100%}
 .board-meta{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:baseline;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
 .board-title{font:var(--t-head);color:var(--text)}
+.board-link-bar{position:sticky;top:0;z-index:2;flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1-5) var(--s2);margin:0 0 var(--s2);padding:var(--s1-5) var(--s2);border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-raised);min-width:0}
+.board-link-url{flex:1 1 calc(10*var(--s5));min-width:0;font:var(--t-small);color:var(--text-2);overflow-wrap:anywhere}
+.board-link-host{color:var(--text);font-weight:600}
+.board-link-path{color:var(--text-3)}
+.board-link-actions{display:flex;align-items:center;gap:var(--s1-5);flex:none;margin-left:auto}
+.board-link-open{text-decoration:none}
+.board-link-dismiss{min-width:var(--ctl);padding:0 var(--s1-5)}
 .board-frame{flex:1;min-height:calc(10*var(--s6));width:100%;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-canvas)}
 .board-tabs{display:flex;gap:var(--s1);overflow-x:auto;padding:0 0 var(--s3);scrollbar-width:none}
 .board-tab{position:relative;flex:none;max-width:var(--chip-max);height:var(--ctl);padding:0 var(--s3);border:0;border-radius:var(--r-sm);background:none;font:var(--t-small);color:var(--text-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}

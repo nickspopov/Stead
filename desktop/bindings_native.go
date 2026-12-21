@@ -37,17 +37,18 @@ var (
 	chooseDir   = runtime.OpenDirectoryDialog
 )
 
-// OpenURL opens an http or https link in the default browser. Any other scheme
-// is refused. A link to a host other than this machine opens only after the
-// owner confirms it in a native dialog, so the page cannot open one silently.
-// It reports whether the link was opened.
-func (a *App) OpenURL(raw string) (bool, error) {
+const maxBoardURLLength = 4096
+
+func parseWebURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return false, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "only http and https links can be opened"})
+		return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "only http and https links can be opened"})
 	}
-	target := u.String()
-	if !isLoopback(u.Hostname()) {
+	return u, nil
+}
+
+func (a *App) openValidatedURL(target string, alwaysConfirm bool, host string) (bool, error) {
+	if alwaysConfirm || !isLoopback(host) {
 		ok, err := confirmOpen(a.ctx, target)
 		if err != nil || !ok {
 			return false, err
@@ -55,6 +56,39 @@ func (a *App) OpenURL(raw string) (bool, error) {
 	}
 	openBrowser(a.ctx, target)
 	return true, nil
+}
+
+// OpenURL opens an http or https link in the default browser. Any other scheme
+// is refused. A link to a host other than this machine opens only after the
+// owner confirms it in a native dialog, so the page cannot open one silently.
+// It reports whether the link was opened.
+func (a *App) OpenURL(raw string) (bool, error) {
+	u, err := parseWebURL(raw)
+	if err != nil {
+		return false, err
+	}
+	return a.openValidatedURL(u.String(), false, u.Hostname())
+}
+
+// OpenBoardURL opens an http or https link activated inside an untrusted board.
+// It rejects userinfo and oversized URLs and always asks the owner to confirm
+// the destination in a native dialog, including for loopback hosts.
+func (a *App) OpenBoardURL(raw string) (bool, error) {
+	if len(raw) > maxBoardURLLength {
+		return false, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "only http and https links can be opened"})
+	}
+	u, err := parseWebURL(raw)
+	if err != nil {
+		return false, err
+	}
+	if u.User != nil {
+		return false, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "board links with userinfo cannot be opened"})
+	}
+	target := u.String()
+	if len(target) > maxBoardURLLength {
+		return false, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "only http and https links can be opened"})
+	}
+	return a.openValidatedURL(target, true, u.Hostname())
 }
 
 func isLoopback(host string) bool {
