@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	CommandJobPause  = "job.pause"
-	CommandJobResume = "job.resume"
-	CommandJobCancel = "job.cancel"
-	CommandRename    = "conversation.rename"
+	CommandJobPause   = "job.pause"
+	CommandJobResume  = "job.resume"
+	CommandJobCancel  = "job.cancel"
+	CommandRename     = "conversation.rename"
+	CommandBackground = "conversation.background"
 
 	// EventJobOccurred tells subscribers a job occurrence was admitted or finished.
 	EventJobOccurred = "job.occurred"
@@ -96,7 +97,13 @@ func (h *Host) JobOccurred(_ context.Context, o tasks.Occurrence) {
 
 func (h *Host) emitJob(conversation, job, occurrence, status string) {
 	if h.Engine.Observer != nil {
-		h.Engine.Observer.Observe(engine.Event{Kind: EventJobOccurred, ConversationID: conversation, JobID: job, OccurrenceID: occurrence, Status: status, At: time.Now().UTC()})
+		bg := false
+		if h.Store != nil && conversation != "" {
+			if b, err := h.Store.ConversationBackground(context.Background(), conversation); err == nil {
+				bg = b
+			}
+		}
+		h.Engine.Observer.Observe(engine.Event{Kind: EventJobOccurred, ConversationID: conversation, JobID: job, OccurrenceID: occurrence, Status: status, Background: bg, At: time.Now().UTC()})
 	}
 }
 
@@ -135,6 +142,52 @@ func (h *Host) RenameConversation(ctx context.Context, req RenameRequest) (Recei
 	}
 	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandRename, ConversationID: req.ConversationID, Status: ReceiptSettled, Name: req.Name, Digest: sum, CreatedAt: time.Now().UTC()}
 	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
+		return Receipt{}, err
+	}
+	h.emit(req.ConversationID, "conversations", "snapshot")
+	return receipt, nil
+}
+
+type BackgroundRequest struct {
+	RequestID, ConversationID string
+	Background                bool
+}
+
+// SetConversationBackground toggles whether an ordinary root conversation is
+// opted into Background. Children, archives and the Resident are refused.
+func (h *Host) SetConversationBackground(ctx context.Context, req BackgroundRequest) (Receipt, error) {
+	bgStr := "0"
+	if req.Background {
+		bgStr = "1"
+	}
+	sum := digest(CommandBackground, req.ConversationID, bgStr)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, err := h.prior(ctx, req.RequestID, CommandBackground, sum)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r != nil {
+		r.Duplicate = true
+		return *r, nil
+	}
+	if _, err = h.requireRoot(ctx, req.ConversationID); err != nil {
+		return Receipt{}, err
+	}
+	if h.Store == nil {
+		return Receipt{}, fmt.Errorf("%w: store unavailable", ErrUnsupported)
+	}
+	if resident, err := h.Store.IsResident(ctx, req.ConversationID); err != nil {
+		return Receipt{}, err
+	} else if resident {
+		return Receipt{}, fmt.Errorf("%w: resident conversation cannot be moved to Background", ErrUnsupported)
+	}
+	durable := context.WithoutCancel(ctx)
+	if err = h.Store.SetConversationBackground(durable, req.ConversationID, req.Background); err != nil {
+		return Receipt{}, err
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandBackground, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	if err = h.writeReceipt(durable, receipt); err != nil {
 		return Receipt{}, err
 	}
 	h.emit(req.ConversationID, "conversations", "snapshot")

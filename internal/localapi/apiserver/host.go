@@ -80,7 +80,7 @@ func (s *server) origin(ctx context.Context, conversation string) (string, error
 }
 
 func (s *server) create(ctx context.Context, requestID string, p localapi.CreateConversationPayload) (localapi.Receipt, error) {
-	return receipt(s.Host.CreateLocalConversation(ctx, host.CreateRequest{RequestID: requestID, Name: p.Name, CWD: p.CWD, Provider: p.Provider, Model: p.Model, Thinking: p.Thinking}))
+	return receipt(s.Host.CreateLocalConversation(ctx, host.CreateRequest{RequestID: requestID, Name: p.Name, CWD: p.CWD, Provider: p.Provider, Model: p.Model, Thinking: p.Thinking, Background: p.Background}))
 }
 
 func (s *server) createResident(ctx context.Context, requestID string, p localapi.ResidentCreatePayload, settings store.ResidentSettings) (localapi.Receipt, error) {

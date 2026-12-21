@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func validConversationState(id, key string, value json.RawMessage) error {
@@ -27,9 +28,13 @@ func validConversationState(id, key string, value json.RawMessage) error {
 // CreateConversationWithState publishes a caller-supplied conversation ID and
 // its catalog entry atomically. The catalog remains the managed root's authority;
 // this method deliberately creates no model/kernel sidecar state.
-func (s *Store) CreateConversationWithState(ctx context.Context, id, key string, value json.RawMessage) error {
+func (s *Store) CreateConversationWithState(ctx context.Context, id, key string, value json.RawMessage, background bool) error {
 	if err := validConversationState(id, key, value); err != nil {
 		return err
+	}
+	var bgSince any
+	if background {
+		bgSince = time.Now().UTC().UnixNano()
 	}
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -38,7 +43,7 @@ func (s *Store) CreateConversationWithState(ctx context.Context, id, key string,
 		return fmt.Errorf("create conversation with state: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id) VALUES (?)", id); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id, background_since) VALUES (?, ?)", id, bgSince); err != nil {
 		return fmt.Errorf("create conversation with state: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
@@ -46,6 +51,59 @@ func (s *Store) CreateConversationWithState(ctx context.Context, id, key string,
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("create conversation with state: %w", err)
+	}
+	return nil
+}
+
+// ConversationBackground reports whether conversation id is opted into Background.
+func (s *Store) ConversationBackground(ctx context.Context, id string) (bool, error) {
+	var bg int
+	err := s.db.QueryRowContext(ctx, "SELECT background_since IS NOT NULL FROM conversations WHERE id=?", id).Scan(&bg)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("conversation %q: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read conversation background: %w", err)
+	}
+	return bg != 0, nil
+}
+
+// BackgroundConversations returns the set of conversation IDs currently marked Background.
+func (s *Store) BackgroundConversations(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM conversations WHERE background_since IS NOT NULL")
+	if err != nil {
+		return nil, fmt.Errorf("list background conversations: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("list background conversations: %w", err)
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// SetConversationBackground sets or clears background_since for conversation id.
+func (s *Store) SetConversationBackground(ctx context.Context, id string, background bool) error {
+	var bgSince any
+	if background {
+		bgSince = time.Now().UTC().UnixNano()
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	res, err := s.db.ExecContext(ctx, "UPDATE conversations SET background_since=? WHERE id=?", bgSince, id)
+	if err != nil {
+		return fmt.Errorf("set conversation background: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set conversation background: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("conversation %q: %w", id, ErrNotFound)
 	}
 	return nil
 }

@@ -36,7 +36,10 @@ func (s *server) notificationPreview(w http.ResponseWriter, r *http.Request) err
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	preview := localapi.NotificationPreview{ConversationID: id, RunID: run.ID, Status: run.Status, Origin: origin, Resident: resident}
+	preview := localapi.NotificationPreview{ConversationID: id, RunID: run.ID, Status: run.Status, Origin: origin, Resident: resident, Background: view.Background}
+	if view.Background {
+		return writeJSON(w, http.StatusOK, preview)
+	}
 	switch {
 	case run.Status == "failed" && resident:
 		preview.Title = "Resident"

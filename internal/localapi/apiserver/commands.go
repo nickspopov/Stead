@@ -180,6 +180,8 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 		receipt, err = s.controlJob(ctx, command, payload)
 	case localapi.CommandConversationRename:
 		receipt, err = s.rename(ctx, command, payload)
+	case localapi.CommandConversationBackground:
+		receipt, err = s.setBackground(ctx, command, payload)
 	default:
 		return invalid("unknown command type %q", command.Type)
 	}

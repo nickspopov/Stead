@@ -208,6 +208,7 @@ func (e *Engine) sessionCapability(ctx context.Context, caller, method string, r
 		Thinking       string `json:"thinking"`
 		CWD            string `json:"cwd"`
 		Prompt         string `json:"prompt"`
+		Background     bool   `json:"background"`
 		IncludeDeleted bool   `json:"include_deleted"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -245,7 +246,7 @@ func (e *Engine) sessionCapability(ctx context.Context, caller, method string, r
 			}
 		}
 		var item sessions.Session
-		item, err = e.Sessions.Create(ctx, sessions.CreateOptions{CreatorID: caller, Name: a.Name, Provider: a.Provider, Model: a.Model, Thinking: a.Thinking, CWD: a.CWD})
+		item, err = e.Sessions.Create(ctx, sessions.CreateOptions{CreatorID: caller, Name: a.Name, Provider: a.Provider, Model: a.Model, Thinking: a.Thinking, CWD: a.CWD, Background: a.Background})
 		if err == nil && a.Prompt != "" {
 			receipt, admitErr := e.Tasks.Enqueue(ctx, item.ID, "session-create:"+item.ID, labelled("[agent-message from peer:"+creator+"]", a.Prompt), store.Source{Kind: "agent", ID: caller, Name: creator, Relation: "peer"})
 			if admitErr != nil {
@@ -418,7 +419,7 @@ func (e *Engine) DeleteAgentConversation(ctx context.Context, id string) error {
 
 func init() {
 	registerCapabilities(
-		Capability{"sessions.create", "Create a named independent root with selected model/cwd; optional prompt is durable admission, not completion.", map[string]string{"name": "unique root name", "provider": "optional provider with bare model", "model": "optional provider/model selector", "thinking": "optional reasoning level", "cwd": "optional absolute existing directory", "prompt": "optional first prompt"}},
+		Capability{"sessions.create", "Create a named independent root with selected model/cwd; optional prompt is durable admission, not completion.", map[string]string{"name": "unique root name", "provider": "optional provider with bare model", "model": "optional provider/model selector", "thinking": "optional reasoning level", "cwd": "optional absolute existing directory", "prompt": "optional first prompt", "background": "optional boolean; start in Background without owner notifications or attention"}},
 		Capability{"sessions.list", "List managed root session metadata; no transcript copying.", map[string]string{"include_deleted": "optional boolean, default false"}},
 		Capability{"sessions.get", "Inspect one managed root or deleted-ID tombstone.", map[string]string{"id": "root session ID"}},
 		Capability{"sessions.rename", "Rename a managed root without changing its identity/history.", map[string]string{"id": "root session ID", "name": "unique root name"}},

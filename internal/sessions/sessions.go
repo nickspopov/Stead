@@ -47,7 +47,9 @@ var residentProviders = map[string]bool{"anthropic": true, "openai-codex": true}
 type Store interface {
 	GetState(context.Context, string) (json.RawMessage, error)
 	PutState(context.Context, string, json.RawMessage) error
-	CreateConversationWithState(context.Context, string, string, json.RawMessage) error
+	CreateConversationWithState(context.Context, string, string, json.RawMessage, bool) error
+	ConversationBackground(context.Context, string) (bool, error)
+	BackgroundConversations(context.Context) (map[string]bool, error)
 	DeleteConversationWithState(context.Context, string, string, json.RawMessage) error
 	CreateResidentWithState(context.Context, string, string, json.RawMessage, store.ResidentSettings) error
 	// PutSessionState writes the catalog for a change to one root and refuses
@@ -66,26 +68,28 @@ type Selection struct {
 type CreateOptions struct {
 	// ID optionally fixes the new root's ID (32 lowercase hex), so a host can
 	// durably record it before Create and recover an interrupted create by ID.
-	ID        string `json:"id,omitempty"`
-	CreatorID string `json:"creator_id,omitempty"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Thinking  string `json:"thinking,omitempty"`
-	CWD       string `json:"cwd,omitempty"`
+	ID         string `json:"id,omitempty"`
+	CreatorID  string `json:"creator_id,omitempty"`
+	Name       string `json:"name"`
+	Provider   string `json:"provider,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Thinking   string `json:"thinking,omitempty"`
+	CWD        string `json:"cwd,omitempty"`
+	Background bool   `json:"background,omitempty"`
 }
 
 type Session struct {
-	CreatorID string    `json:"creator_id,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name,omitempty"`
-	Provider  string    `json:"provider,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Thinking  string    `json:"thinking,omitempty"`
-	CWD       string    `json:"cwd,omitempty"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatorID  string    `json:"creator_id,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name,omitempty"`
+	Provider   string    `json:"provider,omitempty"`
+	Model      string    `json:"model,omitempty"`
+	Thinking   string    `json:"thinking,omitempty"`
+	CWD        string    `json:"cwd,omitempty"`
+	Background bool      `json:"background,omitempty"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type Config struct {
@@ -210,6 +214,13 @@ func (s *Service) read(ctx context.Context) (catalog, error) {
 }
 
 func encode(c catalog) (json.RawMessage, error) {
+	// Background lives only in SQLite conversations.background (single source of truth).
+	stripped := make([]Session, len(c.Sessions))
+	copy(stripped, c.Sessions)
+	for i := range stripped {
+		stripped[i].Background = false
+	}
+	c.Sessions = stripped
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
@@ -301,6 +312,9 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	if resident != nil && !residentProviders[selection.Provider] {
 		return Session{}, fmt.Errorf("provider %q: %w", selection.Provider, ErrResident)
 	}
+	if resident != nil && options.Background {
+		return Session{}, fmt.Errorf("background: %w", ErrResident)
+	}
 	id := options.ID
 	if id == "" {
 		var idBytes [16]byte
@@ -313,7 +327,7 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	}
 	now := time.Now().UTC()
 	item := Session{CreatorID: options.CreatorID, ID: id, Name: options.Name, Provider: selection.Provider,
-		Model: selection.Model, Thinking: selection.Thinking, CWD: cwd, Status: "active", CreatedAt: now, UpdatedAt: now}
+		Model: selection.Model, Thinking: selection.Thinking, CWD: cwd, Background: options.Background, Status: "active", CreatedAt: now, UpdatedAt: now}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := s.read(ctx)
@@ -337,7 +351,7 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	if resident != nil {
 		err = s.config.Store.CreateResidentWithState(ctx, item.ID, CatalogKey, raw, *resident)
 	} else {
-		err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw)
+		err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw, options.Background)
 	}
 	if err != nil {
 		return Session{}, err
@@ -356,7 +370,15 @@ func (s *Service) Get(ctx context.Context, id string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return c.Sessions[i], nil
+	item := c.Sessions[i]
+	if item.Status != "deleted" {
+		bg, err := s.config.Store.ConversationBackground(ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return Session{}, err
+		}
+		item.Background = bg
+	}
+	return item, nil
 }
 
 func (s *Service) List(ctx context.Context, includeDeleted bool) ([]Session, error) {
@@ -366,9 +388,16 @@ func (s *Service) List(ctx context.Context, includeDeleted bool) ([]Session, err
 	if err != nil {
 		return nil, err
 	}
+	bgSet, err := s.config.Store.BackgroundConversations(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]Session, 0, len(c.Sessions))
 	for _, item := range c.Sessions {
 		if includeDeleted || item.Status != "deleted" {
+			if item.Status != "deleted" {
+				item.Background = bgSet[item.ID]
+			}
 			items = append(items, item)
 		}
 	}

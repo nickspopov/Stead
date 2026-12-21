@@ -29,6 +29,8 @@ type Event struct {
 	// Notice is set on run.finished when the run concerns the owner in the
 	// local chat: NoticeReply or NoticeFailed.
 	Notice string
+	// Background is true when the conversation is opted into Background.
+	Background bool
 	// Sections names the client views to refetch for snapshot.invalidate.
 	Sections []string
 	// DurationNS is set on tool.finished for an executed cell; zero is unknown.
@@ -127,12 +129,24 @@ func (e *Engine) failureNotice(ctx context.Context, run string) string {
 	return NoticeFailed
 }
 
+func (e *Engine) conversationBackground(ctx context.Context, id string) bool {
+	if e.Store == nil || id == "" {
+		return false
+	}
+	bg, err := e.Store.ConversationBackground(ctx, id)
+	return err == nil && bg
+}
+
 // observeRun also notifies a parent conversation that its child changed state.
 func (e *Engine) observeRun(ctx context.Context, kind, id, run, status, notice string) {
 	if e.Observer == nil {
 		return
 	}
-	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice})
+	bg := e.conversationBackground(context.WithoutCancel(ctx), id)
+	if bg {
+		notice = ""
+	}
+	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice, Background: bg})
 	if kind == EventRunFinished && status == "completed" {
 		e.observeResidentFinal(context.WithoutCancel(ctx), id, run)
 	}

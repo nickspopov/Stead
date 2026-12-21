@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS runs (
     final_message_id INTEGER REFERENCES messages(id)
 );`)
 		if err == nil {
+			err = ensureConversationColumns(tx)
+		}
+		if err == nil {
 			err = ensureMessageColumns(tx)
 		}
 		if err == nil {
@@ -220,6 +223,19 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 		return nil, fmt.Errorf("initialize store: %w", err)
 	}
 	return s, nil
+}
+
+func ensureConversationColumns(tx *sql.Tx) error {
+	columns, err := tableColumns(tx, "conversations")
+	if err != nil {
+		return err
+	}
+	if !columns["background_since"] {
+		if _, err := tx.Exec("ALTER TABLE conversations ADD COLUMN background_since INTEGER"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Stores created before image support or provenance keep their history;

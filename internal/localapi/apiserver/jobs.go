@@ -40,6 +40,14 @@ func (s *server) rename(ctx context.Context, command localapi.Command, payload i
 	return receipt(s.Host.RenameConversation(ctx, host.RenameRequest{RequestID: command.RequestID, ConversationID: command.ConversationID, Name: p.Name}))
 }
 
+func (s *server) setBackground(ctx context.Context, command localapi.Command, payload io.Reader) (localapi.Receipt, error) {
+	var p localapi.BackgroundPayload
+	if err := decodeStrict(payload, &p); err != nil {
+		return localapi.Receipt{}, err
+	}
+	return receipt(s.Host.SetConversationBackground(ctx, host.BackgroundRequest{RequestID: command.RequestID, ConversationID: command.ConversationID, Background: p.Background}))
+}
+
 // occurrences is GET …/jobs/{id}/occurrences: newest first, MaxPageRows at most.
 func (s *server) occurrences(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()

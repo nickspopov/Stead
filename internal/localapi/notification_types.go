@@ -15,5 +15,6 @@ type NotificationPreview struct {
 	Title          string       `json:"title"`
 	Origin         string       `json:"origin"`
 	Resident       bool         `json:"resident"`
+	Background     bool         `json:"background,omitempty"`
 	Text           *BoundedText `json:"text,omitempty"`
 }

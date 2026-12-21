@@ -41,9 +41,10 @@ func (a *App) preparePreview(scope context.Context, c *localclient.Client, token
 	ctx, cancel := context.WithTimeout(scope, 3*time.Second)
 	defer cancel()
 	var title, text string
+	var suppressed bool
 	authorized := scope.Err() == nil && n.permission(false) == "authorized"
 	if authorized && c != nil && ctx.Err() == nil {
-		title, text = event.preview(ctx, c, target.ConversationID)
+		title, text, suppressed = event.preview(ctx, c, target.ConversationID)
 		// The owner could have revoked permission during the socket read.
 		authorized = scope.Err() == nil && n.permission(false) == "authorized"
 	}
@@ -52,7 +53,7 @@ func (a *App) preparePreview(scope context.Context, c *localclient.Client, token
 	if c != nil {
 		n.pending--
 	}
-	if !authorized || scope.Err() != nil || n.routes[token] != target || !n.enabled {
+	if suppressed || !authorized || scope.Err() != nil || n.routes[token] != target || !n.enabled {
 		delete(n.routes, token)
 		return
 	}
@@ -69,7 +70,7 @@ func (a *App) preparePreview(scope context.Context, c *localclient.Client, token
 // As in the sidebar, a raw Slack mention is not a useful conversation name.
 var slackTitleMention = regexp.MustCompile(`<@[A-Z0-9]+>\s*|<@[A-Z0-9]*…?$`)
 
-func (e liveNotice) preview(ctx context.Context, c *localclient.Client, conv string) (string, string) {
+func (e liveNotice) preview(ctx context.Context, c *localclient.Client, conv string) (string, string, bool) {
 	if p := e.reply; p != nil {
 		key := "f:" + strconv.FormatInt(p.MessageID, 10)
 		if p.Kind == localapi.ChatMessage {
@@ -77,21 +78,25 @@ func (e liveNotice) preview(ctx context.Context, c *localclient.Client, conv str
 		}
 		page, err := c.ChatAround(ctx, conv, key, 1)
 		if err != nil || page.ConversationID != conv || len(page.Items) != 1 {
-			return "", ""
+			return "", "", false
 		}
 		item := page.Items[0]
 		if item.Key != key || item.RunID != e.run || item.Kind != p.Kind || item.Audience != localapi.AudienceLocal ||
 			item.MessageID != p.MessageID || item.ActionID != p.ActionID || item.ActionSeq != p.ActionSeq {
-			return "", ""
+			return "", "", false
 		}
 		if len(item.Artifacts) > 0 && (item.Text == nil || strings.TrimSpace(item.Text.Text) == "") {
-			return "Resident", "Sent media"
+			return "Resident", "Sent media", false
 		}
-		return replyPreview("Resident", item.Text)
+		t, b := replyPreview("Resident", item.Text)
+		return t, b, false
 	}
 	v, err := c.NotificationPreview(ctx, conv, e.run)
 	if err != nil || v.ConversationID != conv || v.RunID != e.run || (v.Origin != localapi.OriginLocal && v.Origin != localapi.OriginSlack) {
-		return "", ""
+		return "", "", false
+	}
+	if v.Background {
+		return "", "", true
 	}
 	title := v.Title
 	if v.Resident {
@@ -100,12 +105,13 @@ func (e liveNotice) preview(ctx context.Context, c *localclient.Client, conv str
 		title = slackTitleMention.ReplaceAllString(title, "")
 	}
 	if v.Status == "failed" && e.failed {
-		return previewTitle(title), ""
+		return previewTitle(title), "", false
 	}
 	if v.Status != "completed" || e.failed || v.Resident {
-		return "", ""
+		return "", "", false
 	}
-	return replyPreview(previewTitle(title), v.Text)
+	t, b := replyPreview(previewTitle(title), v.Text)
+	return t, b, false
 }
 
 func replyPreview(title string, raw *localapi.BoundedText) (string, string) {

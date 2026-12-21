@@ -33,7 +33,7 @@ func newTestStore(t *testing.T) *testStore {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA foreign_keys=ON;
       CREATE TABLE state (key TEXT PRIMARY KEY,value TEXT NOT NULL);
-      CREATE TABLE conversations(id TEXT PRIMARY KEY);
+      CREATE TABLE conversations(id TEXT PRIMARY KEY, background_since INTEGER);
       CREATE TABLE messages(id INTEGER PRIMARY KEY,conversation_id TEXT REFERENCES conversations(id),text TEXT);
       CREATE TABLE runs(id TEXT PRIMARY KEY,conversation_id TEXT REFERENCES conversations(id));
       CREATE TABLE run_inputs(key TEXT PRIMARY KEY,run_id TEXT REFERENCES runs(id));`)
@@ -58,13 +58,17 @@ func (s *testStore) PutState(ctx context.Context, key string, raw json.RawMessag
 	_, err := s.db.ExecContext(ctx, "INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(raw))
 	return err
 }
-func (s *testStore) CreateConversationWithState(ctx context.Context, id, key string, raw json.RawMessage) error {
+func (s *testStore) CreateConversationWithState(ctx context.Context, id, key string, raw json.RawMessage, background bool) error {
+	var bgSince any
+	if background {
+		bgSince = int64(1)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id) VALUES(?)", id); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id, background_since) VALUES(?, ?)", id, bgSince); err != nil {
 		return err
 	}
 	if s.failCreate {
@@ -74,6 +78,30 @@ func (s *testStore) CreateConversationWithState(ctx context.Context, id, key str
 		return err
 	}
 	return tx.Commit()
+}
+func (s *testStore) ConversationBackground(ctx context.Context, id string) (bool, error) {
+	var bg int
+	err := s.db.QueryRowContext(ctx, "SELECT background_since IS NOT NULL FROM conversations WHERE id=?", id).Scan(&bg)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, store.ErrNotFound
+	}
+	return bg != 0, err
+}
+func (s *testStore) BackgroundConversations(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM conversations WHERE background_since IS NOT NULL")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 func (s *testStore) DeleteConversationWithState(ctx context.Context, id, key string, raw json.RawMessage) error {
 	tx, err := s.db.BeginTx(ctx, nil)

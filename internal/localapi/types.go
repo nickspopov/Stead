@@ -239,6 +239,11 @@ type Conversation struct {
 	Queued int `json:"queued,omitempty"`
 	// Resident is set on the profile's Resident only.
 	Resident *ConversationResident `json:"resident,omitempty"`
+	// Background is true when the conversation is opted into Background
+	// (derived from BackgroundSince != nil).
+	Background bool `json:"background,omitempty"`
+	// BackgroundSince is when the conversation entered Background; absent when not in Background.
+	BackgroundSince *time.Time `json:"background_since,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.
@@ -409,11 +414,12 @@ type Command struct {
 // CreateConversationPayload mirrors sessions.CreateOptions without CreatorID:
 // an owner-created root has no creator.
 type CreateConversationPayload struct {
-	Name     string `json:"name"`
-	CWD      string `json:"cwd,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Thinking string `json:"thinking,omitempty"`
+	Name       string `json:"name"`
+	CWD        string `json:"cwd,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Thinking   string `json:"thinking,omitempty"`
+	Background bool   `json:"background,omitempty"`
 }
 
 // InputPayload is input.submit. Mode follow_up queues a new turn (tasks
@@ -823,9 +829,10 @@ type Event struct {
 // or failed (a failed run that admitted direct local owner input). Resident
 // replies are resident.reply events instead.
 type RunPayload struct {
-	RunID  string `json:"run_id"`
-	Status string `json:"status,omitempty"`
-	Notice string `json:"notice,omitempty"`
+	RunID      string `json:"run_id"`
+	Status     string `json:"status,omitempty"`
+	Notice     string `json:"notice,omitempty"`
+	Background bool   `json:"background,omitempty"`
 }
 
 // MessagePayload is message.appended: a committed store.Message. ID is its
@@ -858,6 +865,7 @@ type JobPayload struct {
 	JobID        string `json:"job_id"`
 	OccurrenceID string `json:"occurrence_id,omitempty"`
 	Status       string `json:"status"`
+	Background   bool   `json:"background,omitempty"`
 }
 
 // ShellPayload is shell.changed (processes.Event).

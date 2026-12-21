@@ -3,10 +3,11 @@ package localapi
 // Job control and rename commands. job.* commands carry no conversation_id:
 // a job is profile-wide; the receipt names the job's conversation.
 const (
-	CommandJobPause           = "job.pause"
-	CommandJobResume          = "job.resume"
-	CommandJobCancel          = "job.cancel"
-	CommandConversationRename = "conversation.rename"
+	CommandJobPause               = "job.pause"
+	CommandJobResume              = "job.resume"
+	CommandJobCancel              = "job.cancel"
+	CommandConversationRename     = "conversation.rename"
+	CommandConversationBackground = "conversation.background"
 )
 
 // JobControlPayload is the payload of job.pause, job.resume and job.cancel.
@@ -18,6 +19,10 @@ type JobControlPayload struct {
 // RenamePayload is conversation.rename; only local roots are renamable.
 type RenamePayload struct {
 	Name string `json:"name"`
+}
+
+type BackgroundPayload struct {
+	Background bool `json:"background"`
 }
 
 // OccurrenceList is GET …/jobs/{id}/occurrences, newest first, at most

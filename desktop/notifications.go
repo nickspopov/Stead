@@ -90,7 +90,7 @@ func parseNotice(e *localapi.Event) liveNotice {
 	switch e.Kind {
 	case localapi.EventRunFinished:
 		var p localapi.RunPayload
-		if json.Unmarshal(e.Payload, &p) == nil && p.RunID != "" {
+		if json.Unmarshal(e.Payload, &p) == nil && p.RunID != "" && !p.Background {
 			if p.Notice == "reply" && p.Status == "completed" {
 				return liveNotice{run: p.RunID}
 			}

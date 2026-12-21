@@ -22,6 +22,11 @@ func (c *Client) Rename(ctx context.Context, requestID, conv, name string) (loca
 	return c.command(ctx, requestID, localapi.CommandConversationRename, conv, localapi.RenamePayload{Name: name})
 }
 
+// SetBackground toggles whether an ordinary root conversation is in Background.
+func (c *Client) SetBackground(ctx context.Context, requestID, conv string, background bool) (localapi.Receipt, error) {
+	return c.command(ctx, requestID, localapi.CommandConversationBackground, conv, localapi.BackgroundPayload{Background: background})
+}
+
 // Search finds message text across conversations, newest first; limit 0 means the server default.
 func (c *Client) Search(ctx context.Context, query string, limit int) (localapi.SearchResults, error) {
 	return get[localapi.SearchResults](c, ctx, c.scoped("/search"), values("q", query, "limit", itoa(limit)))

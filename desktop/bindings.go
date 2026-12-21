@@ -242,6 +242,13 @@ func (a *App) RenameConversation(profile, requestID, conversationID, name string
 	})
 }
 
+// SetConversationBackground toggles whether an ordinary root conversation is in Background.
+func (a *App) SetConversationBackground(profile, requestID, conversationID string, background bool) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.SetBackground(ctx, requestID, conversationID, background)
+	})
+}
+
 // Background work (API-8): profile-wide trees and shells, stop one subagent,
 // cancel listed queued inputs.
 

@@ -450,7 +450,10 @@ func (h *Host) QueueCounts(ctx context.Context, conversation string) (pending, s
 	return h.Tasks.QueueCounts(ctx, conversation)
 }
 
-type CreateRequest struct{ RequestID, Name, CWD, Provider, Model, Thinking string }
+type CreateRequest struct {
+	RequestID, Name, CWD, Provider, Model, Thinking string
+	Background                                      bool
+}
 
 // CreateLocalConversation creates an owner-created managed root (no CreatorID)
 // through the session catalog. The root's ID is allocated and recorded in a
@@ -496,7 +499,7 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 			return Receipt{}, err
 		}
 	}
-	_, err = h.Engine.Sessions.Create(durable, sessions.CreateOptions{ID: r.ConversationID, Name: r.Name, CWD: cwd, Provider: req.Provider, Model: req.Model, Thinking: req.Thinking})
+	_, err = h.Engine.Sessions.Create(durable, sessions.CreateOptions{ID: r.ConversationID, Name: r.Name, CWD: cwd, Provider: req.Provider, Model: req.Model, Thinking: req.Thinking, Background: req.Background})
 	if err != nil {
 		// Whether the catalog committed is decided only by reading it back.
 		if _, getErr := h.Engine.Sessions.Get(durable, r.ConversationID); getErr == nil {
@@ -515,7 +518,11 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 }
 
 func createDigest(req CreateRequest) string {
-	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking)
+	bg := "0"
+	if req.Background {
+		bg = "1"
+	}
+	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking, bg)
 }
 
 // settleCreate publishes the outcome. A failed receipt write leaves the

@@ -112,7 +112,7 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 	var payload any
 	switch event.Kind {
 	case engine.EventRunStarted, engine.EventRunFinished:
-		payload = localapi.RunPayload{RunID: event.RunID, Status: event.Status, Notice: event.Notice}
+		payload = localapi.RunPayload{RunID: event.RunID, Status: event.Status, Notice: event.Notice, Background: event.Background}
 	case engine.EventMessageAppended:
 		payload = localapi.MessagePayload{ID: event.MessageID, Role: event.Role, ToolCallID: event.ToolCallID}
 	case engine.EventToolStarted, engine.EventToolFinished:
@@ -129,7 +129,7 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 	case engine.EventMemoryCommitted:
 		payload = localapi.MemoryPayload{}
 	case localapi.EventJobOccurred:
-		payload = localapi.JobPayload{JobID: event.JobID, OccurrenceID: event.OccurrenceID, Status: event.Status}
+		payload = localapi.JobPayload{JobID: event.JobID, OccurrenceID: event.OccurrenceID, Status: event.Status, Background: event.Background}
 	case engine.EventResidentReply:
 		r := event.Reply
 		payload = localapi.ResidentReplyPayload{RunID: event.RunID, Kind: r.Kind, Audience: r.Audience, MessageID: r.MessageID, ActionSeq: r.ActionSeq, ActionID: r.ActionID, TargetMessageID: r.TargetMessageID}
