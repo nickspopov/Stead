@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.21-alpha
 
 ### Changes by default
 
@@ -8,7 +8,11 @@
 
 ### Added
 
-- Opt-in `anthropic/claude-opus-5-6` (`Claude Opus 5.6`) in the provider adapter catalog with 1M context window, 128K max output, adaptive thinking (`low` through `max`), and mid-conversation controls, automatically yielding to the native provider catalog once published.
+- Opt-in `anthropic/claude-opus-5-6` (`Claude Opus 5.6`) in the provider adapter catalog with 1M context window, 128K max output, adaptive thinking (`low` through `max`), and mid-conversation controls, automatically yielding to the native provider catalog when a future dependency update includes it.
+
+### Tests
+
+- The prewarm bridge test waits for each response instead of assuming it arrives within 50 ms.
 
 ## v0.2.20-alpha
 

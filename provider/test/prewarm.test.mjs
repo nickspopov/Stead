@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, chmod, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { cleanupSessionResources } from "@earendil-works/pi-ai/session-resources";
 import { createAdapter, prewarmBinding } from "../pi.mjs";
@@ -171,15 +172,30 @@ test("Opus prewarm keeps the thinking the foreground request would send, with or
   }
 });
 
-test("bridge dispatches prewarm with a usage-only result and refuses unknown methods", async () => {
+test("bridge dispatches prewarm with a usage-only result and refuses unknown methods", { timeout: 10_000 }, async () => {
   const run = async (frames) => {
-    const input = new PassThrough(); const output = new PassThrough(); let text = "";
-    output.on("data", (chunk) => { text += chunk; });
+    const input = new PassThrough(); const output = new PassThrough();
+    const rl = createInterface({ input: output, crlfDelay: Infinity });
+    const lines = rl[Symbol.asyncIterator]();
     const adapter = createAdapter({ authFile: anthropicAuth, env: {}, fetch: async () => anthropicWarm() });
     const running = serve(input, output, adapter);
-    for (const frame of frames) { input.write(JSON.stringify(frame) + "\n"); await new Promise((r) => setTimeout(r, 50)); }
-    input.end(); await running; cleanupSessionResources(conversation);
-    return text.trim().split("\n").map((line) => JSON.parse(line));
+    running.then(() => output.end(), () => output.end());
+    const results = [];
+    try {
+      for (const frame of frames) {
+        input.write(JSON.stringify(frame) + "\n");
+        const next = await lines.next();
+        if (next.done) break;
+        results.push(JSON.parse(next.value));
+        await new Promise((r) => setImmediate(r));
+      }
+      input.end();
+      await running;
+      for await (const line of lines) results.push(JSON.parse(line));
+      return results;
+    } finally {
+      rl.close(); input.end(); cleanupSessionResources(conversation);
+    }
   };
   const [ok, unknown, missing] = await run([warm(opus), { ...opus, id: "w2", method: "warm" }, { ...opus, id: "w3", method: undefined }]);
   assert.deepEqual(ok, { id: "w1", ok: true, result: { usage: { input: 5, output: 0, cacheRead: 9000, cacheWrite: 40, totalTokens: 9045 } } });

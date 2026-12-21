@@ -53,7 +53,7 @@ The 0600 sibling `.lock` file is intentionally persistent: **never delete it whi
 
 Standard input/output carries one JSON frame per newline. Standard output contains no banners or diagnostics. There is no startup handshake. At most one request may be in flight; concurrent requests get `busy`. Every request has `id` (nonempty string, maximum 256 characters).
 
-`{id,method:"models"}` returns `{id,ok:true,result:[{provider,id,name,contextWindow,input,reasoning},...]}` from the pinned Pi catalog, augmented with tool-result audio support for `openai-codex/gpt-6.3-astra`. Only `openai-codex`, `kimi-coding` and `anthropic` are exposed. This method needs no credentials or network and uses the normal frame bound. Catalog capabilities do not prove account entitlement or service availability.
+`{id,method:"models"}` returns `{id,ok:true,result:[{provider,id,name,contextWindow,input,reasoning},...]}` from the pinned Pi catalog, augmented with tool-result audio support for `openai-codex/gpt-6.3-astra` and a temporary `anthropic/claude-opus-5-6` entry using the matching Opus 5.5 capabilities. Requests use the selected model ID. A native 5.6 entry takes precedence. Background cache maintenance remains limited to Opus 5.5. Only `openai-codex`, `kimi-coding` and `anthropic` are exposed. This method needs no credentials or network and uses the normal frame bound. Catalog capabilities do not prove account entitlement or service availability.
 
 `{id,method:"validateModel",provider,model,thinking?}` validates model identity and optional thinking using the same checks as completion, without credentials, streaming or network. Success returns `{id,ok:true,result:{}}`. Unknown models and unsupported levels fail before authentication.
 
