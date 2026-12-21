@@ -187,8 +187,8 @@ test("Opus 5.6 real serializer sends canonical 5.6 ID, OAuth tools, normal reply
     assert.deepEqual(r1.toolCalls, [{ id: "toolu_1", name: "python_repl", arguments: { code: "print(42)" } }]);
     assert.equal(r1.providerData.model, OPUS56);
     assert.equal(r1.servedModel, undefined);
-    // Prewarm remains Opus 5.5 only: 5.6 must not emit prewarmBinding.
-    assert.equal(r1.prewarmBinding, undefined);
+    // Opus 5.6 on long retention with subscription login emits an opaque prewarmBinding.
+    assert.match(r1.prewarmBinding, /^[0-9a-f]{64}$/);
 
     // Mirror Stead's one-process-per-request bridge so pi does not continue an in-process thread.
     cleanupSessionResources(conversation);
@@ -206,7 +206,7 @@ test("Opus 5.6 real serializer sends canonical 5.6 ID, OAuth tools, normal reply
     assert.equal(r2.text, "answer is 42");
     assert.deepEqual(r2.toolCalls, []);
     assert.equal(r2.providerData.model, OPUS56);
-    assert.equal(r2.prewarmBinding, undefined);
+    assert.equal(r2.prewarmBinding, r1.prewarmBinding);
 
     assert.equal(calls.length, 2);
     for (const call of calls) {
@@ -336,57 +336,135 @@ test("Opus 5.6 schema_enforcement_failed fails closed without partial tool calls
   }
 });
 
-test("Prewarm stays Opus 5.5 only and other models remain unaffected", async () => {
-  const { adapter, calls } = fixture(() =>
-    reply({
-      model: OPUS55,
-      blocks: block(0, "text", { text: "" }, [{ type: "text_delta", text: "opus55-ok" }]),
-    }),
-  );
+test("Opus 5.6 prewarm matches foreground prefix, binds to model/session/token, and leaves 5.5 and other models intact", async () => {
+  const conversation = "conv-pw56";
+  const warmJson = (model) =>
+    new Response(
+      JSON.stringify({
+        id: "msg_pw",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: "max_tokens",
+        stop_sequence: null,
+        usage: {
+          input_tokens: 4,
+          output_tokens: 0,
+          cache_read_input_tokens: 8000,
+          cache_creation_input_tokens: 0,
+          cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
 
-  await assert.rejects(
-    prewarm(
+  const req56 = {
+    id: "c56",
+    method: "complete",
+    provider: "anthropic",
+    model: OPUS56,
+    thinking: "high",
+    conversation,
+    cacheRetention: "long",
+    system: "You are Stead.",
+    messages: [{ role: "user", text: "hi" }],
+  };
+
+  try {
+    const turnFx = fixture(() =>
+      reply({
+        model: OPUS56,
+        blocks: block(0, "text", { text: "" }, [{ type: "text_delta", text: "opus56-ok" }]),
+      }),
+    );
+    const r56 = await complete(req56, turnFx.adapter);
+    assert.match(r56.prewarmBinding, /^[0-9a-f]{64}$/);
+    cleanupSessionResources(conversation);
+
+    const warmFx = fixture(() => warmJson(OPUS56));
+    const pwRes = await prewarm(
       {
+        ...req56,
         id: "pw56",
         method: "prewarm",
-        provider: "anthropic",
-        model: OPUS56,
-        thinking: "high",
-        conversation: "conv-pw",
-        cacheRetention: "long",
-        system: "You are Stead.",
-        messages: [{ role: "user", text: "hi" }],
-        prewarmBinding: "a".repeat(64),
+        prewarmBinding: r56.prewarmBinding,
         prewarmDeadlineMs: Date.now() + 60_000,
       },
-      adapter,
-    ),
-    { code: "unsupported_prewarm" },
-  );
-  assert.equal(calls.length, 0);
+      warmFx.adapter,
+    );
+    assert.deepEqual(pwRes, { usage: { input: 4, output: 0, cacheRead: 8000, cacheWrite: 0, totalTokens: 8004 } });
+    assert.equal(warmFx.calls.length, 1);
+    const { stream, max_tokens: _m, ...fgPrefix } = turnFx.calls[0].body;
+    const { max_tokens: zero, ...pwPrefix } = warmFx.calls[0].body;
+    assert.equal(stream, true);
+    assert.equal(zero, 0);
+    assert.equal(Object.hasOwn(warmFx.calls[0].body, "stream"), false);
+    assert.deepEqual(pwPrefix, fgPrefix);
+    cleanupSessionResources(conversation);
 
-  // Opus 5.5 still works and still emits prewarmBinding.
-  const r55 = await complete(
-    {
-      id: "c55",
-      method: "complete",
-      provider: "anthropic",
-      model: OPUS55,
-      thinking: "high",
-      conversation: "conv-55",
-      cacheRetention: "long",
-      system: "You are Stead.",
-      messages: [{ role: "user", text: "hi" }],
-    },
-    adapter,
-  );
-  try {
+    // Cross-model binding from 5.6 is rejected on 5.5 without any network call.
+    const crossFx = fixture(() => assert.fail("cross-model prewarm must not send"));
+    await assert.rejects(
+      prewarm(
+        {
+          ...req56,
+          id: "pw55-cross",
+          method: "prewarm",
+          model: OPUS55,
+          prewarmBinding: r56.prewarmBinding,
+          prewarmDeadlineMs: Date.now() + 60_000,
+        },
+        crossFx.adapter,
+      ),
+      { code: "prewarm_route_changed" },
+    );
+    assert.equal(crossFx.calls.length, 0);
+
+    // Unlisted models remain unsupported before any network call.
+    for (const model of ["claude-opus-5-7", "claude-sonnet-5"]) {
+      const badFx = fixture(() => assert.fail("unsupported model must not send"));
+      await assert.rejects(
+        prewarm(
+          {
+            ...req56,
+            id: "pw-bad",
+            method: "prewarm",
+            model,
+            prewarmBinding: r56.prewarmBinding,
+            prewarmDeadlineMs: Date.now() + 60_000,
+          },
+          badFx.adapter,
+        ),
+        { code: "unsupported_prewarm" },
+      );
+      assert.equal(badFx.calls.length, 0);
+    }
+
+    // Opus 5.5 still works and still emits its own prewarmBinding.
+    const fx55 = fixture(() =>
+      reply({
+        model: OPUS55,
+        blocks: block(0, "text", { text: "" }, [{ type: "text_delta", text: "opus55-ok" }]),
+      }),
+    );
+    const r55 = await complete(
+      {
+        ...req56,
+        id: "c55",
+        model: OPUS55,
+        conversation: "conv-55",
+      },
+      fx55.adapter,
+    );
     assert.equal(r55.text, "opus55-ok");
     assert.equal(r55.providerData.model, OPUS55);
     assert.match(r55.prewarmBinding, /^[0-9a-f]{64}$/);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].body.model, OPUS55);
+    assert.notEqual(r55.prewarmBinding, r56.prewarmBinding);
+    assert.equal(fx55.calls.length, 1);
+    assert.equal(fx55.calls[0].body.model, OPUS55);
   } finally {
+    cleanupSessionResources(conversation);
     cleanupSessionResources("conv-55");
   }
 });

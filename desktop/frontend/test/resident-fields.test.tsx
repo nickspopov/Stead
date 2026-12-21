@@ -198,7 +198,7 @@ test("an available route explains billing and fills the suggestion only on expli
   await show(<ResidentFields profileId="default" view={view({ prewarm: "available" })} settings={base()} onChange={onChange} disabled={false} />);
   const text = root.textContent!;
   for (const s of ["generates no text or tool calls", "use quota for a cache read", "cache write", "Savings are not guaranteed", "Nothing is sent unless you allow it", "Up to 36 a day",
-    "Only Opus 5.5 with a stored subscription login", "it never falls back to an API key", "Stead checks the login only when it is about to send"]) {
+    "Only Opus 5.5 or Opus 5.6 with a stored subscription login", "it never falls back to an API key", "Stead checks the login only when it is about to send"]) {
     expect(text).toContain(s);
   }
   expect(input<HTMLInputElement>("rf-prewarm").checked).toBe(false);
@@ -241,7 +241,7 @@ test("an unavailable route offers only clearing an existing allowance", async ()
 
   await show(<ResidentFields profileId="default" view={view({ prewarm: "unsupported", settings: granted })} settings={base()} onChange={onChange} disabled={false} />);
   expect(root.textContent).toContain("Unavailable");
-  expect(root.textContent).toContain("only for Opus 5.5 with a stored subscription login");
+  expect(root.textContent).toContain("only for Opus 5.5 or Opus 5.6 with a stored subscription login");
   expect(button("Clear allowance")).toBeUndefined();
   expect(root.textContent).toContain("Save settings to apply");
 

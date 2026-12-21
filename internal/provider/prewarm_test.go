@@ -28,6 +28,28 @@ func prewarmUsage() map[string]any {
 	return map[string]any{"input": 3, "output": 0, "totalTokens": 1003, "cacheRead": 1000, "cacheWrite": 0}
 }
 
+func TestPrewarmSupportedModelAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		provider, model string
+		want            bool
+	}{
+		{"anthropic", "claude-opus-5-5", true},
+		{"anthropic", "claude-opus-5-6", true},
+		{"anthropic", "claude-opus-5", false},
+		{"anthropic", "claude-opus-5-7", false},
+		{"anthropic", "claude-sonnet-5", false},
+		{"anthropic", "", false},
+		{"openai-codex", "gpt-6.3-astra", false},
+		{"kimi-coding", "claude-opus-5-6", false},
+		{ClaudeCLIProvider, "claude-opus-5-6", false},
+		{AgyProvider, "claude-opus-5-6", false},
+	} {
+		if got := PrewarmSupportedModel(tc.provider, tc.model); got != tc.want {
+			t.Errorf("PrewarmSupportedModel(%q, %q) = %v, want %v", tc.provider, tc.model, got, tc.want)
+		}
+	}
+}
+
 func TestPrewarmSendsTheForegroundRequestOnceWithoutDump(t *testing.T) {
 	dir := t.TempDir()
 	capture := filepath.Join(dir, "capture.json")
@@ -35,31 +57,34 @@ func TestPrewarmSendsTheForegroundRequestOnceWithoutDump(t *testing.T) {
 	bridge.DumpDir = filepath.Join(dir, "dumps")
 	router := &Router{Bridge: bridge}
 	deadline := prewarmDeadline()
-	for _, window := range []int{0, 500000} {
-		router.ContextWindows = map[string]int{"anthropic/claude-opus-5-5": window}
-		req := prewarmFixture()
-		usage, err := router.Prewarm(context.Background(), req, testBinding, deadline)
-		if err != nil || usage != (Usage{Input: 3, TotalTokens: 1003, CacheRead: 1000}) {
-			t.Fatalf("window %d: usage %+v err %v", window, usage, err)
-		}
-		raw, err := os.ReadFile(capture)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var seen struct{ Request map[string]any }
-		if err = json.Unmarshal(raw, &seen); err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]any{"id": "request-1", "method": "prewarm", "provider": req.Provider, "model": req.Model, "system": "system",
-			"messages": []any{map[string]any{"role": "user", "text": "hello"}}, "thinking": req.Thinking, "cacheRetention": "long", "conversation": "c0ffee",
-			"prewarmBinding": testBinding, "prewarmDeadlineMs": float64(deadline.UnixMilli())}
-		if window != 0 {
-			want["contextWindow"] = float64(window)
-		}
-		got, _ := json.Marshal(seen.Request)
-		expected, _ := json.Marshal(want)
-		if string(got) != string(expected) {
-			t.Fatalf("sent %s, want %s", got, expected)
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6"} {
+		for _, window := range []int{0, 500000} {
+			router.ContextWindows = map[string]int{"anthropic/" + model: window}
+			req := prewarmFixture()
+			req.Model = model
+			usage, err := router.Prewarm(context.Background(), req, testBinding, deadline)
+			if err != nil || usage != (Usage{Input: 3, TotalTokens: 1003, CacheRead: 1000}) {
+				t.Fatalf("model %s window %d: usage %+v err %v", model, window, usage, err)
+			}
+			raw, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seen struct{ Request map[string]any }
+			if err = json.Unmarshal(raw, &seen); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{"id": "request-1", "method": "prewarm", "provider": req.Provider, "model": req.Model, "system": "system",
+				"messages": []any{map[string]any{"role": "user", "text": "hello"}}, "thinking": req.Thinking, "cacheRetention": "long", "conversation": "c0ffee",
+				"prewarmBinding": testBinding, "prewarmDeadlineMs": float64(deadline.UnixMilli())}
+			if window != 0 {
+				want["contextWindow"] = float64(window)
+			}
+			got, _ := json.Marshal(seen.Request)
+			expected, _ := json.Marshal(want)
+			if string(got) != string(expected) {
+				t.Fatalf("model %s: sent %s, want %s", model, got, expected)
+			}
 		}
 	}
 	if _, err := os.Stat(bridge.DumpDir); !os.IsNotExist(err) {
@@ -82,6 +107,7 @@ func TestPrewarmRefusesRequestsOutsideItsContractWithoutStartingTheBridge(t *tes
 		"openai-codex":      func(r *Request) { r.Provider, r.Model = "openai-codex", "gpt-6.3-astra" },
 		"other provider":    func(r *Request) { r.Provider = "kimi-coding" },
 		"other model":       func(r *Request) { r.Model = "claude-sonnet-5" },
+		"unlisted opus":     func(r *Request) { r.Model = "claude-opus-5-7" },
 		"summary":           func(r *Request) { r.Purpose, r.ToolsDisabled = "summary", true },
 		"tools disabled":    func(r *Request) { r.ToolsDisabled = true },
 		"output limit":      func(r *Request) { r.MaxOutputTokens = &limit },
@@ -169,13 +195,18 @@ func TestCompleteReturnsPrewarmBindingOnlyForPrewarmableRequests(t *testing.T) {
 	terminal := func(binding any) string {
 		return resultFrame(t, map[string]any{"text": "done", "toolCalls": []any{}, "providerData": map[string]any{"signature": "s"}, "prewarmBinding": binding})
 	}
-	result, err := fakeBridge(t, terminal(testBinding)).Complete(context.Background(), prewarmFixture())
-	if err != nil || result.PrewarmBinding != testBinding || string(result.ProviderData) != `{"signature":"s"}` {
-		t.Fatalf("binding lost or leaked: %+v %v", result, err)
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6"} {
+		req := prewarmFixture()
+		req.Model = model
+		result, err := fakeBridge(t, terminal(testBinding)).Complete(context.Background(), req)
+		if err != nil || result.PrewarmBinding != testBinding || string(result.ProviderData) != `{"signature":"s"}` {
+			t.Fatalf("%s: binding lost or leaked: %+v %v", model, result, err)
+		}
+		if encoded, _ := json.Marshal(result); strings.Contains(string(encoded), testBinding) {
+			t.Fatalf("%s: binding serialized: %s", model, encoded)
+		}
 	}
-	if encoded, _ := json.Marshal(result); strings.Contains(string(encoded), testBinding) {
-		t.Fatalf("binding serialized: %s", encoded)
-	}
+
 	absent := resultFrame(t, map[string]any{"text": "done", "toolCalls": []any{}})
 	for name, req := range map[string]Request{"opus long": prewarmFixture(), "other model": requestFixture()} {
 		if result, err := fakeBridge(t, absent).Complete(context.Background(), req); err != nil || result.PrewarmBinding != "" {

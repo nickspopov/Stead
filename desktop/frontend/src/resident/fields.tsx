@@ -232,7 +232,7 @@ const pick = (s: ResidentSettings) => ({ prewarmDailyLimit: s.prewarmDailyLimit,
 const routeNote: Record<Exclude<ResidentSettingsView["prewarm"], "available">, [string, string]> = {
   unsupported: [
     "Unavailable",
-    "Stead supports cache maintenance only for Opus 5.5 with a stored subscription login, not for this Resident's current model and settings. Nothing is sent to keep the cache.",
+    "Stead supports cache maintenance only for Opus 5.5 or Opus 5.6 with a stored subscription login, not for this Resident's current model and settings. Nothing is sent to keep the cache.",
   ],
   retention_required: [
     "Needs one-hour cache retention",
@@ -373,7 +373,7 @@ function CacheMaintenance({ view, settings, set, disabled }: { view: ResidentSet
         Savings are not guaranteed. A miss or error stops maintenance until another eligible turn. Nothing is sent unless you allow it here.
       </p>
       <p class="as-note">
-        Only Opus 5.5 with a stored subscription login is supported. If that login is missing or changes, maintenance pauses until another eligible turn; it never falls back to an API key. Available
+        Only Opus 5.5 or Opus 5.6 with a stored subscription login is supported. If that login is missing or changes, maintenance pauses until another eligible turn; it never falls back to an API key. Available
         here means the model and cache retention qualify; Stead checks the login only when it is about to send a request.
       </p>
       <Check

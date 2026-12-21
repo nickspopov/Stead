@@ -19,6 +19,38 @@ func TestPrewarmOnlyEligibleCachedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := provider.Result{PrewarmBinding: "test-binding", Usage: &provider.Usage{CacheWrite: 5000}}
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6"} {
+		r := req
+		r.Model = model
+		if got := f.e.prewarmRoute(r.Provider, r.Model, "long"); got != "available" {
+			t.Fatalf("%s long route = %q, want available", model, got)
+		}
+		if got := f.e.prewarmRoute(r.Provider, r.Model, "short"); got != "retention_required" {
+			t.Fatalf("%s short route = %q, want retention_required", model, got)
+		}
+		if f.e.warmCandidate(r, result, time.Now(), state, "rev", "", "") == nil {
+			t.Fatalf("%s eligible request rejected", model)
+		}
+		u := result
+		u.ServedModel = "claude-opus-5-5"
+		if model == "claude-opus-5-5" {
+			u.ServedModel = "claude-opus-5-6"
+		}
+		if f.e.warmCandidate(r, u, time.Now(), state, "rev", "", "") != nil {
+			t.Fatalf("%s accepted mismatched served model %s", model, u.ServedModel)
+		}
+	}
+	for _, tc := range []struct{ p, m string }{
+		{"anthropic", "claude-opus-5"},
+		{"anthropic", "claude-opus-5-7"},
+		{"anthropic", "claude-sonnet-5"},
+		{"openai-codex", "gpt-6.3-astra"},
+		{"kimi-coding", "claude-opus-5-6"},
+	} {
+		if got := f.e.prewarmRoute(tc.p, tc.m, "long"); got != "unsupported" {
+			t.Fatalf("prewarmRoute(%q, %q, long) = %q, want unsupported", tc.p, tc.m, got)
+		}
+	}
 	for _, test := range []struct {
 		name   string
 		change func(*provider.Request, *provider.Result, *store.ResidentState)

@@ -29,7 +29,7 @@ func (w *residentWarm) due() time.Time {
 }
 
 func (e *Engine) prewarmRoute(p, model, retention string) string {
-	if _, ok := e.Provider.(provider.Prewarmer); !ok || p != "anthropic" || model != "claude-opus-5-5" {
+	if _, ok := e.Provider.(provider.Prewarmer); !ok || !provider.PrewarmSupportedModel(p, model) {
 		return "unsupported"
 	}
 	if retention != "long" {

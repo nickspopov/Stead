@@ -151,12 +151,27 @@ func (e *Engine) SetDefaultModel(ctx context.Context, provider, model, thinking 
 		return err
 	}
 	e.defaultMu.Lock()
-	defer e.defaultMu.Unlock()
 	if e.PersistDefault != nil {
 		if err = e.PersistDefault(selected.Provider, selected.Model, selected.Thinking); err != nil {
+			e.defaultMu.Unlock()
 			return fmt.Errorf("%w: %v", ErrDefaultNotSaved, err)
 		}
 	}
 	e.Config.Provider, e.Config.Model, e.Config.Thinking = selected.Provider, selected.Model, selected.Thinking
+	e.defaultMu.Unlock()
+
+	e.mu.Lock()
+	w := e.warm
+	e.mu.Unlock()
+	if w != nil {
+		if cfg, err := e.modelConfig(ctx, w.req.Conversation); err != nil ||
+			cfg.Provider != w.req.Provider || cfg.Model != w.req.Model || cfg.Thinking != w.req.Thinking || cfg.CacheRetention != w.req.CacheRetention {
+			e.mu.Lock()
+			if e.warm == w {
+				e.dropWarmLocked(w.req.Conversation)
+			}
+			e.mu.Unlock()
+		}
+	}
 	return nil
 }

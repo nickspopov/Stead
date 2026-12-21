@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Resident cache maintenance now supports `anthropic/claude-opus-5-6` alongside `anthropic/claude-opus-5-5` (exact allowlist, no other models). If a Resident on `claude-opus-5-6` already has long cache retention, a stored Anthropic subscription login, and an owner-granted daily allowance, cache maintenance becomes available; defaults, grants, and other models are unchanged.
+
 ## v0.2.21-alpha
 
 ### Changes by default

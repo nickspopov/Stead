@@ -20,10 +20,10 @@ function rawUsageKnown(usage, provider) {
   }
   return required.every((key) => Object.hasOwn(usage, key) && usage[key] !== undefined);
 }
-// Ties a prewarm to the subscription token and conversation of the foreground turn that wrote the
-// cache, without revealing either; a refreshed or replaced login yields another binding.
-export const prewarmBinding = (accessToken, sessionId) =>
-  createHash("sha256").update(`stead-prewarm-binding-v1\0${accessToken}\0${sessionId}`).digest("hex");
+// Ties a prewarm to the subscription token, conversation and model of the foreground turn that
+// wrote the cache, without revealing them; a refreshed/replaced login or another model yields another binding.
+export const prewarmBinding = (accessToken, sessionId, modelId) =>
+  createHash("sha256").update(`stead-prewarm-binding-v2\0${accessToken}\0${sessionId}\0${modelId}`).digest("hex");
 const routeChanged = () => new BridgeError("prewarm_route_changed", "Prewarm needs the unexpired subscription login of the foreground turn; it never refreshes or falls back to an API key");
 // Anthropic refuses max_tokens 0 with enabled (budget) thinking; adaptive thinking stays as built. The
 // prefix must be written with the explicit 1h TTL the foreground request uses.
@@ -147,7 +147,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       // refreshed token no longer matches the binding anyway.
       const credential = authFile && await withAuthFile(authFile, async (c) => c, { signal, provider: "anthropic" });
       if (!credential || credential.expires <= Date.now() + 60_000) throw routeChanged();
-      const expected = Buffer.from(prewarmBinding(credential.access, sessionId), "hex");
+      const expected = Buffer.from(prewarmBinding(credential.access, sessionId, model.id), "hex");
       if (!timingSafeEqual(expected, Buffer.from(binding, "hex"))) throw routeChanged();
       let sent = false;
       let failure;
@@ -244,7 +244,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         if (usageError) throw usageError;
         // Only a stored subscription login is an OAuth token: an environment one is refused in keyFor.
         const binding = event.type === "done" && model.provider === "anthropic" && sessionId !== undefined && /sk-ant-oat/.test(apiKey)
-          ? { prewarmBinding: prewarmBinding(apiKey, sessionId) } : {};
+          ? { prewarmBinding: prewarmBinding(apiKey, sessionId, model.id) } : {};
         yield event.type === "done" ? { ...event, usageReported, ...binding } : event;
       }
     },

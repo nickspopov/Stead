@@ -322,8 +322,14 @@ func TestPrewarmSkipsChangedPrefix(t *testing.T) {
 		{"conversation-thinking", func(f *warmFixture) error {
 			return f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-5", "max")
 		}},
+		{"conversation-model-55-to-56", func(f *warmFixture) error {
+			return f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-6", "high")
+		}},
 		{"default-thinking", func(f *warmFixture) error {
 			return f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-5", "max")
+		}},
+		{"default-model-55-to-56", func(f *warmFixture) error {
+			return f.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-6", "high")
 		}},
 		{"retention", func(f *warmFixture) error {
 			f.e.Config.CacheRetention = "short"
@@ -471,4 +477,63 @@ func TestPrewarmNeedsACompletedRunOfThisEpochAndProcess(t *testing.T) {
 			t.Fatalf("%d maintenance calls after restart", f.warms())
 		}
 	})
+}
+
+func TestPrewarmOpus56LifecycleAndNoModelSwitchCarryover(t *testing.T) {
+	ctx := context.Background()
+	f := newWarmFixture(t)
+	if err := f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-6", "high"); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.e.ResidentSettings(ctx)
+	if err != nil || view.Prewarm != "available" {
+		t.Fatalf("settings prewarm = %q, err = %v", view.Prewarm, err)
+	}
+	if err := f.turn("hello on 5.6"); err != nil {
+		t.Fatal(err)
+	}
+	req, at, ok := f.retained()
+	if !ok || req.Model != "claude-opus-5-6" {
+		t.Fatalf("retained ok=%v model=%q, want claude-opus-5-6", ok, req.Model)
+	}
+	if err := f.tick(at.Add(46 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	completes, warms := f.p.calls()
+	if len(warms) != 1 || warms[0].Model != "claude-opus-5-6" || !reflect.DeepEqual(warms[0], completes[0]) {
+		t.Fatalf("warms = %+v, completes = %+v", warms, completes)
+	}
+	// Switching conversation model back to 5.5 immediately drops the 5.6 warm candidate.
+	if err := f.e.SetConversationModel(ctx, f.id, "anthropic", "claude-opus-5-5", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := f.retained(); ok {
+		t.Fatal("warm candidate survived conversation model switch 5.6 -> 5.5")
+	}
+	page, err := f.e.ResidentInspection(ctx)
+	if err != nil || page.Prewarm != "waiting" || page.PrewarmNext != nil {
+		t.Fatalf("inspection after switch = %q next=%v err=%v", page.Prewarm, page.PrewarmNext, err)
+	}
+	if err := f.tick(at.Add(92 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if f.warms() != 1 {
+		t.Fatalf("model switch 5.6 -> 5.5 triggered warm: got %d", f.warms())
+	}
+
+	// Default model switch 5.5 -> 5.6 also drops any retained warm immediately.
+	f2 := newWarmFixture(t)
+	if err := f2.turn("hello on default 5.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f2.e.SetDefaultModel(ctx, "anthropic", "claude-opus-5-6", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := f2.retained(); ok {
+		t.Fatal("warm candidate survived default model switch 5.5 -> 5.6")
+	}
+	page2, err := f2.e.ResidentInspection(ctx)
+	if err != nil || page2.Prewarm != "waiting" || page2.PrewarmNext != nil {
+		t.Fatalf("inspection after default switch = %q next=%v err=%v", page2.Prewarm, page2.PrewarmNext, err)
+	}
 }

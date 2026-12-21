@@ -41,18 +41,20 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const sse = (items, prefix = () => "") => new Response(items.map((item) => `${prefix(item)}data: ${JSON.stringify(item)}\n\n`).join(""),
   { headers: { "content-type": "text/event-stream" } });
 const opusId = "claude-opus-5-5";
+const opus56Id = "claude-opus-5-6";
 const anthropicUsage = { input_tokens: 5, output_tokens: 0, cache_read_input_tokens: 9000, cache_creation_input_tokens: 40,
   cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 40 } };
 const anthropicWarm = (change = {}) => json({ id: "msg_w", type: "message", role: "assistant", model: opusId, content: [],
   stop_reason: "max_tokens", stop_sequence: null, usage: anthropicUsage, ...change });
-function anthropicTurn() {
-  return sse([{ type: "message_start", message: { id: "msg_t", type: "message", role: "assistant", model: opusId,
+function anthropicTurnFor(model) {
+  return sse([{ type: "message_start", message: { id: "msg_t", type: "message", role: "assistant", model,
     content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
   { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
   { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } }, { type: "content_block_stop", index: 0 },
   { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
   { type: "message_stop" }], (item) => `event: ${item.type}\n`);
 }
+const anthropicTurn = () => anthropicTurnFor(opusId);
 // One adapter per request and a cleared session mirror the bridge's one process per request.
 async function send(method, request, reply, auth = { authFile: anthropicAuth, env: {} }) {
   const calls = [];
@@ -79,35 +81,39 @@ const opus = { id: "w1", method: "complete", provider: "anthropic", model: opusI
     { role: "tool", toolCallId: "call_1", toolName: "python_repl", text: "1" },
     { role: "assistant", text: "Done." },
     { role: "user", text: "second" }] };
-const binding = prewarmBinding(token, conversation);
-const warm = (request) => ({ ...request, method: "prewarm", prewarmBinding: binding, prewarmDeadlineMs: Date.now() + 60_000 });
+const binding = prewarmBinding(token, conversation, opusId);
+const warm = (request) => ({ ...request, method: "prewarm", prewarmBinding: prewarmBinding(token, request.conversation ?? conversation, request.model), prewarmDeadlineMs: Date.now() + 60_000 });
 const headerList = (headers) => [...headers].filter(([name]) => name !== "content-length");
 
 test("Opus prewarm sends the foreground request once, non-streaming with max_tokens 0, same headers, thread and 1h markers", async () => {
-  const ordinary = (await send(complete, opus, anthropicTurn)).calls[0];
-  const { calls, result } = await send(prewarm, warm(opus), () => anthropicWarm());
-  assert.equal(calls.length, 1);
-  const [call] = calls;
-  assert.deepEqual(result, { usage: { input: 5, output: 0, cacheRead: 9000, cacheWrite: 40, totalTokens: 9045 } });
-  assert.equal(call.redirect, "error");
-  assert.equal(call.url, ordinary.url);
-  assert.deepEqual(headerList(call.headers), headerList(ordinary.headers));
-  assert.equal(call.body.max_tokens, 0);
-  assert.equal(Object.hasOwn(call.body, "stream"), false);
-  const { stream, max_tokens: _max, ...prefix } = ordinary.body;
-  assert.equal(stream, true);
-  const { max_tokens: _zero, ...warmPrefix } = call.body;
-  assert.deepEqual(warmPrefix, prefix);
-  // What the cache keys on: system, tools, history, thinking, effort and the session thread.
-  assert.deepEqual(call.body.thread, { type: "create" });
-  assert.equal(call.body.thinking.type, "adaptive");
-  assert.deepEqual(call.body.messages.at(-1), { role: "system", content: [], output_config: { effort: "high" } });
-  assert.deepEqual(call.body.tools.map((tool) => tool.name), ordinary.body.tools.map((tool) => tool.name));
-  assert.ok(call.body.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_use")));
-  const ttl = { type: "ephemeral", ttl: "1h" };
-  assert.equal(JSON.stringify(call.body).match(/"cache_control"/g).length, 4);
-  assert.deepEqual(call.body.system.map((block) => block.cache_control), [ttl, ttl]);
-  assert.ok(!JSON.stringify(call.body).includes(conversation));
+  for (const model of [opusId, opus56Id]) {
+    const req = { ...opus, model };
+    const ordinary = (await send(complete, req, () => anthropicTurnFor(model))).calls[0];
+    const { calls, result } = await send(prewarm, warm(req), () => anthropicWarm({ model }));
+    assert.equal(calls.length, 1, model);
+    const [call] = calls;
+    assert.deepEqual(result, { usage: { input: 5, output: 0, cacheRead: 9000, cacheWrite: 40, totalTokens: 9045 } }, model);
+    assert.equal(call.redirect, "error", model);
+    assert.equal(call.url, ordinary.url, model);
+    assert.deepEqual(headerList(call.headers), headerList(ordinary.headers), model);
+    assert.equal(call.body.max_tokens, 0, model);
+    assert.equal(Object.hasOwn(call.body, "stream"), false, model);
+    const { stream, max_tokens: _max, ...prefix } = ordinary.body;
+    assert.equal(stream, true, model);
+    const { max_tokens: _zero, ...warmPrefix } = call.body;
+    assert.deepEqual(warmPrefix, prefix, model);
+    assert.equal(call.body.model, model);
+    // What the cache keys on: system, tools, history, thinking, effort and the session thread.
+    assert.deepEqual(call.body.thread, { type: "create" }, model);
+    assert.equal(call.body.thinking.type, "adaptive", model);
+    assert.deepEqual(call.body.messages.at(-1), { role: "system", content: [], output_config: { effort: "high" } }, model);
+    assert.deepEqual(call.body.tools.map((tool) => tool.name), ordinary.body.tools.map((tool) => tool.name), model);
+    assert.ok(call.body.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_use")), model);
+    const ttl = { type: "ephemeral", ttl: "1h" };
+    assert.equal(JSON.stringify(call.body).match(/"cache_control"/g).length, 4, model);
+    assert.deepEqual(call.body.system.map((block) => block.cache_control), [ttl, ttl], model);
+    assert.ok(!JSON.stringify(call.body).includes(conversation), model);
+  }
 });
 
 test("Opus prewarm fails closed on content, tool use, another model, missing usage or output, 5m writes and redirects", async () => {
@@ -151,7 +157,7 @@ test("prewarm refuses other models and settings outside the foreground contract 
     none: { cacheRetention: "none" }, "default retention": { cacheRetention: undefined }, "no conversation": { conversation: undefined },
     // Codex rejects both generate and prompt_cache_options; it gets no prewarm and no ordinary completion instead.
     codex: { provider: "openai-codex", model: "gpt-6.3-astra" }, kimi: { provider: "kimi-coding", model: "k3" },
-    "other Opus": { model: "claude-opus-5" }, "budget thinking model": { model: "claude-haiku-4-5" } };
+    "other Opus": { model: "claude-opus-5" }, "unlisted Opus": { model: "claude-opus-5-7" }, "budget thinking model": { model: "claude-haiku-4-5" } };
   for (const [name, fields] of Object.entries(cases)) {
     const calls = await refused(prewarm, warm({ ...opus, ...fields }), () => assert.fail(name), "unsupported_prewarm", name);
     assert.equal(calls.length, 0, name);
@@ -233,8 +239,12 @@ test("prewarm stops before sending when the login is missing, replaced, near exp
   for (const [name, auth] of Object.entries(cases)) {
     assert.equal((await refused(prewarm, warm(opus), () => assert.fail(name), "prewarm_route_changed", name, auth)).length, 0, name);
   }
-  const otherConversation = { ...warm(opus), prewarmBinding: prewarmBinding(token, "another-conversation") };
+  const otherConversation = { ...warm(opus), prewarmBinding: prewarmBinding(token, "another-conversation", opusId) };
   assert.equal((await refused(prewarm, otherConversation, () => assert.fail("sent"), "prewarm_route_changed", "conversation")).length, 0);
+  const otherModel56 = { ...warm({ ...opus, model: opus56Id }), prewarmBinding: prewarmBinding(token, conversation, opusId) };
+  assert.equal((await refused(prewarm, otherModel56, () => assert.fail("sent"), "prewarm_route_changed", "5.5 binding on 5.6")).length, 0);
+  const otherModel55 = { ...warm(opus), prewarmBinding: prewarmBinding(token, conversation, opus56Id) };
+  assert.equal((await refused(prewarm, otherModel55, () => assert.fail("sent"), "prewarm_route_changed", "5.6 binding on 5.5")).length, 0);
 });
 
 test("prewarm needs a binding and an absolute deadline, and rechecks the deadline right before sending", async () => {

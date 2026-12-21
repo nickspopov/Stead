@@ -18,8 +18,14 @@ type Prewarmer interface {
 
 var prewarmBinding = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// PrewarmSupportedModel reports whether provider/model is on the exact
+// allowlist for Resident prompt-cache maintenance.
+func PrewarmSupportedModel(p, model string) bool {
+	return p == "anthropic" && (model == "claude-opus-5-5" || model == "claude-opus-5-6")
+}
+
 func prewarmable(req Request) bool {
-	return req.Provider == "anthropic" && req.Model == "claude-opus-5-5" && req.CacheRetention == "long"
+	return PrewarmSupportedModel(req.Provider, req.Model) && req.CacheRetention == "long"
 }
 
 // Prewarm sends req once as the bridge method prewarm: no request dump, no retry
@@ -27,7 +33,7 @@ func prewarmable(req Request) bool {
 func (b *Bridge) Prewarm(ctx context.Context, req Request, binding string, deadline time.Time) (Usage, error) {
 	switch {
 	case !prewarmable(req):
-		return Usage{}, errors.New("prewarm supports only anthropic/claude-opus-5-5 with long cache retention")
+		return Usage{}, errors.New("prewarm supports only anthropic/claude-opus-5-5 and anthropic/claude-opus-5-6 with long cache retention")
 	case req.Purpose != "" || req.ToolsDisabled || req.MaxOutputTokens != nil:
 		return Usage{}, errors.New("prewarm takes a foreground request: no purpose, disabled tools or output limit")
 	case req.Conversation == "":
