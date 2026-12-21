@@ -8,6 +8,7 @@
 - A file without a frontmatter `description:` is now described by its first heading or prose line, as in `memory.list`. A directory is described by its `MEMORY.md`: frontmatter description, else first prose line, else heading.
 - The listing has its own budget of 10,000 estimated tokens. Over it, the directories whose files take the most space fold first to one line with a file count. The 64,000-character limit on core memory now covers root files only. When names alone exceed the budget, the first folds go by name length, so the number of files read stays bounded. Folded directories no longer show a date range.
 - `memory.list` and the memory views describe a directory by the first prose line of its `MEMORY.md` before its heading. Derived descriptions skip fenced code blocks and wrapped list lines, and read frontmatter with CRLF line endings.
+- An agent runs up to 16 tasks at once by default, instead of 4. A conversation and each of its subagents take one place each. `stead agent create` and the desktop no longer write `taskWorkers` into a new agent's `config.json`; a value already there, including the 4 written by earlier versions, still applies until you change or remove it and restart that agent.
 
 ## v0.2.22-alpha
 

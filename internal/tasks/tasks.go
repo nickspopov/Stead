@@ -255,7 +255,7 @@ func Open(cfg Config) (*Service, error) {
 		return nil, errors.New("tasks: MaxDepth and MaxAgents must be positive")
 	}
 	if cfg.Workers == 0 {
-		cfg.Workers = 4
+		cfg.Workers = 16
 	}
 	if cfg.Workers < 1 || cfg.Workers > 64 {
 		return nil, errors.New("tasks: Workers must be 1..64")

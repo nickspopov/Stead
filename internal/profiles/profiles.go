@@ -34,9 +34,6 @@ var (
 	ErrRunning  = errors.New("profile is running; stop it first")
 )
 
-// newTaskWorkers is the lower task pool of a created profile (spec §6.12).
-const newTaskWorkers = 4
-
 // Home is the directory of profile id.
 func Home(root, id string) string { return filepath.Join(root, "agents", id) }
 
@@ -132,7 +129,7 @@ func create(ctx context.Context, root string, o CreateOptions, seed *importSeed)
 	if err != nil {
 		return "", err
 	}
-	c := map[string]any{"name": name, "mode": "harness", "taskWorkers": newTaskWorkers}
+	c := map[string]any{"name": name, "mode": "harness"}
 	for _, key := range []string{"provider", "model", "thinking", "ownerUserId", "workspaceId"} {
 		if v, ok := source[key]; ok {
 			c[key] = v

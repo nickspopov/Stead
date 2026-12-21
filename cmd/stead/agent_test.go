@@ -59,7 +59,7 @@ func TestAgentCommandsOnFilesWithoutHost(t *testing.T) {
 	var c map[string]any
 	data, _ := os.ReadFile(filepath.Join(kira, "config.json"))
 	json.Unmarshal(data, &c)
-	if c["name"] != "Kira" || c["provider"] != "fake" || c["model"] != "echo" || c["taskWorkers"] != float64(4) {
+	if c["name"] != "Kira" || c["provider"] != "fake" || c["model"] != "echo" {
 		t.Fatalf("config: %v", c)
 	}
 	mem, _ := memory.Open(filepath.Join(kira, "memory"))
@@ -84,7 +84,7 @@ func TestAgentCommandsOnFilesWithoutHost(t *testing.T) {
 
 	runAgent(t, "rename", "kira", "Kira Two")
 	data, _ = os.ReadFile(filepath.Join(kira, "config.json"))
-	if !strings.Contains(string(data), `"Kira Two"`) || !strings.Contains(string(data), `"taskWorkers": 4`) {
+	if !strings.Contains(string(data), `"Kira Two"`) || !strings.Contains(string(data), `"model": "echo"`) {
 		t.Fatalf("rename: %s", data)
 	}
 	runAgent(t, "stop", "kira")

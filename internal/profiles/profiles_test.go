@@ -68,7 +68,7 @@ func TestCreateSeedsBlankPersonaAndHuman(t *testing.T) {
 	}
 	c := config(t, root, id)
 	got, _ := json.Marshal(c)
-	want := `{"mode":"harness","model":"m1","name":"Kira Research","ownerUserId":"U1","provider":"anthropic","taskWorkers":4,"thinking":"high","workspaceId":"T1"}`
+	want := `{"mode":"harness","model":"m1","name":"Kira Research","ownerUserId":"U1","provider":"anthropic","thinking":"high","workspaceId":"T1"}`
 	if string(got) != want {
 		t.Fatalf("config = %s, want %s", got, want)
 	}
@@ -134,7 +134,7 @@ func TestRenameAndArchive(t *testing.T) {
 	if err := Rename(root, "kira", "  Kira Two "); err != nil {
 		t.Fatal(err)
 	}
-	if c := config(t, root, "kira"); c["name"] != "Kira Two" || c["taskWorkers"] != float64(4) {
+	if c := config(t, root, "kira"); c["name"] != "Kira Two" || c["model"] != "m1" {
 		t.Fatalf("renamed config = %v", c)
 	}
 	if err := Rename(root, "ghost", "X"); !errors.Is(err, ErrNotFound) {
