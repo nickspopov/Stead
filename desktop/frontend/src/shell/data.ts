@@ -78,12 +78,7 @@ async function readList(store: ProfileStore): Promise<void> {
     } while (cursor);
     // Discard a list read superseded by a live run/job/background event so a stale
     // snapshot cannot overwrite newer attention; the queued pass publishes fresh state.
-    if ((listEpochs.get(store) ?? 0) !== epoch) {
-      if (!refreshing.get(store)?.next) {
-        void refreshList(store);
-      }
-      return;
-    }
+    if ((listEpochs.get(store) ?? 0) !== epoch) return;
     // A row that moved to the front can leave another page one short.
     // Keep the open pane mounted while the queued pass gets a fresh order.
     if (overlap && refreshing.get(store)?.next) return;

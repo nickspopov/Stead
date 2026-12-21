@@ -822,6 +822,7 @@ type Event struct {
 	ProfileID      string          `json:"profile_id,omitempty"`
 	ConversationID string          `json:"conversation_id,omitempty"` // empty for profile-wide kinds
 	Kind           string          `json:"kind"`
+	At             *time.Time      `json:"at,omitempty"`
 	Payload        json.RawMessage `json:"payload,omitempty"`
 }
 

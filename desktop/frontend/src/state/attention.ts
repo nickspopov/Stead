@@ -23,6 +23,8 @@ interface Entry {
   quiet: string;
   /** Unseen failed jobs (job:<occurrence>) and runs that replied in the local chat (reply:<run>). */
   marks: string[];
+  /** Server event time (Unix ms) per mark for reconciling against background_cleared_at. */
+  markAt?: Record<string, number>;
   /** Set from the conversation list; absent for ordinary conversations. */
   resident?: boolean;
   /** Set when the conversation is opted into Background; suppresses all attention. */
@@ -81,6 +83,17 @@ function clearEntry(e: Entry): void {
   }
   e.seen.messageId = e.known.messageId;
   e.marks = [];
+  delete e.markAt;
+}
+
+function addMark(e: Entry, key: string, at?: string): void {
+  if (!e.marks.includes(key)) {
+    e.marks.push(key);
+  }
+  const ms = at ? Date.parse(at) : NaN;
+  if (!Number.isNaN(ms) && ms > 0) {
+    (e.markAt ??= {})[key] = ms;
+  }
 }
 
 function update(profileId: string, conversationId: string, change: (e: Entry) => void, init: () => Entry = blank): void {
@@ -125,13 +138,20 @@ export function observe(profileId: string, conversations: Conversation[]): void 
           if (clearedAt > (e.clearedAt ?? 0)) {
             e.clearedAt = clearedAt;
             const runAt = run ? Date.parse(run.finished_at ?? run.started_at ?? "") || 0 : 0;
-            if (run && ended(run) && runAt > clearedAt) {
-              e.marks = e.marks.filter((m) => m === `reply:${run.id}`);
-            } else {
-              if (run && ended(run) && runAt > 0 && runAt <= clearedAt) {
-                e.seen.runId = run.id;
+            if (run && ended(run) && runAt > 0 && runAt <= clearedAt) {
+              e.seen.runId = run.id;
+            }
+            const nextMarks = e.marks.filter((m) => (e.markAt?.[m] ?? 0) > clearedAt);
+            e.marks = nextMarks;
+            if (e.markAt) {
+              for (const k of Object.keys(e.markAt)) {
+                if (!nextMarks.includes(k)) {
+                  delete e.markAt[k];
+                }
               }
-              e.marks = [];
+              if (Object.keys(e.markAt).length === 0) {
+                delete e.markAt;
+              }
             }
           }
         }
@@ -198,8 +218,8 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
         // answered in the local chat; one that did not is nothing to read.
         if (front || (finishedStatuses.has(status) && notice !== "reply")) {
           e.seen.runId = runId;
-        } else if (notice === "reply" && !e.marks.includes(`reply:${runId}`)) {
-          e.marks.push(`reply:${runId}`);
+        } else if (notice === "reply") {
+          addMark(e, `reply:${runId}`, event.at);
         }
       });
       break;
@@ -233,10 +253,7 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
             delete e.background;
             clearEntry(e);
           }
-          const key = `job:${payload.occurrence_id ?? payload.job_id}`;
-          if (!e.marks.includes(key)) {
-            e.marks.push(key);
-          }
+          addMark(e, `job:${payload.occurrence_id ?? payload.job_id}`, event.at);
         });
       }
       break;
@@ -264,6 +281,7 @@ export function seen(profileId: string, conversationId: string, messageId: numbe
       e.seen.runId = run!.id;
     }
     e.marks = [];
+    delete e.markAt;
   });
 }
 

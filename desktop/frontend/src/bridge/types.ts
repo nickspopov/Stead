@@ -873,5 +873,6 @@ export interface ApiEvent {
   profile_id?: string;
   conversation_id?: string;
   kind: EventKind;
+  at?: string;
   payload?: unknown;
 }

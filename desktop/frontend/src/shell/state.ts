@@ -123,14 +123,12 @@ export function handleEnvelope(envelope: Envelope): void {
   }
   const profileId = event.profile_id;
   ingest(event, foreground());
+  const inv = event.kind === "snapshot.invalidate" ? (event.payload as { reason?: string; sections?: string[] } | undefined) : undefined;
   if (
     event.kind === "run.started" ||
     event.kind === "run.finished" ||
     event.kind === "job.occurred" ||
-    (event.kind === "snapshot.invalidate" &&
-      ((event.payload as { reason?: string; sections?: string[] } | undefined)?.reason === "background_enabled" ||
-        !(event.payload as { sections?: string[] } | undefined)?.sections?.length ||
-        (event.payload as { sections?: string[] } | undefined)?.sections?.includes("conversations")))
+    (inv && (inv.reason === "background_enabled" || !inv.sections?.length || inv.sections.includes("conversations")))
   ) {
     invalidateList(profileStore(profileId));
   }

@@ -225,7 +225,7 @@ describe("Background conversations", () => {
 
     const p1 = refreshList(store);
     // Live foreground finish of the SAME run r1 arrives while p1 is still in flight.
-    ingest({ seq: 10, cursor: "10", profile_id: "default", conversation_id: "c-same", kind: "run.finished", payload: { run_id: "r1", status: "completed", notice: "reply" } }, null);
+    ingest({ seq: 10, cursor: "10", profile_id: "default", conversation_id: "c-same", kind: "run.finished", at: finishedAt, payload: { run_id: "r1", status: "completed", notice: "reply" } }, null);
     invalidateList(store);
     // Late local unmute acknowledgement must not erase the reply.
     setBackgroundLocal("default", "c-same", false);
@@ -273,6 +273,32 @@ describe("Background conversations", () => {
     store.conversations.value = [conv({ id: "c-off3", name: "Offline 3", background: true })];
     observe("default", store.conversations.value);
     expect(attention("default", "c-off3")).toBeNull();
+
+    // Post-unmute failed job (with event.at > background_cleared_at) survives first fresh opt-out list (even with no last_run).
+    store.conversations.value = [conv({ id: "c-job", name: "Job chat", background: true })];
+    observe("default", store.conversations.value);
+    setBackgroundLocal("default", "c-job", false);
+    ingest({ seq: 21, cursor: "21", profile_id: "default", conversation_id: "c-job", kind: "job.occurred", at: t3, payload: { job_id: "j2", occurrence_id: "o2", status: "failed" } }, null);
+    expect(attention("default", "c-job")).toBe("failed");
+    observe("default", [conv({ id: "c-job", name: "Job chat", background: false, background_cleared_at: clearedAt })]);
+    expect(attention("default", "c-job")).toBe("failed");
+
+    // Post-unmute reply followed immediately by a new running run survives first fresh opt-out list.
+    store.conversations.value = [conv({ id: "c-rep", name: "Reply chat", background: true })];
+    observe("default", store.conversations.value);
+    setBackgroundLocal("default", "c-rep", false);
+    ingest({ seq: 22, cursor: "22", profile_id: "default", conversation_id: "c-rep", kind: "run.finished", at: t3, payload: { run_id: "r-post", status: "completed", notice: "reply" } }, null);
+    ingest({ seq: 23, cursor: "23", profile_id: "default", conversation_id: "c-rep", kind: "run.started", at: t3, payload: { run_id: "r-next" } }, null);
+    observe("default", [conv({ id: "c-rep", name: "Reply chat", active: true, background: false, background_cleared_at: clearedAt, last_run: { id: "r-next", status: "running" } })]);
+    expect(attention("default", "c-rep")).toBe("unread");
+
+    // Old pre-cutoff mark across offline mute/unmute is dropped.
+    store.conversations.value = [conv({ id: "c-oldmark", name: "Old mark" })];
+    observe("default", store.conversations.value);
+    ingest({ seq: 24, cursor: "24", profile_id: "default", conversation_id: "c-oldmark", kind: "job.occurred", at: t1, payload: { job_id: "j-old", occurrence_id: "o-old", status: "failed" } }, null);
+    expect(attention("default", "c-oldmark")).toBe("failed");
+    observe("default", [conv({ id: "c-oldmark", name: "Old mark", background: false, background_cleared_at: clearedAt })]);
+    expect(attention("default", "c-oldmark")).toBeNull();
   });
 
   it("re-evaluates Today and Earlier across midnight on new list without visibility changes or Background rows", async () => {

@@ -89,10 +89,10 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 			})
 			remaining := len(a.notices.routes)
 			a.mu.Unlock()
+			close(release)
 			if remaining != 0 {
 				t.Fatalf("expected pending route removed on mute, got %d", remaining)
 			}
-			close(release)
 			waitPendingZero(t, a)
 			select {
 			case b := <-banners:
@@ -105,7 +105,6 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 	// 3. Previews disabled + mute during permission check cancels route before release.
 	permEntered := make(chan struct{})
 	permRelease := make(chan struct{})
-	done := make(chan struct{})
 	a, banners := previewApp(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("preview should not be fetched when previews are disabled")
 	})
@@ -133,17 +132,10 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 	})
 	remaining := len(a.notices.routes)
 	a.mu.Unlock()
+	close(permRelease)
 	if remaining != 0 {
 		t.Fatalf("expected pending route removed on mute with previews disabled, got %d", remaining)
 	}
-	close(permRelease)
-	go func() {
-		// Allow preparePreview to acquire a.mu and finish its post-permission check before shutdown.
-		a.mu.Lock()
-		a.mu.Unlock()
-		close(done)
-	}()
-	<-done
 	select {
 	case b := <-banners:
 		t.Fatalf("unexpected generic banner after mute with previews disabled: %+v", b)

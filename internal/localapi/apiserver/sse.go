@@ -146,7 +146,12 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(localapi.Event{Seq: int64(event.Seq), Cursor: cursor, ProfileID: profile, ConversationID: event.ConversationID, Kind: event.Kind, Payload: raw})
+	var at *time.Time
+	if !event.At.IsZero() {
+		t := event.At.UTC()
+		at = &t
+	}
+	data, err := json.Marshal(localapi.Event{Seq: int64(event.Seq), Cursor: cursor, ProfileID: profile, ConversationID: event.ConversationID, Kind: event.Kind, At: at, Payload: raw})
 	if err != nil {
 		return "", err
 	}
