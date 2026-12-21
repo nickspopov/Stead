@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.23-alpha
 
 ### Changes by default
 
