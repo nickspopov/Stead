@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, chmod, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { cleanupSessionResources } from "@earendil-works/pi-ai/session-resources";
 import { createAdapter, prewarmBinding } from "../pi.mjs";
@@ -171,68 +172,29 @@ test("Opus prewarm keeps the thinking the foreground request would send, with or
   }
 });
 
-test("bridge dispatches prewarm with a usage-only result and refuses unknown methods", async () => {
+test("bridge dispatches prewarm with a usage-only result and refuses unknown methods", { timeout: 10_000 }, async () => {
   const run = async (frames) => {
     const input = new PassThrough(); const output = new PassThrough();
-    output.setEncoding("utf8");
-    let buffer = "";
-    const queue = [];
-    let closedError = null;
-    let waiter = null;
-    const settleWaiter = (kind, value) => {
-      if (!waiter) return;
-      const current = waiter; waiter = null;
-      clearTimeout(current.timer);
-      current[kind](value);
-    };
-    const close = (err) => {
-      closedError ??= err;
-      settleWaiter("reject", closedError);
-    };
-    output.on("data", (chunk) => {
-      buffer += chunk;
-      let nl;
-      while ((nl = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
-        let parsed;
-        try { parsed = JSON.parse(line); }
-        catch (err) { close(err); return; }
-        if (waiter) settleWaiter("resolve", parsed);
-        else queue.push(parsed);
-      }
-    });
-    output.on("end", () => close(new Error("bridge closed before responding")));
-    output.on("error", close);
+    const rl = createInterface({ input: output, crlfDelay: Infinity });
+    const lines = rl[Symbol.asyncIterator]();
     const adapter = createAdapter({ authFile: anthropicAuth, env: {}, fetch: async () => anthropicWarm() });
     const running = serve(input, output, adapter);
-    running.then(() => close(new Error("bridge exited before responding")), close);
-    const nextFrame = () => {
-      if (queue.length) return Promise.resolve(queue.shift());
-      if (closedError) return Promise.reject(closedError);
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          settleWaiter("reject", new Error("timed out waiting for bridge response"));
-        }, 5_000);
-        timer.unref();
-        waiter = { resolve, reject, timer };
-      });
-    };
+    running.then(() => output.end(), () => output.end());
     const results = [];
     try {
       for (const frame of frames) {
         input.write(JSON.stringify(frame) + "\n");
-        results.push(await nextFrame());
+        const next = await lines.next();
+        if (next.done) break;
+        results.push(JSON.parse(next.value));
         await new Promise((r) => setImmediate(r));
       }
       input.end();
       await running;
-      results.push(...queue);
-      assert.equal(buffer, "");
+      for await (const line of lines) results.push(JSON.parse(line));
       return results;
     } finally {
-      input.end();
-      cleanupSessionResources(conversation);
+      rl.close(); input.end(); cleanupSessionResources(conversation);
     }
   };
   const [ok, unknown, missing] = await run([warm(opus), { ...opus, id: "w2", method: "warm" }, { ...opus, id: "w3", method: undefined }]);
