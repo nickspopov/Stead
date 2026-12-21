@@ -37,7 +37,7 @@ func TestChangesAtListsNetPathsOfManyExternalEdits(t *testing.T) {
 	commitExternal(t, m, "working-style.md", []byte(style+"\nTRANSIENT\n"))
 	commitExternal(t, m, "working-style.md", []byte(style))
 	current := mustSnapshot(t, m)
-	if !strings.Contains(base.Text, "- notes/topic.md — Topic notes\n") || !strings.Contains(current.Text, "- notes/topic.md — Topic notes\n") {
+	if !strings.Contains(base.Text, "- notes/\n  - topic.md — Topic notes\n") || !strings.Contains(current.Text, "- notes/\n  - topic.md — Topic notes\n") {
 		t.Fatalf("the deferred listing must stay unchanged:\n%s", current.Text)
 	}
 

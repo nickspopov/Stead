@@ -179,7 +179,7 @@ class CLIAcceptance(unittest.TestCase):
         self.assertEqual(active.returncode, 0, active.stderr)
         system = json.loads(active.stdout)["system"]
         self.assertIn("ACTIVE-ROOT-MARKER", system)
-        self.assertIn("nested/acceptance.md", system)
+        self.assertIn("- nested/\n  - acceptance.md — Deferred\n", system)
         self.assertNotIn("DEFERRED-BODY-MARKER", system)
         fetched = self.chat({"mode": "tool", "code": "import stead\nstead.call('memory.read', path='nested/acceptance.md')"})
         self.assertEqual(fetched.returncode, 0, fetched.stderr)

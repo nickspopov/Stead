@@ -71,8 +71,8 @@ func TestListAtBrowsesDirectories(t *testing.T) {
 	if projectsDir == nil || notesDir == nil {
 		t.Fatalf("missing directory entries: %+v", root.Entries)
 	}
-	if projectsDir.Description != "Projects" {
-		t.Errorf("directory description from index heading: %q", projectsDir.Description)
+	if projectsDir.Description != "Work streams and codebases." {
+		t.Errorf("directory description from index prose: %q", projectsDir.Description)
 	}
 	for i := 1; i < len(root.Entries); i++ {
 		if root.Entries[i-1].LastEdited < root.Entries[i].LastEdited {
@@ -233,7 +233,7 @@ func commitRaw(tb testing.TB, m *Memory, files map[string]string) {
 	if _, err := m.command(ctx, nil, nil, "add", "-A"); err != nil {
 		tb.Fatal(err)
 	}
-	if _, err := m.command(ctx, nil, nil, "commit", "-m", "raw fixture"); err != nil {
+	if _, err := m.command(ctx, nil, nil, "-c", "maintenance.auto=false", "commit", "-m", "raw fixture"); err != nil {
 		tb.Fatal(err)
 	}
 }

@@ -93,31 +93,43 @@ func clipRunes(s string, limit int) string {
 // describeContent derives a bounded one-line summary: frontmatter
 // "description:" scalar first, then the first
 // Markdown heading or prose line. It is a navigation hint only, not verified memory.
-func describeContent(content string) string {
+func describeContent(content string) string { return describe(content, false) }
+
+// describeIndex describes a directory by its MEMORY.md. The heading usually
+// repeats the directory's name, so prose comes before it.
+func describeIndex(content string) string { return describe(content, true) }
+
+func describe(content string, index bool) string {
 	description, body := frontmatterDescription(content)
-	if description == "" {
-		for _, line := range body {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || strings.HasPrefix(trimmed, "---") {
-				continue
-			}
-			if strings.HasPrefix(trimmed, "#") {
-				description = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-				if description != "" {
-					break
-				}
-				continue
-			}
-			if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "*") ||
-				strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "`") ||
-				strings.HasPrefix(trimmed, "<") {
-				continue
-			}
-			description = trimmed
-			break
-		}
+	if description != "" {
+		return clipRunes(description, maxDescriptionChars)
 	}
-	return clipRunes(description, maxDescriptionChars)
+	heading := ""
+	for _, line := range body {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "---") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			if heading == "" {
+				heading = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			}
+			if heading != "" && !index {
+				break
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "*") ||
+			strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "`") ||
+			strings.HasPrefix(trimmed, "<") {
+			continue
+		}
+		if index && strings.TrimLeft(line, " \t") != line {
+			continue // the wrapped rest of a list item
+		}
+		return clipRunes(trimmed, maxDescriptionChars)
+	}
+	return clipRunes(heading, maxDescriptionChars)
 }
 
 // lastEdited maps each direct child of dir to its newest commit time (seconds).
@@ -332,7 +344,7 @@ func (m *Memory) ListView(ctx context.Context, view View, dir string) (Listing, 
 	}
 	_ = m.readBlobs(ctx, hints, func(e entry, content string) error {
 		if validContent(e.path, content) == nil {
-			descriptions[strings.TrimSuffix(e.path, "MEMORY.md")] = strings.Clone(describeContent(content))
+			descriptions[strings.TrimSuffix(e.path, "MEMORY.md")] = strings.Clone(describeIndex(content))
 		}
 		return nil
 	})

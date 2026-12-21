@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- The deferred memory listing in the system prompt now shows the whole tree: every directory at any depth, with its files and their descriptions under it. Before, a group of more than 10 files showed only a file count. Prompts grow for agents with many nested notes, by up to about 10,000 tokens, and existing conversations rewrite their prompt cache once.
+- A file without a frontmatter `description:` is now described by its first heading or prose line, as in `memory.list`. A directory is described by its `MEMORY.md`: frontmatter description, else first prose line, else heading.
+- The listing has its own budget of 10,000 estimated tokens. Over it, the directories whose files take the most space fold first to one line with a file count. The 64,000-character limit on core memory now covers root files only. Folded directories no longer show a date range.
+- `memory.list` and the memory views describe a directory by the first prose line of its `MEMORY.md` before its heading.
+
 ## v0.2.22-alpha
 
 ### Changes by default

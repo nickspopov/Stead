@@ -19,7 +19,7 @@ The screenshots are rendered from fixture data (`desktop/frontend/preview/readme
 ## Features
 
 - **One tool, a real environment.** The model has a single tool, `python_repl`: a persistent CPython kernel per conversation. Inside it, `import stead` exposes the host: memory, history search, subagents, schedules, boards, files, skills, MCP servers and Slack. Shell commands run as tracked background processes whose completion wakes the conversation.
-- **Memory you can read and diff.** Memory is a Git repository of Markdown files in the agent home. Root files go into every prompt; nested files are loaded on demand. Every change is a commit with a message. After a context compaction, a reflection subagent reviews the conversation and updates memory.
+- **Memory you can read and diff.** Memory is a Git repository of Markdown files in the agent home. Root files go into every prompt; nested files are listed with a one-line description and loaded on demand. Every change is a commit with a message. After a context compaction, a reflection subagent reviews the conversation and updates memory.
 - **Recall.** Every conversation is stored in SQLite and searchable across conversations, so the agent can find what it did and promised last week.
 - **Subagents.** The agent spawns named child agents in parallel, each with its own model, reasoning level, working directory and memory access. Reusable roles preset those choices. Results arrive as messages; children can report progress and ask questions.
 - **Work that outlives a turn.** Cron jobs, interval heartbeats, watches and goals with budgets run inside the daemon. Missed runs coalesce; nothing runs while the machine sleeps.

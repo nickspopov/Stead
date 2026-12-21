@@ -69,18 +69,18 @@ func TestCommittedRootAndDeferredPinnedReads(t *testing.T) {
 	m := fresh(t)
 	ctx := context.Background()
 	old := mustSnapshot(t, m)
-	if err := m.Write(ctx, "notes/topic.md", "Deferred secret detail\n", "Remember topic"); err != nil {
+	if err := m.Write(ctx, "notes/topic.md", "# Topic\n\nDeferred secret detail\n", "Remember topic"); err != nil {
 		t.Fatal(err)
 	}
 	newer := mustSnapshot(t, m)
-	if !strings.Contains(newer.Text, "notes/topic.md") || strings.Contains(newer.Text, "Deferred secret detail") {
+	if !strings.Contains(newer.Text, "- notes/\n  - topic.md — Topic\n") || strings.Contains(newer.Text, "Deferred secret detail") {
 		t.Fatal("deferred file was omitted or eagerly injected")
 	}
 	if _, err := m.ReadAt(ctx, old.Revision, "notes/topic.md"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old revision observed newer file: %v", err)
 	}
 	content, err := m.ReadAt(ctx, newer.Revision, "notes/topic.md")
-	if err != nil || content != "Deferred secret detail\n" {
+	if err != nil || content != "# Topic\n\nDeferred secret detail\n" {
 		t.Fatalf("%q %v", content, err)
 	}
 	if err = m.Write(ctx, "MEMORY.md", "# Updated\n\nNew durable core.\n", "Update core"); err != nil {
@@ -436,5 +436,35 @@ func TestMainBranchRemainsActivationSource(t *testing.T) {
 	}
 	if err := m.Write(ctx, "side.md", "not active", "must reject side branch"); err == nil {
 		t.Fatal("wrote against a non-main worktree")
+	}
+}
+
+func TestCommitAtIsAtomicAndCompareAndSwap(t *testing.T) {
+	ctx := context.Background()
+	m := fresh(t)
+	base := mustSnapshot(t, m)
+	next, err := m.CommitAt(ctx, base.Revision, map[string]string{"a/one.md": "1", "a/two.md": "2"}, nil, "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.CommitAt(ctx, base.Revision, map[string]string{"a/three.md": "3"}, nil, "stale"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale base: %v", err)
+	}
+	if _, err = m.CommitAt(ctx, next, nil, []string{"a/missing.md"}, "remove"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing removal: %v", err)
+	}
+	last, err := m.CommitAt(ctx, next, map[string]string{"a/all.md": "1 2"}, []string{"a/one.md", "a/two.md"}, "roll")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := m.PathsAt(ctx, last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(paths, ","); got != "MEMORY.md,a/all.md,human.md,persona.md,working-style.md" {
+		t.Fatal(got)
+	}
+	if _, err = os.Stat(m.root + "/a/one.md"); !os.IsNotExist(err) {
+		t.Fatalf("worktree not synced: %v", err)
 	}
 }

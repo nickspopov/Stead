@@ -52,10 +52,10 @@ func commitExternal(t *testing.T, m *Memory, path string, content []byte) {
 	}
 }
 
-func TestSnapshotReadsOnlyRootBlobsInOneBatch(t *testing.T) {
+func TestSnapshotReadsBlobsInOneBatch(t *testing.T) {
 	ctx := context.Background()
 	m := fresh(t)
-	if err := m.Write(ctx, "notes/ok.md", "deferred", "nested"); err != nil {
+	if err := m.Write(ctx, "notes/ok.md", "# Topic\n\ndeferred body\n", "nested"); err != nil {
 		t.Fatal(err)
 	}
 	commitExternal(t, m, "notes/huge.md", []byte(strings.Repeat("x", MaxBlobBytes+1)))
@@ -68,10 +68,10 @@ func TestSnapshotReadsOnlyRootBlobsInOneBatch(t *testing.T) {
 	calls()
 	s, err := cold.Snapshot(ctx)
 	if err != nil {
-		t.Fatal("deferred blob was read", err)
+		t.Fatal("an oversized nested file failed the snapshot", err)
 	}
-	if !strings.Contains(s.Text, "- notes/huge.md\n") || !strings.Contains(s.Text, "- notes/ok.md\n") || strings.Contains(s.Text, "deferred\n") {
-		t.Fatalf("deferred paths must be listed, not read:\n%s", s.Text)
+	if !strings.Contains(s.Text, "- notes/\n  - huge.md\n  - ok.md — Topic\n") || strings.Contains(s.Text, "deferred body") {
+		t.Fatalf("nested files must be listed without their bodies:\n%s", s.Text)
 	}
 	got := calls()
 	batches := 0

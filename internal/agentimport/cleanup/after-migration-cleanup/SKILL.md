@@ -28,8 +28,8 @@ If the report mentions `source-review.json`, distinguish custom instructions fro
 ## Memory
 
 - Memory is committed Markdown in Git under `<home>/memory`. Change it only with `memory.write` (replaces the whole file; read it first) and `memory.delete`; each call is a commit. Editing files on disk activates nothing.
-- Root files are always in the prompt: at most 20,000 characters per file and 64,000 for all core memory including the deferred listing. Keep identity and standing rules there; move reference material into nested files.
-- Nested files are deferred: you see the path and its frontmatter `description:` (one line, at most 120 characters). Write it as "Open when ..." so the right file gets opened. Browse with `memory.list`, read with `memory.read`, find with `memory.search`.
+- Root files are always in the prompt: at most 20,000 characters per file and 64,000 for all root files together. Keep identity and standing rules there; move reference material into nested files.
+- Nested files are deferred: the prompt lists every directory with its files and a description of each (one line, at most 120 characters). Give each file a frontmatter `description:` written as "Open when ..." so the right file gets opened, and each directory a `MEMORY.md` that says what it holds. Files of the largest directories are only counted when the listing exceeds about 10,000 tokens. Browse with `memory.list`, read with `memory.read`, find with `memory.search`.
 - Walk every directory with `stead.memory.list`, not just the notes in the report. Record what you checked without copying personal data.
 - Check flagged items: content too large for root, duplicates between root and nested files, links to paths that no longer exist, non-Markdown leftovers, notes that explain the old tool's memory mechanics. Rewrite those notes for Stead or drop them.
 - Rollback: `memory.log(path)` lists commits; read an old version with `git -C <home>/memory show REV:PATH` and `memory.write` it back.

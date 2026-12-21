@@ -77,7 +77,7 @@ func TestSearchKeepsErrorOrder(t *testing.T) {
 }
 
 func BenchmarkSearch150(b *testing.B) {
-	m := benchMemory(b, 12, "")
+	m := benchMemory(b, 150, 12)
 	ctx := context.Background()
 	revision, err := m.revision(ctx)
 	if err != nil {

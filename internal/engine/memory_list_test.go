@@ -154,7 +154,7 @@ own = stead.call("memory.list", dir="projects")
 assert own["Revision"] == old["Revision"], (old, own)
 assert [entry["Path"] for entry in own["Entries"]] == ["projects/new.md", "projects/old.md"], own
 print("list sees own committed write")`)
-	if len(requests) != 2 || !strings.Contains(requests[1].System, "projects/new.md") {
+	if len(requests) != 2 || !strings.Contains(requests[1].System, "- projects/\n  - new.md — New\n  - old.md — Old\n") {
 		t.Fatal("next inference did not advance to committed write")
 	}
 	memoryTestCell(t, e, id, `import stead

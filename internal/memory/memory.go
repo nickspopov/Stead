@@ -25,7 +25,7 @@ import (
 
 const (
 	MaxFileChars     = 20_000
-	MaxCoreChars     = 64_000
+	MaxCoreChars     = 64_000 // root files together; the catalog has its own budget
 	MaxBlobBytes     = 1 << 20
 	MaxSearchMatches = 50
 	// searchPageBytes bounds a search page as JSON, below the kernel's 256 KiB
@@ -51,14 +51,20 @@ type Memory struct {
 }
 
 // snapshotCache holds one immutable revision's tree, the root blobs read
-// from it and the frontmatter descriptions of individually listed deferred
-// files. It stores raw data, not rendered text: filters apply at render time.
+// from it and the descriptions of nested files that the catalog names. It
+// stores raw data, not rendered text: filters apply at render time.
 type snapshotCache struct {
 	sync.Mutex
 	revision     string
 	entries      []entry
-	blobs        map[string]string // oid -> validated root content
-	descriptions map[string]string // oid -> deferred description, "" when none
+	blobs        map[string]string         // oid -> validated root content
+	descriptions map[descriptionKey]string // "" when none
+}
+
+// descriptionKey includes the derivation, which differs for a MEMORY.md.
+type descriptionKey struct {
+	oid   string
+	index bool
 }
 
 // Open creates the directory if needed, but does not initialize or activate memory.
@@ -298,6 +304,11 @@ type entry struct {
 	own       *string // content of a View's own file, which has no oid
 }
 
+// isIndex reports whether the file describes the directory that holds it.
+func (e entry) isIndex() bool { return strings.HasSuffix(e.path, "/MEMORY.md") }
+
+func (e entry) descriptionKey() descriptionKey { return descriptionKey{e.oid, e.isIndex()} }
+
 func validPath(path string) error {
 	if path == "" || strings.Contains(path, "\\") || filepath.IsAbs(path) || filepath.ToSlash(filepath.Clean(path)) != path || strings.HasPrefix(path, "../") || !strings.HasSuffix(path, ".md") {
 		return fmt.Errorf("invalid memory Markdown path %q", path)
@@ -444,8 +455,8 @@ func (m *Memory) readBlobs(ctx context.Context, want []entry, use func(entry, st
 	return nil
 }
 
-// snapshotAt reads root blobs and, in the same batch, the individually listed
-// deferred files that fit the listing budget, keeping only their descriptions.
+// snapshotAt renders root files in full and nested files as the catalog. It
+// reads the root blobs together with the files that the catalog describes.
 func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, error) {
 	m.cache.Lock()
 	defer m.cache.Unlock()
@@ -455,13 +466,13 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 			return Snapshot{}, err
 		}
 		// Blobs are content-addressed: keep those still present in the new tree.
-		blobs, descriptions := map[string]string{}, map[string]string{}
+		blobs, descriptions := map[string]string{}, map[descriptionKey]string{}
 		for _, e := range entries {
 			if content, ok := m.cache.blobs[e.oid]; ok {
 				blobs[e.oid] = content
 			}
-			if description, ok := m.cache.descriptions[e.oid]; ok {
-				descriptions[e.oid] = description
+			if description, ok := m.cache.descriptions[e.descriptionKey()]; ok {
+				descriptions[e.descriptionKey()] = description
 			}
 		}
 		m.cache.revision, m.cache.entries, m.cache.blobs, m.cache.descriptions = revision, entries, blobs, descriptions
@@ -480,46 +491,30 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 			missing = append(missing, entry)
 		}
 	}
-	lines := deferredLines(nested)
-	rootsMissing := len(missing)
-	// Clone cached strings below so a single hint cannot retain the whole batch.
-	// Descriptions only shorten what fits, so the bare listing bounds the reads.
-	budget := maxDeferredChars
-	for _, line := range lines {
-		if budget -= utf8.RuneCountInString(line.text); budget < 0 {
-			break
-		}
-		if line.file == nil {
+	dirs := catalogDirs(nested)
+	for _, file := range catalogReads(dirs) {
+		if _, ok := m.cache.descriptions[file.descriptionKey()]; ok {
 			continue
 		}
-		if _, ok := m.cache.descriptions[line.file.oid]; ok {
+		if file.size > maxDescribedBytes {
+			m.cache.descriptions[file.descriptionKey()] = ""
 			continue
 		}
-		if line.file.size > utf8.UTFMax*MaxFileChars {
-			m.cache.descriptions[line.file.oid] = ""
-			continue
-		}
-		missing = append(missing, *line.file)
+		missing = append(missing, *file)
 	}
-	if len(missing) > 0 {
-		read, err := m.blobs(ctx, missing)
-		if err != nil {
-			return Snapshot{}, err
+	err := m.readBlobs(ctx, missing, func(e entry, content string) error {
+		if strings.Contains(e.path, "/") {
+			m.cache.descriptions[e.descriptionKey()] = describeCatalogFile(e, content)
+			return nil
 		}
-		for _, entry := range missing[:rootsMissing] {
-			if err = validContent(entry.path, read[entry.oid]); err != nil {
-				return Snapshot{}, err
-			}
-			m.cache.blobs[entry.oid] = strings.Clone(read[entry.oid])
+		if err := validContent(e.path, content); err != nil {
+			return err
 		}
-		// A deferred file never fails the snapshot; an invalid one has no description.
-		for _, entry := range missing[rootsMissing:] {
-			description := ""
-			if validContent(entry.path, read[entry.oid]) == nil {
-				description, _ = frontmatterDescription(read[entry.oid])
-			}
-			m.cache.descriptions[entry.oid] = strings.Clone(clipRunes(description, maxDeferredDescriptionChars))
-		}
+		m.cache.blobs[e.oid] = strings.Clone(content)
+		return nil
+	})
+	if err != nil {
+		return Snapshot{}, err
 	}
 	var text strings.Builder
 	text.WriteString("# Committed agent memory\n")
@@ -532,91 +527,10 @@ func (m *Memory) snapshotAt(ctx context.Context, revision string) (Snapshot, err
 	if len(roots) == 0 {
 		return Snapshot{}, errors.New("memory must contain root Markdown")
 	}
-	if len(nested) > 0 {
-		text.WriteString("\n## Deferred memory (open directories with memory.list, files with memory.read)\n")
-		budget := min(maxDeferredChars, MaxCoreChars-utf8.RuneCountInString(text.String())-100)
-		for i, line := range lines {
-			rendered := line.text
-			if line.file != nil && m.cache.descriptions[line.file.oid] != "" {
-				rendered = "- " + line.file.path + " — " + m.cache.descriptions[line.file.oid] + "\n"
-			}
-			if budget -= utf8.RuneCountInString(rendered); budget < 0 {
-				fmt.Fprintf(&text, "- … %d more entries; open their directories with memory.list\n", len(lines)-i)
-				break
-			}
-			text.WriteString(rendered)
-		}
-	}
-	if utf8.RuneCountInString(text.String()) > MaxCoreChars {
-		return Snapshot{}, fmt.Errorf("core memory exceeds %d characters", MaxCoreChars)
+	if len(dirs) > 0 {
+		text.WriteString(renderCatalog(dirs, func(file *entry) string { return m.cache.descriptions[file.descriptionKey()] }))
 	}
 	return Snapshot{Revision: revision, Text: text.String()}, nil
-}
-
-// Deferred memory is listed by directory so the snapshot does not grow with
-// file count. Paths group under their directory cut to two levels (for example
-// notes/2026/). A group of at most deferredFilesListed files lists each
-// path, followed by its frontmatter description if it has one; a larger group
-// is one line with its file count and the range of YYYY-MM-DD path segments,
-// and memory.list opens it.
-const (
-	deferredFilesListed         = 10
-	maxDeferredChars            = 8_000
-	maxDeferredDescriptionChars = 120
-)
-
-// deferredLine is one bare listing line; file is set for an individually listed file.
-type deferredLine struct {
-	text string
-	file *entry
-}
-
-func deferredLines(nested []entry) []deferredLine {
-	groups := map[string][]*entry{}
-	var keys []string
-	for i := range nested {
-		parts := strings.Split(nested[i].path, "/")
-		dir := parts[:len(parts)-1]
-		if len(dir) > 2 {
-			dir = dir[:2]
-		}
-		key := strings.Join(dir, "/") + "/"
-		if groups[key] == nil {
-			keys = append(keys, key)
-		}
-		groups[key] = append(groups[key], &nested[i])
-	}
-	sort.Strings(keys)
-	var lines []deferredLine
-	for _, key := range keys {
-		files := groups[key]
-		if len(files) <= deferredFilesListed {
-			for _, file := range files {
-				lines = append(lines, deferredLine{"- " + file.path + "\n", file})
-			}
-			continue
-		}
-		first, last := "", ""
-		for _, file := range files {
-			for _, part := range strings.Split(strings.TrimSuffix(file.path, ".md"), "/") {
-				if _, err := time.Parse(time.DateOnly, part); err != nil {
-					continue
-				}
-				if first == "" || part < first {
-					first = part
-				}
-				if part > last {
-					last = part
-				}
-			}
-		}
-		line := fmt.Sprintf("- %s — %d files", key, len(files))
-		if first != "" {
-			line += ", " + first + " … " + last
-		}
-		lines = append(lines, deferredLine{line + "\n", nil})
-	}
-	return lines
 }
 
 // Read pins the current main SHA once. ReadAt supports an already pinned request.
