@@ -1,0 +1,392 @@
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as zlib from "node:zlib";
+import { cleanupSessionResources } from "@earendil-works/pi-ai/session-resources";
+import { createAdapter, withTemporaryAnthropicModels } from "../pi.mjs";
+import { withAuthFile } from "../auth.mjs";
+import { complete, listModels, prewarm, validateModel } from "../core.mjs";
+
+const OPUS56 = "claude-opus-5-6";
+const OPUS55 = "claude-opus-5-5";
+const oauth = "sk-ant-oat01-SYNTHETIC_NOT_A_CREDENTIAL";
+const stored = { type: "oauth", access: oauth, refresh: "sk-ant-ort01-SYNTHETIC_REFRESH", expires: Date.now() + 3_600_000 };
+
+let dir;
+let authFile;
+const globalFetch = globalThis.fetch;
+
+before(async () => {
+  globalThis.fetch = () => assert.fail("unexpected network request");
+  dir = await mkdtemp(join(tmpdir(), "stead-opus56-"));
+  await chmod(dir, 0o700);
+  authFile = join(dir, "providers.json");
+  await withAuthFile(authFile, (_, save) => save(stored), { provider: "anthropic" });
+});
+
+after(async () => {
+  globalThis.fetch = globalFetch;
+  await rm(dir, { recursive: true, force: true });
+});
+
+function block(index, type, data, deltas = []) {
+  return [
+    { type: "content_block_start", index, content_block: { type, ...data } },
+    ...deltas.map((delta) => ({ type: "content_block_delta", index, delta })),
+    { type: "content_block_stop", index },
+  ];
+}
+
+function sse(items) {
+  return new Response(
+    items.map((item) => `event: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+function reply({ model = OPUS56, blocks, stop = "end_turn" }) {
+  return sse([
+    {
+      type: "message_start",
+      message: {
+        id: "msg_opus56",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 12, output_tokens: 0, cache_read_input_tokens: 4, cache_creation_input_tokens: 2 },
+      },
+    },
+    ...blocks,
+    { type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 6 } },
+    { type: "message_stop" },
+  ]);
+}
+
+function decodeBody(headers, rawBody) {
+  const bytes = headers.get("content-encoding") === "zstd" ? zlib.zstdDecompressSync(rawBody) : rawBody;
+  return JSON.parse(typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("utf8"));
+}
+
+function fixture(respond) {
+  const calls = [];
+  const adapter = createAdapter({
+    authFile,
+    env: {},
+    fetch: async (url, init) => {
+      assert.match(String(url), /^https:\/\/api\.anthropic\.com\/v1\/messages(?:\?|$)/);
+      const headers = new Headers(init.headers);
+      const body = decodeBody(headers, init.body);
+      calls.push({ url: String(url), headers, body });
+      return respond(calls.length, { headers, body });
+    },
+  });
+  return { adapter, calls };
+}
+
+test("Opus 5.6 temporary catalog entry matches verified metadata and yields to native entry", () => {
+  const adapter = createAdapter({ env: {} });
+  const opus55 = adapter.getModel("anthropic", OPUS55);
+  const opus56 = adapter.getModel("anthropic", OPUS56);
+  assert.ok(opus55 && opus56);
+  assert.equal(opus56.id, OPUS56);
+  assert.equal(opus56.name, "Claude Opus 5.6");
+  assert.equal(opus56.provider, "anthropic");
+  assert.equal(opus56.api, "anthropic-messages");
+  assert.equal(opus56.contextWindow, 1_000_000);
+  assert.equal(opus56.maxTokens, 128_000);
+  assert.deepEqual(opus56.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  assert.equal(opus56.reasoning, true);
+  assert.deepEqual(opus56.input, ["text", "image"]);
+  assert.deepEqual(opus56.compat, {
+    forceAdaptiveThinking: true,
+    supportsTemperature: false,
+    supportsMidConvoEffort: true,
+    supportsMidConvoSystemMessages: true,
+    supportsMidConvoToolChanges: true,
+    supportsStrictTools: true,
+  });
+  // Ensure cloning did not alias nested objects with Opus 5.5.
+  assert.notEqual(opus56.cost, opus55.cost);
+  assert.notEqual(opus56.compat, opus55.compat);
+  assert.notEqual(opus56.thinkingLevelMap, opus55.thinkingLevelMap);
+
+  const catalog = listModels({ id: "cat", method: "models" }, adapter);
+  const listed56 = catalog.filter((m) => m.provider === "anthropic" && m.id === OPUS56);
+  assert.equal(listed56.length, 1);
+  assert.equal(listed56[0].name, "Claude Opus 5.6");
+  assert.equal(listed56[0].contextWindow, 1_000_000);
+  assert.deepEqual(listed56[0].thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
+
+  for (const level of ["low", "medium", "high", "xhigh", "max"]) {
+    validateModel({ id: "v", method: "validateModel", provider: "anthropic", model: OPUS56, thinking: level }, adapter);
+  }
+  for (const level of ["off", "minimal"]) {
+    assert.throws(
+      () => validateModel({ id: "v", method: "validateModel", provider: "anthropic", model: OPUS56, thinking: level }, adapter),
+      { code: "unsupported_thinking" },
+    );
+  }
+
+  // Native catalog wins automatically when present.
+  const native56 = { ...structuredClone(opus55), id: OPUS56, name: "Claude Opus 5.6 (native)", maxTokens: 256_000 };
+  const merged = withTemporaryAnthropicModels([opus55, native56]);
+  assert.equal(merged.filter((m) => m.id === OPUS56).length, 1);
+  assert.equal(merged.find((m) => m.id === OPUS56).name, "Claude Opus 5.6 (native)");
+  assert.equal(merged.find((m) => m.id === OPUS56).maxTokens, 256_000);
+});
+
+test("Opus 5.6 real serializer sends canonical 5.6 ID, OAuth tools, normal reply, and tool roundtrip", async () => {
+  const conversation = "opus56-roundtrip";
+  const { adapter, calls } = fixture((n) => {
+    if (n === 1) {
+      return reply({
+        blocks: [
+          ...block(0, "thinking", { thinking: "", signature: "" }, [
+            { type: "thinking_delta", thinking: "plan" },
+            { type: "signature_delta", signature: "sig-turn-1" },
+          ]),
+          ...block(1, "text", { text: "" }, [{ type: "text_delta", text: "checking" }]),
+          ...block(2, "tool_use", { id: "toolu_1", name: "python_repl", input: {} }, [
+            { type: "input_json_delta", partial_json: '{"code":"print(42)"}' },
+          ]),
+        ],
+        stop: "tool_use",
+      });
+    }
+    return reply({
+      blocks: [
+        ...block(0, "thinking", { thinking: "", signature: "" }, [
+          { type: "thinking_delta", thinking: "done" },
+          { type: "signature_delta", signature: "sig-turn-2" },
+        ]),
+        ...block(1, "text", { text: "" }, [{ type: "text_delta", text: "answer is 42" }]),
+      ],
+      stop: "end_turn",
+    });
+  });
+
+  try {
+    const req1 = {
+      id: "t1",
+      method: "complete",
+      provider: "anthropic",
+      model: OPUS56,
+      thinking: "medium",
+      conversation,
+      cacheRetention: "long",
+      system: "You are Stead.",
+      messages: [{ role: "user", text: "compute 42" }],
+    };
+    const r1 = await complete(req1, adapter);
+    assert.equal(r1.text, "checking");
+    assert.deepEqual(r1.toolCalls, [{ id: "toolu_1", name: "python_repl", arguments: { code: "print(42)" } }]);
+    assert.equal(r1.providerData.model, OPUS56);
+    assert.equal(r1.servedModel, undefined);
+    // Prewarm remains Opus 5.5 only: 5.6 must not emit prewarmBinding.
+    assert.equal(r1.prewarmBinding, undefined);
+
+    // Mirror Stead's one-process-per-request bridge so pi does not continue an in-process thread.
+    cleanupSessionResources(conversation);
+
+    const req2 = {
+      ...req1,
+      id: "t2",
+      messages: [
+        ...req1.messages,
+        { role: "assistant", providerData: r1.providerData },
+        { role: "tool", toolCallId: "toolu_1", toolName: "python_repl", text: "42\n" },
+      ],
+    };
+    const r2 = await complete(req2, adapter);
+    assert.equal(r2.text, "answer is 42");
+    assert.deepEqual(r2.toolCalls, []);
+    assert.equal(r2.providerData.model, OPUS56);
+    assert.equal(r2.prewarmBinding, undefined);
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.body.model, OPUS56);
+      assert.equal(JSON.stringify(call.body).includes(OPUS55), false);
+      assert.equal(call.headers.get("authorization"), `Bearer ${oauth}`);
+      const pyTool = call.body.tools.find((t) => t.name === "python_repl");
+      assert.ok(pyTool, "python_repl tool serialized");
+      assert.deepEqual(pyTool.input_schema, {
+        type: "object",
+        properties: { code: { type: "string" } },
+        required: ["code"],
+        additionalProperties: false,
+      });
+    }
+    const turn2ToolResult = calls[1].body.messages.find(
+      (m) => m.role === "user" && Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result" && c.tool_use_id === "toolu_1"),
+    );
+    assert.ok(turn2ToolResult, "tool_result serialized on continuation turn");
+  } finally {
+    cleanupSessionResources(conversation);
+  }
+});
+
+test("Opus 5.6 edited/folded history sends thinking-binding-controls beta and drop_block", async () => {
+  const conversation = "opus56-folded";
+  const { adapter, calls } = fixture(() =>
+    reply({
+      blocks: [
+        ...block(0, "thinking", { thinking: "", signature: "" }, [
+          { type: "thinking_delta", thinking: "retained" },
+          { type: "signature_delta", signature: "sig-orig" },
+        ]),
+        ...block(1, "text", { text: "" }, [{ type: "text_delta", text: "ok" }]),
+      ],
+    }),
+  );
+
+  try {
+    const req1 = {
+      id: "f1",
+      method: "complete",
+      provider: "anthropic",
+      model: OPUS56,
+      thinking: "high",
+      conversation,
+      cacheRetention: "long",
+      system: "You are Stead.",
+      messages: [{ role: "user", text: "original prefix" }],
+    };
+    const r1 = await complete(req1, adapter);
+
+    // Mirror Stead's one-process-per-request bridge before sending the edited/folded prefix.
+    cleanupSessionResources(conversation);
+
+    // Simulate folded/edited prefix before an earlier assistant turn carrying thinking blocks.
+    const req2 = {
+      ...req1,
+      id: "f2",
+      thinking: "max",
+      messages: [
+        { role: "user", text: "[Folded summary of earlier turns]" },
+        { role: "assistant", providerData: r1.providerData },
+        { role: "user", text: "continue after fold" },
+      ],
+    };
+    const r2 = await complete(req2, adapter);
+    assert.equal(r2.text, "ok");
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.body.model, OPUS56);
+      assert.equal(JSON.stringify(call.body).includes(OPUS55), false);
+      const betas = (call.headers.get("anthropic-beta") ?? "").split(",").map((s) => s.trim());
+      assert.ok(betas.includes("thinking-binding-controls-2026-08-01"), `missing binding beta in ${betas.join(",")}`);
+      assert.deepEqual(call.body.thinking, {
+        type: "adaptive",
+        display: "summarized",
+        block_binding: { prefix_mismatch_behavior: "drop_block" },
+      });
+    }
+    const foldedAssistant = calls[1].body.messages.find((m) => m.role === "assistant");
+    assert.ok(
+      foldedAssistant?.content?.some((c) => c.type === "thinking" && c.signature === "sig-orig"),
+      "preserved thinking block stays in folded history alongside drop_block",
+    );
+  } finally {
+    cleanupSessionResources(conversation);
+  }
+});
+
+test("Opus 5.6 schema_enforcement_failed fails closed without partial tool calls or retries", async () => {
+  const conversation = "opus56-schema-fail";
+  const { adapter, calls } = fixture(() =>
+    reply({
+      blocks: [
+        ...block(0, "text", { text: "" }, [{ type: "text_delta", text: "partial" }]),
+        ...block(1, "tool_use", { id: "toolu_bad", name: "python_repl", input: {} }, [
+          { type: "input_json_delta", partial_json: '{"code":"print(1)"}' },
+        ]),
+      ],
+      stop: "schema_enforcement_failed",
+    }),
+  );
+
+  try {
+    await assert.rejects(
+      complete(
+        {
+          id: "sf1",
+          method: "complete",
+          provider: "anthropic",
+          model: OPUS56,
+          thinking: "medium",
+          conversation,
+          system: "You are Stead.",
+          messages: [{ role: "user", text: "run tool" }],
+        },
+        adapter,
+      ),
+      { code: "provider_failed" },
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.model, OPUS56);
+  } finally {
+    cleanupSessionResources(conversation);
+  }
+});
+
+test("Prewarm stays Opus 5.5 only and other models remain unaffected", async () => {
+  const { adapter, calls } = fixture(() =>
+    reply({
+      model: OPUS55,
+      blocks: block(0, "text", { text: "" }, [{ type: "text_delta", text: "opus55-ok" }]),
+    }),
+  );
+
+  await assert.rejects(
+    prewarm(
+      {
+        id: "pw56",
+        method: "prewarm",
+        provider: "anthropic",
+        model: OPUS56,
+        thinking: "high",
+        conversation: "conv-pw",
+        cacheRetention: "long",
+        system: "You are Stead.",
+        messages: [{ role: "user", text: "hi" }],
+        prewarmBinding: "a".repeat(64),
+        prewarmDeadlineMs: Date.now() + 60_000,
+      },
+      adapter,
+    ),
+    { code: "unsupported_prewarm" },
+  );
+  assert.equal(calls.length, 0);
+
+  // Opus 5.5 still works and still emits prewarmBinding.
+  const r55 = await complete(
+    {
+      id: "c55",
+      method: "complete",
+      provider: "anthropic",
+      model: OPUS55,
+      thinking: "high",
+      conversation: "conv-55",
+      cacheRetention: "long",
+      system: "You are Stead.",
+      messages: [{ role: "user", text: "hi" }],
+    },
+    adapter,
+  );
+  try {
+    assert.equal(r55.text, "opus55-ok");
+    assert.equal(r55.providerData.model, OPUS55);
+    assert.match(r55.prewarmBinding, /^[0-9a-f]{64}$/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.model, OPUS55);
+  } finally {
+    cleanupSessionResources("conv-55");
+  }
+});

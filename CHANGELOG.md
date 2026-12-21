@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- None. Existing defaults, prewarm behavior (Anthropic Opus 5.5 only), and user settings are unchanged.
+
+### Added
+
+- Opt-in `anthropic/claude-opus-5-6` (`Claude Opus 5.6`) in the provider adapter catalog with 1M context window, 128K max output, adaptive thinking (`low` through `max`), and mid-conversation controls, automatically yielding to the native provider catalog once published.
+
 ## v0.2.20-alpha
 
 ### Changes by default

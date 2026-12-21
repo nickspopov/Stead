@@ -87,11 +87,24 @@ function writeDump(path, dump) {
   }
 }
 const withAudio = (model) => mediaModel(model) ? { ...model, input: [...model.input, "audio"] } : model;
+// Temporary catalog entry until pinned @earendil-works/pi-ai publishes Claude Opus 5.6.
+// Reuses verified matching Opus 5.5 metadata; native catalog wins automatically once present.
+export function withTemporaryAnthropicModels(models) {
+  if (models.some((m) => m.id === "claude-opus-5-6")) return models;
+  const index = models.findIndex((m) => m.id === "claude-opus-5-5");
+  if (index === -1) return models;
+  const opus56 = { ...structuredClone(models[index]), id: "claude-opus-5-6", name: "Claude Opus 5.6" };
+  return [...models.slice(0, index + 1), opus56, ...models.slice(index + 1)];
+}
 export function createAdapter({ authFile, env = process.env, signal = new AbortController().signal, fetch } = {}) {
   const providers = new Map([
     ["openai-codex", openaiCodexProvider()], ["kimi-coding", kimiCodingProvider()],
     ["anthropic", anthropicProvider()],
   ]);
+  const modelsFor = (name) => {
+    const raw = providers.get(name)?.getModels() ?? [];
+    return (name === "anthropic" ? withTemporaryAnthropicModels(raw) : raw).map(withAudio);
+  };
   const keyFor = async (model, refresh = true) => {
     if (model.provider === "anthropic") {
       // A stored subscription login wins; its refresh failure never falls back to a paid key.
@@ -125,8 +138,8 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
   return {
     // Anthropic readiness is local-only; Codex keeps its existing refresh-on-check behavior.
     async checkAuthorization(model) { await keyFor(model, model.provider !== "anthropic"); },
-    getModels() { return [...providers.values()].flatMap((provider) => provider.getModels()).map(withAudio); },
-    getModel(provider, id) { const model = providers.get(provider)?.getModels().find((m) => m.id === id); return model && withAudio(model); },
+    getModels() { return [...providers.keys()].flatMap(modelsFor); },
+    getModel(provider, id) { return modelsFor(provider).find((m) => m.id === id); },
     videoView(video) { return viewVideo(video, { authFile, oauth: providers.get("openai-codex").auth.oauth, fetch, signal }); },
     // An Anthropic foreground request as pi builds it, sent once without streaming and with max_tokens 0.
     async prewarm(model, context, { reasoning, sessionId, binding, deadlineMs }) {
