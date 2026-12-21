@@ -135,7 +135,7 @@ recheck availability and claim the task atomically when woken.
 
 ## Durability and lifecycle
 
-Defaults: **4 workers** plus **1 coordination worker**, **250 ms poll**, **1 minute
+Defaults: **16 workers** plus **1 coordination worker**, **250 ms poll**, **1 minute
 missed grace**; Workers is limited to 1..64, CoordinationWorkers to 1..16. A
 coordination worker claims only parent notices, host-event work (`Enqueue`, for
 example `[bash-done]`; not `session-create:` first prompts) for any conversation, and

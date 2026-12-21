@@ -14,7 +14,9 @@ import (
 )
 
 const (
-	DefaultMaxKernels        = 16
+	// Above the default 16 task workers and one coordination worker, so that
+	// turns outside the pool, such as a Slack message, still get a kernel.
+	DefaultMaxKernels        = 24
 	DefaultKernelIdleTimeout = 30 * time.Minute
 )
 
