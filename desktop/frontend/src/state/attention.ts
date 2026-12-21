@@ -29,10 +29,6 @@ interface Entry {
   background?: boolean;
   /** Last observed server opt-out cutoff (Unix ms) to prevent resurrecting Background-era runs. */
   clearedAt?: number;
-  /** Newest run id observed from a live non-background SSE event (guards against stale list refreshes). */
-  fgRunId?: string;
-  /** True when a live non-background failed job arrived ahead of a list refresh. */
-  fgJob?: boolean;
   /** Local-audience Resident replies: what is known and what the chat rendered. */
   reply?: { known: ReplyMark; seen: ReplyMark };
 }
@@ -111,35 +107,32 @@ export function observe(profileId: string, conversations: Conversation[]): void 
       profileId,
       c.id,
       (e) => {
+        // When leaving Background, clear the prior Background state before recording the incoming run.
+        if (e.background && !c.background) {
+          delete e.background;
+          clearEntry(e);
+        }
         // A list read before a run's end event arrived does not take the outcome back.
         if (run && !(run.id === e.known.runId && ended(e.known) && !ended(run))) {
           e.known.runId = run.id;
           e.known.status = run.status;
         }
-        const clearedAt = c.background_cleared_at ? Date.parse(c.background_cleared_at) : 0;
-        if (clearedAt > (e.clearedAt ?? 0)) {
-          e.clearedAt = clearedAt;
-          const runAt = run ? Date.parse(run.finished_at ?? run.started_at ?? "") || 0 : 0;
-          if (run && ended(run) && runAt > 0 && runAt <= clearedAt) {
-            e.seen.runId = run.id;
-          }
-          if (!e.fgRunId && !e.fgJob) {
-            e.marks = [];
-          }
-        }
-        const wasBackground = !!e.background;
-        const staleBgList = !!c.background && ((!!e.fgRunId && run?.id !== e.fgRunId) || !!e.fgJob);
-        if (c.background && !staleBgList) {
+        if (c.background) {
           e.background = true;
-          delete e.fgRunId;
-          delete e.fgJob;
           clearEntry(e);
-        } else if (!c.background) {
-          delete e.fgRunId;
-          delete e.fgJob;
-          if (wasBackground) {
-            delete e.background;
-            clearEntry(e);
+        } else {
+          const clearedAt = c.background_cleared_at ? Date.parse(c.background_cleared_at) : 0;
+          if (clearedAt > (e.clearedAt ?? 0)) {
+            e.clearedAt = clearedAt;
+            const runAt = run ? Date.parse(run.finished_at ?? run.started_at ?? "") || 0 : 0;
+            if (run && ended(run) && runAt > clearedAt) {
+              e.marks = e.marks.filter((m) => m === `reply:${run.id}`);
+            } else {
+              if (run && ended(run) && runAt > 0 && runAt <= clearedAt) {
+                e.seen.runId = run.id;
+              }
+              e.marks = [];
+            }
           }
         }
         const resident = c.resident;
@@ -188,16 +181,9 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       update(profileId, conversationId, (e) => {
         if (bg) {
           e.background = true;
-          delete e.fgRunId;
-          delete e.fgJob;
-        } else {
-          if (e.background) {
-            delete e.background;
-            clearEntry(e);
-          }
-          if (runId) {
-            e.fgRunId = runId;
-          }
+        } else if (e.background) {
+          delete e.background;
+          clearEntry(e);
         }
         e.known.runId = runId;
         e.known.status = status;
@@ -239,8 +225,6 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       if (payload.background === true) {
         update(profileId, conversationId, (e) => {
           e.background = true;
-          delete e.fgRunId;
-          delete e.fgJob;
           clearEntry(e);
         });
       } else if (!front && payload.status === "failed") {
@@ -249,7 +233,6 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
             delete e.background;
             clearEntry(e);
           }
-          e.fgJob = true;
           const key = `job:${payload.occurrence_id ?? payload.job_id}`;
           if (!e.marks.includes(key)) {
             e.marks.push(key);
@@ -261,8 +244,6 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       if (payload.reason === "background_enabled") {
         update(profileId, conversationId, (e) => {
           e.background = true;
-          delete e.fgRunId;
-          delete e.fgJob;
           clearEntry(e);
         });
       }
@@ -303,8 +284,6 @@ export function setBackgroundLocal(profileId: string, conversationId: string, ba
   update(profileId, conversationId, (e) => {
     if (background) {
       e.background = true;
-      delete e.fgRunId;
-      delete e.fgJob;
       clearEntry(e);
       return;
     }

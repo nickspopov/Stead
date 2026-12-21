@@ -9,7 +9,7 @@ import { ingest, type Foreground } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profileStore } from "../state/profile";
 import type { IconName } from "../ui/icons";
-import { conversationTitle } from "./data";
+import { conversationTitle, invalidateList } from "./data";
 
 /** The destinations under the agent tile (spec §2), in ⌘1–⌘4 order. */
 export const sections = [
@@ -123,6 +123,17 @@ export function handleEnvelope(envelope: Envelope): void {
   }
   const profileId = event.profile_id;
   ingest(event, foreground());
+  if (
+    event.kind === "run.started" ||
+    event.kind === "run.finished" ||
+    event.kind === "job.occurred" ||
+    (event.kind === "snapshot.invalidate" &&
+      ((event.payload as { reason?: string; sections?: string[] } | undefined)?.reason === "background_enabled" ||
+        !(event.payload as { sections?: string[] } | undefined)?.sections?.length ||
+        (event.payload as { sections?: string[] } | undefined)?.sections?.includes("conversations")))
+  ) {
+    invalidateList(profileStore(profileId));
+  }
   if (!event.conversation_id) {
     return;
   }

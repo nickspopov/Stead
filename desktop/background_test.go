@@ -4,9 +4,25 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/nickspopov/stead/internal/localapi"
 )
+
+func waitPendingZero(t *testing.T, a *App) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		p := a.notices.pending
+		a.mu.Unlock()
+		if p == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for preparePreview completion")
+}
 
 func TestBackgroundNotificationsSuppressed(t *testing.T) {
 	// 1. parseNotice ignores run.finished with background: true.
@@ -26,7 +42,7 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 		}
 	}
 
-	// 2. Mute during in-flight preview (stale foreground response AND error/timeout) cancels delivery.
+	// 2. Mute during in-flight preview (stale foreground response AND error) cancels route before release.
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -64,7 +80,6 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 			})
 			a.mu.Unlock()
 			<-entered
-			// Mute arrives while preview fetch is in flight.
 			a.mu.Lock()
 			a.observeNotice(a.generation, &localapi.Event{
 				Kind:           localapi.EventSnapshotInvalidate,
@@ -72,9 +87,13 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 				ConversationID: "c-race",
 				Payload:        json.RawMessage(`{"reason":"background_enabled","sections":["conversations","snapshot"]}`),
 			})
+			remaining := len(a.notices.routes)
 			a.mu.Unlock()
+			if remaining != 0 {
+				t.Fatalf("expected pending route removed on mute, got %d", remaining)
+			}
 			close(release)
-			a.shutdown(t.Context())
+			waitPendingZero(t, a)
 			select {
 			case b := <-banners:
 				t.Fatalf("unexpected banner after mute: %+v", b)
@@ -83,9 +102,10 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 		})
 	}
 
-	// 3. Previews disabled + mute during permission check cancels generic banner.
+	// 3. Previews disabled + mute during permission check cancels route before release.
 	permEntered := make(chan struct{})
 	permRelease := make(chan struct{})
+	done := make(chan struct{})
 	a, banners := previewApp(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("preview should not be fetched when previews are disabled")
 	})
@@ -111,9 +131,19 @@ func TestBackgroundNotificationsSuppressed(t *testing.T) {
 		ConversationID: "c-np",
 		Payload:        json.RawMessage(`{"reason":"background_enabled","sections":["conversations","snapshot"]}`),
 	})
+	remaining := len(a.notices.routes)
 	a.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected pending route removed on mute with previews disabled, got %d", remaining)
+	}
 	close(permRelease)
-	a.shutdown(t.Context())
+	go func() {
+		// Allow preparePreview to acquire a.mu and finish its post-permission check before shutdown.
+		a.mu.Lock()
+		a.mu.Unlock()
+		close(done)
+	}()
+	<-done
 	select {
 	case b := <-banners:
 		t.Fatalf("unexpected generic banner after mute with previews disabled: %+v", b)

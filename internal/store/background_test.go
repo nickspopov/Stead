@@ -87,4 +87,16 @@ func TestConversationBackgroundPersistenceAndMigration(t *testing.T) {
 	if err != nil || bg {
 		t.Fatalf("bg-1 after opt-out = %v, %v; want false, nil", bg, err)
 	}
+	v1, err := s.ConversationView(ctx, "bg-1")
+	if err != nil || v1.BackgroundClearedNS <= 0 {
+		t.Fatalf("bg-1 after opt-out BackgroundClearedNS = %d, %v; want >0", v1.BackgroundClearedNS, err)
+	}
+	// Redundant opt-out must not advance background_cleared_ns.
+	if err := s.SetConversationBackground(ctx, "bg-1", false); err != nil {
+		t.Fatalf("redundant SetConversationBackground false: %v", err)
+	}
+	v2, err := s.ConversationView(ctx, "bg-1")
+	if err != nil || v2.BackgroundClearedNS != v1.BackgroundClearedNS {
+		t.Fatalf("redundant opt-out changed BackgroundClearedNS: %d -> %d", v1.BackgroundClearedNS, v2.BackgroundClearedNS)
+	}
 }

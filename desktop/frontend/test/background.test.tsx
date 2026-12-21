@@ -2,7 +2,7 @@ import { render } from "preact";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../src/bridge/types";
 import { BACKGROUND_WINDOW_MS, ConversationList, groupConversations, inBackgroundSection } from "../src/shell/sidebar";
-import { info, listKey, listsLoaded } from "../src/shell/data";
+import { info, invalidateList, listKey, listsLoaded, refreshList } from "../src/shell/data";
 import { attention, attentionRows, attentionState, ingest, observe, profileAttention, setBackgroundLocal } from "../src/state/attention";
 import { togglePin } from "../src/state/pins";
 import { defaults, prefs, setPref } from "../src/state/prefs";
@@ -195,54 +195,84 @@ describe("Background conversations", () => {
     expect(JSON.parse(localStorage.getItem("stead.prefs.v1")!).backgroundOpen).toBe(true);
   });
 
-  it("preserves genuine post-unmute reply and failed job across stale Background list and late setBackgroundLocal(false)", () => {
+  it("discards superseded in-flight Background list when same active run finishes after unmute, and preserves reply on late setBackgroundLocal(false)", async () => {
     const store = profileStore("default");
-    const bgConv = conv({ id: "c-race", name: "Race worker", background: true, last_run: { id: "r1", status: "failed" } });
-    store.conversations.value = [bgConv];
+    const clearedAt = "2026-12-21T11:00:00Z";
+    const finishedAt = "2026-12-21T12:00:00Z";
+    const bgRunning = conv({ id: "c-same", name: "Same run", active: true, background: true, last_run: { id: "r1", status: "running" } });
+    const fgCompleted = conv({ id: "c-same", name: "Same run", active: false, background: false, background_cleared_at: clearedAt, last_run: { id: "r1", status: "completed", finished_at: finishedAt } });
+    store.conversations.value = [bgRunning];
     observe("default", store.conversations.value);
 
-    // Foreground reply arrives via SSE after unmute.
-    ingest({ seq: 10, cursor: "10", profile_id: "default", conversation_id: "c-race", kind: "run.started", payload: { run_id: "r2" } }, null);
-    ingest({ seq: 11, cursor: "11", profile_id: "default", conversation_id: "c-race", kind: "run.finished", payload: { run_id: "r2", status: "completed", notice: "reply" } }, null);
+    // Mock bridge.Conversations so the first call returns a stale Background list while a second returns fresh foreground state.
+    let resolveFirst!: (v: unknown) => void;
+    let calls = 0;
+    (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go = {
+      main: {
+        App: {
+          Conversations: () => {
+            calls++;
+            if (calls === 1) {
+              return new Promise((r) => {
+                resolveFirst = r;
+              });
+            }
+            return Promise.resolve({ generation: 0, profile_id: "default", data: { conversations: [fgCompleted] } });
+          },
+        },
+      },
+    };
 
-    // Stale in-flight list (still showing Background + r1) and late local unmute receipt arrive before current list.
-    observe("default", [bgConv]);
-    setBackgroundLocal("default", "c-race", false);
-    store.conversations.value = [{ ...bgConv, background: false, last_run: { id: "r2", status: "completed" } }];
-    observe("default", store.conversations.value);
-    expect(attention("default", "c-race")).toBe("unread");
+    const p1 = refreshList(store);
+    // Live foreground finish of the SAME run r1 arrives while p1 is still in flight.
+    ingest({ seq: 10, cursor: "10", profile_id: "default", conversation_id: "c-same", kind: "run.finished", payload: { run_id: "r1", status: "completed", notice: "reply" } }, null);
+    invalidateList(store);
+    // Late local unmute acknowledgement must not erase the reply.
+    setBackgroundLocal("default", "c-same", false);
+    resolveFirst({ generation: 0, profile_id: "default", data: { conversations: [bgRunning] } });
+    await p1;
+    // Wait for the queued fresh pass to settle.
+    await refreshList(store);
 
-    // Same ordering for a post-unmute failed job.
-    setBackgroundLocal("default", "c-race", true);
-    observe("default", [bgConv]);
-    ingest({ seq: 12, cursor: "12", profile_id: "default", conversation_id: "c-race", kind: "job.occurred", payload: { job_id: "j1", occurrence_id: "o1", status: "failed" } }, null);
-    observe("default", [bgConv]);
-    setBackgroundLocal("default", "c-race", false);
-    observe("default", [{ ...bgConv, background: false }]);
-    expect(attention("default", "c-race")).toBe("failed");
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(attention("default", "c-same")).toBe("unread");
   });
 
-  it("uses background_cleared_at to prevent offline Background failure resurrection while allowing later foreground failures", () => {
+  it("handles offline reconnects in both directions and never lets persisted state override an authoritative Background list", () => {
     const store = profileStore("default");
     const t1 = "2026-12-21T10:00:00Z";
     const t2 = "2026-12-21T11:00:00Z";
     const clearedAt = "2026-12-21T11:30:00Z";
     const t3 = "2026-12-21T12:00:00Z";
 
-    // Client saw foreground r1, then closed while another client muted, r2 failed, and unmuted.
-    store.conversations.value = [conv({ id: "c-off", name: "Offline", last_run: { id: "r1", status: "completed", finished_at: t1 } })];
+    // Direction 1: foreground -> offline mute + r2 fails + unmute -> reconnect must not resurrect r2.
+    store.conversations.value = [conv({ id: "c-off1", name: "Offline 1", last_run: { id: "r1", status: "completed", finished_at: t1 } })];
     observe("default", store.conversations.value);
-    expect(attention("default", "c-off")).toBeNull();
+    store.conversations.value = [conv({ id: "c-off1", name: "Offline 1", background: false, background_cleared_at: clearedAt, last_run: { id: "r2", status: "failed", finished_at: t2 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off1")).toBeNull();
+    // Subsequent foreground failure after cutoff raises failed.
+    store.conversations.value = [conv({ id: "c-off1", name: "Offline 1", background: false, background_cleared_at: clearedAt, last_run: { id: "r3", status: "failed", finished_at: t3 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off1")).toBe("failed");
 
-    // Client reopens after opt-out: r2 finished before background_cleared_at -> must not resurrect.
-    store.conversations.value = [conv({ id: "c-off", name: "Offline", background: false, background_cleared_at: clearedAt, last_run: { id: "r2", status: "failed", finished_at: t2 } })];
+    // Direction 2: Background r1 -> offline unmute at 11:30 + r2 fails at 12:00 -> direct reconnect raises failed.
+    store.conversations.value = [conv({ id: "c-off2", name: "Offline 2", background: true, last_run: { id: "r1", status: "completed", finished_at: t1 } })];
     observe("default", store.conversations.value);
-    expect(attention("default", "c-off")).toBeNull();
+    store.conversations.value = [conv({ id: "c-off2", name: "Offline 2", background: false, background_cleared_at: clearedAt, last_run: { id: "r2", status: "failed", finished_at: t3 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off2")).toBe("failed");
 
-    // Later genuine foreground failure after background_cleared_at raises failed normally.
-    store.conversations.value = [conv({ id: "c-off", name: "Offline", background: false, background_cleared_at: clearedAt, last_run: { id: "r3", status: "failed", finished_at: t3 } })];
+    // Authoritative Background list after reload clears a persisted foreground failed-job mark.
+    store.conversations.value = [conv({ id: "c-off3", name: "Offline 3" })];
     observe("default", store.conversations.value);
-    expect(attention("default", "c-off")).toBe("failed");
+    ingest({ seq: 20, cursor: "20", profile_id: "default", conversation_id: "c-off3", kind: "job.occurred", payload: { job_id: "j1", occurrence_id: "o1", status: "failed" } }, null);
+    expect(attention("default", "c-off3")).toBe("failed");
+    // Simulate reload via JSON roundtrip, then observe authoritative Background list.
+    attentionState.value = JSON.parse(JSON.stringify(attentionState.value));
+    store.conversations.value = [conv({ id: "c-off3", name: "Offline 3", background: true })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off3")).toBeNull();
   });
 
   it("re-evaluates Today and Earlier across midnight on new list without visibility changes or Background rows", async () => {

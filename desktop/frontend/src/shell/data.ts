@@ -40,6 +40,15 @@ function report(store: ProfileStore | null, err: unknown): void {
 
 // A burst of run events during paging needs one more pass, not one scan per event.
 const refreshing = new WeakMap<ProfileStore, { current: Promise<void>; next?: Promise<void> }>();
+// Transient per-store epoch bumped when live run/job/background events invalidate an in-flight list read.
+const listEpochs = new WeakMap<ProfileStore, number>();
+
+export function invalidateList(store: ProfileStore): void {
+  listEpochs.set(store, (listEpochs.get(store) ?? 0) + 1);
+  if (refreshing.has(store)) {
+    void refreshList(store);
+  }
+}
 
 export function refreshList(store: ProfileStore): Promise<void> {
   const active = refreshing.get(store);
@@ -52,6 +61,7 @@ export function refreshList(store: ProfileStore): Promise<void> {
 }
 
 async function readList(store: ProfileStore): Promise<void> {
+  const epoch = listEpochs.get(store) ?? 0;
   try {
     // Publish only a complete list. A run can change the order between pages.
     const rows = new Map<string, Conversation>();
@@ -66,6 +76,14 @@ async function readList(store: ProfileStore): Promise<void> {
       }
       cursor = page.next_cursor ?? "";
     } while (cursor);
+    // Discard a list read superseded by a live run/job/background event so a stale
+    // snapshot cannot overwrite newer attention; the queued pass publishes fresh state.
+    if ((listEpochs.get(store) ?? 0) !== epoch) {
+      if (!refreshing.get(store)?.next) {
+        void refreshList(store);
+      }
+      return;
+    }
     // A row that moved to the front can leave another page one short.
     // Keep the open pane mounted while the queued pass gets a fresh order.
     if (overlap && refreshing.get(store)?.next) return;
