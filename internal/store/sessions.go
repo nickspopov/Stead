@@ -87,14 +87,21 @@ func (s *Store) BackgroundConversations(ctx context.Context) (map[string]bool, e
 }
 
 // SetConversationBackground sets or clears background_since for conversation id.
+// Re-enabling preserves an existing background_since; disabling records
+// background_cleared_ns so offline clients do not resurrect Background-era runs.
 func (s *Store) SetConversationBackground(ctx context.Context, id string, background bool) error {
-	var bgSince any
-	if background {
-		bgSince = time.Now().UTC().UnixNano()
-	}
+	now := time.Now().UTC().UnixNano()
 	s.writer.Lock()
 	defer s.writer.Unlock()
-	res, err := s.db.ExecContext(ctx, "UPDATE conversations SET background_since=? WHERE id=?", bgSince, id)
+	var (
+		res sql.Result
+		err error
+	)
+	if background {
+		res, err = s.db.ExecContext(ctx, "UPDATE conversations SET background_since=COALESCE(background_since, ?) WHERE id=?", now, id)
+	} else {
+		res, err = s.db.ExecContext(ctx, "UPDATE conversations SET background_since=NULL, background_cleared_ns=? WHERE id=?", now, id)
+	}
 	if err != nil {
 		return fmt.Errorf("set conversation background: %w", err)
 	}

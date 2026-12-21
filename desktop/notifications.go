@@ -68,6 +68,14 @@ func (a *App) notificationClick(token string) {
 	}
 }
 
+func (n *notifications) cancelConversation(profile, conversation string) {
+	for token, t := range n.routes {
+		if t.ProfileID == profile && t.ConversationID == conversation {
+			delete(n.routes, token)
+		}
+	}
+}
+
 func (n *notifications) profileChanged(p localapi.Profile) {
 	if p.State == localapi.ProfileArchived {
 		delete(n.profiles, p.ID)
@@ -117,6 +125,13 @@ func (a *App) observeNotice(generation uint64, e *localapi.Event) {
 		var p localapi.Profile
 		if json.Unmarshal(e.Payload, &p) == nil && p.ID == e.ProfileID {
 			n.profileChanged(p)
+		}
+		return
+	}
+	if e.Kind == localapi.EventSnapshotInvalidate && e.ConversationID != "" {
+		var p localapi.InvalidatePayload
+		if json.Unmarshal(e.Payload, &p) == nil && p.Reason == "background_enabled" {
+			n.cancelConversation(e.ProfileID, e.ConversationID)
 		}
 		return
 	}

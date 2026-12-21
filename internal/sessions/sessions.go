@@ -214,13 +214,7 @@ func (s *Service) read(ctx context.Context) (catalog, error) {
 }
 
 func encode(c catalog) (json.RawMessage, error) {
-	// Background lives only in SQLite conversations.background (single source of truth).
-	stripped := make([]Session, len(c.Sessions))
-	copy(stripped, c.Sessions)
-	for i := range stripped {
-		stripped[i].Background = false
-	}
-	c.Sessions = stripped
+	// Background lives only in SQLite conversations.background_since.
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
@@ -327,7 +321,7 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	}
 	now := time.Now().UTC()
 	item := Session{CreatorID: options.CreatorID, ID: id, Name: options.Name, Provider: selection.Provider,
-		Model: selection.Model, Thinking: selection.Thinking, CWD: cwd, Background: options.Background, Status: "active", CreatedAt: now, UpdatedAt: now}
+		Model: selection.Model, Thinking: selection.Thinking, CWD: cwd, Status: "active", CreatedAt: now, UpdatedAt: now}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := s.read(ctx)
@@ -356,6 +350,7 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	if err != nil {
 		return Session{}, err
 	}
+	item.Background = options.Background
 	return item, nil
 }
 
@@ -447,18 +442,23 @@ func (s *Service) Rename(ctx context.Context, id, name string) (Session, error) 
 	if err = uniqueName(c, name, id); err != nil {
 		return Session{}, err
 	}
-	if c.Sessions[i].Name == name {
-		return c.Sessions[i], nil
+	if c.Sessions[i].Name != name {
+		c.Sessions[i].Name, c.Sessions[i].UpdatedAt = name, time.Now().UTC()
+		raw, err := encode(c)
+		if err != nil {
+			return Session{}, err
+		}
+		if err = s.config.Store.PutSessionState(ctx, id, CatalogKey, raw); err != nil {
+			return Session{}, err
+		}
 	}
-	c.Sessions[i].Name, c.Sessions[i].UpdatedAt = name, time.Now().UTC()
-	raw, err := encode(c)
-	if err != nil {
+	item := c.Sessions[i]
+	bg, err := s.config.Store.ConversationBackground(ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Session{}, err
 	}
-	if err = s.config.Store.PutSessionState(ctx, id, CatalogKey, raw); err != nil {
-		return Session{}, err
-	}
-	return c.Sessions[i], nil
+	item.Background = bg
+	return item, nil
 }
 
 // Delete first makes deletion durable, then releases the catalog lock for host

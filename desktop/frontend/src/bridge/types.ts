@@ -182,6 +182,8 @@ export interface Conversation {
   background?: boolean;
   /** ISO timestamp when the conversation entered Background; absent when not in Background. */
   background_since?: string;
+  /** ISO timestamp when the conversation last left Background; absent if never cleared. */
+  background_cleared_at?: string;
 }
 
 /** Durable local-reply watermark: the Resident is unread when either part exceeds the seen one. */

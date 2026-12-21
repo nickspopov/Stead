@@ -8,6 +8,7 @@ import (
 
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/sessions"
+	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -98,8 +99,11 @@ func (h *Host) JobOccurred(_ context.Context, o tasks.Occurrence) {
 func (h *Host) emitJob(conversation, job, occurrence, status string) {
 	if h.Engine.Observer != nil {
 		bg := false
-		if h.Store != nil && conversation != "" {
-			if b, err := h.Store.ConversationBackground(context.Background(), conversation); err == nil {
+		if conversation != "" {
+			b, err := h.Store.ConversationBackground(context.Background(), conversation)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				bg = true
+			} else {
 				bg = b
 			}
 		}
@@ -174,9 +178,6 @@ func (h *Host) SetConversationBackground(ctx context.Context, req BackgroundRequ
 	if _, err = h.requireRoot(ctx, req.ConversationID); err != nil {
 		return Receipt{}, err
 	}
-	if h.Store == nil {
-		return Receipt{}, fmt.Errorf("%w: store unavailable", ErrUnsupported)
-	}
 	if resident, err := h.Store.IsResident(ctx, req.ConversationID); err != nil {
 		return Receipt{}, err
 	} else if resident {
@@ -190,6 +191,10 @@ func (h *Host) SetConversationBackground(ctx context.Context, req BackgroundRequ
 	if err = h.writeReceipt(durable, receipt); err != nil {
 		return Receipt{}, err
 	}
-	h.emit(req.ConversationID, "conversations", "snapshot")
+	if req.Background && h.Engine.Observer != nil {
+		h.Engine.Observer.Observe(engine.Event{Kind: EventSnapshotInvalidate, ConversationID: req.ConversationID, Status: "background_enabled", Sections: []string{"conversations", "snapshot"}, At: time.Now().UTC()})
+	} else {
+		h.emit(req.ConversationID, "conversations", "snapshot")
+	}
 	return receipt, nil
 }

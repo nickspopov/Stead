@@ -230,9 +230,14 @@ func ensureConversationColumns(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	if !columns["background_since"] {
-		if _, err := tx.Exec("ALTER TABLE conversations ADD COLUMN background_since INTEGER"); err != nil {
-			return err
+	for _, column := range []struct{ name, definition string }{
+		{"background_since", "INTEGER"},
+		{"background_cleared_ns", "INTEGER"},
+	} {
+		if !columns[column.name] {
+			if _, err := tx.Exec("ALTER TABLE conversations ADD COLUMN " + column.name + " " + column.definition); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

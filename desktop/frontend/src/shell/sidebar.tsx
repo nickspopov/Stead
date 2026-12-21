@@ -387,10 +387,10 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
 export const slackOpen = signal(false);
 
 export function ConversationList({ store }: { store: ProfileStore }) {
-  const [now, setNow] = useState(() => Date.now());
+  const [tick, setTick] = useState(0);
   const list = store.conversations.value;
+  const now = Date.now();
   useEffect(() => {
-    const current = Date.now();
     let nextExpiry = Infinity;
     for (const c of list) {
       if (!c.background || c.active) {
@@ -401,18 +401,18 @@ export function ConversationList({ store }: { store: ProfileStore }) {
         continue;
       }
       const expiry = ref + BACKGROUND_WINDOW_MS;
-      if (expiry > current && expiry < nextExpiry) {
+      if (expiry > now && expiry < nextExpiry) {
         nextExpiry = expiry;
       }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (Number.isFinite(nextExpiry)) {
-      const delay = Math.max(1, Math.min(nextExpiry - current, 2_147_483_647));
-      timer = setTimeout(() => setNow(Date.now()), delay);
+      const delay = Math.max(0, Math.min(nextExpiry - Date.now(), 2_147_483_647));
+      timer = setTimeout(() => setTick((t) => t + 1), delay);
     }
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        setNow(Date.now());
+        setTick((t) => t + 1);
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -422,7 +422,7 @@ export function ConversationList({ store }: { store: ProfileStore }) {
       }
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [list, now]);
+  }, [list, tick]);
 
   if (!listsLoaded.value.includes(listKey(store))) {
     return <div class="conv-list" aria-busy="true" aria-label="Loading conversations" />;

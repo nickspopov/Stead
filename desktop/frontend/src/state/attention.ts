@@ -27,6 +27,12 @@ interface Entry {
   resident?: boolean;
   /** Set when the conversation is opted into Background; suppresses all attention. */
   background?: boolean;
+  /** Last observed server opt-out cutoff (Unix ms) to prevent resurrecting Background-era runs. */
+  clearedAt?: number;
+  /** Newest run id observed from a live non-background SSE event (guards against stale list refreshes). */
+  fgRunId?: string;
+  /** True when a live non-background failed job arrived ahead of a list refresh. */
+  fgJob?: boolean;
   /** Local-audience Resident replies: what is known and what the chat rendered. */
   reply?: { known: ReplyMark; seen: ReplyMark };
 }
@@ -110,14 +116,31 @@ export function observe(profileId: string, conversations: Conversation[]): void 
           e.known.runId = run.id;
           e.known.status = run.status;
         }
+        const clearedAt = c.background_cleared_at ? Date.parse(c.background_cleared_at) : 0;
+        if (clearedAt > (e.clearedAt ?? 0)) {
+          e.clearedAt = clearedAt;
+          const runAt = run ? Date.parse(run.finished_at ?? run.started_at ?? "") || 0 : 0;
+          if (run && ended(run) && runAt > 0 && runAt <= clearedAt) {
+            e.seen.runId = run.id;
+          }
+          if (!e.fgRunId && !e.fgJob) {
+            e.marks = [];
+          }
+        }
         const wasBackground = !!e.background;
-        if (c.background) {
+        const staleBgList = !!c.background && ((!!e.fgRunId && run?.id !== e.fgRunId) || !!e.fgJob);
+        if (c.background && !staleBgList) {
           e.background = true;
+          delete e.fgRunId;
+          delete e.fgJob;
           clearEntry(e);
-        } else if (wasBackground) {
-          delete e.background;
-          // Leaving Background never resurrects past runs, failures or marks.
-          clearEntry(e);
+        } else if (!c.background) {
+          delete e.fgRunId;
+          delete e.fgJob;
+          if (wasBackground) {
+            delete e.background;
+            clearEntry(e);
+          }
         }
         const resident = c.resident;
         if (!resident) {
@@ -165,11 +188,16 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       update(profileId, conversationId, (e) => {
         if (bg) {
           e.background = true;
-        } else if (e.background) {
-          // Daemon emitted a non-background run event (unmuted elsewhere): clear stale
-          // background state before recording this new run so a later observe cannot wipe it.
-          delete e.background;
-          clearEntry(e);
+          delete e.fgRunId;
+          delete e.fgJob;
+        } else {
+          if (e.background) {
+            delete e.background;
+            clearEntry(e);
+          }
+          if (runId) {
+            e.fgRunId = runId;
+          }
         }
         e.known.runId = runId;
         e.known.status = status;
@@ -211,20 +239,31 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       if (payload.background === true) {
         update(profileId, conversationId, (e) => {
           e.background = true;
+          delete e.fgRunId;
+          delete e.fgJob;
           clearEntry(e);
         });
-      } else {
+      } else if (!front && payload.status === "failed") {
         update(profileId, conversationId, (e) => {
           if (e.background) {
             delete e.background;
             clearEntry(e);
           }
-          if (!front && payload.status === "failed") {
-            const key = `job:${payload.occurrence_id ?? payload.job_id}`;
-            if (!e.marks.includes(key)) {
-              e.marks.push(key);
-            }
+          e.fgJob = true;
+          const key = `job:${payload.occurrence_id ?? payload.job_id}`;
+          if (!e.marks.includes(key)) {
+            e.marks.push(key);
           }
+        });
+      }
+      break;
+    case "snapshot.invalidate":
+      if (payload.reason === "background_enabled") {
+        update(profileId, conversationId, (e) => {
+          e.background = true;
+          delete e.fgRunId;
+          delete e.fgJob;
+          clearEntry(e);
         });
       }
       break;
@@ -259,15 +298,21 @@ export function seenResident(profileId: string, conversationId: string, mark: Re
   });
 }
 
-/** setBackgroundLocal immediately reconciles local attention state when toggling Background. */
+/** setBackgroundLocal reconciles local attention state when toggling Background. */
 export function setBackgroundLocal(profileId: string, conversationId: string, background: boolean): void {
   update(profileId, conversationId, (e) => {
     if (background) {
       e.background = true;
-    } else {
-      delete e.background;
+      delete e.fgRunId;
+      delete e.fgJob;
+      clearEntry(e);
+      return;
     }
-    clearEntry(e);
+    // Only clear when actually leaving Background; never erase a newer foreground reply.
+    if (e.background) {
+      delete e.background;
+      clearEntry(e);
+    }
   });
 }
 
@@ -275,10 +320,6 @@ export function setBackgroundLocal(profileId: string, conversationId: string, ba
 export function attention(profileId: string, conversationId: string): AttentionKind | null {
   const e = attentionState.value[profileId]?.[conversationId];
   if (!e || e.background) {
-    return null;
-  }
-  const listed = profileStore(profileId).conversations.value.find((c) => c.id === conversationId);
-  if (listed?.background) {
     return null;
   }
   const unseen = e.known.runId !== "" && e.known.runId !== e.quiet && e.known.runId !== e.seen.runId;

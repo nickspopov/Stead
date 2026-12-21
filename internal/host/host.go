@@ -518,11 +518,10 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 }
 
 func createDigest(req CreateRequest) string {
-	bg := "0"
 	if req.Background {
-		bg = "1"
+		return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking, "background")
 	}
-	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking, bg)
+	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking)
 }
 
 // settleCreate publishes the outcome. A failed receipt write leaves the

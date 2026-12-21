@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -129,12 +130,18 @@ func (e *Engine) failureNotice(ctx context.Context, run string) string {
 	return NoticeFailed
 }
 
-func (e *Engine) conversationBackground(ctx context.Context, id string) bool {
+func (e *Engine) conversationBackground(ctx context.Context, id string) (bg bool, known bool) {
 	if e.Store == nil || id == "" {
-		return false
+		return false, true
 	}
-	bg, err := e.Store.ConversationBackground(ctx, id)
-	return err == nil && bg
+	b, err := e.Store.ConversationBackground(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, true
+		}
+		return false, false
+	}
+	return b, true
 }
 
 // observeRun also notifies a parent conversation that its child changed state.
@@ -142,11 +149,11 @@ func (e *Engine) observeRun(ctx context.Context, kind, id, run, status, notice s
 	if e.Observer == nil {
 		return
 	}
-	bg := e.conversationBackground(context.WithoutCancel(ctx), id)
-	if bg {
+	bg, known := e.conversationBackground(context.WithoutCancel(ctx), id)
+	if bg || !known {
 		notice = ""
 	}
-	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice, Background: bg})
+	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice, Background: bg || !known})
 	if kind == EventRunFinished && status == "completed" {
 		e.observeResidentFinal(context.WithoutCancel(ctx), id, run)
 	}

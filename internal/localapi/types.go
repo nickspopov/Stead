@@ -244,6 +244,8 @@ type Conversation struct {
 	Background bool `json:"background,omitempty"`
 	// BackgroundSince is when the conversation entered Background; absent when not in Background.
 	BackgroundSince *time.Time `json:"background_since,omitempty"`
+	// BackgroundClearedAt is when the conversation last left Background; absent if never cleared.
+	BackgroundClearedAt *time.Time `json:"background_cleared_at,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.

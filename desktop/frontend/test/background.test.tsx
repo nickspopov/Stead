@@ -194,4 +194,76 @@ describe("Background conversations", () => {
     setPref("backgroundOpen", true);
     expect(JSON.parse(localStorage.getItem("stead.prefs.v1")!).backgroundOpen).toBe(true);
   });
+
+  it("preserves genuine post-unmute reply and failed job across stale Background list and late setBackgroundLocal(false)", () => {
+    const store = profileStore("default");
+    const bgConv = conv({ id: "c-race", name: "Race worker", background: true, last_run: { id: "r1", status: "failed" } });
+    store.conversations.value = [bgConv];
+    observe("default", store.conversations.value);
+
+    // Foreground reply arrives via SSE after unmute.
+    ingest({ seq: 10, cursor: "10", profile_id: "default", conversation_id: "c-race", kind: "run.started", payload: { run_id: "r2" } }, null);
+    ingest({ seq: 11, cursor: "11", profile_id: "default", conversation_id: "c-race", kind: "run.finished", payload: { run_id: "r2", status: "completed", notice: "reply" } }, null);
+
+    // Stale in-flight list (still showing Background + r1) and late local unmute receipt arrive before current list.
+    observe("default", [bgConv]);
+    setBackgroundLocal("default", "c-race", false);
+    store.conversations.value = [{ ...bgConv, background: false, last_run: { id: "r2", status: "completed" } }];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-race")).toBe("unread");
+
+    // Same ordering for a post-unmute failed job.
+    setBackgroundLocal("default", "c-race", true);
+    observe("default", [bgConv]);
+    ingest({ seq: 12, cursor: "12", profile_id: "default", conversation_id: "c-race", kind: "job.occurred", payload: { job_id: "j1", occurrence_id: "o1", status: "failed" } }, null);
+    observe("default", [bgConv]);
+    setBackgroundLocal("default", "c-race", false);
+    observe("default", [{ ...bgConv, background: false }]);
+    expect(attention("default", "c-race")).toBe("failed");
+  });
+
+  it("uses background_cleared_at to prevent offline Background failure resurrection while allowing later foreground failures", () => {
+    const store = profileStore("default");
+    const t1 = "2026-12-21T10:00:00Z";
+    const t2 = "2026-12-21T11:00:00Z";
+    const clearedAt = "2026-12-21T11:30:00Z";
+    const t3 = "2026-12-21T12:00:00Z";
+
+    // Client saw foreground r1, then closed while another client muted, r2 failed, and unmuted.
+    store.conversations.value = [conv({ id: "c-off", name: "Offline", last_run: { id: "r1", status: "completed", finished_at: t1 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off")).toBeNull();
+
+    // Client reopens after opt-out: r2 finished before background_cleared_at -> must not resurrect.
+    store.conversations.value = [conv({ id: "c-off", name: "Offline", background: false, background_cleared_at: clearedAt, last_run: { id: "r2", status: "failed", finished_at: t2 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off")).toBeNull();
+
+    // Later genuine foreground failure after background_cleared_at raises failed normally.
+    store.conversations.value = [conv({ id: "c-off", name: "Offline", background: false, background_cleared_at: clearedAt, last_run: { id: "r3", status: "failed", finished_at: t3 } })];
+    observe("default", store.conversations.value);
+    expect(attention("default", "c-off")).toBe("failed");
+  });
+
+  it("re-evaluates Today and Earlier across midnight on new list without visibility changes or Background rows", async () => {
+    vi.useFakeTimers();
+    const monday = new Date(2026, 11, 21, 23, 50, 0).getTime();
+    vi.setSystemTime(monday);
+
+    const store = profileStore("default");
+    const monConv = conv({ id: "c-mon", name: "Monday chat", last_activity_at: new Date(monday - 60_000).toISOString() });
+    store.conversations.value = [monConv];
+    render(<ConversationList store={store} />, host);
+    await Promise.resolve();
+    expect(host.querySelector('[role="group"][aria-label="Today"]')?.textContent).toContain("Monday chat");
+
+    // Advance past midnight into Tuesday without visibilitychange or Background rows.
+    const tuesday = new Date(2026, 11, 22, 0, 10, 0).getTime();
+    vi.setSystemTime(tuesday);
+    const tueConv = conv({ id: "c-tue", name: "Tuesday chat", last_activity_at: new Date(tuesday - 60_000).toISOString() });
+    store.conversations.value = [tueConv, monConv];
+    await Promise.resolve();
+    expect(host.querySelector('[role="group"][aria-label="Today"]')?.textContent).toContain("Tuesday chat");
+    expect(host.querySelector('[role="group"][aria-label="Earlier"]')?.textContent).toContain("Monday chat");
+  });
 });

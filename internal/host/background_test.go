@@ -73,7 +73,7 @@ func TestSetConversationBackgroundRootsAndRefusals(t *testing.T) {
 	}
 
 	// Archive is refused.
-	if _, err := f.h.SetConversationBackground(ctx, host.BackgroundRequest{RequestID: "bg-archive", ConversationID: "archive:old-chat", Background: true}); err == nil {
+	if _, err := f.h.SetConversationBackground(ctx, host.BackgroundRequest{RequestID: "bg-archive", ConversationID: store.ArchiveConversationID("old-chat"), Background: true}); err == nil {
 		t.Fatalf("expected error for archive SetConversationBackground")
 	}
 }
