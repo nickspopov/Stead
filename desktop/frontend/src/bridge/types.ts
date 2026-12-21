@@ -178,6 +178,10 @@ export interface Conversation {
   queued?: number;
   /** Present only on the profile's Resident. */
   resident?: ConversationResident;
+  /** True when the conversation is opted into Background. */
+  background?: boolean;
+  /** ISO timestamp when the conversation entered Background; absent when not in Background. */
+  background_since?: string;
 }
 
 /** Durable local-reply watermark: the Resident is unread when either part exceeds the seen one. */
@@ -609,6 +613,7 @@ export interface CreateConversationPayload {
   provider?: string;
   model?: string;
   thinking?: string;
+  background?: boolean;
 }
 
 export type InputMode = "follow_up" | "steer";

@@ -4,8 +4,14 @@
 
 ### Changes by default
 
+- Conversations default to `background: false`, including all existing conversations; Background behavior is strictly opt-in per conversation.
 - Resident fold and merge prompts now tell the author "If a memory change mattered, mention what changed and when." instead of restricting `[host memory-update]` mentions to changed paths only.
 - Cumulative and zero-net reset `[host memory-update]` headers now state at the start that the message is a restatement of current memory state rather than a new edit, and that its timestamp is the restatement time rather than the edit time.
+
+### Added
+
+- Background conversations (`background: true`): opt-in per-conversation mode via `sessions.create(background=true)` or the Desktop/Web conversation menu (`Move to Background` / `Move out of Background`). Background conversations remain searchable, openable and writable with unchanged scheduling and delivery, while suppressing native notifications and `Needs you` attention (including on failures) across sidebar, command palette, Now and cross-agent badges.
+- Desktop and Web sidebar `Background` section immediately before `Earlier`: collapsed by default with remembered expansion, hidden when empty, showing only a muted active count (`N active`) when active runs exist, and aging idle conversations into `Earlier` after a rolling 24 hours from the later of moving to Background or last activity while retaining `background: true`.
 
 ### Fixed
 

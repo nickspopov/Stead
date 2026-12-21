@@ -27,7 +27,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -230,6 +230,7 @@ install(daemon, {
     return receipt(requestID, target, "input.submit");
   },
   RenameConversation: (_p, requestID: string, id: string, name: string) => (Object.assign(conv(id).meta, { name, title: name }), { ...receipt(requestID, id, "conversation.rename"), status: "settled" }),
+  SetConversationBackground: (_p, requestID: string, id: string, background: boolean) => (Object.assign(conv(id).meta, { background, background_since: background ? new Date().toISOString() : undefined }), { ...receipt(requestID, id, "conversation.background"), status: "settled" }),
   CreateConversation: (_p, requestID: string, { name, cwd }: { name: string; cwd?: string }) => {
     const id = `new-${requestID}`;
     daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });

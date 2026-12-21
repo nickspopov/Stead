@@ -25,6 +25,8 @@ interface Entry {
   marks: string[];
   /** Set from the conversation list; absent for ordinary conversations. */
   resident?: boolean;
+  /** Set when the conversation is opted into Background; suppresses all attention. */
+  background?: boolean;
   /** Local-audience Resident replies: what is known and what the chat rendered. */
   reply?: { known: ReplyMark; seen: ReplyMark };
 }
@@ -71,6 +73,14 @@ function raise(to: ReplyMark, mark: Partial<ReplyMark>): void {
   to.action_seq = Math.max(to.action_seq, Number(mark.action_seq ?? 0));
 }
 
+function clearEntry(e: Entry): void {
+  if (ended(e.known)) {
+    e.seen.runId = e.known.runId;
+  }
+  e.seen.messageId = e.known.messageId;
+  e.marks = [];
+}
+
 function update(profileId: string, conversationId: string, change: (e: Entry) => void, init: () => Entry = blank): void {
   const state = attentionState.value;
   const profile = state[profileId] ?? {};
@@ -99,6 +109,15 @@ export function observe(profileId: string, conversations: Conversation[]): void 
         if (run && !(run.id === e.known.runId && ended(e.known) && !ended(run))) {
           e.known.runId = run.id;
           e.known.status = run.status;
+        }
+        const wasBackground = !!e.background;
+        if (c.background) {
+          e.background = true;
+          clearEntry(e);
+        } else if (wasBackground) {
+          delete e.background;
+          // Leaving Background never resurrects past runs, failures or marks.
+          clearEntry(e);
         }
         const resident = c.resident;
         if (!resident) {
@@ -142,10 +161,23 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       const runId = String(payload.run_id ?? "");
       const status = event.kind === "run.started" ? "running" : String(payload.status ?? "");
       const notice = String(payload.notice ?? "");
+      const bg = payload.background === true;
       update(profileId, conversationId, (e) => {
+        if (bg) {
+          e.background = true;
+        } else if (e.background) {
+          // Daemon emitted a non-background run event (unmuted elsewhere): clear stale
+          // background state before recording this new run so a later observe cannot wipe it.
+          delete e.background;
+          clearEntry(e);
+        }
         e.known.runId = runId;
         e.known.status = status;
         if (event.kind !== "run.finished") {
+          return;
+        }
+        if (e.background) {
+          clearEntry(e);
           return;
         }
         // Watching a run start is not seeing its outcome. A finished run says whether it
@@ -162,7 +194,7 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       const id = Number(payload.id ?? 0);
       update(profileId, conversationId, (e) => {
         e.known.messageId = Math.max(e.known.messageId, id);
-        if (front) {
+        if (front || e.background) {
           e.seen.messageId = e.known.messageId;
         }
       });
@@ -176,19 +208,27 @@ export function ingest(event: ApiEvent, foreground: Foreground | null): void {
       }
       break;
     case "job.occurred":
-      if (!front && payload.status === "failed") {
-        mark(profileId, conversationId, `job:${payload.occurrence_id ?? payload.job_id}`);
+      if (payload.background === true) {
+        update(profileId, conversationId, (e) => {
+          e.background = true;
+          clearEntry(e);
+        });
+      } else {
+        update(profileId, conversationId, (e) => {
+          if (e.background) {
+            delete e.background;
+            clearEntry(e);
+          }
+          if (!front && payload.status === "failed") {
+            const key = `job:${payload.occurrence_id ?? payload.job_id}`;
+            if (!e.marks.includes(key)) {
+              e.marks.push(key);
+            }
+          }
+        });
       }
       break;
   }
-}
-
-function mark(profileId: string, conversationId: string, key: string): void {
-  update(profileId, conversationId, (e) => {
-    if (!e.marks.includes(key)) {
-      e.marks.push(key);
-    }
-  });
 }
 
 /**
@@ -219,10 +259,26 @@ export function seenResident(profileId: string, conversationId: string, mark: Re
   });
 }
 
+/** setBackgroundLocal immediately reconciles local attention state when toggling Background. */
+export function setBackgroundLocal(profileId: string, conversationId: string, background: boolean): void {
+  update(profileId, conversationId, (e) => {
+    if (background) {
+      e.background = true;
+    } else {
+      delete e.background;
+    }
+    clearEntry(e);
+  });
+}
+
 /** attention returns the strongest kind for one conversation, or null. */
 export function attention(profileId: string, conversationId: string): AttentionKind | null {
   const e = attentionState.value[profileId]?.[conversationId];
-  if (!e) {
+  if (!e || e.background) {
+    return null;
+  }
+  const listed = profileStore(profileId).conversations.value.find((c) => c.id === conversationId);
+  if (listed?.background) {
     return null;
   }
   const unseen = e.known.runId !== "" && e.known.runId !== e.quiet && e.known.runId !== e.seen.runId;

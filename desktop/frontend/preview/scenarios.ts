@@ -414,9 +414,80 @@ function attentionScenario(): Scenario {
   };
 }
 
+function backgroundScenario(): Scenario {
+  const s = navigationScenario();
+  const d = s.daemon;
+  const now = Date.now();
+  const m = (min: number) => new Date(now - min * 60_000).toISOString();
+  const h = (hr: number) => new Date(now - hr * 3600_000).toISOString();
+  const model = { provider: "anthropic", model: "claude-opus-4-6" };
+  d.addConversation({
+    id: "c-bg-1",
+    name: "Memory transition",
+    title: "Memory transition",
+    origin: "local",
+    writable: true,
+    active: true,
+    background: true,
+    model,
+    last_run: { id: "r-bg-1", status: "running", started_at: m(2) },
+    last_activity_at: m(0),
+  });
+  d.addConversation({
+    id: "c-bg-2",
+    name: "Voice compatibility",
+    title: "Voice compatibility",
+    origin: "local",
+    writable: true,
+    active: true,
+    background: true,
+    model,
+    last_run: { id: "r-bg-2", status: "running", started_at: m(1) },
+    last_activity_at: m(0),
+  });
+  d.addConversation({
+    id: "c-bg-3",
+    name: "Watch recovery",
+    title: "Watch recovery",
+    origin: "local",
+    writable: true,
+    active: false,
+    background: true,
+    model,
+    last_run: { id: "r-bg-3", status: "failed", finished_at: m(42) },
+    last_activity_at: m(42),
+  });
+  d.addConversation({
+    id: "c-bg-4",
+    name: "Sidebar layout",
+    title: "Sidebar layout",
+    origin: "local",
+    writable: true,
+    active: false,
+    background: true,
+    model,
+    last_run: { id: "r-bg-4", status: "completed", finished_at: h(18) },
+    last_activity_at: h(18),
+  });
+  d.addConversation({
+    id: "c-bg-aged",
+    name: "Nightly audit (aged)",
+    title: "Nightly audit (aged)",
+    origin: "local",
+    writable: true,
+    active: false,
+    background: true,
+    model,
+    last_run: { id: "r-bg-aged", status: "completed", finished_at: h(30) },
+    last_activity_at: h(30),
+  });
+  return s;
+}
+
 export const scenarios: Record<string, () => Scenario> = {
   navigation: navigationScenario,
   attention: attentionScenario,
+  background: backgroundScenario,
   agents: agentsScenario,
   "long-run": longRunScenario,
   running: runningScenario,

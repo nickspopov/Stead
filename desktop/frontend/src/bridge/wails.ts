@@ -138,6 +138,8 @@ export const CreateConversation = (p: string, requestID: string, conversation: a
   scoped<api.Receipt>("CreateConversation", p, requestID, conversation);
 export const RenameConversation = (p: string, requestID: string, conversationID: string, name: string) =>
   scoped<api.Receipt>("RenameConversation", p, requestID, conversationID, name);
+export const SetConversationBackground = (p: string, requestID: string, conversationID: string, background: boolean) =>
+  scoped<api.Receipt>("SetConversationBackground", p, requestID, conversationID, background);
 /** Submit sends input; replyTo is the m:<message id> of the agent message it replies to ("" for none; capability input.reply_to). */
 export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = [], replyTo = "") =>
   scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs, replyTo);

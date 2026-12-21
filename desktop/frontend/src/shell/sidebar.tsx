@@ -4,10 +4,12 @@ import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { generation } from "../bridge/events";
 import type { Conversation, Profile } from "../bridge/types";
+import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { openNotice } from "../notifications/route";
-import { attention, attentionRows, attentionState, profileAttention, type AttentionKind } from "../state/attention";
+import { attention, attentionRows, attentionState, profileAttention, setBackgroundLocal, type AttentionKind } from "../state/attention";
+import { prefs, setPref } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/icons";
@@ -19,7 +21,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
 import { togglePin, pinned } from "../state/pins";
-import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
+import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
 import { slots } from "./slots";
@@ -169,21 +171,51 @@ interface Group {
   rows: Conversation[];
 }
 
+export const BACKGROUND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function backgroundReferenceMs(c: Conversation): number {
+  const act = c.last_activity_at ? Date.parse(c.last_activity_at) : NaN;
+  const since = c.background_since ? Date.parse(c.background_since) : NaN;
+  const a = Number.isNaN(act) ? 0 : act;
+  const s = Number.isNaN(since) ? 0 : since;
+  return Math.max(a, s);
+}
+
+/**
+ * inBackgroundSection reports whether a Background conversation belongs in the
+ * Background section at time `now`: while active, or within a rolling 24h
+ * window from max(background_since, last_activity_at). Idle conversations older
+ * than 24h move to Earlier while retaining background=true.
+ */
+export function inBackgroundSection(c: Conversation, now = Date.now()): boolean {
+  if (!c.background) {
+    return false;
+  }
+  if (c.active) {
+    return true;
+  }
+  const ref = backgroundReferenceMs(c);
+  return ref === 0 || now - ref < BACKGROUND_WINDOW_MS;
+}
+
 /**
  * groupConversations splits the list into Resident · Pinned (in pin order) and
- * then Needs you · Active · Today · Earlier · Slack. A conversation that needs
- * attention and is not running goes to Needs you, except the selected one, which
- * keeps its place so it never jumps under the pointer.
+ * then Needs you · Active · Today · Background · Earlier · Slack. Background
+ * takes precedence over Pinned while background=true (the pin is preserved and
+ * restored when moved out). A conversation that needs attention and is not
+ * running goes to Needs you, except the selected one, which keeps its place so
+ * it never jumps under the pointer.
  */
 export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
   const resident = list.filter((c) => c.resident);
-  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident) ?? []);
+  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident && !c.background) ?? []);
   const groups: Group[] = [
     { label: "Resident", rows: resident },
     { label: "Pinned", rows: pins },
     { label: "Needs you", rows: [] },
     { label: "Active", rows: [] },
     { label: "Today", rows: [] },
+    { label: "Background", rows: [] },
     { label: "Earlier", rows: [] },
     { label: "Slack", rows: [] },
   ];
@@ -191,7 +223,11 @@ export function groupConversations(profileId: string, list: Conversation[], sele
     if (c.resident || pins.includes(c)) {
       continue;
     }
-    const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : c.origin === "slack" ? 6 : sameLocalDay(c.last_activity_at, now) ? 4 : 5;
+    if (c.background) {
+      groups[inBackgroundSection(c, now) ? 5 : 6].rows.push(c);
+      continue;
+    }
+    const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : c.origin === "slack" ? 7 : sameLocalDay(c.last_activity_at, now) ? 4 : 6;
     groups[g].rows.push(c);
   }
   return groups.filter((g) => g.rows.length > 0);
@@ -212,10 +248,54 @@ export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
   return [{ id: "pin", icon: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
 }
 
+function backgroundBlock(): string {
+  const p = profiles.value.find((x) => x.id === activeProfileId.value);
+  return mutationBlock.value || (p && stateOf(p) !== "running" ? `${p.name} is ${stateOf(p)}.` : "");
+}
+
+export async function toggleBackground(store: ProfileStore, c: Conversation): Promise<void> {
+  if (!pinnable(c) || backgroundBlock()) {
+    return;
+  }
+  const next = !c.background;
+  try {
+    const receipt = await bridge.SetConversationBackground(store.profileId, bridge.requestID(), c.id, next);
+    if (receipt.status === "rejected") {
+      announce(receipt.detail || "Could not update Background setting");
+      return;
+    }
+    setBackgroundLocal(store.profileId, c.id, next);
+    announce(`${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`);
+    await refreshList(store);
+  } catch (err) {
+    if (!bridge.isStale(err)) {
+      announce((err as { message?: string })?.message || "Could not update Background setting");
+    }
+  }
+}
+
+export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[] {
+  if (!pinnable(c) || !(info.value?.capabilities ?? []).includes("conversation.background")) {
+    return [];
+  }
+  return [
+    {
+      id: "background",
+      icon: "layers",
+      label: c.background ? "Move out of Background" : "Move to Background",
+      disabled: !!backgroundBlock(),
+      onSelect: () => void toggleBackground(store, c),
+    },
+  ];
+}
+
 /** The lead dot: running, needs you, or the last run's outcome when it happened today. */
 function leadTone(profileId: string, c: Conversation): string {
   if (c.active) {
     return "run";
+  }
+  if (c.background) {
+    return "";
   }
   const kind = attention(profileId, c.id);
   if (kind) {
@@ -249,6 +329,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       },
     },
     ...pinItems(store, conversation),
+    ...backgroundItems(store, conversation),
     ...renameItems(store, conversation),
     ...(conversation.cwd ? [{ id: "cwd", icon: "folder" as const, label: "Copy working directory", onSelect: () => void navigator.clipboard?.writeText(conversation.cwd!) }] : []),
     { id: "id", icon: "copy", label: "Copy id", onSelect: () => void navigator.clipboard?.writeText(conversation.id) },
@@ -306,14 +387,55 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
 export const slackOpen = signal(false);
 
 export function ConversationList({ store }: { store: ProfileStore }) {
+  const [now, setNow] = useState(() => Date.now());
+  const list = store.conversations.value;
+  useEffect(() => {
+    const current = Date.now();
+    let nextExpiry = Infinity;
+    for (const c of list) {
+      if (!c.background || c.active) {
+        continue;
+      }
+      const ref = backgroundReferenceMs(c);
+      if (ref === 0) {
+        continue;
+      }
+      const expiry = ref + BACKGROUND_WINDOW_MS;
+      if (expiry > current && expiry < nextExpiry) {
+        nextExpiry = expiry;
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (Number.isFinite(nextExpiry)) {
+      const delay = Math.max(1, Math.min(nextExpiry - current, 2_147_483_647));
+      timer = setTimeout(() => setNow(Date.now()), delay);
+    }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        setNow(Date.now());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [list, now]);
+
   if (!listsLoaded.value.includes(listKey(store))) {
     return <div class="conv-list" aria-busy="true" aria-label="Loading conversations" />;
   }
-  const groups = groupConversations(store.profileId, store.conversations.value, store.selected.value);
+  const groups = groupConversations(store.profileId, list, store.selected.value, now);
+  const bgOpen = prefs.value.backgroundOpen;
   return (
     <List label="Conversations" class="conv-list">
       {groups.map((g) => {
         const slack = g.label === "Slack";
+        const background = g.label === "Background";
+        const activeCount = background ? g.rows.filter((c) => c.active).length : 0;
+        const expanded = slack ? slackOpen.value : background ? bgOpen : true;
         return (
           <div class="conv-group" key={g.label} role="group" aria-label={g.label}>
             {slack ? (
@@ -322,10 +444,16 @@ export function ConversationList({ store }: { store: ProfileStore }) {
                 <span class="t1">Slack</span>
                 <Count n={g.rows.length} />
               </button>
+            ) : background ? (
+              <button type="button" class="sect fold" aria-expanded={bgOpen} onClick={() => setPref("backgroundOpen", !bgOpen)}>
+                <Icon name={bgOpen ? "chevronDown" : "chevronRight"} size={12} />
+                <span class="t1">Background</span>
+                {activeCount > 0 && <span class="sect-meta num">{activeCount} active</span>}
+              </button>
             ) : (
               g.label !== "Resident" && <div class="sect">{g.label}</div>
             )}
-            {(!slack || slackOpen.value) && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} />)}
+            {expanded && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} />)}
           </div>
         );
       })}

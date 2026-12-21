@@ -16,6 +16,7 @@ export interface Prefs {
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   panelWidth: number;
+  backgroundOpen: boolean;
 }
 
 export const prefsKey = "stead.prefs.v1";
@@ -29,6 +30,7 @@ export const defaults: Prefs = {
   sidebarWidth: 248,
   sidebarCollapsed: false,
   panelWidth: 360,
+  backgroundOpen: false,
 };
 
 export const limits = {

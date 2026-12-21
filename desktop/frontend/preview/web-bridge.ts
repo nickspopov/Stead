@@ -59,6 +59,7 @@ const routes: [string, string, Args][] = [
 const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {
   "conversation.create": ["CreateConversation", (p, c) => [p, c.request_id, c.payload]],
   "conversation.rename": ["RenameConversation", (p, c) => [p, c.request_id, c.conversation_id, c.payload.name]],
+  "conversation.background": ["SetConversationBackground", (p, c) => [p, c.request_id, c.conversation_id, c.payload.background]],
   "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.reply_to ?? ""]],
   "conversation.stop": ["Stop", (p, c) => [p, c.request_id, c.conversation_id, c.payload.expected_run_id]],
   "model.set": ["SetModel", (p, c) => [p, c.request_id, c.conversation_id, c.payload.provider, c.payload.model, c.payload.thinking]],
