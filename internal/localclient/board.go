@@ -34,6 +34,18 @@ func (c *Client) SetBoardState(ctx context.Context, scope string, revision int64
 	return c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/state"), nil, localapi.BoardStateRequest{Revision: revision, State: state}, nil)
 }
 
+// AnswerBoardAccess sends the owner's answer to a board's file access request, or ends a grant.
+func (c *Client) AnswerBoardAccess(ctx context.Context, scope string, answer localapi.BoardAccessRequest) error {
+	return c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/access"), nil, answer, nil)
+}
+
+// BoardFiles runs one SteadBoard.files call.
+func (c *Client) BoardFiles(ctx context.Context, scope string, call localapi.BoardFilesRequest) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/files"), nil, call, &out)
+	return out, err
+}
+
 // BoardAction admits an owner click in a board as input to its conversation.
 func (c *Client) BoardAction(ctx context.Context, scope string, action localapi.BoardActionRequest) (localapi.Receipt, error) {
 	var receipt localapi.Receipt

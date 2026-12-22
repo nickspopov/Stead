@@ -18,6 +18,22 @@ export interface Board {
   name?: string;
   /** live boards poll their data while shown. */
   live?: boolean;
+  files?: BoardAccess;
+}
+
+/** BoardFolder is a folder the agent asked for (request) or the owner granted (grant). */
+export interface BoardFolder {
+  id: string;
+  folder: string;
+  mode: "read" | "read-write";
+  reason?: string;
+  at: string;
+  refused?: boolean;
+}
+
+export interface BoardAccess {
+  request?: BoardFolder;
+  grant?: BoardFolder;
 }
 
 /** BoardSummary lists a global board; scope is its full wire key. */
@@ -46,5 +62,7 @@ export const listBoards = (profile: string) => scoped<BoardSummary[]>("Boards", 
 export const readBoard = (profile: string, scope: string) => scoped<Board>("Board", profile, scope);
 export const readBoardData = (profile: string, scope: string, revision: number, force: boolean) => scoped<BoardData>("BoardData", profile, scope, revision, force);
 export const saveBoardState = (profile: string, scope: string, revision: number, state: unknown) => scoped<unknown>("SetBoardState", profile, scope, revision, state);
+export const answerBoardAccess = (profile: string, scope: string, id: string, action: "allow" | "refuse" | "revoke") => scoped<unknown>("AnswerBoardAccess", profile, scope, id, action);
+export const callBoardFiles = (profile: string, scope: string, revision: number, grant: string, op: string, args: unknown) => scoped<unknown>("BoardFiles", profile, scope, revision, grant, op, args);
 export const sendBoardAction = (profile: string, scope: string, requestID: string, revision: number, label: string, payload: unknown) =>
   scoped<Receipt>("BoardAction", profile, scope, requestID, revision, label, payload);

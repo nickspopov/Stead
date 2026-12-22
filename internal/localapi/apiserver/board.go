@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/boardfiles"
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
@@ -30,7 +31,7 @@ func boardError(err error) error {
 	switch {
 	case errors.Is(err, engine.ErrBoardNotFound):
 		return notFound("board")
-	case errors.Is(err, engine.ErrBoardConflict):
+	case errors.Is(err, engine.ErrBoardConflict), errors.Is(err, engine.ErrBoardAccessChanged):
 		return apiError(http.StatusConflict, localapi.CodeConflict, err.Error())
 	case errors.Is(err, engine.ErrBoardInvalid):
 		return invalid("%s", err.Error())
@@ -102,6 +103,49 @@ func (s *server) boardState(w http.ResponseWriter, r *http.Request) error {
 		return boardError(err)
 	}
 	return writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *server) boardAccess(w http.ResponseWriter, r *http.Request) error {
+	key, err := s.boardKey(r)
+	if err != nil {
+		return err
+	}
+	var req localapi.BoardAccessRequest
+	if err = decodeStrict(r.Body, &req); err != nil {
+		return err
+	}
+	if err = s.Engine.AnswerBoardAccess(r.Context(), key, req.ID, req.Action); err != nil {
+		return boardError(err)
+	}
+	return writeJSON(w, http.StatusOK, struct{}{})
+}
+
+var boardFilesStatus = map[string]int{
+	boardfiles.NoAccess: http.StatusForbidden, boardfiles.ReadOnly: http.StatusForbidden,
+	boardfiles.Stale: http.StatusConflict, boardfiles.Exists: http.StatusConflict, boardfiles.Conflict: http.StatusConflict,
+	boardfiles.Invalid: http.StatusBadRequest, boardfiles.NotFound: http.StatusNotFound,
+	boardfiles.TooLarge: http.StatusRequestEntityTooLarge, boardfiles.NotText: http.StatusUnprocessableEntity,
+	boardfiles.RateLimited: http.StatusTooManyRequests, boardfiles.Unavailable: http.StatusServiceUnavailable,
+}
+
+func (s *server) boardFiles(w http.ResponseWriter, r *http.Request) error {
+	key, err := s.boardKey(r)
+	if err != nil {
+		return err
+	}
+	var req localapi.BoardFilesRequest
+	if err = decodeStrict(r.Body, &req); err != nil {
+		return err
+	}
+	out, err := s.Engine.BoardFiles(r.Context(), key, req.Revision, req.Grant, req.Op, req.Args)
+	var refused *boardfiles.Error
+	if errors.As(err, &refused) {
+		return apiError(boardFilesStatus[refused.Code], refused.Code, refused.Message)
+	}
+	if err != nil {
+		return boardError(err)
+	}
+	return writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) boardAction(w http.ResponseWriter, r *http.Request) error {

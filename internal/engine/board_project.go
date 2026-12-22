@@ -11,8 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/nickspopov/stead/internal/boardfiles"
 )
 
 // A named global board is the project directory boards/<slug>/ in BoardHome:
@@ -82,7 +85,11 @@ func (e *Engine) readBoardProject(ctx context.Context, slug string) (Board, json
 		meta.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		value, err := json.Marshal(meta)
 		if err == nil {
-			err = e.Store.PutState(ctx, boardKey(key), value)
+			values := map[string]json.RawMessage{boardKey(key): value}
+			if raw == nil {
+				values[boardKey(key)+"/files"] = json.RawMessage(`null`) // deleted: its file access ends
+			}
+			err = e.Store.PutStates(ctx, values)
 		}
 		if err != nil {
 			return board, nil, err
@@ -123,6 +130,28 @@ func (e *Engine) readBoardFiles(slug string) (raw []byte, file boardFile, html [
 		}
 	}
 	return raw, file, html, err
+}
+
+// boardProjectIdentity returns the identity of a named board's directory, ""
+// for any other board and for a missing one.
+func (e *Engine) boardProjectIdentity(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	path := filepath.Join(e.Config.BoardHome, "boards", slug)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ""
+	}
+	identity, _ := boardfiles.Identity(path, info)
+	return identity
+}
+
+// boardProjectGone reports whether a named board has no board.json, so that
+// writing it makes another board.
+func (e *Engine) boardProjectGone(slug string) bool {
+	_, err := os.Lstat(filepath.Join(e.Config.BoardHome, "boards", slug, "board.json"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // readBoardBytes reads a regular file of at most limit bytes.

@@ -232,6 +232,8 @@ export function createWebHost(deps: WebDeps) {
     Board: (p, scope: string) => get(`${P(p)}/boards/${enc(scope)}`),
     BoardData: (p, scope: string, revision: number, force: boolean) => get(`${P(p)}/boards/${enc(scope)}/data${query({ revision, force: force ? "true" : "" })}`),
     SetBoardState: (p, scope: string, revision: number, state: unknown) => json(`${P(p)}/boards/${enc(scope)}/state`, { revision, state }),
+    AnswerBoardAccess: (p, scope: string, id: string, action: string) => json(`${P(p)}/boards/${enc(scope)}/access`, { id, action }),
+    BoardFiles: (p, scope: string, revision: number, grant: string, op: string, args: unknown) => json(`${P(p)}/boards/${enc(scope)}/files`, { revision, grant, op, args }),
     BoardAction: (p, scope: string, rid: string, revision: number, label: string, payload: unknown) =>
       json(`${P(p)}/boards/${enc(scope)}/action`, { request_id: rid, revision, label, payload }),
     StageClipboardFile: (p, c: string, name: string, mime: string, base64: string) =>

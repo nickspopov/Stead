@@ -85,11 +85,14 @@
     rendered = true;
     var doc = e.data.doc;
     var linkPort = e.ports && e.ports[0] ? e.ports[0] : null;
+    var filesPort = e.ports && e.ports[1] ? e.ports[1] : null;
     // Defer document.write to a separate task so untrusted inline scripts never run
     // while this MessageEvent (and its transferred ports) is window.event.
     schedule(function () {
       call(openDoc, document);
       installLinkBridge(linkPort);
+      // The runtime, the first script of the document, takes it (src/board/runtime.ts).
+      window.steadFilesPort = filesPort;
       call(writeDoc, document, doc);
       call(closeDoc, document);
       up.postMessage({ steadBoard: 1, type: "mounted" }, "*");

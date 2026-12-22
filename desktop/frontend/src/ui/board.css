@@ -11,6 +11,19 @@
 .board-link-actions{display:flex;align-items:center;gap:var(--s1-5);flex:none;margin-left:auto}
 .board-link-open{text-decoration:none}
 .board-link-dismiss{min-width:var(--ctl);padding:0 var(--s1-5)}
+/* As high as its text, so its baseline is the title's. */
+.btn.board-access-grant{height:auto;max-width:100%;min-width:0;gap:var(--s1-5);padding:var(--s0) var(--s2)}
+.board-access-grant>span{align-self:baseline}
+.board-access{color:var(--text)}
+.board-access-ask{order:1;flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1-5) var(--s2);padding:var(--s1-5) var(--s2);border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-raised);color:var(--text)}
+.board-access-ask>span{flex:1 1 0;min-width:calc(5*var(--s6))}
+.board-access-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s2) var(--s4);margin:0;font:var(--t-ui)}
+.board-access-facts dt{color:var(--text-2)}
+.board-access-facts dd{margin:0;overflow-wrap:anywhere}
+/* Every space shows: the path is what the owner approves. */
+.board-access-path{white-space:pre-wrap;unicode-bidi:isolate;direction:ltr}
+.board-access-meaning{display:flex;flex-direction:column;gap:var(--s1-5);font:var(--t-ui);color:var(--text-2)}
+.board-access-meaning p{margin:0}
 .board-frame{flex:1;min-height:calc(10*var(--s6));width:100%;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-canvas)}
 .board-tabs{display:flex;gap:var(--s1);overflow-x:auto;padding:0 0 var(--s3);scrollbar-width:none}
 .board-tab{position:relative;flex:none;max-width:var(--chip-max);height:var(--ctl);padding:0 var(--s3);border:0;border-radius:var(--r-sm);background:none;font:var(--t-small);color:var(--text-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}

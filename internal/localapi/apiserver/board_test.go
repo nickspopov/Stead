@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nickspopov/stead/internal/boardfiles"
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/slack"
@@ -229,5 +231,106 @@ func TestNamedGlobalBoardListDataAndEvent(t *testing.T) {
 		if status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/boards/global:notes/data"+query, ""); status != http.StatusBadRequest {
 			t.Fatalf("query %q: %d %s", query, status, body)
 		}
+	}
+}
+
+// The owner's answer and the file calls of a board pass the local API with
+// their stable codes; a file of the largest size fits both ways.
+func TestBoardFilesThroughTheLocalAPI(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	conv := createLocal(t, d, "board-files", "")
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := func(method string, args map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		if _, err := d.host.Engine.BoardCall(ctx, conv, method, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	access := func() (files struct {
+		Request, Grant *struct{ ID, Folder, Mode, Reason string }
+	}) {
+		t.Helper()
+		board, err := d.client.Board(ctx, conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if board.Files != nil {
+			if err = json.Unmarshal(board.Files, &files); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return files
+	}
+	agent("board.write", map[string]any{"html": "<p>x</p>"})
+	if access().Request != nil {
+		t.Fatal("a new board has a request")
+	}
+	agent("board.request_files", map[string]any{"folder": folder, "mode": "read-write", "reason": "Edit"})
+	request := access().Request
+	if request == nil || request.Folder != folder || request.Reason != "Edit" {
+		t.Fatalf("%+v", request)
+	}
+	answer := func(id, action string) error {
+		return d.client.AnswerBoardAccess(ctx, conv, localapi.BoardAccessRequest{ID: id, Action: action})
+	}
+	if err := answer("other", "allow"); apiCode(err) != localapi.CodeConflict {
+		t.Fatalf("another id: %v", err)
+	}
+	if err := answer(request.ID, "grant"); apiCode(err) != localapi.CodeInvalidRequest {
+		t.Fatalf("unknown action: %v", err)
+	}
+	if err := answer(request.ID, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	grant := access().Grant
+	call := func(revision int64, op string, args map[string]any, out any) string {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		reply, err := d.client.BoardFiles(ctx, conv, localapi.BoardFilesRequest{Revision: revision, Grant: grant.ID, Op: op, Args: raw})
+		if err != nil {
+			return apiCode(err)
+		}
+		if err = json.Unmarshal(reply, out); err != nil {
+			t.Fatal(err)
+		}
+		return ""
+	}
+	text := strings.Repeat("\x01", boardfiles.MaxFileBytes) // six bytes each in JSON
+	var saved boardfiles.Saved
+	var file boardfiles.File
+	if code := call(1, "create", map[string]any{"path": "big.md", "text": text}, &saved); code != "" {
+		t.Fatal(code)
+	}
+	if code := call(1, "read", map[string]any{"path": "big.md"}, &file); code != "" || file.Text != text || file.Version != saved.Version {
+		t.Fatalf("%q, %d bytes", code, len(file.Text))
+	}
+	for name, got := range map[string]string{
+		boardfiles.Stale:    call(2, "read", map[string]any{"path": "big.md"}, nil),
+		boardfiles.Invalid:  call(1, "read", map[string]any{"path": "../x"}, nil),
+		boardfiles.NotFound: call(1, "read", map[string]any{"path": "x"}, nil),
+		boardfiles.Conflict: call(1, "remove", map[string]any{"path": "big.md", "version": "old"}, nil),
+		boardfiles.Exists:   call(1, "create", map[string]any{"path": "big.md"}, nil),
+		boardfiles.TooLarge: call(1, "create", map[string]any{"path": "more.md", "text": text + "x"}, nil),
+	} {
+		if got != name {
+			t.Errorf("want %s, got %q", name, got)
+		}
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if code := call(1, "list", map[string]any{}, nil); code != boardfiles.Unavailable {
+		t.Errorf("missing folder: %q", code)
+	}
+	if err := answer(grant.ID, "revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if code := call(1, "list", map[string]any{}, nil); code != boardfiles.NoAccess {
+		t.Errorf("after revoke: %q", code)
 	}
 }

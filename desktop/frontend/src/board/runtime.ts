@@ -22,6 +22,18 @@ export function boardRuntime(boot: BoardBoot): void {
   /** awaiting is true from a send until its result; settled runs after the result's listeners. */
   let awaiting = false;
   let settled = () => {};
+  const filesPort: MessagePort | undefined = w.steadFilesPort; // this document's own, from board.html
+  delete w.steadFilesPort;
+  let fileSeq = 0;
+  const fileCalls = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  /** A file call resolves with the host's result or rejects with an Error whose code says why. */
+  const file = (op: string, args: Record<string, unknown>) =>
+    new Promise<any>((resolve, reject) => {
+      const id = ++fileSeq;
+      if (!filesPort) throw Object.assign(new Error("files are not available here"), { code: "unavailable" });
+      filesPort.postMessage({ id, op, args }); // throws, so rejects, for a value that cannot be sent
+      fileCalls.set(id, { resolve, reject });
+    });
   window.addEventListener("message", (e) => {
     if (e.source !== up || !e.data || e.data.steadBoard !== 1) return;
     if (e.data.type === "data") {
@@ -34,6 +46,14 @@ export function boardRuntime(boot: BoardBoot): void {
       settled();
     }
   });
+  if (filesPort) {
+    filesPort.onmessage = ({ data: { id, result, error } }) => {
+      const call = fileCalls.get(id);
+      fileCalls.delete(id);
+      if (error) call?.reject(Object.assign(new Error(error.message), { code: error.code }));
+      else call?.resolve(result);
+    };
+  }
 
   function h(tag: string, attrs: Record<string, any> = {}, ...children: any[]): HTMLElement {
     const el = document.createElement(tag);
@@ -74,6 +94,16 @@ export function boardRuntime(boot: BoardBoot): void {
     onData(listener: (data: any) => void) {
       watchers.push(listener);
       listener(data);
+    },
+    /** files works with the text files of the folder the owner granted, by paths relative to it. */
+    files: {
+      list: (path = "", options?: { recursive?: boolean }) => file("list", { path, recursive: !!options?.recursive }),
+      read: (path: string) => file("read", { path }),
+      search: (query: string) => file("search", { query }),
+      write: (path: string, text: string, version: string) => file("write", { path, text, version }),
+      create: (path: string, text = "") => file("create", { path, text }),
+      rename: (path: string, to: string, version: string) => file("rename", { path, to, version }),
+      remove: (path: string, version: string) => file("remove", { path, version }),
     },
     templates: {} as Record<string, (el: HTMLElement, data: any) => void>,
   };

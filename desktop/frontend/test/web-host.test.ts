@@ -104,6 +104,12 @@ describe("web host requests", () => {
     await App.BoardData("kira", "global:ops", 3, false);
     await App.SetBoardState("kira", "c/1", 3, { tick: true });
     const receipt = await App.BoardAction("kira", "c/1", "r9", 3, "Approve", { choice: "a" });
+    await App.AnswerBoardAccess("kira", "c/1", "q1", "allow");
+    await App.BoardFiles("kira", "c/1", 3, "q1", "read", { path: "a.md" });
+    expect(calls.splice(-2).map((c) => [c.method, c.url, JSON.parse(String(c.body))])).toEqual([
+      ["POST", "/v1/profiles/kira/boards/c%2F1/access", { id: "q1", action: "allow" }],
+      ["POST", "/v1/profiles/kira/boards/c%2F1/files", { revision: 3, grant: "q1", op: "read", args: { path: "a.md" } }],
+    ]);
     expect((receipt as any).data).toEqual({ request_id: "r9", status: "accepted" });
     expect(calls.map((c) => [c.method, c.url, c.headers["Content-Type"]])).toEqual([
       ["GET", "/v1/profiles/kira/boards/global", undefined],

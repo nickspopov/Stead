@@ -9,9 +9,11 @@ import { announce } from "../shell/state";
 import { relative } from "../shell/time";
 import { IconButton } from "../ui/Button";
 import { Spinner } from "../ui/labels";
-import { readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
+import { BoardAccessControl } from "./access";
+import { callBoardFiles, readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
 import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
+import { fileBridge } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
 import { activationGuard, boardTick, markSeen } from "./state";
 
@@ -95,6 +97,9 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
   /** The newest data of the shown revision. */
   const latest = useRef<{ revision: number; version: string; data: unknown }>({ revision: 0, version: "", data: undefined });
   const feed = useRef<DataFeed | null>(null);
+  /** The last grant seen. A newly granted folder starts the board again; a revocation leaves it (and unsaved text) as it is. */
+  const grant = useRef("");
+  grant.current = board?.files?.grant?.id ?? grant.current;
   current.current = board;
 
   useEffect(() => {
@@ -178,12 +183,18 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     let renderedVersion = "";
     let pending: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const closeLinkPort = () => {
-      if (linkPort) {
-        linkPort.onmessage = null;
-        linkPort.close();
-        linkPort = null;
+    // One port per document: an answer to a call of a replaced document has nowhere to go,
+    // while the frame's window would be the same for whatever it shows next.
+    let filesPort: MessagePort | null = null;
+    const closePorts = () => {
+      for (const port of [linkPort, filesPort]) {
+        if (port) {
+          port.onmessage = null;
+          port.close();
+        }
       }
+      linkPort = filesPort = null;
+      files.close();
     };
     const reply = (message: Record<string, unknown>) => frame.current?.contentWindow?.postMessage({ steadBoard: 1, ...message }, "*");
     const onLinkMessage = (e: MessageEvent) => {
@@ -200,6 +211,11 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
       }
       void OpenBoardURL(url).catch((err: { message?: string }) => announce(err?.message ?? "The link could not be opened."));
     };
+    const shownGrant = grant.current;
+    const files = fileBridge((op, args) => {
+      if (!shownGrant) return Promise.reject({ code: "no_access", message: "the owner has not given this board access to a folder" });
+      return callBoardFiles(profileId, scope, revision, shownGrant, op, args);
+    }, (message) => filesPort?.postMessage(message));
     const save = () => {
       timer = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
@@ -218,7 +234,10 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
           const ch = new MessageChannel();
           linkPort = ch.port1;
           linkPort.onmessage = onLinkMessage;
-          frame.current.contentWindow?.postMessage({ steadBoard: 1, type: "render", doc }, "*", [ch.port2]);
+          const fileChannel = new MessageChannel();
+          filesPort = fileChannel.port1;
+          filesPort.onmessage = (m) => files.receive(m.data ?? {});
+          frame.current.contentWindow?.postMessage({ steadBoard: 1, type: "render", doc }, "*", [ch.port2, fileChannel.port2]);
         }
       } else if (e.data.type === "mounted") {
         if (rendered.current && latest.current.revision === revision && latest.current.version !== "" && latest.current.version !== renderedVersion) {
@@ -227,7 +246,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
         }
       } else if (e.data.type === "left") {
         // The frame navigated away from the board document: replace it with a fresh board.
-        closeLinkPort();
+        closePorts();
         setPendingLink("");
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
@@ -257,7 +276,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     let loads = 0;
     const onLoad = () => {
       if (++loads > 2) {
-        closeLinkPort();
+        closePorts();
         setPendingLink("");
         setMount((n) => n + 1);
       }
@@ -268,14 +287,14 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     return () => {
       el?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
-      closeLinkPort();
+      closePorts();
       setPendingLink("");
       if (timer) {
         clearTimeout(timer);
         save();
       }
     };
-  }, [profileId, scope, revision, mount, frameMounted]);
+  }, [profileId, scope, revision, mount, frameMounted, grant.current]);
 
   if (error) {
     return <p class="board-note err">{error}</p>;
@@ -284,7 +303,12 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     return <p class="board-note">Loading board…</p>;
   }
   if (!shown) {
-    return <p class="board-note board-empty">{empty}</p>;
+    return (
+      <>
+        <p class="board-note board-empty">{empty}</p>
+        {board.files?.grant && <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />}
+      </>
+    );
   }
   return (
     <div class="board-host" ref={host} tabIndex={-1} data-revision={board.revision}>
@@ -300,10 +324,11 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
             {dataError}
           </span>
         )}
+        <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />
         <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
       </div>
       {pendingLink && <BoardLinkBar url={pendingLink} onDismiss={() => setPendingLink("")} />}
-      <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />
+      <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}\n${grant.current}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />
     </div>
   );
 }

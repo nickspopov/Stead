@@ -101,6 +101,8 @@ const surfaces: Record<string, () => void> = {
     }
     button.click();
   },
+  /** board-access opens the folder access dialog of the shown board. */
+  "board-access": () => document.querySelector<HTMLButtonElement>(".board-access-ask .btn, .board-access-grant")!.click(),
   "resident-board": () => openResidentBoard(profileId),
   /** quote-jump presses the newest quote of the Resident Chat. */
   "quote-jump": () => [...document.querySelectorAll<HTMLButtonElement>("button.chat-quote")].at(-1)!.click(),

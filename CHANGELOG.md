@@ -9,6 +9,11 @@
 - `jobs.schedule` still runs a model turn at each occurrence. Its description now says so and points to `reminders.create` for a note to the owner, and the house prompt names `stead.reminders` in one clause, so existing conversations rewrite their prompt cache once.
 - `sessions.delete` refuses a conversation with open reminders and lists them. The root that created the conversation may cancel them first.
 - `state.sqlite` gains a `reminders` table when the agent starts. An older version ignores it, but cannot delete a conversation that has reminders in it.
+- None for boards: a board has no access to files until you allow a request.
+
+### Added
+
+- A board can work with the text files of one folder. The agent asks with `stead.board.request_files(folder, mode, reason)`; you see the exact folder and access above the board and allow, refuse or later revoke it. Board code then uses `SteadBoard.files` to list, read, search, write, create, rename and remove files by relative path, with a version check against overwriting someone else's change. Hidden files, symlinks, your home directory itself and Stead's own data stay out of reach. See "Files in a board" in the README for what the access means.
 
 ## v0.2.26-alpha
 

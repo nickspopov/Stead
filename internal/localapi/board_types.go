@@ -23,6 +23,9 @@ type Board struct {
 	State          json.RawMessage `json:"state,omitempty"`
 	Name           string          `json:"name,omitempty"`
 	Live           bool            `json:"live,omitempty"`
+	// Files is the board's file access {request?, grant?}, each {id, folder, mode, reason, at}
+	// with mode "read" or "read-write"; a refused request has refused: true.
+	Files json.RawMessage `json:"files,omitempty"`
 }
 
 // BoardSummary is one entry of GET /boards, the written global boards; Scope is
@@ -45,6 +48,26 @@ type BoardStateRequest struct {
 	// Revision is the board revision the state belongs to; another revision is a conflict.
 	Revision int64           `json:"revision"`
 	State    json.RawMessage `json:"state"`
+}
+
+// BoardAccessRequest is POST /boards/{scope}/access: the owner's answer to a
+// file access request, or the end of a grant.
+type BoardAccessRequest struct {
+	// ID is the id of the request (allow, refuse) or grant (revoke) the owner
+	// was shown; a conflict means it has changed.
+	ID     string `json:"id"`
+	Action string `json:"action"`
+}
+
+// BoardFilesRequest is POST /boards/{scope}/files: one SteadBoard.files call.
+// Its error codes are those of internal/boardfiles.
+type BoardFilesRequest struct {
+	// Revision and Grant are the board revision and the grant id the calling document was shown with.
+	Revision int64  `json:"revision"`
+	Grant    string `json:"grant"`
+	// Op is list, read, search, write, create, rename or remove.
+	Op   string          `json:"op"`
+	Args json.RawMessage `json:"args"`
 }
 
 // BoardActionRequest is POST /boards/{scope}/action: an owner click inside the
