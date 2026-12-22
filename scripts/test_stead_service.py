@@ -167,6 +167,30 @@ class ServiceScriptTest(unittest.TestCase):
             service.main()
         execute.assert_called_once_with(str(binary.resolve()), [str(binary.resolve()), "host", "--root", str(self.home.resolve())])
 
+    def test_root_install_through_current_and_uninstall(self):
+        top = Path(self.directory.name).resolve()
+        release, current = top / "releases/abc", top / ".local/share/stead/current"
+        for name in ("bin/stead", "runtime/python/bin/python3.13"):
+            (release / name).parent.mkdir(parents=True)
+            (release / name).write_text("#!/bin/sh\n")
+            (release / name).chmod(0o700)
+        current.parent.mkdir(parents=True)
+        current.symlink_to(release)
+        root = self.home.resolve()
+        (root / "host.json").write_text("{}")
+        with mock.patch.object(service.sys, "platform", "darwin"), mock.patch.object(service.Path, "home", return_value=top), \
+                mock.patch.object(service, "launchctl", return_value=mock.Mock(returncode=113)), contextlib.redirect_stdout(io.StringIO()):
+            job = service.service_manager(root)
+            with mock.patch.object(service.sys, "argv", ["stead-service", "install", "--root", str(root), "--binary", str(current / "bin/stead")]):
+                service.main()
+            self.assertEqual(job.arguments(), [str(current / "runtime/python/bin/python3.13"), str(current / "scripts/stead-service"),
+                                               "run", "--root", str(root), "--binary", str(current / "bin/stead")])
+            with mock.patch.object(service.sys, "argv", ["stead-service", "uninstall", "--root", str(root)]):
+                service.main()
+                service.main()  # repeatable
+            self.assertFalse(job.path.exists())
+        self.assertTrue((root / "host.json").is_file())
+
     def test_offline_status_never_trusts_persisted_pid(self):
         service.write_intent(self.home, "running")
         path = self.home / "service/status.json"
@@ -504,6 +528,33 @@ class SwitchTest(unittest.TestCase):
         self.assertTrue((backup / "home/agents/default/state.sqlite").is_file())
         self.assertFalse((backup / "home/backups").exists())
         self.assertEqual(receipt["expected_profiles"], {"default": "running", "fresh": "running"})
+
+    def test_root_switch_without_launcher_moves_the_job_to_the_current_link(self):
+        root, _ = self.host_root()
+        job = service.service_manager(root)
+        before = ["/old/python", f"{self.old}/scripts/stead-service", "run", "--root", str(root), "--binary", f"{self.old}/bin/stead"]
+        job.write(before, root)
+        (self.new / "profiles.json").write_text('[{"id": "default", "state": "failed"}]')
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            service.Switch(root, self.new, delay=0, wait=1, root=True).run()
+        self.assertEqual(job.arguments(), before)
+        (self.new / "profiles.json").unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            service.Switch(root, self.new, delay=0, wait=3, root=True).run()
+        current = self.root / ".local/share/stead/current"
+        self.assertEqual(job.arguments()[1:], [str(current / "scripts/stead-service"), "run", "--root", str(root), "--binary", str(current / "bin/stead")])
+        job.write([*before[:-1], str(root / "run-host.zsh")], root)
+        third = self.bundle("third", "v0.0.3")
+        with self.assertRaisesRegex(RuntimeError, "pass it as --launcher"):
+            service.Switch(root, third, delay=0, wait=3, root=True).check()
+
+    def test_a_stopped_root_can_be_switched(self):
+        root, launcher = self.host_root()
+        subprocess.run([service.sys.executable, str(self.old / "scripts/stead-service"), "stop", "--root", str(root)], check=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            service.Switch(root, self.new, launcher=launcher, delay=0, wait=3, root=True).run()
+        receipt = json.loads((root / "service/v0.0.2-release.json").read_text())
+        self.assertEqual((receipt["result"], receipt["expected_profiles"]), ("ok", {}))
 
     def snapshot(self, top):
         """Relative path -> kind and content; SQLite files are compared by digests instead."""

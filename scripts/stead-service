@@ -173,6 +173,13 @@ class Launchd:
         else:
             launchctl("kickstart", self.target)
 
+    def arguments(self):
+        """The installed job's command, or None."""
+        return plistlib.loads(self.path.read_bytes())["ProgramArguments"] if self.path.is_file() else None
+
+    def remove(self):
+        self.path.unlink(missing_ok=True)
+
     def write(self, arguments, home):
         configuration = {
             "Label": self.path.stem,
@@ -219,6 +226,12 @@ class Systemd:
     def start(self):
         systemctl("start", self.target)
 
+    def remove(self):
+        if self.path.is_file():
+            systemctl("disable", self.target)
+            self.path.unlink()
+            systemctl("daemon-reload")
+
     def write(self, arguments, home):
         def value(text):
             text = str(text)
@@ -259,6 +272,31 @@ WantedBy=default.target
         write_private(self.path, unit.encode())
         systemctl("daemon-reload")
         systemctl("enable", self.target)
+
+
+def service_manager(home):
+    label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
+    return (Launchd if sys.platform == "darwin" else Systemd)(label)
+
+
+def current_link():
+    return Path.home() / ".local/share/stead/current"
+
+
+def current_arguments(home):
+    """The job of a host root run through the current link, so that an update leaves no old path in it."""
+    current = current_link()
+    python = current / "runtime/python/bin/python3.13"
+    return [str(python if python.is_file() else Path(sys.executable).resolve()), str(current / "scripts/stead-service"),
+            "run", "--root", str(home), "--binary", str(current / "bin/stead")]
+
+
+def job_launcher(arguments):
+    """The owner's own launch script in a job's command; None when the job runs a release's bin/stead, or is None."""
+    if arguments is None:
+        return None
+    binary = Path(arguments[arguments.index("--binary") + 1])
+    return None if (binary.parent.name, binary.name) == ("bin", "stead") else binary
 
 
 def warn_private_env(home):
@@ -476,7 +514,10 @@ class Switch:
         self.config_path = home / ("host.json" if root else "config.json")
         self.config_text = self.config_path.read_text()
         self.old = Path(json.loads(self.config_text)["repository"])
-        self.current = Path.home() / ".local/share/stead/current"
+        self.current = current_link()
+        # A host job without a launcher is rewritten to run through the current link.
+        self.job_path = service_manager(home).path if root and launcher is None else None
+        self.job_data = self.job_path.read_bytes() if self.job_path is not None and self.job_path.is_file() else None
         self.info = build_info(new / "bin/stead")
         self.tag = self.info["tag"]
         self.log_path = home / f"service/{self.tag}-switch.log"
@@ -492,6 +533,10 @@ class Switch:
                 raise RuntimeError(f"{bundle}/scripts/stead-service is missing")
         if self.launcher is not None and self.launcher.read_text().count(f"{self.old}/bin/stead") != 1:
             raise RuntimeError(f"launcher must reference {self.old}/bin/stead exactly once")
+        if self.job_data is not None:
+            launcher = job_launcher(plistlib.loads(self.job_data)["ProgramArguments"])
+            if launcher is not None:
+                raise RuntimeError(f"the service runs {launcher}; pass it as --launcher")
         self.sha = hashlib.sha256((self.new / "bin/stead").read_bytes()).hexdigest()
         if self.bin_sha256 is not None and self.sha != self.bin_sha256:
             raise RuntimeError("bin/stead SHA256 differs from --bin-sha256")
@@ -525,7 +570,9 @@ class Switch:
         if self.launcher is not None:
             replace_text(self.launcher, self.launcher_text.replace(f"{self.old}/bin/stead", f"{self.new}/bin/stead"))
         point_symlink(self.current, self.new)
-        self.log("config.json, launcher and current switched")
+        if self.job_data is not None:
+            service_manager(self.home).write(current_arguments(self.home), self.home)
+        self.log("config.json, launcher, current and job switched")
 
     def recover(self, started):
         """Attempt every restore step even if another fails, so OLD is always started."""
@@ -534,6 +581,8 @@ class Switch:
                  ("old start", lambda: self.start(self.old))]
         if self.launcher is not None:
             steps.insert(1, ("launcher", lambda: self.launcher.read_text() != self.launcher_text and replace_text(self.launcher, self.launcher_text)))
+        if self.job_data is not None:
+            steps.insert(1, ("job", lambda: write_private(self.job_path, self.job_data)))
         if started:
             steps.insert(0, ("new stop", lambda: self.service(self.new, "stop")))
         errors = {}
@@ -612,7 +661,9 @@ class Switch:
             self.check()
             self.expected = {}
             if self.root:
-                self.expected = self.profile_states(json.loads(self.service(self.old, "status").stdout))
+                status = json.loads(self.service(self.old, "status").stdout)
+                # A stopped host lists no profiles: then none is expected back.
+                self.expected = self.profile_states(status) if status.get("running") else {}
                 self.receipt["expected_profiles"] = self.expected
             self.service(self.old, "stop")
             descriptor = os.open(self.home / "service/owner.lock", os.O_RDWR | os.O_NOFOLLOW)
@@ -823,16 +874,28 @@ def switch_command(args):
         print(json.dumps({"ok": True, "tag": job.tag, "old": str(job.old), "new": str(job.new), "set_config": sorted(job.edits),
                           "backup_exclude": job.backup_exclude, "log": str(job.log_path), "receipt": str(job.receipt_path)}, indent=2))
         return
-    if os.fork():
-        print(f"Switch to {job.tag} detached; log {job.log_path}; receipt {job.receipt_path} when done.")
-        return
+    detach(job)
+    print(f"Switch to {job.tag} detached; log {job.log_path}; receipt {job.receipt_path} when done.")
+
+
+def detach(job, lock=None):
+    """Run job in its own session, logging to job.log_path; returns its PID. It exits 0 only when the switch is
+    verified, and holds the descriptor lock until then."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid:
+        return pid
     os.setsid()
     null = os.open(os.devnull, os.O_RDONLY)
     log = os.open(job.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     os.dup2(null, 0)
     os.dup2(log, 1)
     os.dup2(log, 2)
-    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+    if lock is None:
+        lock = 2
+    os.closerange(3, lock)
+    os.closerange(lock + 1, os.sysconf("SC_OPEN_MAX"))
     try:
         job.run()
     except BaseException:
@@ -842,7 +905,7 @@ def switch_command(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch", "footprint"])
+    parser.add_argument("command", choices=["install", "start", "stop", "restart", "status", "run", "switch", "footprint", "uninstall"])
     target_group = parser.add_mutually_exclusive_group(required=True)
     target_group.add_argument("--home", type=Path, help="agent home served by stead slack")
     target_group.add_argument("--root", type=Path, help="host root (host.json) served by stead host")
@@ -867,8 +930,7 @@ def main():
         switch_command(args)
         return
     home = (args.root or args.home).expanduser().resolve()
-    label = "dev.stead." + hashlib.sha256(str(home).encode()).hexdigest()[:16]
-    manager = (Launchd if sys.platform == "darwin" else Systemd)(label)
+    manager = service_manager(home)
     if args.command == "footprint":
         print(json.dumps(footprint(home, args.root is not None, manager.path), indent=2))
         return
@@ -891,6 +953,8 @@ def main():
     if args.command == "install":
         if args.binary is None:
             parser.error("install requires --binary")
+        # --binary ~/.local/share/stead/current/bin/stead keeps the link in the job.
+        through_current = args.root is not None and args.binary.expanduser() == current_link() / "bin/stead"
         binary = args.binary.expanduser().resolve(strict=True)
         if not binary.is_file() or not os.access(binary, os.X_OK):
             parser.error("--binary must be an executable file")
@@ -901,7 +965,7 @@ def main():
         with unlocked_home(home):
             if manager.loaded():
                 raise RuntimeError(f"stop and unload the existing {manager.name} job before replacing its configuration")
-            manager.write([str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--root" if args.root else "--home", str(home), "--binary", str(binary)], home)
+            manager.write(current_arguments(home) if through_current else [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "run", "--root" if args.root else "--home", str(home), "--binary", str(binary)], home)
         if isinstance(manager, Systemd):
             warn_private_env(home)
         print(f"Installed {manager.path}; not started. Run start with the same --home or --root.")
@@ -931,7 +995,7 @@ def main():
                 status["state"] = "not-running"
         print(json.dumps(status, indent=2))
         return
-    if args.command in ("stop", "restart"):
+    if args.command in ("stop", "restart", "uninstall"):
         unpersisted = False
         try:
             control(home, "stop")
@@ -948,6 +1012,10 @@ def main():
             write_intent(home, "stopped")
         if args.command == "stop":
             print("Stopped; intentional stop is persisted.")
+            return
+        if args.command == "uninstall":
+            manager.remove()
+            print(f"Stopped the service and removed {manager.path}. {home} was not changed.")
             return
     if not manager.path.is_file():
         raise RuntimeError("service is not installed; run install first")
