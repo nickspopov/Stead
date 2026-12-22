@@ -257,7 +257,8 @@ func TestStandaloneCompactionRequiresSessionAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendUsers(t, f, child, "old one", "old two", "old three")
-	db, err := sql.Open("sqlite", filepath.Join(f.home, "tasks.sqlite"))
+	// Same busy_timeout as the task service, which may be writing.
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.home, "tasks.sqlite")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
