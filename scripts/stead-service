@@ -514,6 +514,7 @@ class Switch:
         self.config_path = home / ("host.json" if root else "config.json")
         self.config_text = self.config_path.read_text()
         self.old = Path(json.loads(self.config_text)["repository"])
+        self.old_release = self.old.resolve()  # self.old may itself lead through the current link, which moves
         self.current = current_link()
         # A host job without a launcher is rewritten to run through the current link.
         self.job_path = service_manager(home).path if root and launcher is None else None
@@ -531,7 +532,7 @@ class Switch:
         for bundle in (self.old, self.new):
             if not (bundle / "scripts/stead-service").is_file():
                 raise RuntimeError(f"{bundle}/scripts/stead-service is missing")
-        if self.launcher is not None and self.launcher.read_text().count(f"{self.old}/bin/stead") != 1:
+        if self.launcher is not None and self.old_launcher_text().count(f"{self.old}/bin/stead") != 1:
             raise RuntimeError(f"launcher must reference {self.old}/bin/stead exactly once")
         if self.job_data is not None:
             launcher = job_launcher(plistlib.loads(self.job_data)["ProgramArguments"])
@@ -543,6 +544,10 @@ class Switch:
         if os.path.lexists(self.current) and not self.current.is_symlink():
             raise RuntimeError(f"{self.current} exists and is not a symlink")
         check_backup_exclude(self.home, self.backup_exclude)
+
+    def old_launcher_text(self):
+        """The launcher as it runs the old release, also after a switch that died between launcher and configuration."""
+        return self.launcher.read_text().replace(f"{self.new}/bin/stead", f"{self.old}/bin/stead")
 
     def log(self, *parts):
         print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), *parts, flush=True)
@@ -563,22 +568,23 @@ class Switch:
             time.sleep(1)
 
     def apply(self):
-        config = json.loads(self.config_text)
-        config["repository"] = str(self.new)
-        config.update(self.edits)
-        replace_text(self.config_path, json.dumps(config, indent=2) + "\n")
         if self.launcher is not None:
             replace_text(self.launcher, self.launcher_text.replace(f"{self.old}/bin/stead", f"{self.new}/bin/stead"))
         point_symlink(self.current, self.new)
         if self.job_data is not None:
             service_manager(self.home).write(current_arguments(self.home), self.home)
-        self.log("config.json, launcher, current and job switched")
+        # Last: until here the configuration names the old release, so a switch that dies can simply be repeated.
+        config = json.loads(self.config_text)
+        config["repository"] = str(self.new)
+        config.update(self.edits)
+        replace_text(self.config_path, json.dumps(config, indent=2) + "\n")
+        self.log("launcher, current, job and configuration switched")
 
     def recover(self, started):
         """Attempt every restore step even if another fails, so OLD is always started."""
         steps = [("config.json", lambda: self.config_path.read_text() != self.config_text and replace_text(self.config_path, self.config_text)),
-                 ("current", lambda: point_symlink(self.current, self.old)),
-                 ("old start", lambda: self.start(self.old))]
+                 ("current", lambda: point_symlink(self.current, self.old_release)),
+                 ("old start", lambda: self.start(self.old_release))]
         if self.launcher is not None:
             steps.insert(1, ("launcher", lambda: self.launcher.read_text() != self.launcher_text and replace_text(self.launcher, self.launcher_text)))
         if self.job_data is not None:
@@ -606,7 +612,7 @@ class Switch:
                 status = None
             if result.returncode == 0 and status and status.get("running") and "control" not in status and self.profiles_back(status):
                 pid = status.get("pid")
-                found = subprocess.run(["pgrep", "-f", f"{self.new}/bin/stead {'host' if self.root else 'slack'}"], capture_output=True, text=True).stdout.split()
+                found = subprocess.run(["pgrep", "-f", re.escape(f"{self.new}/bin/stead") + f" {'host' if self.root else 'slack'}"], capture_output=True, text=True).stdout.split()
                 if str(pid) in found:
                     break
             time.sleep(1)
@@ -652,8 +658,8 @@ class Switch:
         self.receipt = {"result": "failed", "tag": self.tag, "revision": self.info["revision"], "go": self.info["go"],
                         "release_root": str(self.new), "old_release_root": str(self.old), "log": str(self.log_path),
                         "set_config_keys": sorted(self.edits), "launcher_switched": self.launcher is not None,
-                        "install_skipped": "plist is unchanged; it runs the old wrapper with the launcher or binary path"}
-        self.launcher_text = self.launcher.read_text() if self.launcher is not None else None
+                        "job": "unchanged; it runs its launcher or binary path" if self.job_data is None else "runs through the current link"}
+        self.launcher_text = self.old_launcher_text() if self.launcher is not None else None
         time.sleep(self.delay)
         self.log("switch start", self.tag, self.old, "->", self.new)
         started = False

@@ -156,19 +156,9 @@ func newHost(root string) (*steadHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(absolute, "host.json"))
+	c, err := readHostConfig(absolute)
 	if err != nil {
-		return nil, fmt.Errorf("host configuration: %w", err)
-	}
-	var c hostConfig
-	if err = json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("host.json: %w", err)
-	}
-	if c.Repository == "" {
-		return nil, errors.New("host.json: repository is required")
-	}
-	if err = bundledRuntime(c.Repository, &c.Python, &c.Node); err != nil {
-		return nil, fmt.Errorf("host.json: %w", err)
+		return nil, err
 	}
 	authFile, err := providerAuthFile(absolute)
 	if err != nil {

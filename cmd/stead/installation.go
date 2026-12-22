@@ -41,6 +41,25 @@ func bundledRuntime(repository string, python, node *string) error {
 	return nil
 }
 
+// readHostConfig reads <root>/host.json with its interpreters filled in.
+func readHostConfig(root string) (hostConfig, error) {
+	var h hostConfig
+	data, err := os.ReadFile(filepath.Join(root, "host.json"))
+	if err != nil {
+		return h, fmt.Errorf("host configuration: %w", err)
+	}
+	if err = json.Unmarshal(data, &h); err != nil {
+		return h, fmt.Errorf("host.json: %w", err)
+	}
+	if h.Repository == "" {
+		return h, errors.New("host.json: repository is required")
+	}
+	if err = bundledRuntime(h.Repository, &h.Python, &h.Node); err != nil {
+		return h, fmt.Errorf("host.json: %w", err)
+	}
+	return h, nil
+}
+
 // apply gives a profile the installation fields of its host.
 func (h hostConfig) apply(c *config) {
 	c.Python, c.Node, c.Repository = h.Python, h.Node, h.Repository
@@ -51,17 +70,12 @@ func (h hostConfig) apply(c *config) {
 // outside the host. An agent under a host root uses host.json, as in stead host.
 func applyInstallation(home string, c *config) error {
 	if root, hosted := hostedRoot(home); hosted {
-		data, err := os.ReadFile(filepath.Join(root, "host.json"))
+		h, err := readHostConfig(root)
 		if err != nil {
 			return err
 		}
-		var h hostConfig
-		if err = json.Unmarshal(data, &h); err != nil {
-			return fmt.Errorf("host.json: %w", err)
-		}
-		if h.Repository != "" {
-			h.apply(c)
-		}
+		h.apply(c)
+		return nil
 	}
 	return bundledRuntime(c.Repository, &c.Python, &c.Node)
 }
@@ -92,19 +106,9 @@ func hostServiceCommand(action string, args []string, out, diagnostic io.Writer)
 	if err := parseHome(flags, args, root); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(*root, "host.json"))
+	h, err := readHostConfig(*root)
 	if err != nil {
-		return fmt.Errorf("host configuration: %w", err)
-	}
-	var h hostConfig
-	if err = json.Unmarshal(data, &h); err != nil {
-		return fmt.Errorf("host.json: %w", err)
-	}
-	if h.Repository == "" {
-		return errors.New("host.json: repository is required")
-	}
-	if err = bundledRuntime(h.Repository, &h.Python, &h.Node); err != nil {
-		return fmt.Errorf("host.json: %w", err)
+		return err
 	}
 	return runSteadService(h.Python, h.Repository, out, diagnostic, action, "--root", *root)
 }

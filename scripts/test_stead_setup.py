@@ -48,7 +48,7 @@ class SetupTest(unittest.TestCase):
         for target, name, value in (
                 (service.Path, "home", mock.Mock(return_value=self.home)), (service.sys, "platform", "darwin"),
                 (setup, "stead_service", self.stead_service), (setup, "host_status", lambda root: self.status() if self.running else None),
-                (service, "install_entry_points", lambda release: [])):
+                (service, "install_entry_points", self.entry_points)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -65,13 +65,21 @@ class SetupTest(unittest.TestCase):
             job.write(service.current_arguments(self.root), self.root)
         self.running = action == "start"
 
+    def entry_points(self, release):
+        link, app = self.home / ".local/bin/stead", self.home / "Applications/Stead.app/Contents"
+        if not os.path.lexists(link):
+            service.point_symlink(link, service.current_link() / "bin/stead")
+            app.mkdir(parents=True, exist_ok=True)
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": service.APP_ID}))
+        return []
+
     def release(self, revision, tag="v0.2.0-alpha", parent=None):
         """An unpacked release whose programs answer; stead init makes a config.json."""
         release = (parent or self.releases) / revision[:12]
         for path in ("bin", "scripts", "runtime/node/bin", "runtime/python/bin"):
             (release / path).mkdir(parents=True)
         (release / "bin/stead").write_bytes(
-            b"#!/bin/sh\nif [ \"$1\" = init ]; then mkdir \"$3\" && echo '{\"provider\":\"anthropic\"}' >\"$3/config.json\"; fi\nexit 0\n" + stub_stead(tag, revision))
+            b"#!/bin/sh\nif [ \"$1\" = init ]; then mkdir -p \"$3\" && echo '{\"provider\":\"anthropic\"}' >\"$3/config.json\"; fi\nexit 0\n" + stub_stead(tag, revision))
         for path in ("runtime/node/bin/node", "runtime/python/bin/python3.13"):
             (release / path).write_text("#!/bin/sh\nexit 0\n")
         for path in ("bin/stead", "runtime/node/bin/node", "runtime/python/bin/python3.13"):
@@ -116,8 +124,60 @@ class SetupTest(unittest.TestCase):
         self.assertEqual((self.host(), self.calls), (edited, []))
         self.assertEqual((self.root / "agents/default/note").read_text(), "mine")
         self.install(release, ("web", False))
-        self.assertIsNone(self.host()["web"])
+        self.assertEqual(self.host()["web"], {"listen": ""})
         self.assertEqual(self.calls, ["stop", "start"])
+
+    def test_web_options_keep_other_settings_and_finish_after_an_interruption(self):
+        release = self.release("a" * 40)
+        self.installed(release, web={"listen": "0.0.0.0:9000", "origin": "https://mac.example"})
+        self.install(release)
+        with mock.patch.object(setup, "ensure_service", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.install(release, ("web", False))
+        self.assertEqual(self.host()["web"], {"listen": "", "origin": "https://mac.example"})
+        self.calls.clear()
+        still_serving = {**self.status(), "details": {"profiles": [], "web": {"listen": "0.0.0.0:9000"}}}
+        with mock.patch.object(setup, "host_status", side_effect=[still_serving]), mock.patch.object(setup, "wait_ready", return_value=self.status()):
+            self.install(release, ("web", False))
+        self.assertEqual(self.calls, ["stop", "start"])
+        self.install(release, ("web", True))
+        self.assertEqual(self.host()["web"]["origin"], "https://mac.example")
+        self.assertTrue(self.host()["web"]["listen"].startswith("127.0.0.1:"))
+
+    def test_foreign_files_in_our_places_stay(self):
+        release = self.release("a" * 40)
+        current = self.home / ".local/share/stead/current"
+        elsewhere = self.home / "mine"
+        elsewhere.mkdir()
+        current.symlink_to(elsewhere)
+        with self.assertRaisesRegex(setup.Stop, "not a link to a Stead release"):
+            self.install(release)
+        self.assertEqual(os.readlink(current), str(elsewhere))
+        current.unlink()
+        self.root.mkdir()
+        (self.root / "agents").symlink_to(elsewhere)
+        with self.assertRaisesRegex(setup.Stop, "Move it away"):
+            self.install(release)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        (self.root / "agents").unlink()
+        (self.root / "agents/.install").mkdir(parents=True)
+        (self.root / "agents/.install/note").write_text("mine")
+        self.install(release)
+        self.assertEqual((self.root / "agents/.install/note").read_text(), "mine")
+
+    def test_the_summary_names_only_what_is_ours(self):
+        release = self.release("a" * 40)
+        (self.home / ".local/bin").mkdir(parents=True)
+        (self.home / ".local/bin/stead").write_text("another program")
+        self.web_error = ["127.0.0.1:9000"]
+        self.installed(release, web={"listen": "127.0.0.1:9000"})
+        (self.root / "agents/default/state.sqlite").touch()
+        text = self.install(release)
+        current = self.home / ".local/share/stead/current"
+        self.assertIn(f"'{current}/bin/stead'", text)
+        self.assertIn(f"{current}/Stead.app", text)
+        self.assertIn("not available now: busy", text)
+        self.assertNotIn("http://", text)
+        self.assertNotIn("web token", text)
 
     def test_interruption_at_any_step_is_continued(self):
         release = self.release("a" * 40)
@@ -158,14 +218,23 @@ class SetupTest(unittest.TestCase):
         agent.write_text("{}")
         with self.assertRaisesRegex(setup.Stop, "no installer made"):
             self.install(release)
-        for text in ("{", "[]", "{}", '{"repository":"relative"}', '{"repository":3}'):
+        for text in ("{", "[]", "{}", '{"repository":"relative"}', '{"repository":3}', '{"repository":"/x","python":123}', '{"repository":"/x","web":[1]}'):
             (self.root / "host.json").write_text(text)
             with self.subTest(text=text), self.assertRaisesRegex(setup.Stop, "not a valid host configuration"):
                 self.install(release)
             self.assertEqual((self.root / "host.json").read_text(), text)
+        agent.unlink()
+        for host, archive in ({"repository": "/my/release"}, False), ({"repository": str(release)}, True):
+            (self.root / "host.json").write_text(json.dumps(host))
+            if archive:
+                (self.root / "archive").mkdir()
+            with self.subTest(host=host), self.assertRaisesRegex(setup.Stop, "no agent to update"):
+                self.install(release)
+            self.assertEqual(self.host(), host)
+        agent.write_text("{}")
         (self.root / "host.json").write_text(json.dumps({"repository": str(release)}))
         (self.home / ".local/share/stead/current").mkdir()
-        with self.assertRaisesRegex(setup.Stop, "is not a link"):
+        with self.assertRaisesRegex(setup.Stop, "is not a link to a Stead release"):
             self.install(release)
         self.assertEqual(self.calls, [])
 
@@ -208,12 +277,16 @@ class SetupTest(unittest.TestCase):
 
     def test_unused_releases_are_only_named_when_nothing_uses_them(self):
         names = [c * 40 for c in "abcdef"]
-        new, old, idle, running, venv, other = (self.release(n) for n in names)
+        new, old = self.release(names[0], "v0.3.0-alpha"), self.release(names[1], "v0.2.10-alpha")
+        idle, running, venv, other = (self.release(n, "v0.2.9-alpha") for n in names[2:])
+        self.release("9" * 40, "v0.4.0-alpha")  # newer than both: perhaps an update that was reverted
         (self.releases / "handmade").mkdir()
         self.installed(new)
         config = self.root / "agents/default/.venv/pyvenv.cfg"
         config.parent.mkdir()
-        config.write_text(f"home = {venv}/runtime/python/bin\n")
+        config.write_text(f"home = {self.home}/python alias/bin\n")
+        (config.parent / "bin").mkdir()
+        (config.parent / "bin/python").symlink_to(venv / "runtime/python/bin/python3.13")
         second = self.home / "second root"
         second.mkdir()
         (second / "host.json").write_text(json.dumps({"repository": str(other)}))
@@ -439,21 +512,21 @@ class ReleaseToolsTest(unittest.TestCase):
             path = Path(directory) / "lock"
             lock = os.open(path, os.O_CREAT | os.O_RDWR)
             fcntl.flock(lock, fcntl.LOCK_EX)
-            ready, go = os.pipe()
 
             class Job:
                 log_path = Path(directory) / "log"
 
                 def run(self):
-                    import time
-                    time.sleep(1.5)
+                    os.read(0, 1)  # /dev/null
+                    while not (Path(directory) / "go").exists():
+                        setup.time.sleep(0.02)
 
             pid = service.detach(Job(), lock)
             os.close(lock)
-            os.close(ready), os.close(go)
             other = os.open(path, os.O_RDWR)
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (Path(directory) / "go").touch()
             self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.close(other)

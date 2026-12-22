@@ -4,8 +4,8 @@
   scripts/build-release --out DIR [--cache DIR]
 
 DIR gets stead-macos-arm64.tar.gz, its .sha256 file and install.sh; these three install Stead on another Mac or
-for another user. Needs an Apple silicon Mac, Go (go.mod), Python 3.13, the Wails CLI v2.17.1 and installed Node
-packages: npm ci --ignore-scripts in provider/ and in desktop/frontend/. The build runs in a temporary worktree.
+for another user. Needs an Apple silicon Mac, Go (go.mod), Python 3.13, the Wails CLI v2.17.1 and the npm
+packages of provider/ (npm ci --ignore-scripts there). The build runs in a temporary worktree.
 
 scripts/runtimes.json pins the bundled Node and Python by version, URL and SHA-256. An archive that --cache already
 has, under the last part of its URL, is not downloaded; its checksum is checked all the same."""
@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,13 +29,16 @@ REPO = Path(__file__).resolve().parent.parent
 NAME = "stead-macos-arm64.tar.gz"
 
 # What a running Stead reads from its release, and the documents that belong to it. Nothing else is packed.
-FILES = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/agent-api.md", "third_party/wails/v2/LICENSE",
+FILES = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/agent-api.md", "provider/README.md", "third_party/wails/STEAD-PATCHES.md", "third_party/wails/v2/LICENSE",
          "scripts/stead-service", "scripts/stead-setup", "python/stead_repl.py", "python/stead_client", "desktop/frontend/dist",
          "provider/package.json", "provider/auth-lock.py", *(f"provider/{name}.mjs" for name in ("bridge", "core", "auth", "login", "pi", "video"))]
 # The npm packages that bridge.mjs and login.mjs import, directly or through each other. The rest of the lock file
 # serves providers that Stead does not offer. check_release runs the provider tests against exactly these.
 PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-schema", "@earendil-works/pi-telemetry", "@anthropic-ai/sdk", "openai",
             "partial-json", "standardwebhooks", "@stablelib/base64", "fast-sha256"]
+# These publish no licence file in their npm package; the texts are from their repositories.
+MISSING_LICENSES = {"@earendil-works/pi-ai": "earendil-works-pi", "@earendil-works/pi-schema": "earendil-works-pi",
+                    "@earendil-works/pi-telemetry": "earendil-works-pi", "standardwebhooks": "standardwebhooks"}
 
 
 def run(*command, cwd=REPO, **options):
@@ -103,11 +107,19 @@ def node_modules(package, worktree):
     return source
 
 
+def license_files(directory):
+    return [p for p in directory.iterdir() if p.is_file() and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))]
+
+
 def add_packages(source, release):
-    """Copy PACKAGES without type declarations, their sources and source maps; licence files stay."""
+    """Copy PACKAGES without type declarations, their sources, source maps and nested packages. Each keeps or gets its licence."""
     for name in PACKAGES:
-        shutil.copytree(source / name, release / "provider/node_modules" / name, symlinks=True,
-                        ignore=shutil.ignore_patterns("*.map", "*.ts", "*.mts", "*.cts"))
+        target = release / "provider/node_modules" / name
+        shutil.copytree(source / name, target, symlinks=True, ignore=shutil.ignore_patterns("*.map", "*.ts", "*.mts", "*.cts", "node_modules"))
+        if name in MISSING_LICENSES:
+            shutil.copyfile(REPO / "third_party/npm-licenses" / MISSING_LICENSES[name] / "LICENSE", target / "LICENSE")
+        if not license_files(target):
+            raise SystemExit(f"{name} has no licence file; add its text to third_party/npm-licenses")
 
 
 def add_go_licenses(source, release, environment):
@@ -122,7 +134,7 @@ def add_go_licenses(source, release, environment):
         module, directory = line.split("\t")
         if module.startswith("github.com/nickspopov/stead"):
             continue
-        texts = [p for p in Path(directory).iterdir() if p.is_file() and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))]
+        texts = license_files(Path(directory))
         if not texts:
             raise SystemExit(f"{module} has no licence file")
         target = release / "licenses" / module
@@ -151,9 +163,13 @@ def check_release(release, source, work):
 
 def build(out, cache, pins):
     revision = output("git", "rev-parse", "HEAD")
-    if not out.is_dir():
+    if not os.path.lexists(out):
         out.mkdir(parents=True)
         out.chmod(0o755)
+    info = out.lstat()
+    # In a shared place another user could otherwise swap the files or have others overwritten through links.
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise SystemExit(f"{out} must be your own folder that nobody else can write to")
     cache.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="stead-build-"))
     source, release = work / "source", work / "stead"
@@ -168,7 +184,6 @@ def build(out, cache, pins):
         for name in ("stead", "stead-tui"):
             run("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", release / "bin" / name, f"./cmd/{name}", cwd=source, env=environment)
         add_packages(node_modules("provider", source), release)
-        run("cp", "-cR", node_modules("desktop/frontend", source), source / "desktop/frontend/node_modules")
         run("wails", "build", "-skipbindings", "-clean", "-ldflags", "-s -w", cwd=source / "desktop", env=environment)
         run("cp", "-R", source / "desktop/build/bin/Stead.app", release / "Stead.app")
         run("codesign", "--verify", "--deep", "--strict", release / "Stead.app")
@@ -186,11 +201,13 @@ def build(out, cache, pins):
 
         # Built aside: an interrupted build never leaves a partial archive under the final name.
         run("tar", "-czf", work / NAME, "--no-xattrs", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "", "-C", work, "stead")
-        shutil.copyfile(source / "install.sh", out / "install.sh")
-        shutil.move(work / NAME, out / NAME)
-        (out / (NAME + ".sha256")).write_text(f"{sha256(out / NAME)}  {NAME}\n")
-        for name, mode in ((NAME, 0o644), (NAME + ".sha256", 0o644), ("install.sh", 0o755)):
-            os.chmod(out / name, mode)  # for another user of this Mac, whatever the umask
+        (work / (NAME + ".sha256")).write_text(f"{sha256(work / NAME)}  {NAME}\n")
+        for path, mode in ((work / NAME, 0o644), (work / (NAME + ".sha256"), 0o644), (source / "install.sh", 0o755)):
+            partial = out / (path.name + ".partial")
+            partial.unlink(missing_ok=True)
+            shutil.copyfile(path, partial)
+            partial.chmod(mode)  # for another user of this Mac, whatever the umask
+            os.replace(partial, out / path.name)
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(source)], cwd=REPO, capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
@@ -208,7 +225,7 @@ def main():
         raise SystemExit("build-release needs an Apple silicon Mac")
     if output("git", "status", "--porcelain"):
         raise SystemExit("the checkout has uncommitted or untracked files; the archive is built from a commit")
-    build(args.out.resolve(), args.cache.resolve(), json.loads(args.runtimes.read_text()))
+    build(args.out.absolute(), args.cache.resolve(), json.loads(args.runtimes.read_text()))
 
 
 if __name__ == "__main__":

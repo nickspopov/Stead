@@ -189,7 +189,11 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	}
 	if authFile == "" {
 		var err error
-		if authFile, err = providerAuthFile(home); err != nil {
+		base := home
+		if root, hosted := hostedRoot(home); hosted {
+			base = root // stead auth login saves there for every agent of the root
+		}
+		if authFile, err = providerAuthFile(base); err != nil {
 			return err
 		}
 	}

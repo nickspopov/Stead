@@ -103,20 +103,23 @@ def profiles(root):
 
 
 def read_host(root):
-    """host.json, or None where nothing was ever installed."""
+    """host.json, or None where nothing was ever installed. Refuses what stead host would refuse, before any change."""
     path = root / "host.json"
     if not os.path.lexists(path):
         if profiles(root) or (root / "config.json").exists():
-            raise Stop(f"{root} holds an agent that no installer made (it has no host.json). Nothing was changed. "
+            raise Stop(f"{root} holds an agent that no installer made (it has no host.json). Your agents and settings were not changed. "
                        "See \"Several agents\" in README.md to put it under a host, then run the installer again.")
         return None
     try:
         config = json.loads(path.read_text())
-        if isinstance(config["repository"], str) and os.path.isabs(config["repository"]):
+        web = config.get("web") or {}
+        texts = [config.get(key) for key in ("python", "node", "bridgeScript", "claudeCommand", "agyCommand", "defaultAgent")]
+        texts += [web.get("listen"), web.get("origin")]
+        if os.path.isabs(config["repository"]) and all(isinstance(text, (str, type(None))) for text in texts):
             return config
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    raise Stop(f"{path} is not a valid host configuration (\"repository\" must be an absolute path). Nothing was changed.")
+    raise Stop(f"{path} is not a valid host configuration (\"repository\" must be an absolute path). Your agents and settings were not changed.")
 
 
 def version_key(tag):
@@ -141,8 +144,7 @@ def free_port(first=FIRST_PORT):
 
 
 def web_listen(config):
-    web = config.get("web")
-    return web.get("listen") if isinstance(web, dict) else None
+    return (config.get("web") or {}).get("listen") or None
 
 
 # Service
@@ -177,8 +179,6 @@ def wait_ready(root, seconds=90):
     raise Stop(f"Stead did not start within {seconds} seconds. Last lines of {log}:\n{tail}")
 
 
-
-
 def ensure_service(root, release, restart=False):
     """Install the job unless it is right already, and have it running."""
     job, wanted = service.service_manager(root), service.current_arguments(root)
@@ -186,7 +186,9 @@ def ensure_service(root, release, restart=False):
     if own is not None and f"{release}/bin/stead" not in own.read_text():
         raise Stop(f"The service starts {own}, which does not run {release}/bin/stead. Correct the path there and run the installer again.")
     install = own is None and job.arguments() != wanted
-    if not install and not restart and host_status(root):
+    status = host_status(root)
+    # A running host whose gateway differs from host.json has not read the last change: an earlier run was interrupted.
+    if not install and not restart and status and web_status(status).get("listen") == web_listen(read_host(root)):
         return wait_ready(root)
     stead_service(release, "stop", "--root", root)
     if install:
@@ -205,13 +207,16 @@ def create_agent(root, release):
     """Build the first agent aside and rename it into place."""
     agents = root / "agents"
     agents.mkdir(mode=0o700, exist_ok=True)
-    staging = agents / ".install"
-    if staging.exists():
-        shutil.rmtree(staging)  # left by an interrupted run of this function; no agent ever ran there
-    result = run(release / "bin/stead", "init", "--home", staging, "--provider", "anthropic", "--model", MODELS["anthropic"])
-    if result.returncode:
-        raise Stop(f"Cannot create the agent: {result.stderr.strip()}")
-    os.rename(staging, agents / "default")
+    if agents.is_symlink() or os.path.lexists(agents / "default"):
+        raise Stop(f"{agents if agents.is_symlink() else agents / 'default'} exists, but is not an agent this installer made. Move it away and run the installer again.")
+    staging = Path(tempfile.mkdtemp(prefix=".install-", dir=agents))
+    try:
+        result = run(release / "bin/stead", "init", "--home", staging, "--provider", "anthropic", "--model", MODELS["anthropic"])
+        if result.returncode:
+            raise Stop(f"Cannot create the agent: {result.stderr.strip()}")
+        os.rename(staging, agents / "default")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def fresh(root, release, config, web):
@@ -223,9 +228,9 @@ def fresh(root, release, config, web):
     say(f"Created your agent in {root}.")
 
 
-def settle_new_port(root, release):
+def settle_new_port(root, release, restart=False):
     """Another program may take the chosen port before the host does: choose again."""
-    status = ensure_service(root, release)
+    status = ensure_service(root, release, restart)
     for _ in range(3):
         if not web_status(status).get("error"):
             break
@@ -239,9 +244,9 @@ def settle_new_port(root, release):
 def web_edits(config, web):
     """Changes to host.json that --web or --no-web asks for; without them the gateway stays as it is."""
     if web and not web_listen(config):
-        return {"web": {"listen": f"127.0.0.1:{free_port()}"}}
+        return {"web": {**(config.get("web") or {}), "listen": f"127.0.0.1:{free_port()}"}}
     if web is False and web_listen(config):
-        return {"web": None}
+        return {"web": {**config["web"], "listen": ""}}
     return {}
 
 
@@ -259,7 +264,7 @@ def reinstall(root, release, config, edits):
     destination = root / "backups" / f"pre-reinstall-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
     integrity, _ = service.backup(root, destination, root=True)
     if any(v["integrity"] != "ok" or v["fk_violations"] for v in integrity.values()):
-        raise Stop(f"The backup check of {root} failed: {integrity}. Nothing was changed.")
+        raise Stop(f"The backup check of {root} failed: {integrity}. Your agents and settings were not changed.")
     service.replace_text(root / "host.json", json.dumps({**config, **edits, "repository": str(release)}, indent=2) + "\n")
     say(f"Found your agent in {root}. Backup: {destination}")
 
@@ -268,11 +273,11 @@ def update(root, release, config, edits, lock):
     old = Path(config["repository"])
     before, after = service.build_info(old / "bin/stead")["tag"], service.build_info(release / "bin/stead")["tag"]
     if version_key(before) and version_key(after) and version_key(after) < version_key(before):
-        raise Stop(f"{after} is older than the installed {before}. An older version may not read the newer data. Nothing was changed.")
+        raise Stop(f"{after} is older than the installed {before}. An older version may not read the newer data. Your agents and settings were not changed.")
     check_space(root)
     if service.service_manager(root).arguments() is None:
         # switch returns to the old release through its job, so there must be one.
-        service.point_symlink(service.current_link(), old)
+        service.point_symlink(service.current_link(), old.resolve())
         stead_service(release, "install", "--root", root, "--binary", service.current_link() / "bin/stead")
     job = service.Switch(root, release, launcher=service.job_launcher(service.service_manager(root).arguments()), delay=0, wait=120, root=True,
                          set_config=[f"{key}={json.dumps(value)}" for key, value in edits.items()])
@@ -300,12 +305,12 @@ def update(root, release, config, edits, lock):
 
 
 def unused_releases(root, keep):
-    """Installer-made releases other than keep in which nothing visible is running and that no known file names.
+    """Installer-made releases older than all in keep in which nothing visible is running and that no known file names.
 
     Not proof enough to delete them: a root or agent home that has no service here cannot be found."""
     releases = (service.current_link().parent / "releases").resolve()
     files = [*(Path.home() / "Library/LaunchAgents").glob("*.plist")]
-    roots = {root}
+    roots, used = {root}, []
     for path in files:
         try:
             arguments = service.plistlib.loads(path.read_bytes()).get("ProgramArguments", [])
@@ -317,26 +322,30 @@ def unused_releases(root, keep):
             files += [launcher] if launcher else []
     for top in roots:
         for home in (top, *(top / "agents").glob("*"), *(top / "archive").glob("*")):
+            used.append(os.path.realpath(home / ".venv/bin/python"))
             files += [home / "host.json", home / "config.json", home / ".venv/pyvenv.cfg"]
-    used = run("/usr/sbin/lsof", "-nP", "-u", os.getuid(), "-Fn").stdout + run("/bin/ps", "-x", "-U", os.getuid(), "-o", "args=").stdout
-    if f"{keep[0]}/" not in used:
+    running = run("/usr/sbin/lsof", "-nP", "-u", os.getuid(), "-Fn").stdout + run("/bin/ps", "-x", "-U", os.getuid(), "-o", "args=").stdout
+    used.append(running)
+    if f"{keep[0]}/" not in running:
         return []  # not even the running host is listed, so the listing proves nothing
     for path in files:
         try:
-            used += path.read_text(errors="replace") + "\n"
+            used.append(path.read_text(errors="replace"))
         except FileNotFoundError:
             continue
         except OSError:
             return []
+    text, oldest = "\n".join(used), min(version_key(release_info(path)["version"]) or () for path in keep if release_info(path))
     return sorted(path for path in releases.iterdir() if path not in keep and not path.is_symlink() and release_info(path)
-                  and not re.search(f"/releases/{re.escape(path.name)}(?![0-9A-Za-z])", used))
+                  and (version_key(release_info(path)["version"]) or oldest) < oldest
+                  and not re.search(f"/releases/{re.escape(path.name)}(?![0-9A-Za-z])", text))
 
 
 def report_unused(root, keep):
     unused = unused_releases(root, keep)
     if unused:
         size = sum(service.tree(path)[0] for path in unused) // 2**20
-        say(f"Older releases take {size} MB. No program or agent of this installation uses them. To delete them:")
+        say(f"Older releases take {size} MB. No program or agent was found that uses them. To delete them:")
         say("  rm -rf " + " ".join(shlex.quote(str(path)) for path in unused))
 
 
@@ -413,20 +422,25 @@ def on_path():
 
 
 def stead_command():
+    link, ours = Path.home() / ".local/bin/stead", service.current_link() / "bin/stead"
+    if link.resolve() != ours.resolve():
+        return shlex.quote(str(ours))  # the user has another program under that name
     return "stead" if on_path() else "~/.local/bin/stead"
 
 
 def summary(home, version, status):
     say(f"\nStead {version} is ready.")
-    say(f"  App      {home}/Applications/Stead.app")
+    app = home / "Applications/Stead.app"
+    say(f"  App      {app if service.app_identifier(app) == service.APP_ID else service.current_link() / 'Stead.app'}")
     web = web_status(status)
-    if web:
+    if web.get("error"):
+        say(f"  Web      not available now: {web['error']}. Stead runs without it and keeps trying.")
+    elif web:
         say(f"  Web      http://{web['listen']}")
-        if web.get("error"):
-            say(f"           Not available now: {web['error']}. Stead runs without it and keeps trying.")
         say(f"           Sign in with a device token: {stead_command()} web token create my-browser")
-    say(f"  Command  {home}/.local/bin/stead")
-    if not on_path():
+    command = stead_command()
+    say(f"  Command  {command.replace('~', str(home), 1) if command.startswith('~') else command if '/' in command else home / '.local/bin/stead'}")
+    if command.startswith("~"):
         say("           To type just \"stead\", run: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zprofile")
     say("  Update   run the install command again")
 
@@ -438,10 +452,15 @@ def install(args, lock):
     root = home / ".stead"
     check_writable(home)
     current = service.current_link()
-    if os.path.lexists(current) and not current.is_symlink():
-        raise Stop(f"{current} exists and is not a link. Nothing was changed; move it away and run the installer again.")
     root = root.resolve()
     config = read_host(root)
+    releases = (current.parent / "releases").resolve()
+    configured = Path(config["repository"]).resolve() if config else release
+    if os.path.lexists(current) and not (current.is_symlink() and (current.resolve() == configured or current.resolve().parent == releases)):
+        raise Stop(f"{current} exists and is not a link to a Stead release. Your agents and settings were not changed; move it away and run the installer again.")
+    if config and not profiles(root) and (configured.parent != releases or (root / "archive").exists()):
+        # An interrupted first installation looks different: it names one of our releases and has no archive.
+        raise Stop(f"{root} has a host.json, but no agent to update. Your agents and settings were not changed; move {root} away and run the installer again.")
     updated = False
     if config is None or not profiles(root):
         fresh(root, release, config or {}, args.web)
@@ -452,8 +471,9 @@ def install(args, lock):
             if edits:
                 service.replace_text(root / "host.json", json.dumps({**config, **edits}, indent=2) + "\n")
             service.point_symlink(current, release)
-            status = ensure_service(root, release, restart=bool(edits))
-        elif not (old / "scripts/stead-service").is_file():
+            started = (root / "agents/default/state.sqlite").exists()  # else an interrupted first run chose the port
+            status = (ensure_service if started else settle_new_port)(root, release, restart=bool(edits))
+        elif not all((old / name).is_file() for name in ("scripts/stead-service", "bin/stead")):
             reinstall(root, release, config, edits)
             service.point_symlink(current, release)
             status = ensure_service(root, release, restart=True)
@@ -509,7 +529,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Stop, OSError, ValueError, KeyError, RuntimeError) as problem:
+    except (Stop, OSError, ValueError, KeyError, RuntimeError, service.ExpatError) as problem:
         print(f"\nStead installer: {problem}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

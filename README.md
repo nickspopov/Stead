@@ -46,7 +46,7 @@ bash /Users/Shared/stead/install.sh --from /Users/Shared/stead/stead-macos-arm64
 
 ### Update
 
-Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, switches to the new release, checks that agents, history and memory are all there, and returns to the old release if anything fails. Your configuration and the web address stay as they are. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 240 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see an agent home that has no service.
+Run the install command again. If there is a newer release, it backs up `~/.stead` to `~/.stead/backups`, switches, checks that no message, run or memory commit is missing and that the agents that were running run again, and returns to the old release if anything fails. Without a newer release it only repairs what is missing. Your configuration and the web address stay as they are; if another program has taken the address since, change `web.listen` in `~/.stead/host.json` and run `stead host restart`. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 240 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see everything, for example an agent home without a service or a project environment made with the Python of an old release.
 
 ### Uninstall
 
@@ -55,7 +55,7 @@ Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, swi
 rm -rf ~/Applications/Stead.app ~/.local/bin/stead ~/.local/share/stead
 ```
 
-Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
+Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. If the installer reported that it left an app or a `stead` command of yours unchanged, do not delete that one. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
 
 ## Features
 
@@ -151,7 +151,7 @@ The app is a thin window: it attaches to the running daemon and never starts one
 `scripts/build-release` makes the archive that `install.sh` installs, with its checksum and a copy of `install.sh`, from the current commit of a clean checkout on an Apple silicon Mac:
 
 ```sh
-(cd provider && npm ci --ignore-scripts) && (cd desktop/frontend && npm ci --ignore-scripts)
+(cd provider && npm ci --ignore-scripts)
 python3.13 scripts/build-release --out /Users/Shared/stead
 ```
 

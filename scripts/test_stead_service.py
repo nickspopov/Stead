@@ -548,6 +548,48 @@ class SwitchTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "pass it as --launcher"):
             service.Switch(root, third, delay=0, wait=3, root=True).check()
 
+    def test_a_switch_that_died_while_applying_can_be_repeated(self):
+        class Death(BaseException):
+            pass
+
+        for step in ("point_symlink", "replace_text"):
+            with self.subTest(step=step):
+                original, count = getattr(service, step), []
+
+                def die(*arguments):
+                    count.append(1)
+                    if step == "point_symlink" or len(count) == 2:
+                        raise Death
+                    return original(*arguments)
+
+                before = self.launcher.read_text()
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(service, step, die), \
+                        mock.patch.object(service.Switch, "recover"), self.assertRaises(Death):
+                    self.job().run()
+                self.assertNotEqual(self.launcher.read_text(), before)
+                shutil.rmtree(self.root / ".stead/backups")  # backups are named by the second
+                self.assertEqual(json.loads((self.home / "config.json").read_text())["repository"], str(self.old))
+                (self.new / "fail-start").touch()
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+                    self.job().run()
+                (self.new / "fail-start").unlink()
+                self.assertEqual(self.launcher.read_text(), before)
+                shutil.rmtree(self.root / ".stead/backups")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.job().run()
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repository"], str(self.new))
+
+    def test_a_home_configured_through_the_current_link_goes_back_to_its_release(self):
+        current = self.root / ".local/share/stead/current"
+        current.parent.mkdir(parents=True)
+        current.symlink_to(self.old)
+        text = json.dumps({"repository": str(current)})
+        (self.home / "config.json").write_text(text)
+        (self.new / "fail-start").touch()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            service.Switch(self.home, self.new, delay=0, wait=1).run()
+        self.assertEqual((os.readlink(current), (self.home / "config.json").read_text()), (str(self.old), text))
+
     def test_a_stopped_root_can_be_switched(self):
         root, launcher = self.host_root()
         subprocess.run([service.sys.executable, str(self.old / "scripts/stead-service"), "stop", "--root", str(root)], check=True)

@@ -49,7 +49,7 @@ latest_release() {
   local list url
   list=$(curl -fsSL --proto '=https' --retry 3 "https://api.github.com/repos/nickspopov/stead/releases?per_page=100") ||
     fail "cannot read the list of releases from api.github.com. Check the internet connection, try again later, or name a release with --version TAG."
-  url=$(printf '%s\n' "$list" | grep -oE "\"browser_download_url\": *\"$1/v[0-9][^\"/]*/$2\"" | cut -d'"' -f4 | sort -V | tail -n 1) ||
+  url=$(printf '%s\n' "$list" | grep -oE "\"browser_download_url\": *\"${1//./\\.}/v[0-9][^\"/]*/${2//./\\.}\"" | cut -d'"' -f4 | sort -V | tail -n 1) ||
     fail "no published release has $2 yet."
   printf '%s\n' "${url%/*}"
 }
@@ -77,7 +77,7 @@ main() {
   free=$(df -Pk "$releases" | awk 'NR == 2 { print $4 }')
   [ "$free" -ge 1500000 ] || fail "not enough free disk space: 1.5 GB needed, $((free / 1000)) MB free."
   # An installation killed before its cleanup leaves this directory behind.
-  find "$releases" -maxdepth 1 -name '.install-*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
+  find "$releases" -maxdepth 1 -type d -name '.install-??????' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
   staging=$(mktemp -d "$releases/.install-XXXXXX")
   trap 'rm -rf "$staging"' EXIT
   trap 'exit 130' INT TERM HUP
@@ -91,7 +91,7 @@ main() {
     fi
     # Not cp: it copies the quarantine mark of a browser download, and tar would put that on every program.
     # They are not notarized, so macOS would refuse them, though the user chose to run this installer.
-    cat "$from" >"$staging/$name"
+    cat <"$from" >"$staging/$name"
   else
     local base=https://github.com/nickspopov/stead/releases/download
     if [ -n "$version" ]; then base="$base/$version"; else base=$(latest_release "$base" "$name"); fi
@@ -102,7 +102,7 @@ main() {
   fi
   sum=$(printf %s "$sum" | tr 'A-F' 'a-f')
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || fail "the checksum is not a SHA-256 value: $sum"
-  [ "$(shasum -a 256 "$staging/$name" | cut -d' ' -f1)" = "$sum" ] || fail "the archive does not match its checksum. It is damaged or not the published one; nothing was installed."
+  [ "$(shasum -a 256 <"$staging/$name" | cut -d' ' -f1)" = "$sum" ] || fail "the archive does not match its checksum. It is damaged or not the published one; nothing was installed."
   echo "Checksum verified. Unpacking..."
   mkdir "$staging/unpacked"
   tar -xzf "$staging/$name" -C "$staging/unpacked" || fail "cannot unpack the archive."
