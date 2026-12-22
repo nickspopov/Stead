@@ -153,11 +153,23 @@ class SetupTest(unittest.TestCase):
             self.install(release)
         self.assertEqual(os.readlink(current), str(elsewhere))
         current.unlink()
+        (self.releases / "mine").mkdir()
+        current.symlink_to(self.releases / "mine")
+        with self.assertRaisesRegex(setup.Stop, "not a link to a Stead release"):
+            self.install(release)
+        current.unlink()
         self.root.mkdir()
         (self.root / "agents").symlink_to(elsewhere)
-        with self.assertRaisesRegex(setup.Stop, "Move it away"):
-            self.install(release)
-        self.assertEqual(list(elsewhere.iterdir()), [])
+        for profile in (False, True):
+            if profile:
+                (elsewhere / "default").mkdir()
+                (elsewhere / "default/config.json").write_text("{}")
+                (self.root / "host.json").write_text('{"repository":"/gone"}')
+            with self.subTest(profile=profile), self.assertRaisesRegex(setup.Stop, "agents is not a folder that Stead made"):
+                self.install(release)
+            self.assertEqual((sorted(p.name for p in self.root.iterdir()), self.calls), (["agents", "host.json"] if profile else ["agents"], []))
+            self.assertFalse(os.path.lexists(current))
+        (self.root / "host.json").unlink()
         (self.root / "agents").unlink()
         (self.root / "agents/.install").mkdir(parents=True)
         (self.root / "agents/.install/note").write_text("mine")
@@ -218,12 +230,12 @@ class SetupTest(unittest.TestCase):
         agent.write_text("{}")
         with self.assertRaisesRegex(setup.Stop, "no installer made"):
             self.install(release)
-        for text in ("{", "[]", "{}", '{"repository":"relative"}', '{"repository":3}', '{"repository":"/x","python":123}', '{"repository":"/x","web":[1]}'):
+        for text in ("{", "[]", "{}", '{"repository":"relative"}', '{"repository":3}', '{"repository":"/x","python":123}', '{"repository":"/x","web":[1]}', '{"repository":"/x","web":false}'):
             (self.root / "host.json").write_text(text)
             with self.subTest(text=text), self.assertRaisesRegex(setup.Stop, "not a valid host configuration"):
                 self.install(release)
             self.assertEqual((self.root / "host.json").read_text(), text)
-        agent.unlink()
+        shutil.rmtree(agent.parent)
         for host, archive in ({"repository": "/my/release"}, False), ({"repository": str(release)}, True):
             (self.root / "host.json").write_text(json.dumps(host))
             if archive:
@@ -231,6 +243,7 @@ class SetupTest(unittest.TestCase):
             with self.subTest(host=host), self.assertRaisesRegex(setup.Stop, "no agent to update"):
                 self.install(release)
             self.assertEqual(self.host(), host)
+        agent.parent.mkdir()
         agent.write_text("{}")
         (self.root / "host.json").write_text(json.dumps({"repository": str(release)}))
         (self.home / ".local/share/stead/current").mkdir()
@@ -306,6 +319,31 @@ class SetupTest(unittest.TestCase):
             listing = ""
             self.assertEqual(setup.unused_releases(self.root, (new, old)), [])
         self.assertTrue(idle.is_dir())
+
+    def test_a_repeat_keeps_an_address_that_is_not_available_yet(self):
+        release = self.release("a" * 40)
+        for agent, listen in (("coder", "127.0.0.1:9999"), ("default", "100.100.1.1:9999")):
+            with self.subTest(agent=agent):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.installed(release, web={"listen": listen})
+                (self.root / "agents/default").rename(self.root / "agents" / agent)
+                self.web_error = [listen]
+                self.assertIn("not available now", self.install(release))
+                self.assertEqual(self.host()["web"]["listen"], listen)
+
+    def test_update_through_the_current_link_keeps_the_previous_release(self):
+        old, new = self.release("a" * 40, "v0.2.9-alpha"), self.release("b" * 40, "v0.2.10-alpha")
+        current = self.home / ".local/share/stead/current"
+        current.symlink_to(old)
+        self.installed(current)
+
+        def update(*_):
+            service.point_symlink(current, new)
+            return self.status()
+
+        with mock.patch.object(setup, "update", update), mock.patch.object(setup, "report_unused") as report:
+            self.install(new)
+        self.assertEqual(report.call_args.args, (self.root, (new, old)))
 
     def test_older_release_is_refused(self):
         old, new = self.release("a" * 40, "v0.2.10-alpha"), self.release("b" * 40, "v0.2.9-alpha")

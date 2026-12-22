@@ -10,7 +10,7 @@
 - `stead chat` on an agent under a host root uses the root's provider logins, where `stead auth login` saves them, not a separate file in the agent home.
 - `stead web token` for an agent under a host root uses the root's tokens, the only ones the host accepts. Without `--root` it used to write a token file in the agent home that nothing read.
 - `stead-service switch --root` without `--launcher` rewrites the launchd job to run through `~/.local/share/stead/current`. If the job runs a launcher script, `switch` now asks for `--launcher` before it stops anything. A stopped host can be switched too.
-- `stead-service switch` changes the configuration last. If it dies half-way, repeat the same command. The receipt field `install_skipped` is now `job`.
+- `stead-service switch` changes the configuration last. If it dies before that, repeat the same command; if `repository` already names the new release, start the service. The receipt field `install_skipped` is now `job`.
 - `stead desktop` no longer mistakes another user's open Stead window for yours.
 
 ### Added

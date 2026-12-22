@@ -50,12 +50,14 @@ Run the install command again. If there is a newer release, it backs up `~/.stea
 
 ### Uninstall
 
+If the installer said that it left an app or a `stead` command of yours unchanged, leave that one out of the second line.
+
 ```sh
-~/.local/bin/stead host uninstall    # stops the service and removes it from login
+~/.local/share/stead/current/bin/stead host uninstall    # stops the service and removes it from login
 rm -rf ~/Applications/Stead.app ~/.local/bin/stead ~/.local/share/stead
 ```
 
-Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. If the installer reported that it left an app or a `stead` command of yours unchanged, do not delete that one. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
+Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
 
 ## Features
 

@@ -104,7 +104,11 @@ def profiles(root):
 
 def read_host(root):
     """host.json, or None where nothing was ever installed. Refuses what stead host would refuse, before any change."""
-    path = root / "host.json"
+    path, agents = root / "host.json", root / "agents"
+    if agents.is_symlink() or (os.path.lexists(agents / "default") and not (agents / "default/config.json").is_file()):
+        # The backup before an update copies a link, not what it leads to.
+        raise Stop(f"{agents if agents.is_symlink() else agents / 'default'} is not a folder that Stead made. Your agents and settings were not changed; "
+                   "put a real folder there or move it away, and run the installer again.")
     if not os.path.lexists(path):
         if profiles(root) or (root / "config.json").exists():
             raise Stop(f"{root} holds an agent that no installer made (it has no host.json). Your agents and settings were not changed. "
@@ -112,7 +116,7 @@ def read_host(root):
         return None
     try:
         config = json.loads(path.read_text())
-        web = config.get("web") or {}
+        web = {} if config.get("web") is None else config["web"]
         texts = [config.get(key) for key in ("python", "node", "bridgeScript", "claudeCommand", "agyCommand", "defaultAgent")]
         texts += [web.get("listen"), web.get("origin")]
         if os.path.isabs(config["repository"]) and all(isinstance(text, (str, type(None))) for text in texts):
@@ -207,8 +211,6 @@ def create_agent(root, release):
     """Build the first agent aside and rename it into place."""
     agents = root / "agents"
     agents.mkdir(mode=0o700, exist_ok=True)
-    if agents.is_symlink() or os.path.lexists(agents / "default"):
-        raise Stop(f"{agents if agents.is_symlink() else agents / 'default'} exists, but is not an agent this installer made. Move it away and run the installer again.")
     staging = Path(tempfile.mkdtemp(prefix=".install-", dir=agents))
     try:
         result = run(release / "bin/stead", "init", "--home", staging, "--provider", "anthropic", "--model", MODELS["anthropic"])
@@ -232,7 +234,7 @@ def settle_new_port(root, release, restart=False):
     """Another program may take the chosen port before the host does: choose again."""
     status = ensure_service(root, release, restart)
     for _ in range(3):
-        if not web_status(status).get("error"):
+        if not web_status(status).get("error") or not re.fullmatch(r"127\.0\.0\.1:\d+", web_listen(read_host(root)) or ""):
             break
         config = read_host(root)
         config["web"]["listen"] = f"127.0.0.1:{free_port(int(web_listen(config).rsplit(':', 1)[1]) + 1)}"
@@ -417,15 +419,12 @@ def open_app(app):
         say(f"Open it yourself: {app}")
 
 
-def on_path():
-    return str(Path.home() / ".local/bin") in os.environ.get("PATH", "").split(":")
-
-
 def stead_command():
     link, ours = Path.home() / ".local/bin/stead", service.current_link() / "bin/stead"
     if link.resolve() != ours.resolve():
         return shlex.quote(str(ours))  # the user has another program under that name
-    return "stead" if on_path() else "~/.local/bin/stead"
+    found = shutil.which("stead")
+    return "stead" if found and Path(found).resolve() == ours.resolve() else "~/.local/bin/stead"
 
 
 def summary(home, version, status):
@@ -456,7 +455,9 @@ def install(args, lock):
     config = read_host(root)
     releases = (current.parent / "releases").resolve()
     configured = Path(config["repository"]).resolve() if config else release
-    if os.path.lexists(current) and not (current.is_symlink() and (current.resolve() == configured or current.resolve().parent == releases)):
+    target = current.resolve()
+    ours = target == configured or target.parent == releases and (release_info(target) or not target.exists())
+    if os.path.lexists(current) and not (current.is_symlink() and ours):
         raise Stop(f"{current} exists and is not a link to a Stead release. Your agents and settings were not changed; move it away and run the installer again.")
     if config and not profiles(root) and (configured.parent != releases or (root / "archive").exists()):
         # An interrupted first installation looks different: it names one of our releases and has no archive.
@@ -471,15 +472,16 @@ def install(args, lock):
             if edits:
                 service.replace_text(root / "host.json", json.dumps({**config, **edits}, indent=2) + "\n")
             service.point_symlink(current, release)
-            started = (root / "agents/default/state.sqlite").exists()  # else an interrupted first run chose the port
-            status = (ensure_service if started else settle_new_port)(root, release, restart=bool(edits))
+            # Only the installer's own agent, never started: an interrupted first run chose the port.
+            new = profiles(root) == [root / "agents/default"] and not (root / "agents/default/state.sqlite").exists()
+            status = (settle_new_port if new else ensure_service)(root, release, restart=bool(edits))
         elif not all((old / name).is_file() for name in ("scripts/stead-service", "bin/stead")):
             reinstall(root, release, config, edits)
             service.point_symlink(current, release)
             status = ensure_service(root, release, restart=True)
         else:
             status, updated = update(root, release, config, edits, lock), True
-            report_unused(root, (release, old.resolve()))
+            report_unused(root, (release, configured))
     if not updated:
         for warning in service.install_entry_points(release):
             say("Note:", warning)
