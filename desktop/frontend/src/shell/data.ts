@@ -7,8 +7,8 @@ import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
 import { markShown, unseen } from "../state/attention";
-import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
-import { homeScope } from "../state/pins";
+import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
+import { handOverPins } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
 import { announce, archivesOpen, attentive, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
@@ -97,6 +97,9 @@ async function readList(store: ProfileStore): Promise<void> {
     }
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
+    }
+    if (info.value?.capabilities.includes("conversation.pin")) {
+      void handOverPins(store.profileId);
     }
   } catch (err) {
     report(store, err);

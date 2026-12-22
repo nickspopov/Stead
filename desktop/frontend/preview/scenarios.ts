@@ -4,7 +4,6 @@
 import type { Attention, Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
 import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
 import { bt, Daemon, profileId, type Spec } from "./fixture";
-import { togglePin } from "../src/state/pins";
 import type { Phase } from "./host";
 import type { QueueItem } from "../src/work/api";
 import type { Board, BoardData } from "../src/board/api";
@@ -380,12 +379,12 @@ function navigationScenario(): Scenario {
     { id: profileId, name: "Atlas", mode: "harness", state: "running", model: "anthropic/claude-opus-5-5" },
     { id: "juniper", name: "Juniper", mode: "harness", state: "running", model: "openai-codex/gpt-6-astra" },
   ];
+  ["c-yesterday", "c-slack-dm"].forEach((id, i) => (s.daemon.conversations.get(id)!.meta.pinned = i + 1));
   return {
     ...s,
     selected: "c-release",
     open: "",
     profiles,
-    after: () => ["c-yesterday", "c-slack-dm"].forEach((id) => togglePin(profileId, id)),
   };
 }
 

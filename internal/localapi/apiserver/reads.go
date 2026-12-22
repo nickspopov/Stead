@@ -121,7 +121,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -257,7 +257,7 @@ func (s *server) project(ctx context.Context, view store.ConversationView, origi
 		}
 		return c
 	}
-	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild, Background: view.Background, BackgroundSince: nsTime(view.BackgroundSinceNS), BackgroundClearedAt: nsTime(view.BackgroundClearedNS)}
+	c := localapi.Conversation{ID: view.ID, Origin: origin, Writable: origin != localapi.OriginChild, Background: view.Background, BackgroundSince: nsTime(view.BackgroundSinceNS), BackgroundClearedAt: nsTime(view.BackgroundClearedNS), Pinned: view.PinOrder}
 	if item, ok := catalog[view.ID]; ok {
 		c.Name, c.CWD = item.Name, item.CWD
 	}

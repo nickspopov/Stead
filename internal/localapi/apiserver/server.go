@@ -157,6 +157,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations/{id}/messages/{mid}/attachments/{index}/path": s.messageFilePath,
 
 		"GET /jobs/{id}/occurrences": s.occurrences,
+		"POST /pins/import":          s.importPins,
 		"GET /reminders":             s.reminders,
 		"GET /search":                s.search,
 		"GET /memory/search":         s.memorySearch,

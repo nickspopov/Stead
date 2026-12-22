@@ -220,6 +220,18 @@ test("quiet events add nothing and mark nothing; a local reply event refreshes, 
   expect(keys().at(-1)).toBe("m:12");
 });
 
+test("a reply rendered while the window is not focused is seen once it gets the focus", async () => {
+  all = [input(1, "Hi", "replied"), final(2, 1, "Hello.")];
+  list({ message_id: 2, action_seq: 0 });
+  attentive.value = false;
+  await mount();
+  expect(keys()).toEqual(["m:1", "f:2"]);
+  expect(attention("default", id)).toBe("unread");
+  await act(() => void (attentive.value = true));
+  await flush();
+  expect(attention("default", id)).toBeNull();
+});
+
 test("a Slack reply never moves the local watermark", async () => {
   list({ message_id: 0, action_seq: 8 });
   expect(attention("default", id)).toBe("unread");

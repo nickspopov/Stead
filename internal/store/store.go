@@ -245,6 +245,7 @@ func ensureConversationColumns(tx *sql.Tx) error {
 	for _, column := range []struct{ name, definition string }{
 		{"background_since", "INTEGER"},
 		{"background_cleared_ns", "INTEGER"},
+		{"pin_order", "INTEGER"},
 	} {
 		if !columns[column.name] {
 			if _, err := tx.Exec("ALTER TABLE conversations ADD COLUMN " + column.name + " " + column.definition); err != nil {

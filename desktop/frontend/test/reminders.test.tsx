@@ -28,7 +28,6 @@ const { groupConversations } = await import("../src/shell/sidebar");
 const { notice } = await import("../src/shell/notice");
 const { attention, markShown, unseen } = await import("../src/state/attention");
 const { reading, readingKey } = await import("../src/transcript/reading");
-const { togglePin } = await import("../src/state/pins");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
 
 const now = Date.parse("2026-12-21T12:00:00Z");
@@ -52,10 +51,9 @@ afterEach(() => {
 });
 
 test("a due reminder keeps every kind of conversation in Needs you; the Resident keeps its row", () => {
-  togglePin("default", "pinned");
   const list = [
     conv("resident", { resident: { mode: "on", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } }, reminders: due }),
-    conv("pinned", { reminders: due }),
+    conv("pinned", { pinned: 1, reminders: due }),
     conv("selected", { reminders: due }),
     conv("running", { active: true, reminders: due }),
     conv("background", { background: true, reminders: due }),

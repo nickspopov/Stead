@@ -182,6 +182,8 @@ export interface Conversation {
   background?: boolean;
   /** ISO timestamp when the conversation entered Background; absent when not in Background. */
   background_since?: string;
+  /** Place among the pinned conversations, lowest first; absent when not pinned. */
+  pinned?: number;
   /** What the owner has not seen on any device; {} when nothing. Absent on subagents, archives and older hosts. */
   attention?: Attention;
   /** Due reminders waiting for the owner's answer, oldest showing first; opening the conversation does not clear them. */

@@ -4,7 +4,6 @@ import type { Conversation } from "../src/bridge/types";
 import { BACKGROUND_WINDOW_MS, ConversationList, groupConversations, inBackgroundSection } from "../src/shell/sidebar";
 import { info, invalidateList, listKey, listsLoaded, refreshList } from "../src/shell/data";
 import { attention } from "../src/state/attention";
-import { togglePin } from "../src/state/pins";
 import { defaults, prefs, setPref } from "../src/state/prefs";
 import { activeProfileId, profileStore, profiles } from "../src/state/profile";
 
@@ -95,8 +94,7 @@ describe("Background conversations", () => {
 
   it("lets Background take precedence over Pin while background=true and restores Pin on move out", () => {
     const fixedNow = Date.parse("2026-12-21T12:00:00Z");
-    const c = conv({ id: "c-pin-bg", name: "Pinned worker", background: true, background_since: new Date(fixedNow).toISOString(), active: true, last_activity_at: new Date(fixedNow).toISOString() });
-    togglePin("default", c.id);
+    const c = conv({ id: "c-pin-bg", name: "Pinned worker", pinned: 1, background: true, background_since: new Date(fixedNow).toISOString(), active: true, last_activity_at: new Date(fixedNow).toISOString() });
 
     const groupsBg = groupConversations("default", [c], null, fixedNow);
     expect(groupsBg.map((g) => g.label)).toEqual(["Background"]);

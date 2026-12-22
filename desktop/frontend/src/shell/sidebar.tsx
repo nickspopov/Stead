@@ -3,7 +3,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { generation } from "../bridge/events";
-import type { Conversation, Profile } from "../bridge/types";
+import type { Conversation, Profile, Receipt } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
@@ -20,7 +20,6 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
-import { togglePin, pinned } from "../state/pins";
 import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
@@ -214,7 +213,7 @@ export function inBackgroundSection(c: Conversation, now = Date.now()): boolean 
  */
 export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
   const resident = list.filter((c) => c.resident);
-  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident && !c.background && !c.reminders?.length) ?? []);
+  const pins = list.filter((c) => c.pinned && !c.resident && !c.background && !c.reminders?.length).sort((a, b) => a.pinned! - b.pinned!);
   const groups: Group[] = [
     { label: "Resident", rows: resident },
     { label: "Pinned", rows: pins },
@@ -246,41 +245,55 @@ export function groupConversations(profileId: string, list: Conversation[], sele
 /** pinnable: a root conversation of the list; the Resident is always first, imported history and subagents are not in the list. */
 export const pinnable = (c: Conversation) => !c.resident && !isArchive(c.id) && c.origin !== "child";
 
-export function togglePinned(store: ProfileStore, c: Conversation): void {
-  announce(`${togglePin(store.profileId, c.id) ? "Pinned" : "Unpinned"} ${conversationTitle(c)}`);
-}
-
-export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
-  if (!pinnable(c)) {
-    return [];
-  }
-  const on = pinned(store.profileId).includes(c.id);
-  return [{ id: "pin", icon: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
-}
-
-function backgroundBlock(): string {
+/** listBlock is why the list cannot be changed now, "" when it can. */
+function listBlock(): string {
   const p = profiles.value.find((x) => x.id === activeProfileId.value);
   return mutationBlock.value || (p && stateOf(p) !== "running" ? `${p.name} is ${stateOf(p)}.` : "");
 }
 
-export async function toggleBackground(store: ProfileStore, c: Conversation): Promise<void> {
-  if (!pinnable(c) || backgroundBlock()) {
-    return;
-  }
-  const next = !c.background;
+/** changeRow sends a change of one conversation's place in the list and rereads the list; it announces the outcome. */
+async function changeRow(store: ProfileStore, send: () => Promise<Receipt>, done: string, failed: string): Promise<void> {
   try {
-    const receipt = await bridge.SetConversationBackground(store.profileId, bridge.requestID(), c.id, next);
+    const receipt = await send();
     if (receipt.status === "rejected") {
-      announce(receipt.detail || "Could not update Background setting");
+      announce(receipt.detail || failed);
       return;
     }
-    announce(`${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`);
+    announce(done);
     await refreshList(store);
   } catch (err) {
     if (!bridge.isStale(err)) {
-      announce((err as { message?: string })?.message || "Could not update Background setting");
+      announce((err as { message?: string })?.message || failed);
     }
   }
+}
+
+const canPin = () => (info.value?.capabilities ?? []).includes("conversation.pin");
+
+export async function togglePinned(store: ProfileStore, c: Conversation): Promise<void> {
+  const block = canPin() ? listBlock() : "Pins need a newer host.";
+  if (block) {
+    announce(block);
+    return;
+  }
+  const next = !c.pinned;
+  await changeRow(store, () => bridge.PinConversation(store.profileId, bridge.requestID(), c.id, next), `${next ? "Pinned" : "Unpinned"} ${conversationTitle(c)}`, "Could not change the pin");
+}
+
+export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
+  if (!pinnable(c) || !canPin()) {
+    return [];
+  }
+  return [{ id: "pin", icon: "pin", label: c.pinned ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", disabled: !!listBlock(), onSelect: () => void togglePinned(store, c) }];
+}
+
+export async function toggleBackground(store: ProfileStore, c: Conversation): Promise<void> {
+  if (!pinnable(c) || listBlock()) {
+    return;
+  }
+  const next = !c.background;
+  const done = `${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`;
+  await changeRow(store, () => bridge.SetConversationBackground(store.profileId, bridge.requestID(), c.id, next), done, "Could not update Background setting");
 }
 
 export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[] {
@@ -292,7 +305,7 @@ export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[
       id: "background",
       icon: "layers",
       label: c.background ? "Move out of Background" : "Move to Background",
-      disabled: !!backgroundBlock(),
+      disabled: !!listBlock(),
       onSelect: () => void toggleBackground(store, c),
     },
   ];
