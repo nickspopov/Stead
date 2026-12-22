@@ -271,7 +271,7 @@ test("Web mode shows trusted host link bar and clears stale bar/port on error re
 test("board.html, preview/board.html, and dist/board.html preserve CSP, referrer, and identical loader script", async () => {
   const fsModule = "node:fs";
   const { readFileSync } = (await import(fsModule)) as { readFileSync(path: string, encoding: "utf8"): string };
-  const expectedCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+  const expectedCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'";
   const scripts: string[] = [];
   for (const file of ["board.html", "preview/board.html", "dist/board.html"]) {
     const html = readFileSync(file, "utf8");

@@ -25,14 +25,14 @@ export function boardRuntime(boot: BoardBoot): void {
   const filesPort: MessagePort | undefined = w.steadFilesPort; // this document's own, from board.html
   delete w.steadFilesPort;
   let fileSeq = 0;
-  const fileCalls = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  const fileCalls = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; pieces: Blob[] }>();
   /** A file call resolves with the host's result or rejects with an Error whose code says why. */
   const file = (op: string, args: Record<string, unknown>) =>
     new Promise<any>((resolve, reject) => {
       const id = ++fileSeq;
       if (!filesPort) throw Object.assign(new Error("files are not available here"), { code: "unavailable" });
       filesPort.postMessage({ id, op, args }); // throws, so rejects, for a value that cannot be sent
-      fileCalls.set(id, { resolve, reject });
+      fileCalls.set(id, { resolve, reject, pieces: [] });
     });
   window.addEventListener("message", (e) => {
     if (e.source !== up || !e.data || e.data.steadBoard !== 1) return;
@@ -47,11 +47,12 @@ export function boardRuntime(boot: BoardBoot): void {
     }
   });
   if (filesPort) {
-    filesPort.onmessage = ({ data: { id, result, error } }) => {
+    filesPort.onmessage = ({ data: { id, result, error, piece } }) => {
       const call = fileCalls.get(id);
+      if (piece) return void call?.pieces.push(new Blob([piece])); // out of this page's own memory at once
       fileCalls.delete(id);
       if (error) call?.reject(Object.assign(new Error(error.message), { code: error.code }));
-      else call?.resolve(result);
+      else call?.resolve(result?.type ? { path: result.path, blob: new Blob(call.pieces, { type: result.type }) } : result);
     };
   }
 
@@ -95,7 +96,7 @@ export function boardRuntime(boot: BoardBoot): void {
       watchers.push(listener);
       listener(data);
     },
-    /** files works with the text files of the folder the owner granted, by paths relative to it. */
+    /** files works with the folder the owner granted, by paths relative to it: with its text files, and with its media if the grant includes them. */
     files: {
       list: (path = "", options?: { recursive?: boolean }) => file("list", { path, recursive: !!options?.recursive }),
       read: (path: string) => file("read", { path }),
@@ -104,6 +105,9 @@ export function boardRuntime(boot: BoardBoot): void {
       create: (path: string, text = "") => file("create", { path, text }),
       rename: (path: string, to: string, version: string) => file("rename", { path, to, version }),
       remove: (path: string, version: string) => file("remove", { path, version }),
+      /** readMedia resolves with {path, blob} for URL.createObjectURL; the board calls URL.revokeObjectURL when it is done. */
+      readMedia: (path: string) => file("readMedia", { path }),
+      createPicture: (path: string, blob: Blob) => file("createPicture", { path, blob }),
     },
     templates: {} as Record<string, (el: HTMLElement, data: any) => void>,
   };
@@ -380,8 +384,24 @@ export function boardRuntime(boot: BoardBoot): void {
     configurable: false,
   });
   watch(document);
+  // An object URL keeps its file in memory, so the runtime ends those that the board
+  // left; WebKit can keep the document itself until it next collects garbage.
+  const { createObjectURL, revokeObjectURL } = URL;
+  const objectURLs = new Set<string>();
+  URL.createObjectURL = (object) => {
+    const url = createObjectURL.call(URL, object);
+    objectURLs.add(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    objectURLs.delete(url);
+    revokeObjectURL.call(URL, url);
+  };
   // The parent replaces the frame when its document goes away (navigation away from the board).
-  window.addEventListener("pagehide", () => post({ type: "left" }));
+  window.addEventListener("pagehide", () => {
+    objectURLs.forEach((url) => revokeObjectURL.call(URL, url));
+    post({ type: "left" });
+  });
   w.SteadBoard = board;
 
   const lookup = (path: string) => path.split(".").reduce((v: any, k) => (v == null || !Object.hasOwn(v, k) ? undefined : v[k]), data);

@@ -3,6 +3,7 @@ package localclient
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,6 +45,16 @@ func (c *Client) BoardFiles(ctx context.Context, scope string, call localapi.Boa
 	var out json.RawMessage
 	err := c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/files"), nil, call, &out)
 	return out, err
+}
+
+// BoardMedia sends GET (read a media file) or POST (create a picture from body)
+// to a board's media route. Like Attachment it returns any status as it is.
+func (c *Client) BoardMedia(ctx context.Context, method, scope string, query url.Values, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://stead"+c.scoped("/boards/"+url.PathEscape(scope)+"/media")+"?"+query.Encode(), body)
+	if err != nil {
+		return nil, err
+	}
+	return c.http.Do(request)
 }
 
 // BoardAction admits an owner click in a board as input to its conversation.

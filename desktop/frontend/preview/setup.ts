@@ -227,7 +227,7 @@ install(daemon, {
   AnswerBoardAccess: (_p, scope: string, _id: string, action: string) => {
     const b = scenario.boards![scope];
     const { request, grant } = b.files ?? {};
-    scenario.boards![scope] = { ...b, files: action === "allow" ? { grant: request } : action === "refuse" ? { grant, request: { ...request!, refused: true } } : { request } };
+    scenario.boards![scope] = { ...b, files: action.startsWith("allow") ? { grant: request } : action === "refuse" ? { grant, request: { ...request!, refused: true } } : { request } };
     return {};
   },
   BoardFiles: (_p, _scope: string, _revision: number, _grant: string, op: string) => (op === "list" ? { entries: [{ path: "v1.md", type: "file", size: 120, modified: new Date().toISOString() }, { path: "v2.md", type: "file", size: 80, modified: new Date().toISOString() }], truncated: false } : {}),

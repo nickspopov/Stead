@@ -108,7 +108,7 @@ const liveData = (scope: string) => {
   return { version: String(done), data: { queue: { done, total: 40 }, host: "m1" }, sources: { $: { updated_at: new Date().toISOString() } } };
 };
 
-export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html, files: { ...notes, files: { request: asked } }, "files-granted": { ...notes, files: { grant: asked } } };
+export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html, files: { ...notes, files: { request: asked } }, "files-granted": { ...notes, files: { grant: asked } }, "files-media": { ...notes, files: { request: { ...asked, media: true, reason: "Show the pictures in the release notes." }, grant: { ...asked, id: "g1" } } } };
 
 function boardScenario(kind: string): Scenario {
   const d = new Daemon();
@@ -122,5 +122,5 @@ function boardScenario(kind: string): Scenario {
 }
 
 export const boardScenarios: Record<string, () => Scenario> = Object.fromEntries(
-  ["questionnaire", "kanban", "todo", "actions", "options", "html", "files", "files-granted", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
+  ["questionnaire", "kanban", "todo", "actions", "options", "html", "files", "files-granted", "files-media", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
 );

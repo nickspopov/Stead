@@ -19,7 +19,7 @@ const CodeUnauthorized = "unauthorized"
 
 // BoardCSP is the board frame's policy (desktop/frontend/src/board/document.ts
 // boardCSP) plus the sandbox the page gives the frame.
-const BoardCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
+const BoardCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"
 
 // DefaultRecheck is how often an open event stream re-verifies its credential.
 const DefaultRecheck = 10 * time.Second

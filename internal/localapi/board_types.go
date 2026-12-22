@@ -24,7 +24,8 @@ type Board struct {
 	Name           string          `json:"name,omitempty"`
 	Live           bool            `json:"live,omitempty"`
 	// Files is the board's file access {request?, grant?}, each {id, folder, mode, reason, at}
-	// with mode "read" or "read-write"; a refused request has refused: true.
+	// with mode "read" or "read-write" and media: true if pictures, video and audio are
+	// included; a refused request has refused: true.
 	Files json.RawMessage `json:"files,omitempty"`
 }
 
@@ -55,7 +56,9 @@ type BoardStateRequest struct {
 type BoardAccessRequest struct {
 	// ID is the id of the request (allow, refuse) or grant (revoke) the owner
 	// was shown; a conflict means it has changed.
-	ID     string `json:"id"`
+	ID string `json:"id"`
+	// Action is allow, allow-media (for a request with media: true, so that a page
+	// which does not show media cannot allow it), refuse or revoke.
 	Action string `json:"action"`
 }
 
@@ -69,6 +72,11 @@ type BoardFilesRequest struct {
 	Op   string          `json:"op"`
 	Args json.RawMessage `json:"args"`
 }
+
+// BoardMediaHeader is the response header of GET /boards/{scope}/media, the JSON
+// {type, size, version} of the file whose piece the body is. The route's own
+// Content-Type never lets a file run as a document.
+const BoardMediaHeader = "Stead-Media"
 
 // BoardActionRequest is POST /boards/{scope}/action: an owner click inside the
 // board, admitted as follow_up input to the board's conversation.

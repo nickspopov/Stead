@@ -10,10 +10,10 @@ import { relative } from "../shell/time";
 import { IconButton } from "../ui/Button";
 import { Spinner } from "../ui/labels";
 import { BoardAccessControl } from "./access";
-import { callBoardFiles, readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
+import { callBoardFiles, callBoardMedia, readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
 import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
-import { fileBridge } from "./files";
+import { fileBridge, mediaOps } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
 import { activationGuard, boardTick, markSeen } from "./state";
 
@@ -212,10 +212,11 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
       void OpenBoardURL(url).catch((err: { message?: string }) => announce(err?.message ?? "The link could not be opened."));
     };
     const shownGrant = grant.current;
-    const files = fileBridge((op, args) => {
+    const files = fileBridge((op, args, signal, piece) => {
       if (!shownGrant) return Promise.reject({ code: "no_access", message: "the owner has not given this board access to a folder" });
+      if (mediaOps.has(op)) return callBoardMedia(profileId, scope, revision, shownGrant, op, args, signal, piece);
       return callBoardFiles(profileId, scope, revision, shownGrant, op, args);
-    }, (message) => filesPort?.postMessage(message));
+    }, (message, transfer = []) => filesPort?.postMessage(message, transfer));
     const save = () => {
       timer = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,7 +86,8 @@ func (t *boardFilesTest) allow(key, dir, mode string, target map[string]any) *bo
 		t.Fatalf("request %v", got)
 	}
 	access, _ := t.access(key)
-	if err := t.e.AnswerBoardAccess(context.Background(), key, access.Request.ID, "allow"); err != nil {
+	action := map[bool]string{false: "allow", true: "allow-media"}[access.Request.Media]
+	if err := t.e.AnswerBoardAccess(context.Background(), key, access.Request.ID, action); err != nil {
 		t.Fatal(err)
 	}
 	access, _ = t.access(key)
@@ -431,5 +434,225 @@ func TestBoardFileCallsAreLimitedPerBoardAndChecked(tt *testing.T) {
 	}
 	if _, code := t.call(t.parent, revision, grant.ID, "search", `{"query":"notes"}`); code != boardfiles.RateLimited {
 		t.Errorf("search after the burst: %q", code)
+	}
+}
+
+// media reads a media file whole and returns the error code; between runs after the first piece.
+func (t *boardFilesTest) media(revision int64, grant, path string, between func()) (int64, string) {
+	t.Helper()
+	var have int64
+	var version string
+	for {
+		m, err := t.e.BoardMedia(context.Background(), t.parent, revision, grant, path, have, version)
+		var refused *boardfiles.Error
+		if errors.As(err, &refused) {
+			return have, refused.Code
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if have, version = have+int64(len(m.Piece)), m.Version; have == m.Size {
+			return have, ""
+		}
+		if between != nil {
+			between()
+			between = nil
+		}
+	}
+}
+
+func (t *boardFilesTest) picture(revision int64, grant, path string) string {
+	t.Helper()
+	_, err := t.e.CreateBoardPicture(context.Background(), t.parent, revision, grant, path, 3, strings.NewReader("png"))
+	var refused *boardfiles.Error
+	if err != nil && !errors.As(err, &refused) {
+		t.Fatal(err)
+	}
+	if refused != nil {
+		return refused.Code
+	}
+	return ""
+}
+
+func TestAGrantForTextDoesNotCoverMedia(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	if err := os.WriteFile(filepath.Join(t.dir, "p.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	grant := t.allow(t.parent, t.dir, "read-write", nil)
+	board, err := t.e.ReadBoard(context.Background(), t.parent)
+	if err != nil || strings.Contains(string(board.Files), "media") {
+		t.Fatalf("a text grant must look like one from before media existed: %s %v", board.Files, err)
+	}
+	revision := board.Revision
+	if _, code := t.media(revision, grant.ID, "p.png", nil); code != boardfiles.TextOnly {
+		t.Errorf("read: %q", code)
+	}
+	if code := t.picture(revision, grant.ID, "new.png"); code != boardfiles.TextOnly {
+		t.Errorf("create: %q", code)
+	}
+	// The attempt puts the question before the owner, once; it gives nothing by itself.
+	asked, _ := t.access(t.parent)
+	if r := asked.Request; r == nil || !r.Media || r.Folder != t.dir || r.Mode != "read-write" || r.Reason != "" || r.ID == grant.ID || asked.Grant == nil || asked.Grant.Media {
+		t.Fatalf("%+v", asked)
+	}
+	if err := t.e.AnswerBoardAccess(context.Background(), t.parent, asked.Request.ID, "refuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := t.media(revision, grant.ID, "p.png", nil); code != boardfiles.TextOnly {
+		t.Errorf("read after a refusal: %q", code)
+	}
+	if again, _ := t.access(t.parent); again.Request.ID != asked.Request.ID || !again.Request.Refused {
+		t.Errorf("board code asks again after a refusal: %+v", again.Request)
+	}
+	// Asking is not enough either, and the text grant goes on.
+	ask := map[string]any{"folder": t.dir, "mode": "read-write", "media": true, "reason": "Show pictures"}
+	if got := t.must("board.request_files", ask); got["status"] != "pending" {
+		t.Fatal(got)
+	}
+	access, _ := t.access(t.parent)
+	if access.Request == nil || !access.Request.Media || access.Grant == nil || access.Grant.Media {
+		t.Fatalf("%+v", access)
+	}
+	if _, code := t.media(revision, grant.ID, "p.png", nil); code != boardfiles.TextOnly {
+		t.Errorf("read while asked: %q", code)
+	}
+	if _, code := t.call(t.parent, revision, grant.ID, "read", `{"path":"a.md"}`); code != "" {
+		t.Errorf("text while asked: %q", code)
+	}
+	// A page from before media would call this a request for text files.
+	if err := t.e.AnswerBoardAccess(context.Background(), t.parent, access.Request.ID, "allow"); !errors.Is(err, ErrBoardAccessChanged) {
+		t.Errorf("media allowed by a page that does not show it: %v", err)
+	}
+	if now, _ := t.access(t.parent); now.Grant.Media || now.Request == nil {
+		t.Errorf("%+v", now)
+	}
+	// The same question with and without media are two questions.
+	delete(ask, "media")
+	ask["folder"] = t.dir + "2"
+	t.must("board.request_files", ask)
+	before, _ := t.access(t.parent)
+	ask["media"] = true
+	t.must("board.request_files", ask)
+	if after, _ := t.access(t.parent); after.Request.ID == before.Request.ID {
+		t.Error("an open dialog for text would allow media")
+	}
+	// Once allowed, the shown document goes on with the same grant id.
+	wide := t.allow(t.parent, t.dir, "read-write", map[string]any{"media": true})
+	if wide.ID != grant.ID || !wide.Media {
+		t.Fatalf("%+v", wide)
+	}
+	if n, code := t.media(revision, grant.ID, "p.png", nil); n != 3 || code != "" {
+		t.Errorf("read: %d %q", n, code)
+	}
+	if code := t.picture(revision, grant.ID, "new.png"); code != "" {
+		t.Errorf("create: %q", code)
+	}
+	if got := t.must("board.request_files", map[string]any{"folder": t.dir, "mode": "read", "reason": "Less"}); got["status"] != "granted" {
+		t.Errorf("less than granted: %v", got)
+	}
+	// Less can still be put in its place, by the owner.
+	readOnly := t.allow(t.parent, t.dir+"2", "read", map[string]any{"media": true})
+	if code := t.picture(revision, readOnly.ID, "new.png"); code != boardfiles.ReadOnly {
+		t.Errorf("create with read access: %q", code)
+	}
+	if code := t.picture(revision, grant.ID, "new2.png"); code != boardfiles.NoAccess {
+		t.Errorf("create with an earlier grant: %q", code)
+	}
+}
+
+func TestAMediaTransferEndsWithItsGrantOrDocument(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	path := filepath.Join(t.dir, "v.mp4")
+	const size = 2*boardfiles.MediaPieceBytes + 1
+	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	media := map[string]any{"media": true}
+	for name, test := range map[string]struct {
+		end  func(grant string)
+		want string
+	}{
+		"revoke": {func(grant string) {
+			if err := t.e.AnswerBoardAccess(context.Background(), t.parent, grant, "revoke"); err != nil {
+				t.Fatal(err)
+			}
+		}, boardfiles.NoAccess},
+		"rewrite":        {func(string) { t.must("board.write", map[string]any{"html": "<p>y</p>"}) }, boardfiles.Stale},
+		"another folder": {func(string) { t.allow(t.parent, t.dir+"2", "read", media) }, boardfiles.NoAccess},
+		"clear":          {func(string) { t.must("board.clear", map[string]any{}) }, boardfiles.Stale},
+	} {
+		t.must("board.write", map[string]any{"html": "<p>" + name + "</p>"})
+		if access, _ := t.access(t.parent); access.Grant != nil {
+			if err := t.e.AnswerBoardAccess(context.Background(), t.parent, access.Grant.ID, "revoke"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		grant := t.allow(t.parent, t.dir, "read", media)
+		_, revision := t.access(t.parent)
+		if n, code := t.media(revision, grant.ID, "v.mp4", nil); n != size || code != "" {
+			t.Fatalf("whole: %d %q", n, code)
+		}
+		if n, code := t.media(revision, grant.ID, "v.mp4", func() { test.end(grant.ID) }); n != boardfiles.MediaPieceBytes || code != test.want {
+			t.Errorf("%s: %d bytes, %q", name, n, code)
+		}
+	}
+}
+
+func TestMediaCallsAreLimitedAndPicturesWhole(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	path := filepath.Join(t.dir, "v.mp4")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, (boardFileBurst+20)*boardfiles.MediaPieceBytes); err != nil {
+		t.Fatal(err)
+	}
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	grant := t.allow(t.parent, t.dir, "read-write", map[string]any{"media": true})
+	_, revision := t.access(t.parent)
+	if _, code := t.media(revision, grant.ID, "v.mp4", nil); code != "" {
+		t.Errorf("a large file is one call: %q", code)
+	}
+	if _, err := t.e.CreateBoardPicture(context.Background(), t.parent, revision, grant.ID, "cut.png", 9, strings.NewReader("png")); !strings.Contains(fmt.Sprint(err), boardfiles.Unavailable) {
+		t.Errorf("a picture that did not arrive whole: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(t.dir, "cut.png")); err == nil {
+		t.Error("a part of a picture was stored")
+	}
+	t.e.boardFileRates[boardKey(t.parent)] = boardRate{at: time.Now()}
+	if _, code := t.media(revision, grant.ID, "v.mp4", nil); code != boardfiles.RateLimited {
+		t.Errorf("read without an allowance: %q", code)
+	}
+	t.e.boardFileRates[boardKey(t.parent)] = boardRate{at: time.Now()}
+	if code := t.picture(revision, grant.ID, "p.png"); code != boardfiles.RateLimited {
+		t.Errorf("create without an allowance: %q", code)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestNoPictureFollowsARevocationDuringItsUpload(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	grant := t.allow(t.parent, t.dir, "read-write", map[string]any{"media": true})
+	_, revision := t.access(t.parent)
+	body := readerFunc(func(p []byte) (int, error) {
+		if err := t.e.AnswerBoardAccess(context.Background(), t.parent, grant.ID, "revoke"); err != nil {
+			t.Fatal(err)
+		}
+		return copy(p, "png"), io.EOF
+	})
+	_, err := t.e.CreateBoardPicture(context.Background(), t.parent, revision, grant.ID, "new/late.png", 3, body)
+	var refused *boardfiles.Error
+	if !errors.As(err, &refused) || refused.Code != boardfiles.NoAccess {
+		t.Errorf("create: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(t.dir, "new")); err == nil {
+		t.Error("something was written after the revocation")
 	}
 }

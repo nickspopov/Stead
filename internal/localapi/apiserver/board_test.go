@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,5 +335,135 @@ func TestBoardFilesThroughTheLocalAPI(t *testing.T) {
 	}
 	if code := call(1, "list", map[string]any{}, nil); code != boardfiles.NoAccess {
 		t.Errorf("after revoke: %q", code)
+	}
+}
+
+func TestBoardMediaThroughTheLocalAPI(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	conv := createLocal(t, d, "board-media", "")
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = boardfiles.MediaPieceBytes + 3
+	for name, content := range map[string]string{"x.svg": "<svg onload=alert(1)/>", "v.mp4": ""} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(filepath.Join(folder, "v.mp4"), size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.host.Engine.BoardCall(ctx, conv, "board.write", json.RawMessage(`{"html":"<p>x</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"folder": folder, "mode": "read-write", "media": true, "reason": "Show"})
+	if _, err := d.host.Engine.BoardCall(ctx, conv, "board.request_files", raw); err != nil {
+		t.Fatal(err)
+	}
+	var files struct {
+		Request, Grant *struct {
+			ID    string
+			Media bool
+		}
+	}
+	read := func() {
+		t.Helper()
+		board, err := d.client.Board(ctx, conv)
+		if err == nil {
+			err = json.Unmarshal(board.Files, &files)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if err := d.client.AnswerBoardAccess(ctx, conv, localapi.BoardAccessRequest{ID: files.Request.ID, Action: "allow-media"}); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if !files.Grant.Media {
+		t.Fatal("the page cannot see that media is granted")
+	}
+	version := ""
+	call := func(method, revision, path, size, body string) (*http.Response, string) {
+		t.Helper()
+		response, err := d.client.BoardMedia(ctx, method, conv, url.Values{"revision": {revision}, "grant": {files.Grant.ID}, "path": {path}, map[string]string{"GET": "offset", "POST": "size"}[method]: {size}, "version": {version}}, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { response.Body.Close() })
+		if response.StatusCode == http.StatusOK {
+			return response, ""
+		}
+		var refused localapi.Error
+		if err = json.NewDecoder(response.Body).Decode(&refused); err != nil {
+			t.Fatal(err)
+		}
+		return response, refused.Code
+	}
+	response, code := call("GET", "1", "x.svg", "0", "")
+	if body, _ := io.ReadAll(response.Body); code != "" || string(body) != "<svg onload=alert(1)/>" {
+		t.Fatalf("%q %q", code, body)
+	}
+	// Whatever a file is, a browser that is led to this URL must not run it here.
+	for name, want := range map[string]string{"Content-Type": "application/octet-stream", "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff",
+		"Content-Security-Policy": "sandbox; default-src 'none'", "Cache-Control": "no-store", "Content-Length": "22"} {
+		if got := response.Header.Get(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	type about struct {
+		Type, Version string
+		Size          int64
+	}
+	var svg about
+	if err := json.Unmarshal([]byte(response.Header.Get(localapi.BoardMediaHeader)), &svg); err != nil || svg.Type != "image/svg+xml" || svg.Size != 22 || svg.Version == "" {
+		t.Errorf("%+v %v", svg, err)
+	}
+	if _, code = call("POST", "1", "new.png", "3", "png"); code != "" {
+		t.Errorf("create: %q", code)
+	}
+	for _, test := range []struct{ want, method, revision, path, size, body string }{
+		{boardfiles.Stale, "GET", "2", "x.svg", "0", ""},
+		{boardfiles.Invalid, "GET", "1", "../x.svg", "0", ""},
+		{boardfiles.NotFound, "GET", "1", "none.png", "0", ""},
+		{boardfiles.NotMedia, "GET", "1", "x.md", "0", ""},
+		{localapi.CodeInvalidRequest, "GET", "x", "x.svg", "0", ""},
+		{localapi.CodeInvalidRequest, "GET", "1", "x.svg", "", ""},
+		{boardfiles.Conflict, "GET", "1", "x.svg", "5", ""},
+		{boardfiles.Exists, "POST", "1", "new.png", "3", "two"},
+		{boardfiles.NotMedia, "POST", "1", "new.mp4", "3", "two"},
+		{boardfiles.Unavailable, "POST", "1", "cut.png", "4", "two"},
+		{boardfiles.Unavailable, "POST", "1", "cut.png", "2", "two"},
+		{boardfiles.TooLarge, "POST", "1", "cut.png", strconv.Itoa(boardfiles.MaxNewPictureBytes + 1), "two"},
+		{localapi.CodeInvalidRequest, "POST", "1", "cut.png", "", "two"},
+		{localapi.CodeInvalidRequest, "POST", "1", "cut.png", "-1", "two"},
+	} {
+		if _, code := call(test.method, test.revision, test.path, test.size, test.body); code != test.want {
+			t.Errorf("%+v: %q", test, code)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(folder, "cut.png")); err == nil {
+		t.Error("a refused picture was stored")
+	}
+	response, code = call("GET", "1", "v.mp4", "0", "")
+	first, _ := io.ReadAll(response.Body)
+	var film about
+	if err := json.Unmarshal([]byte(response.Header.Get(localapi.BoardMediaHeader)), &film); err != nil || code != "" || len(first) != boardfiles.MediaPieceBytes || film.Size != size {
+		t.Fatalf("%q, %d bytes of %+v, %v", code, len(first), film, err)
+	}
+	version = film.Version
+	rest := strconv.Itoa(boardfiles.MediaPieceBytes)
+	response, code = call("GET", "1", "v.mp4", rest, "")
+	if last, _ := io.ReadAll(response.Body); code != "" || len(last) != 3 {
+		t.Errorf("the last piece: %q, %d bytes", code, len(last))
+	}
+	if err := d.client.AnswerBoardAccess(ctx, conv, localapi.BoardAccessRequest{ID: files.Grant.ID, Action: "revoke"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, code = call("GET", "1", "v.mp4", rest, ""); code != boardfiles.NoAccess {
+		t.Errorf("a piece after the revocation: %q", code)
 	}
 }
