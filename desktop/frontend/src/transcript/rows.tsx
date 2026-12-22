@@ -9,7 +9,7 @@ import { openPanel } from "../panel/state";
 import { fullDate } from "../shell/time";
 import { info } from "../shell/data";
 import type { ConversationProps } from "../shell/slots";
-import { attentive } from "../shell/state";
+import { pageVisible } from "../shell/state";
 import { markShown } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { profiles } from "../state/profile";
@@ -299,7 +299,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
     }
   }, [store]);
   const newest = store.newest.value;
-  const looking = attentive.value;
+  const looking = pageVisible.value;
   useEffect(() => {
     // The Resident's replies are read in its Chat; these rows are its raw activity.
     if (looking && newest > 0 && !conversation.resident) {

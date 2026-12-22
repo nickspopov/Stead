@@ -7,7 +7,6 @@ import { readLocal, removeLocal, writeLocal } from "./storage";
 const pinsKey = "stead.pins.v1";
 /** localapi.MaxImportedPins */
 const batch = 1000;
-const retryMs = 5000;
 
 /** kept reads the pins this page still keeps, by home and profile. */
 function kept(): Record<string, string[]> {
@@ -23,13 +22,13 @@ const handing = new Set<string>();
 /**
  * handOverPins gives the host the pins kept here for a profile of this home and
  * then deletes them. The host leaves alone what was pinned or unpinned on it, so
- * a late or repeated hand-over is harmless; one that fails is repeated.
+ * a late or repeated hand-over is harmless. It returns false when it failed and the pins are still kept.
  */
-export async function handOverPins(profileId: string): Promise<void> {
+export async function handOverPins(profileId: string): Promise<boolean> {
   const scope = homeScope(profileId);
   const ids = kept()[scope];
   if (!ids || handing.has(scope)) {
-    return;
+    return true;
   }
   handing.add(scope);
   try {
@@ -37,8 +36,7 @@ export async function handOverPins(profileId: string): Promise<void> {
       await bridge.ImportPins(profileId, ids.slice(i, i + batch));
     }
   } catch {
-    setTimeout(() => void handOverPins(profileId), retryMs);
-    return;
+    return false;
   } finally {
     handing.delete(scope);
   }
@@ -51,4 +49,5 @@ export async function handOverPins(profileId: string): Promise<void> {
   } else {
     removeLocal(pinsKey);
   }
+  return true;
 }

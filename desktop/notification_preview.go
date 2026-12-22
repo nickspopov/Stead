@@ -45,14 +45,14 @@ func (a *App) preparePreview(scope context.Context, c *localclient.Client, previ
 	authorized := scope.Err() == nil && n.permission(false) == "authorized"
 	if authorized && preview && ctx.Err() == nil {
 		title, text, suppressed = event.preview(ctx, c, target.ConversationID)
-		// The owner could have revoked permission during the socket read.
-		authorized = scope.Err() == nil && n.permission(false) == "authorized"
 	}
 	// Last, so that nothing read during the wait or the preview is announced.
 	if authorized && c != nil {
 		ask, cancel := context.WithTimeout(scope, 3*time.Second)
 		suppressed = suppressed || event.seen(ask, c, target.ConversationID)
 		cancel()
+		// The owner could have revoked permission during the socket reads.
+		authorized = scope.Err() == nil && n.permission(false) == "authorized"
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

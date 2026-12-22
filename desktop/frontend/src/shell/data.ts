@@ -11,7 +11,7 @@ import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, p
 import { handOverPins } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, attentive, handleEnvelope, onScreen, phone, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -101,7 +101,32 @@ async function readList(store: ProfileStore): Promise<void> {
     handOverKept(store);
   } catch (err) {
     report(store, err);
+    // An event asked for this read and may be the last one for long: what another device changed would stay unknown.
+    if (transient.has((err as ApiError).code)) {
+      retryLater(listRetries, store, (s) => void refreshList(s));
+    }
   }
+}
+
+const transient = new Set(["unavailable", "internal", "overloaded"]);
+const retryMs = 3000;
+const listRetries = new Set<ProfileStore>();
+const pinRetries = new Set<ProfileStore>();
+
+/** retryLater runs once more for a store after a pause, unless its connection or agent is gone by then. */
+function retryLater(waiting: Set<ProfileStore>, store: ProfileStore, run: (store: ProfileStore) => void): void {
+  if (waiting.has(store)) {
+    return;
+  }
+  waiting.add(store);
+  setTimeout(() => {
+    waiting.delete(store);
+    const profile = profiles.value.find((p) => p.id === store.profileId);
+    // A reconnect and a start read the list anyway.
+    if (isCurrent(store) && connection.value === "connected" && profile && stateOf(profile) === "running") {
+      run(store);
+    }
+  }, retryMs);
 }
 
 /**
@@ -111,7 +136,7 @@ async function readList(store: ProfileStore): Promise<void> {
  */
 export function showOutcomes(): () => void {
   return effect(() => {
-    const page = attentive.value && onScreen.value;
+    const page = pageVisible.value && onScreen.value;
     const listed = page && profileStore(page.profileId).conversations.value.find((c) => c.id === page.conversationId)?.attention;
     if (page && listed && (listed.failed_run || listed.failed_job)) {
       markShown(page.profileId, page.conversationId, { run_id: listed.failed_run, failed_job: listed.failed_job });
@@ -122,7 +147,7 @@ export function showOutcomes(): () => void {
 /** handOverKept hands over the pins kept for a loaded profile once the host says it takes them. */
 function handOverKept(store: ProfileStore): void {
   if (info.value?.capabilities.includes("conversation.pin") && listsLoaded.value.includes(listKey(store))) {
-    void handOverPins(store.profileId);
+    void handOverPins(store.profileId).then((done) => done || retryLater(pinRetries, store, handOverKept));
   }
 }
 

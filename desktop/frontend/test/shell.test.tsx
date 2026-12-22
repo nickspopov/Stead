@@ -300,6 +300,21 @@ test("opening a failed conversation reports it; one read on another device clear
   expect(localStorage.getItem("stead.attention.v1")).toBeNull();
 });
 
+test("a list read that fails once is repeated without another event", async () => {
+  const root = await mount();
+  const app = window.go.main.App as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const read = app.Conversations;
+  let failed = 0;
+  app.Conversations = (...args) => (failed++ ? read(...args) : Promise.reject(JSON.stringify({ code: "unavailable", message: "busy", retryable: true })));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  lists.default[1].attention = { reply: { message_id: 8, action_seq: 0 } };
+  fire(event("default", "c2", "snapshot.invalidate", { sections: ["conversations"] }));
+  await vi.advanceTimersByTimeAsync(3100);
+  vi.useRealTimers();
+  await until(() => conv(root, "c2").classList.contains("unread"));
+  expect(failed).toBe(2);
+});
+
 test("the lead dot: running, needs you, failed, else neutral whatever the last run was", async () => {
   const reply = { reply: { message_id: 8, action_seq: 0 } };
   lists.default = [

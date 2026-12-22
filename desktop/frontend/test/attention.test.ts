@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt, generation } from "../src/bridge/events";
 import type { Attention, Conversation, SeenReport } from "../src/bridge/types";
 import { showOutcomes } from "../src/shell/data";
-import { attentive, onScreen } from "../src/shell/state";
+import { closePanel, openPanel } from "../src/panel/state";
+import { attentive, onScreen, pageVisible, panelMode, section, windowWidth } from "../src/shell/state";
 import { attention, attentionRows, markShown, profileAttention, readFrom, reportSeen } from "../src/state/attention";
 import { activeProfileId, connection, profileStore } from "../src/state/profile";
 
@@ -118,6 +119,21 @@ test("the page of a conversation shows how its run ended, only while the owner c
   onScreen.value = { profileId: "default", conversationId: "child" };
   list("default", conv("front", { failed_run: "r2" }));
   expect(attention("default", "front")).toBe("failed");
+  off();
+});
+
+test("on a phone the side panel covers the page: nothing behind it is shown until it closes", () => {
+  const off = showOutcomes();
+  const width = windowWidth.value;
+  windowWidth.value = 390;
+  section.value = "conversations";
+  onScreen.value = { profileId: "default", conversationId: "c" };
+  openPanel({ kind: "details", conversationId: "c" });
+  list("default", conv("c", { failed_job: 3 }));
+  expect([panelMode.value, pageVisible.value, attention("default", "c")]).toEqual(["overlay", false, "failed"]);
+  closePanel();
+  expect(attention("default", "c")).toBeNull();
+  windowWidth.value = width;
   off();
 });
 

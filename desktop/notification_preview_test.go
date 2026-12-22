@@ -233,6 +233,36 @@ func TestNotificationBurst(t *testing.T) {
 	})
 }
 
+// Permission revoked during the last read still stops the banner.
+func TestPermissionRevokedDuringSeenRead(t *testing.T) {
+	var revoked atomic.Bool
+	a, banners := previewAppSeen(t, http.NotFound, func(w http.ResponseWriter, _ *http.Request) {
+		revoked.Store(true)
+		json.NewEncoder(w).Encode(localapi.SeenItem{})
+	})
+	a.notices.permission = func(bool) string {
+		if revoked.Load() {
+			return "denied"
+		}
+		return "authorized"
+	}
+	feedNotice(a, "run.finished", ordinaryEvent)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		a.mu.Lock()
+		routes := len(a.notices.routes)
+		a.mu.Unlock()
+		if routes == 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("undecided")
+		}
+	}
+	if !revoked.Load() || len(banners) != 0 {
+		t.Fatal("posted after permission was revoked")
+	}
+}
+
 // A banner says what no device has shown yet; the question names the item, so
 // something newer and unseen does not make a seen item news.
 func TestNothingPostedForWhatWasSeenElsewhere(t *testing.T) {

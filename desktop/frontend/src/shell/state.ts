@@ -83,6 +83,9 @@ export const panelMode = computed<PanelMode>(() => {
   return windowWidth.value >= panelDockWidth && main >= mainMinWidth ? "docked" : "overlay";
 });
 
+/** pageVisible: the owner can be looking at the page of the conversation; on a phone the side panel covers it. */
+export const pageVisible = computed(() => attentive.value && !(phone.value && panelMode.value === "overlay"));
+
 /** Why commands are disabled right now, or "" when they may run. */
 export const mutationBlock = computed(() => {
   if (!home.value?.home || home.value.error) {
