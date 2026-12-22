@@ -7,6 +7,12 @@
 - The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
 - Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each.
 - A Resident is now asked, when it writes folds and merges, to keep every qualifier, condition and hedge in quoted decisions and permissions, to mark its own paraphrase, to say what a reply answered, not to judge by later knowledge, and to use the language you speak with it. Existing folds stay as they are.
+- What you have read is now shared by all your devices. The host keeps it for each agent: read a conversation on the phone and its mark clears on the Mac at once, or when the Mac reconnects. The rules are the same as before: a local reply or an unseen failed run or job marks a conversation, the Resident only for its replies in Chat and for failures, nothing in Background; a due reminder stays until you answer it.
+- A conversation counts as read only while its page is visible and, with a mouse and keyboard, focused. A window left open behind others no longer reads for you.
+- At the first start of this version everything that exists counts as read, on every device. "Finished while away" is gone: the host knows whether a run answered, so a run without an answer marks nothing.
+- With notifications on, the desktop app waits 1.5 seconds before it posts a banner for a reply or a failed run, and posts none if you have seen it on another device by then.
+- The dot of a conversation no longer shows how the last run ended or depends on the day. Running: accent with a halo. Needs you: accent. An unseen failure: red. Everything else: neutral.
+- `state.sqlite` gains four columns in `conversations` and `tasks.sqlite` one in `work` when the agent starts. An older version ignores them. An older desktop app or open web page keeps its own read marks until it is updated; a newer desktop app shows no read marks for an older host.
 
 ### Fixed
 

@@ -5,7 +5,6 @@ import { computed, signal } from "@preact/signals";
 import { generation } from "../bridge/events";
 import type { Conversation, Envelope } from "../bridge/types";
 import { panelStack } from "../panel/state";
-import { ingest, type Foreground } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profileStore } from "../state/profile";
 import type { IconName } from "../ui/icons";
@@ -51,6 +50,25 @@ export const phone = computed(() => windowWidth.value < phoneWidth);
  */
 export const softKeys = signal(typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches);
 
+/**
+ * attentive: the owner can be looking at this page. What another device shows as
+ * read depends on it, so a page left open behind other windows does not count. On
+ * a touch screen a visible page is in use; elsewhere it also needs the focus.
+ */
+const looking = () => document.visibilityState === "visible" && (softKeys.value || document.hasFocus());
+export const attentive = signal(looking());
+
+/** watchAttentive follows visibility and focus; using the page counts as focus. */
+export function watchAttentive(): () => void {
+  const off = new AbortController();
+  const update = () => (attentive.value = looking());
+  const used = () => (attentive.value = true);
+  document.addEventListener("visibilitychange", update, { signal: off.signal });
+  for (const kind of ["focus", "blur"]) window.addEventListener(kind, update, { signal: off.signal });
+  for (const kind of ["pointerdown", "keydown"]) window.addEventListener(kind, used, { signal: off.signal, capture: true });
+  return () => off.abort();
+}
+
 export type PanelMode = "docked" | "overlay" | "closed";
 
 export const sidebarWidth = computed(() => (windowWidth.value < narrowWidth ? narrowSidebar : prefs.value.sidebarWidth));
@@ -89,8 +107,8 @@ export function announce(text: string): void {
   announcementTimer = setTimeout(() => (announcement.value = ""), 5000);
 }
 
-/** The conversation on screen, whose events advance its watermark directly. */
-export function foreground(): Foreground | null {
+/** The conversation on screen. */
+export function foreground(): { profileId: string; conversationId: string } | null {
   const store = activeStore.value;
   const id = store.selected.value;
   return section.value === "conversations" && id ? { profileId: store.profileId, conversationId: id } : null;
@@ -106,8 +124,8 @@ function setRunning(profileId: string, conversationId: string, on: boolean): voi
 }
 
 /**
- * handleEnvelope feeds the shell from the update stream: staleness, activity
- * and attention for every profile. Only the active profile is announced; an
+ * handleEnvelope feeds the shell from the update stream: staleness and activity
+ * for every profile. Only the active profile is announced; an
  * inactive one shows a dot in the profile menu and nothing else.
  */
 export function handleEnvelope(envelope: Envelope): void {
@@ -122,11 +140,11 @@ export function handleEnvelope(envelope: Envelope): void {
     return;
   }
   const profileId = event.profile_id;
-  ingest(event, foreground());
   const inv = event.kind === "snapshot.invalidate" ? (event.payload as { reason?: string; sections?: string[] } | undefined) : undefined;
   if (
     event.kind === "run.started" ||
     event.kind === "run.finished" ||
+    event.kind === "resident.reply" ||
     event.kind === "job.occurred" ||
     (inv && (inv.reason === "background_enabled" || !inv.sections?.length || inv.sections.includes("conversations")))
   ) {

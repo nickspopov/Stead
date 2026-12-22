@@ -26,7 +26,7 @@ configureTranscriptAPI(() => ({}) as never);
 const { inOneHour, localInput, parseInput, tomorrowMorning, when } = await import("../src/reminders/when");
 const { groupConversations } = await import("../src/shell/sidebar");
 const { notice } = await import("../src/shell/notice");
-const { attention, attentionState, ingest, observe, seen, unseen } = await import("../src/state/attention");
+const { attention, markShown, unseen } = await import("../src/state/attention");
 const { reading, readingKey } = await import("../src/transcript/reading");
 const { togglePin } = await import("../src/state/pins");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
@@ -40,7 +40,6 @@ let host: HTMLDivElement;
 
 beforeEach(() => {
   localStorage.clear();
-  attentionState.value = {};
   calls.length = 0;
   activeProfileId.value = "default";
   home.value = { home: "/h", generation: 0 } as never;
@@ -68,12 +67,10 @@ test("a due reminder keeps every kind of conversation in Needs you; the Resident
 });
 
 test("reading does not clear it, Background does not hide it, only the daemon's list ends it", () => {
-  const c = conv("c", { background: true, reminders: due, last_run: { id: "r", status: "completed" } });
+  const c = conv("c", { background: true, reminders: due, attention: {} });
   const store = profileStore("default");
   store.conversations.value = [c];
-  observe("default", [c]);
-  seen("default", "c", 9, c.last_run);
-  ingest({ seq: 1, cursor: "1", profile_id: "default", conversation_id: "c", kind: "snapshot.invalidate", payload: { reason: "background_enabled" } }, null);
+  markShown("default", "c", { message_id: 9 });
   expect(attention("default", "c")).toBe("reminder");
   expect(unseen("default", "c")).toBeNull();
   store.conversations.value = [{ ...c, reminders: undefined }];

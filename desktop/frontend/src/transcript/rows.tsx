@@ -9,7 +9,8 @@ import { openPanel } from "../panel/state";
 import { fullDate } from "../shell/time";
 import { info } from "../shell/data";
 import type { ConversationProps } from "../shell/slots";
-import { seen } from "../state/attention";
+import { attentive } from "../shell/state";
+import { markShown } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { profiles } from "../state/profile";
 import { ReminderCard } from "../reminders";
@@ -298,11 +299,13 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
     }
   }, [store]);
   const newest = store.newest.value;
+  const looking = attentive.value;
   useEffect(() => {
-    if (newest > 0) {
-      seen(profile.profileId, conversation.id, newest, conversation.last_run);
+    // The Resident's replies are read in its Chat; these rows are its raw activity.
+    if (looking && newest > 0 && !conversation.resident) {
+      markShown(profile.profileId, conversation.id, { message_id: newest });
     }
-  }, [newest]);
+  }, [looking, newest]);
   const items = store.items.value;
   const runRows = ledgerSizes(items, store.runs.value, livePreviews(store));
   r.view = {

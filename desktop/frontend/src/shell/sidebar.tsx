@@ -8,7 +8,7 @@ import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { openNotice } from "../notifications/route";
-import { attention, attentionRows, attentionState, profileAttention, setBackgroundLocal, unseen, type AttentionKind } from "../state/attention";
+import { attention, attentionRows, profileAttention, readFrom, type AttentionKind } from "../state/attention";
 import { prefs, setPref } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
@@ -29,7 +29,7 @@ import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, ru
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
 
-const attentionLabels: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
+const attentionLabels: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Failed run", unread: "Unread output" };
 
 export function AgentTile() {
   const [open, setOpen] = useState(false);
@@ -90,7 +90,7 @@ export function AgentTile() {
   );
 }
 
-const reasons: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Run failed", finished: "Run finished", unread: "New reply" };
+const reasons: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Run failed", unread: "New reply" };
 
 /** The first due reminder's text, after the count when there are more. */
 const reminderLine = (c: Conversation) => (c.reminders?.length ? (c.reminders.length > 1 ? `${c.reminders.length} reminders · ` : "") + c.reminders[0].text : "");
@@ -274,7 +274,6 @@ export async function toggleBackground(store: ProfileStore, c: Conversation): Pr
       announce(receipt.detail || "Could not update Background setting");
       return;
     }
-    setBackgroundLocal(store.profileId, c.id, next);
     announce(`${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`);
     await refreshList(store);
   } catch (err) {
@@ -299,23 +298,9 @@ export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[
   ];
 }
 
-/** The lead dot: running, needs you, or the last run's outcome when it happened today. */
-function leadTone(profileId: string, c: Conversation): string {
-  if (c.active) {
-    return "run";
-  }
-  const kind = attention(profileId, c.id);
-  if (kind !== "reminder" && c.background) {
-    return "";
-  }
-  if (kind) {
-    return kind === "failed" ? "err" : "new";
-  }
-  if (!sameLocalDay(c.last_activity_at)) {
-    return "";
-  }
-  const outcome: Record<string, string> = { completed: "ok", failed: "err", interrupted: "warn" };
-  return outcome[c.last_run?.status ?? ""] ?? "";
+/** The lead dot: running, an unseen failure, anything else that needs the owner, or the neutral dot. */
+function leadTone(c: Conversation, kind: AttentionKind | null): string {
+  return c.active ? "run" : kind === "failed" ? "err" : kind ? "new" : "";
 }
 
 function ConversationRow({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
@@ -325,7 +310,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
   const kind = attention(store.profileId, conversation.id);
   const title = conversationTitle(conversation);
   const reminder = reminderLine(conversation);
-  const tone = leadTone(store.profileId, conversation);
+  const tone = leadTone(conversation, kind);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLSpanElement>(null);
   const items: MenuItem[] = [
@@ -358,9 +343,9 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       data-id={conversation.id}
       onClick={() => {
         // From Needs you the page opens at the first unseen word row (spec §5.4 decision 6).
-        const seenId = unseen(store.profileId, conversation.id) ? attentionState.value[store.profileId]?.[conversation.id]?.seen.messageId : 0;
-        if (seenId && !selected) {
-          reading(readingKey(store.profileId, conversation.id)).startAt(seenId);
+        const from = readFrom(store.profileId, conversation);
+        if (from && !selected) {
+          reading(readingKey(store.profileId, conversation.id)).startAt(from);
         }
         selectConversation(conversation.id);
       }}

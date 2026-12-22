@@ -1,7 +1,7 @@
 // Scenarios selected by ?scenario=: each builds the fixture daemon, the
 // conversation to open and an optional stream of appends.
 
-import type { Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
+import type { Attention, Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
 import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
 import { bt, Daemon, profileId, type Spec } from "./fixture";
 import { togglePin } from "../src/state/pins";
@@ -38,6 +38,8 @@ export interface Scenario {
   known?: KnownHome[];
   /** Default for ?open=. */
   open?: string;
+  /** What the owner has not seen, by profile and conversation (Conversation.attention); Seen clears it. */
+  attention?: Record<string, Record<string, Attention>>;
   /** Capabilities added to the ordinary list. */
   capabilities?: string[];
   /** The Resident behind the Resident bindings; absent = the bindings are not installed. */
@@ -388,28 +390,16 @@ function navigationScenario(): Scenario {
 }
 
 /**
- * attention: Juniper, the other agent, has three conversations that need the owner (two replies, one failed
- * run); a finished subagent, tool output and a Slack-only run raise nothing. The preview's agents share one conversation list.
+ * attention: two conversations here need the owner (a reply, a failed run) and three of Juniper, the other agent
+ * (two replies, a failed run); the rest is neutral, an old failure included. The agents share one conversation list.
  */
 function attentionScenario(): Scenario {
-  const s = navigationScenario();
-  const d = s.daemon;
+  const reply = { reply: { message_id: 1, action_seq: 0 } };
   return {
-    ...s,
-    after: () => {
-      s.after?.();
-      d.emit("child-1", "run.started", { run_id: "k1" }, "juniper");
-      d.emit("child-1", "run.finished", { run_id: "k1", status: "completed" }, "juniper");
-      d.emit("c-release", "run.finished", { run_id: "r-j1", status: "completed", notice: "reply" }, "juniper");
-      d.emit("c-yesterday", "run.finished", { run_id: "r-j2", status: "completed", notice: "reply" }, "juniper");
-      // Tool output and a Slack-only run are not replies.
-      d.emit("c-slack-ch", "message.appended", { id: 9002 }, "juniper");
-      d.emit("c-slack-ch", "run.finished", { run_id: "r-j3", status: "completed" }, "juniper");
-      const failed = d.conversations.get("c-research")!.meta;
-      failed.last_run = { id: "r-j", status: "failed" };
-      failed.last_activity_at = new Date(Date.now() - 8 * 60_000).toISOString();
-      d.emit("c-research", "run.started", { run_id: "r-j" }, "juniper");
-      d.emit("c-research", "run.finished", { run_id: "r-j", status: "failed" }, "juniper");
+    ...navigationScenario(),
+    attention: {
+      [profileId]: { "c-research": reply, "c-slack-dm": { failed_run: "r-s" } },
+      juniper: { "c-release": reply, "c-yesterday": reply, "c-research": { failed_run: "r-j" } },
     },
   };
 }

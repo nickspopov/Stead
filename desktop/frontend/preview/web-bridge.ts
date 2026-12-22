@@ -32,6 +32,7 @@ const routes: [string, string, Args][] = [
   ["GET /conversations/:c/runtime", "Runtime", ([p, c]) => [p, c]],
   ["GET /conversations/:c/context", "Context", ([p, c]) => [p, c]],
   ["GET /conversations/:c/messages/:m/content", "Content", ([p, c, m], q) => [p, c, Number(m), s(q.get("field")), n(q.get("offset")), n(q.get("limit"))]],
+  ["POST /conversations/:c/seen", "Seen", ([p, c], _q, body) => [p, c, JSON.parse(body)]],
   ["POST /conversations/:c/attachments", "StageClipboardFile", ([p, c], _q, body) => [p, c, "file", "image/png", body]],
   ["GET /jobs", "Jobs", ([p]) => [p]],
   ["GET /jobs/:j/occurrences", "Occurrences", ([p, j]) => [p, j]],

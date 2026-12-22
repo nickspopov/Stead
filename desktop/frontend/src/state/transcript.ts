@@ -40,7 +40,7 @@ export interface TranscriptStore {
   olderMore: Signal<boolean>;
   loaded: Signal<boolean>;
   error: Signal<string>;
-  /** Highest committed message id read (input for the attention watermark). */
+  /** Highest committed message id read (what the page reports as shown). */
   newest: Signal<number>;
 }
 

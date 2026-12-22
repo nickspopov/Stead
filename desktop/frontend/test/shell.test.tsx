@@ -1,5 +1,5 @@
 // Shell: navigation keys, side-panel docking, reconnect, inactive-profile
-// attention, the attention watermark across a reload, the tile sentence and groups. The views of other
+// attention, a conversation read here or elsewhere, the tile sentence and groups. The views of other
 // items are stand-ins mounted through the shell slots.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Conversation, Envelope } from "../src/bridge/types";
@@ -60,13 +60,20 @@ function installBridge(gen = 1) {
           calls.push(`Conversations:${p}`);
           return reply({ conversations: lists[p] }, p);
         },
+        // The host: what was seen is no longer listed, and every client rereads the list.
+        Seen: async (p: unknown, id: unknown, report: unknown) => {
+          calls.push(`Seen:${id}:${JSON.stringify(report)}`);
+          lists[p as string].find((c) => c.id === id)!.attention = {};
+          fire(event(p as string, id as string, "snapshot.invalidate", { sections: ["conversations"] }));
+          return reply({}, p as string);
+        },
       },
     },
   };
 }
 
 const fire = (e: Envelope) => handlers.forEach((fn) => fn(e));
-const event = (profile: string, conversationId: string, kind: "run.started" | "run.finished" | "message.appended", payload: object): Envelope => ({
+const event = (profile: string, conversationId: string, kind: "run.started" | "run.finished" | "message.appended" | "snapshot.invalidate", payload: object): Envelope => ({
   generation: 1,
   profile_id: profile,
   event: { seq: 1, cursor: "x:1", profile_id: profile, conversation_id: conversationId, kind, payload },
@@ -251,6 +258,7 @@ test("reconnect keeps selection, draft and scroll; the tile says Offline; no ban
 test("an inactive profile with a failed run shows a dot on the tile and no toast", async () => {
   const root = await mount();
   lists.other[0].last_run = { id: "or2", status: "failed" };
+  lists.other[0].attention = { failed_run: "or2" };
   fire(event("other", "o1", "run.started", { run_id: "or2" }));
   fire(event("other", "o1", "run.finished", { run_id: "or2", status: "failed" }));
   await until(() => root.querySelector(".tile .dot.new"));
@@ -265,6 +273,7 @@ test("an inactive profile with a failed run shows a dot on the tile and no toast
 
   // The same failure in the active profile moves its row to Needs you and is announced once.
   lists.default[1].last_run = { id: "r4", status: "failed" };
+  lists.default[1].attention = { failed_run: "r4" };
   fire(event("default", "c2", "run.started", { run_id: "r4" }));
   fire(event("default", "c2", "run.finished", { run_id: "r4", status: "failed" }));
   await until(() => conv(root, "c2").querySelector(".dot.err"));
@@ -272,26 +281,41 @@ test("an inactive profile with a failed run shows a dot on the tile and no toast
   expect(root.querySelector("[aria-live]")!.textContent).toBe("inbox: run failed");
 });
 
-test("the attention watermark survives a reload", async () => {
-  let root = await mount();
-  lists.default[1].last_run = { id: "r5", status: "completed" };
-  fire(event("default", "c2", "run.started", { run_id: "r5" }));
-  fire(event("default", "c2", "run.finished", { run_id: "r5", status: "completed", notice: "reply" }));
-  lists.default[0] = { ...lists.default[0], active: false, last_run: { id: "r1", status: "completed" } };
-  fire(event("default", "c1", "run.finished", { run_id: "r1", status: "completed", notice: "reply" }));
-  await until(() => conv(root, "c2").classList.contains("unread") && conv(root, "c1").classList.contains("unread"));
+test("opening a failed conversation reports it; one read on another device clears here too", async () => {
+  const root = await mount();
+  const unread = (id: string) => conv(root, id).classList.contains("unread");
+  lists.default[1].attention = { failed_run: "r5" };
+  lists.default[0] = { ...lists.default[0], active: false, attention: { reply: { message_id: 8, action_seq: 0 } } };
+  fire(event("default", "c2", "run.finished", { run_id: "r5", status: "failed" }));
+  await until(() => unread("c2") && unread("c1"));
+  row(root, "c2").dispatchEvent(new Event("pointerdown", { bubbles: true }));
   row(root, "c2").click();
-  await until(() => !conv(root, "c2").classList.contains("unread"));
+  await until(() => !unread("c2"));
+  expect(calls.filter((c) => c.startsWith("Seen"))).toEqual(['Seen:c2:{"run_id":"r5"}']);
+  expect(unread("c1")).toBe(true);
 
-  dispose!();
-  dispose = null;
-  document.body.innerHTML = "";
-  vi.resetModules();
-  installBridge();
-  root = await mount();
-  expect(conv(root, "c2").classList.contains("unread")).toBe(false);
-  expect(conv(root, "c1").classList.contains("unread")).toBe(true);
-  expect(JSON.parse(localStorage.getItem("stead.attention.v1")!).default.c2.seen).toEqual({ messageId: 0, runId: "r5" });
+  lists.default[0].attention = {};
+  fire(event("default", "c1", "snapshot.invalidate", { sections: ["conversations"] }));
+  await until(() => !unread("c1"));
+  expect(localStorage.getItem("stead.attention.v1")).toBeNull();
+});
+
+test("the lead dot: running, needs you, failed, else neutral whatever the last run was", async () => {
+  const reply = { reply: { message_id: 8, action_seq: 0 } };
+  lists.default = [
+    conversation("running", { active: true, attention: { failed_run: "x" } }),
+    conversation("reply", { attention: reply }),
+    conversation("failed", { attention: { ...reply, failed_run: "x" } }),
+    conversation("done", { attention: {}, last_run: { id: "a", status: "completed" } }),
+    conversation("seen failure", { attention: {}, last_run: { id: "b", status: "failed" } }),
+    conversation("interrupted", { attention: {}, last_run: { id: "c", status: "interrupted" } }),
+  ];
+  const root = await mount();
+  expect(lists.default.map((c) => [c.id, conv(root, c.id).querySelector(".lead .dot")!.className])).toEqual([
+    ["running", "dot run"], ["reply", "dot new"], ["failed", "dot err"], ["done", "dot"], ["seen failure", "dot"], ["interrupted", "dot"],
+  ]);
+  expect(row(root, "failed").getAttribute("aria-label")).toMatch(/· Failed run$/);
+  expect(row(root, "reply").getAttribute("aria-label")).toMatch(/· Unread output$/);
 });
 
 test("the agent tile's state sentence", async () => {
@@ -374,8 +398,10 @@ test("another agent's line: two separate targets, the list unfolds in place, a r
   expect(root.querySelector(".attn")).toBeNull();
   expect(root.querySelector(".tile .dot.new")).toBeNull();
 
+  lists.other[0].attention = { reply: { message_id: 3, action_seq: 0 } };
   fire(event("other", "o1", "run.finished", { run_id: "or1", status: "completed", notice: "reply" }));
   lists.other[1].last_run = { id: "or4", status: "failed" };
+  lists.other[1].attention = { failed_run: "or4" };
   fire(event("other", "o2", "run.started", { run_id: "or4" }));
   fire(event("other", "o2", "run.finished", { run_id: "or4", status: "failed" }));
   const line = await until(() => root.querySelector<HTMLElement>(".attn") && root.querySelector(".attn .count")?.textContent === "2" && root.querySelector<HTMLElement>(".attn"));
@@ -397,6 +423,7 @@ test("another agent's line: two separate targets, the list unfolds in place, a r
   // Unfolding is not reading.
   expect(line.querySelector(".count")!.textContent).toBe("2");
 
+  rows[0].dispatchEvent(new Event("pointerdown", { bubbles: true }));
   rows[0].click();
   const { activeProfileId, activeStore } = await import("../src/state/profile");
   await until(() => activeProfileId.value === "other" && activeStore.value.selected.value === "o2");
@@ -411,6 +438,7 @@ test("another agent's line: two separate targets, the list unfolds in place, a r
 test("the agent name switches agents like the menu and clears nothing", async () => {
   const root = await mount();
   await until(() => calls.includes("Conversations:other"));
+  lists.other[0].attention = { reply: { message_id: 3, action_seq: 0 } };
   fire(event("other", "o1", "run.finished", { run_id: "or1", status: "completed", notice: "reply" }));
   const agent = await until(() => root.querySelector<HTMLButtonElement>(".attn-agent"));
   agent.click();

@@ -2,16 +2,16 @@
 // Transcript data belongs to the transcript store; the shell refreshes lists only.
 
 import { slots } from "./slots";
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
-import { observe, seen, unseen } from "../state/attention";
+import { markShown, unseen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { homeScope } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, attentive, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -85,7 +85,6 @@ async function readList(store: ProfileStore): Promise<void> {
     const conversations = [...rows.values()];
     store.conversations.value = conversations;
     store.error.value = "";
-    observe(store.profileId, conversations);
     seedRunning(store.profileId, conversations);
     // Another agent's list is read for its attention only; the selection is restored once the agent is on screen.
     if (store === activeStore.value && !restored.has(listKey(store))) {
@@ -99,22 +98,24 @@ async function readList(store: ProfileStore): Promise<void> {
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
-    if (store === activeStore.value) {
-      markForegroundSeen();
-    }
   } catch (err) {
     report(store, err);
   }
 }
 
-/** markForegroundSeen advances the watermark of the conversation on screen. */
-export function markForegroundSeen(): void {
-  const front = foreground();
-  if (!front || isArchive(front.conversationId)) {
-    return;
-  }
-  const conversation = profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId);
-  seen(front.profileId, front.conversationId, 0, conversation?.last_run);
+/**
+ * showOutcomes: the page of a conversation shows how its last run ended and that
+ * a job failed, so what the list says of either is shown while the owner looks
+ * at it. Replies count only once their rows render (Transcript, ChatView).
+ */
+export function showOutcomes(): () => void {
+  return effect(() => {
+    const front = attentive.value && foreground();
+    const listed = front && profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId)?.attention;
+    if (front && listed) {
+      markShown(front.profileId, front.conversationId, { run_id: listed.failed_run, failed_job: listed.failed_job });
+    }
+  });
 }
 
 let pickedGeneration = -1;
@@ -216,7 +217,6 @@ export function selectConversation(id: string): void {
   store.selected.value = id;
   store.childPath.value = [];
   section.value = "conversations";
-  markForegroundSeen();
   if (!isArchive(id)) {
     lastSelected[homeScope(store.profileId)] = id;
     writeLocal(lastKey, JSON.stringify(lastSelected));
@@ -348,7 +348,6 @@ export function openChild(store: ProfileStore, tree: WorkTree, childId: string):
   }
   store.childPath.value = [...open.slice(0, at + 1), ...chain];
   section.value = "conversations";
-  markForegroundSeen();
   void refreshChild(store);
 }
 
@@ -412,8 +411,11 @@ function listChanged(envelope: Envelope): boolean {
     case "run.started":
     case "run.finished":
     case "resident.changed":
+    case "resident.reply":
     case "resync":
       return true;
+    case "job.occurred":
+      return (event.payload as { status?: string } | undefined)?.status === "failed";
     case "snapshot.invalidate": {
       const sections = (event.payload as { sections?: string[] } | undefined)?.sections ?? [];
       return sections.length === 0 || sections.includes("conversations") || sections.includes("model");

@@ -149,6 +149,8 @@ export const RenameConversation = (p: string, requestID: string, conversationID:
   scoped<api.Receipt>("RenameConversation", p, requestID, conversationID, name);
 export const SetConversationBackground = (p: string, requestID: string, conversationID: string, background: boolean) =>
   scoped<api.Receipt>("SetConversationBackground", p, requestID, conversationID, background);
+/** Seen reports what the page has shown the owner; repeats and late reports are harmless. */
+export const Seen = (p: string, conversationID: string, report: api.SeenReport) => scoped<unknown>("Seen", p, conversationID, report);
 /** ReminderDone and ReminderSnooze answer one showing (revision) of a reminder; conflict when it was answered already. until is RFC3339. */
 export const ReminderDone = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number) =>
   scoped<api.Receipt>("ReminderDone", p, requestID, conversationID, reminderID, revision);

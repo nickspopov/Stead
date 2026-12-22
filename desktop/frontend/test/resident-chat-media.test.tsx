@@ -9,7 +9,8 @@ import { adopt, generation } from "../src/bridge/events";
 import type { ChatItem, ChatPage, Conversation, Envelope, Info } from "../src/bridge/types";
 import { dropEvent, installMedia } from "../src/media";
 import { info } from "../src/shell/data";
-import { attention, attentionState, ingest, observe } from "../src/state/attention";
+import { attentive } from "../src/shell/state";
+import { attention } from "../src/state/attention";
 import { profiles, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI } from "../src/state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/completeness";
@@ -59,7 +60,7 @@ beforeEach(() => {
   all = [];
   size = 50;
   listeners = [];
-  attentionState.value = {};
+  attentive.value = true;
   setResidentView("default", id, "chat");
   info.value = fixture("info") as Info;
   profiles.value = [{ id: "default", name: "Atlas" }];
@@ -183,8 +184,8 @@ test("a reaction to an unloaded input keeps a row until Load earlier brings the 
 test("a local reaction shown only as a chip is seen; a late one keeps focus where it is", async () => {
   const mark = { message_id: 0, action_seq: 4 };
   all = [input(1, "Done?", { attachments: [image(0)] }), reaction(4, 1, "white_check_mark", { emoji: "✅" })];
-  observe("default", [conv()]);
-  observe("default", [conv(mark)]);
+  const list = (reply: typeof mark) => (profileStore("default").conversations.value = [{ ...conv(reply), attention: { reply } }]);
+  list(mark);
   expect(attention("default", id)).toBe("unread");
   await mount(conv(mark));
   expect(keys()).toEqual(["m:1"]);
@@ -194,7 +195,7 @@ test("a local reaction shown only as a chip is seen; a late one keeps focus wher
   thumb.focus();
   all.push(reaction(6, 1, "eyes", { emoji: "👀" }));
   const e = { seq: 2, cursor: "", profile_id: "default", conversation_id: id, kind: "resident.reply", payload: { run_id: "rx", kind: "reaction", audience: "local", action_seq: 6 } } as never;
-  ingest(e, null);
+  list({ message_id: 0, action_seq: 6 });
   listeners.forEach((l) => l({ generation: gen, profile_id: "default", event: e } as Envelope));
   await flush();
   expect(chips("m:1").map((c) => c.text)).toEqual(["✅", "👀"]);

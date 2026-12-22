@@ -9,8 +9,9 @@ import { render } from "preact";
 import { onUpdate } from "../bridge/events";
 import { closePanel, panelStack } from "../panel/state";
 import { applyPrefs, prefs } from "../state/prefs";
+import { reportSeen } from "../state/attention";
 import { activeStore } from "../state/profile";
-import { isArchive, loadHome, onEnvelope, shownConversation } from "./data";
+import { isArchive, loadHome, onEnvelope, showOutcomes, shownConversation } from "./data";
 import { Detail } from "./detail";
 import { installKeys } from "./keys";
 import { NoticeBar } from "./notice";
@@ -20,7 +21,7 @@ import { AgentSheet, CreateSheet, SettingsSheet } from "./sheets";
 import { RenameSheet } from "./rename";
 import { Sidebar } from "./sidebar";
 import { slots } from "./slots";
-import { agentOpen, announcement, createOpen, panelMode, phone, renameTarget, section, settingsOpen, sidebarWidth, windowWidth } from "./state";
+import { agentOpen, announcement, createOpen, panelMode, phone, renameTarget, section, settingsOpen, sidebarWidth, watchAttentive, windowWidth } from "./state";
 
 export function App() {
   const onPhone = phone.value;
@@ -86,6 +87,7 @@ export function start(root: HTMLElement): () => void {
   const unsubscribe = onUpdate(onEnvelope);
   const disposePrefs = applyPrefs();
   const disposeScope = installPanelScope();
+  const disposeSeen = [watchAttentive(), showOutcomes(), reportSeen()];
   const resize = () => (windowWidth.value = window.innerWidth);
   window.addEventListener("resize", resize);
   const removeKeys = installKeys();
@@ -100,6 +102,7 @@ export function start(root: HTMLElement): () => void {
     unsubscribe();
     disposePrefs();
     disposeScope();
+    disposeSeen.forEach((dispose) => dispose());
     window.removeEventListener("resize", resize);
     removeKeys();
     removeHistory();
