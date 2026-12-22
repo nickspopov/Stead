@@ -92,6 +92,14 @@ describe("Background conversations", () => {
     expect(inBackgroundSection({ ...aged, active: false, last_activity_at: iso(1000) }, fixedNow)).toBe(true);
   });
 
+  it("keeps a Background conversation there past 24h while its subagents or shells run", () => {
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const at = new Date(now - 25 * 60 * 60 * 1000).toISOString();
+    const c = conv({ id: "c-bg-shell", name: "Left a shell", background: true, background_since: at, last_activity_at: at });
+    expect(groupConversations("default", [c], null, now, new Set([c.id])).map((g) => g.label)).toEqual(["Background"]);
+    expect(groupConversations("default", [c], null, now).map((g) => g.label)).toEqual(["Earlier"]);
+  });
+
   it("lets Background take precedence over Pin while background=true and restores Pin on move out", () => {
     const fixedNow = Date.parse("2026-12-21T12:00:00Z");
     const c = conv({ id: "c-pin-bg", name: "Pinned worker", pinned: 1, background: true, background_since: new Date(fixedNow).toISOString(), active: true, last_activity_at: new Date(fixedNow).toISOString() });

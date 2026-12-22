@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.2.29-alpha
 
 ### Changes by default
 
-- A conversation whose own run has ended but whose subagents or shells still run is now shown as active in the list, as it already was in Now: its dot has the halo and it moves to Active. The agent tile and the number beside Now count it too. An unread reply or a failure still comes first.
+- A conversation whose own run has ended but whose subagents or shells still run is now shown as active in the list, as it already was in Now: its dot has the halo and it moves to Active; pinned conversations, the Resident and those in Background keep their place. The agent tile and the number beside Now count it too. An unread reply or a failure still comes first.
 
 ## v0.2.28-alpha
 

@@ -236,3 +236,24 @@ test("the Now count is running conversations plus conversations with queued inpu
   const now = [...root.querySelectorAll(".nav-item")].find((b) => b.textContent?.startsWith("Now"))!;
   await until(() => now.querySelector(".count")?.textContent === "2");
 });
+
+test("a conversation with only a shell left is active in the list and counted by Now; ⌥⌘↓ follows the shown order", async () => {
+  const app = window.go.main.App as Record<string, Bound>;
+  const infoOf = app.Info;
+  app.Info = async () => {
+    const r = (await infoOf()) as { data: { capabilities: string[] } };
+    r.data.capabilities.push("profile.work", "profile.shells");
+    return r;
+  };
+  app.ProfileWork = () => Promise.resolve({ generation: 1, profile_id: "default", data: { trees: [] } });
+  app.ProfileShells = () => Promise.resolve({ generation: 1, profile_id: "default", data: { shells: [{ id: "s", conversation_id: "c1", command: "sleep", running: true }] } });
+  const root = await mount();
+  const row = await until(() => root.querySelector<HTMLElement>('[role=group][aria-label="Active"] .conv-row[data-id="c1"]'));
+  expect(row.querySelector(".lead .dot")!.className).toBe("dot run");
+  const now = [...root.querySelectorAll(".nav-item")].find((b) => b.textContent?.startsWith("Now"))!;
+  expect(now.querySelector(".count")?.textContent).toBe("3");
+  const shown = [...root.querySelectorAll<HTMLElement>(".conv-row")].map((r) => r.dataset.id);
+  await openConversation(root, shown[0]!);
+  window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", metaKey: true, altKey: true, bubbles: true, cancelable: true }));
+  await until(() => root.querySelector(`.conv-row[data-id="${shown[1]}"][aria-selected="true"]`));
+});

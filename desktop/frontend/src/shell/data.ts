@@ -108,13 +108,13 @@ async function readList(store: ProfileStore): Promise<void> {
   }
 }
 
-const transient = new Set(["unavailable", "internal", "overloaded"]);
+export const transient = new Set(["unavailable", "internal", "overloaded"]);
 const retryMs = 3000;
 const listRetries = new Set<ProfileStore>();
 const pinRetries = new Set<ProfileStore>();
 
 /** retryLater runs once more for a store after a pause, unless its connection or agent is gone by then. */
-function retryLater(waiting: Set<ProfileStore>, store: ProfileStore, run: (store: ProfileStore) => void): void {
+export function retryLater(waiting: Set<ProfileStore>, store: ProfileStore, run: (store: ProfileStore) => void): void {
   if (waiting.has(store)) {
     return;
   }

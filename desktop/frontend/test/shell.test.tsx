@@ -356,7 +356,6 @@ test("a conversation whose subagents or shells still run is active in the list, 
   working.value = new Set();
   await until(() => dot("quiet") === "dot");
   expect(groupOf("quiet")).toBe("Today");
-  slots.working = undefined;
 });
 
 test("the agent tile's state sentence", async () => {

@@ -186,15 +186,15 @@ function backgroundReferenceMs(c: Conversation): number {
 
 /**
  * inBackgroundSection reports whether a Background conversation belongs in the
- * Background section at time `now`: while active, or within a rolling 24h
+ * Background section at time `now`: while active or working, or within a rolling 24h
  * window from max(background_since, last_activity_at). Idle conversations older
  * than 24h move to Earlier while retaining background=true.
  */
-export function inBackgroundSection(c: Conversation, now = Date.now()): boolean {
+export function inBackgroundSection(c: Conversation, now = Date.now(), working = false): boolean {
   if (!c.background) {
     return false;
   }
-  if (c.active) {
+  if (c.active || working) {
     return true;
   }
   const ref = backgroundReferenceMs(c);
@@ -234,7 +234,7 @@ export function groupConversations(profileId: string, list: Conversation[], sele
       continue;
     }
     if (c.background) {
-      groups[inBackgroundSection(c, now) ? 5 : 6].rows.push(c);
+      groups[inBackgroundSection(c, now, working.has(c.id)) ? 5 : 6].rows.push(c);
       continue;
     }
     const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : working.has(c.id) ? 3 : c.origin === "slack" ? 7 : sameLocalDay(c.last_activity_at, now) ? 4 : 6;

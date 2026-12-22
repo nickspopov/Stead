@@ -21,14 +21,13 @@ import { start } from "./shell/app";
 import { info } from "./shell/data";
 import { running } from "./shell/state";
 import { slots, workingIn, type ConversationProps } from "./shell/slots";
-import { workingRoots } from "./now/model";
 import { prefs } from "./state/prefs";
 import { installResident } from "./resident";
 import { ResidentChat } from "./transcript/resident";
 import { Transcript } from "./transcript/rows";
 import { installWork } from "./work";
 import { WorkSheets } from "./work/sheets";
-import { workData } from "./work/state";
+import { workData, workingRootsOf } from "./work/state";
 import { activeStore } from "./state/profile";
 import { readLocal } from "./state/storage";
 import { configureTranscriptAPI, transcriptEnvelope } from "./state/transcript";
@@ -92,16 +91,13 @@ export function boot(root: HTMLElement): () => void {
     // Conversations that run, have running subagents or shells, or have queued input (spec §3.3 Running + Waiting).
     now: () => {
       const store = activeStore.value;
-      const listed = store.conversations.value.filter((c) => workingIn(store).has(c.id)).map((c) => c.id);
-      const ids = new Set([...(running.value[store.profileId] ?? []), ...listed]);
-      store.conversations.value.forEach((c) => (c.queued ?? 0) > 0 && ids.add(c.id));
+      const ids = new Set(running.value[store.profileId] ?? []);
+      const working = workingIn(store);
+      store.conversations.value.forEach((c) => ((c.queued ?? 0) > 0 || working.has(c.id)) && ids.add(c.id));
       return ids.size;
     },
   };
-  slots.working = (store) => {
-    const { trees, shells } = workData(store).value;
-    return workingRoots(trees, shells);
-  };
+  slots.working = workingRootsOf;
   configureTranscriptAPI((p, c) => ({
     snapshot: (limit) => bridge.Snapshot(p, c, limit) as Promise<TranscriptSnapshot>,
     before: (id, limit) => bridge.History(p, c, id, limit) as Promise<TranscriptPage>,

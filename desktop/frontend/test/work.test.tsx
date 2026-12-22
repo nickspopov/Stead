@@ -12,12 +12,12 @@ import type { Conversation, Envelope, Info, Shell } from "../src/bridge/types";
 import { available, dispatch } from "../src/commands/dispatcher";
 import { info } from "../src/shell/data";
 import { installKeys } from "../src/shell/keys";
-import { connection, home, profileStore } from "../src/state/profile";
+import { activeProfileId, connection, home, profiles, profileStore } from "../src/state/profile";
 import { openStop, stopSheet } from "../src/stop/sheet";
 import { queueSheet } from "../src/work/cancel-queued";
 import { installWork } from "../src/work/index";
 import { WorkSheets } from "../src/work/sheets";
-import { workData, workThrottleMs } from "../src/work/state";
+import { workData, workingRootsOf, workThrottleMs } from "../src/work/state";
 import { ShellTailView } from "../src/work/tail";
 
 // The module name is a variable because the project carries no Node type declarations.
@@ -330,6 +330,33 @@ test("a burst of work events within the throttle window costs one trailing fetch
   });
   await flush();
   expect(app.ProfileWork.mock.calls.length).toBe(calls + 1);
+});
+
+test("conversations with running subagents or shells: none is claimed after a failed read, which is repeated, or for a stopped agent", async () => {
+  uninstall = installWork();
+  await vi.advanceTimersByTimeAsync(workThrottleMs);
+  activeProfileId.value = "default";
+  profiles.value = [{ id: "default", name: "Stead" }];
+  const change = async () => {
+    [...handlers].forEach((h) => h({ generation: 1, profile_id: "default", event: { seq: 1, cursor: "x:1", profile_id: "default", conversation_id: localID, kind: "shell.changed" } }));
+    await vi.advanceTimersByTimeAsync(workThrottleMs);
+  };
+  await change();
+  const before = workingRootsOf(store());
+  expect(before.size).toBeGreaterThan(0);
+  await change();
+  expect(workingRootsOf(store())).toBe(before); // the same set, so nothing rerenders
+  // The last shell ended, but the read its event asked for fails.
+  app.ProfileWork.mockImplementation(() => reply({ trees: [] }));
+  app.ProfileShells.mockImplementationOnce(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "busy", retryable: true })));
+  app.ProfileShells.mockImplementation(() => reply({ shells: [{ ...fixture("shells").shells[0], running: true, conversation_id: slackID }] }));
+  await change();
+  expect([workData(store()).value.error, workingRootsOf(store()).size]).toEqual(["busy", 0]);
+  await vi.advanceTimersByTimeAsync(3000 + workThrottleMs);
+  expect([workData(store()).value.error, [...workingRootsOf(store())]]).toEqual(["", [slackID]]);
+  profiles.value = [{ id: "default", name: "Stead", state: "stopped" }];
+  expect(workingRootsOf(store()).size).toBe(0);
+  profiles.value = [];
 });
 
 test("stop and cancel-queued are registered and gated on daemon capabilities; ⌘. opens the stop sheet", async () => {

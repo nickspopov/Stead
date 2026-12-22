@@ -3,12 +3,14 @@
 // profile store: a burst of events costs the fetch in flight plus one more, and
 // fetches start at most once per workThrottleMs.
 
-import { effect, signal, untracked, type Signal } from "@preact/signals";
-import type { Envelope, Shell, WorkTree } from "../bridge/types";
+import { computed, effect, signal, untracked, type ReadonlySignal, type Signal } from "@preact/signals";
+import type { ApiError, Envelope, Shell, WorkTree } from "../bridge/types";
 import { isStale } from "../bridge/wails";
-import { info } from "../shell/data";
+import { workingRoots } from "../now/model";
+import { stateOf } from "../shell/agents";
+import { info, retryLater, transient } from "../shell/data";
 import { running } from "../shell/state";
-import { activeStore, connection, isCurrent, targets, type ProfileStore } from "../state/profile";
+import { activeStore, connection, isCurrent, profiles, targets, type ProfileStore } from "../state/profile";
 import { ProfileShells, ProfileWork, QueueSnapshot, type QueueItem } from "./api";
 
 export interface WorkData {
@@ -24,6 +26,7 @@ export interface WorkData {
 
 interface Entry {
   data: Signal<WorkData>;
+  working: ReadonlySignal<ReadonlySet<string>>;
   inFlight: Promise<void> | null;
   again: boolean;
   lastStart: number;
@@ -32,11 +35,31 @@ interface Entry {
 export const workThrottleMs = 1500;
 
 const entries = new WeakMap<ProfileStore, Entry>();
+const retries = new Set<ProfileStore>();
+
+/**
+ * liveRoots derives the conversations whose subagents or shells run from data. After a failed read or
+ * while the agent is not running nobody knows, so none is claimed. The set is replaced only when it changes.
+ */
+function liveRoots(store: ProfileStore, data: Signal<WorkData>): ReadonlySignal<ReadonlySet<string>> {
+  let last: ReadonlySet<string> = new Set();
+  return computed(() => {
+    const { trees, shells, error } = data.value;
+    const profile = profiles.value.find((p) => p.id === store.profileId);
+    const known = !error && (!profile || stateOf(profile) === "running");
+    const next = known ? workingRoots(trees, shells) : new Set<string>();
+    if (next.size !== last.size || [...next].some((id) => !last.has(id))) {
+      last = next;
+    }
+    return last;
+  });
+}
 
 function entry(store: ProfileStore): Entry {
   let e = entries.get(store);
   if (!e) {
-    e = { data: signal({ trees: [], truncated: false, shells: [], queues: {}, loaded: false, error: "", fetchedAt: null }), inFlight: null, again: false, lastStart: 0 };
+    const data = signal<WorkData>({ trees: [], truncated: false, shells: [], queues: {}, loaded: false, error: "", fetchedAt: null });
+    e = { data, working: liveRoots(store, data), inFlight: null, again: false, lastStart: 0 };
     entries.set(store, e);
   }
   return e;
@@ -45,6 +68,9 @@ function entry(store: ProfileStore): Entry {
 export function workData(store: ProfileStore): Signal<WorkData> {
   return entry(store).data;
 }
+
+/** workingRootsOf are the conversations with a subagent or shell still running, as far as the last read knows. */
+export const workingRootsOf = (store: ProfileStore): ReadonlySet<string> => entry(store).working.value;
 
 export const capabilities = () => info.value?.capabilities ?? [];
 
@@ -86,7 +112,11 @@ async function load(store: ProfileStore): Promise<void> {
     };
   } catch (err) {
     if (!isStale(err) && isCurrent(store)) {
-      data.value = { ...data.value, error: (err as { message?: string }).message ?? String(err) };
+      data.value = { ...data.value, error: (err as ApiError).message ?? String(err) };
+      // The event that asked for this read may be the last one for long.
+      if (transient.has((err as ApiError).code)) {
+        retryLater(retries, store, (s) => void (s === activeStore.value && refreshWork(s)));
+      }
     }
   }
 }
