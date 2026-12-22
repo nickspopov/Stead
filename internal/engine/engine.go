@@ -1083,8 +1083,6 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		Path         string `json:"path"`
 		Content      string `json:"content"`
 		Message      string `json:"message"`
-		Query        string `json:"query"`
-		Next         string `json:"next"`
 		Instructions string `json:"instructions"`
 		Limit        *int   `json:"limit"`
 	}
@@ -1155,11 +1153,17 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
 		}
+		var search struct {
+			Query string `json:"query"`
+		}
+		if err = strictHarnessJSON(args, &search); err != nil {
+			return nil, argumentError{err}
+		}
 		var view memory.View
 		if view, err = e.memoryView(ctx); err != nil {
 			return nil, err
 		}
-		value, err = e.Memory.SearchPage(ctx, view, a.Query, a.Next)
+		value, err = e.Memory.SearchView(ctx, view, search.Query)
 	case "memory.delete":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")

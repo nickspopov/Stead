@@ -56,6 +56,9 @@ agents.progress(text), resident.reply(text), resident.react(emoji), resident.act
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
 cache, kernel, board, slack, files, mcp, audio, video.
 
+memory.search takes several words or word stems at once ("double quotes" keep a phrase) and
+returns the matching lines of each file, best match first; memory.read(path) opens a file.
+
 await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
 forms: run independent calls together with asyncio.gather, never dependent mutations.
 

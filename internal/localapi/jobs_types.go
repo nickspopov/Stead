@@ -51,7 +51,8 @@ type SearchResults struct {
 	Hits  []SearchHit `json:"hits"`
 }
 
-// MemoryMatch is one committed memory file containing the query.
+// MemoryMatch is one committed memory file matching the query. Snippet is a
+// matching line as memory.search clips it, empty for a match only in the path.
 type MemoryMatch struct {
 	Path    string      `json:"path"`
 	Snippet BoundedText `json:"snippet"`

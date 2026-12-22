@@ -390,7 +390,7 @@ func TestNativeTempAliasAndRejectRootSymlink(t *testing.T) {
 	}
 }
 
-func TestSearchPinsAndBoundsResults(t *testing.T) {
+func TestSearchPinsRevision(t *testing.T) {
 	m := fresh(t)
 	ctx := context.Background()
 	initial := mustSnapshot(t, m)
@@ -403,14 +403,6 @@ func TestSearchPinsAndBoundsResults(t *testing.T) {
 	}
 	if _, err = m.Search(ctx, ""); err == nil {
 		t.Fatal("accepted empty query")
-	}
-	for i := 0; i < 4; i++ {
-		if err = m.Write(ctx, fmt.Sprintf("deferred/%d.md", i), "commonneedle"+strings.Repeat("x", MaxFileChars-12), "search limit"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err = m.Search(ctx, "commonneedle"); err == nil {
-		t.Fatal("silently truncated oversized search output")
 	}
 	tree, err := m.command(ctx, nil, nil, "rev-parse", "main^{tree}")
 	if err != nil {

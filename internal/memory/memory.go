@@ -5,15 +5,11 @@ package memory
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,14 +20,9 @@ import (
 )
 
 const (
-	MaxFileChars     = 20_000
-	MaxCoreChars     = 64_000 // root files together; the catalog has its own budget
-	MaxBlobBytes     = 1 << 20
-	MaxSearchMatches = 50
-	// searchPageBytes bounds a search page as JSON, below the kernel's 256 KiB
-	// host result cap. One file escapes to at most about 120 KiB, so a page
-	// always holds its first match.
-	searchPageBytes = 192 << 10
+	MaxFileChars = 20_000
+	MaxCoreChars = 64_000 // root files together; the catalog has its own budget
+	MaxBlobBytes = 1 << 20
 	// blobBatchBytes bounds the blob bytes one batch buffers from cat-file --batch.
 	blobBatchBytes = 4 * MaxBlobBytes
 	blobBatchFiles = 1024 // Bound headers and input even for empty blobs.
@@ -813,100 +804,6 @@ func (m *Memory) checkFilePath(path string) error {
 		}
 	}
 	return nil
-}
-
-// Match contains a committed Markdown file whose path or text matches a query.
-type Match struct {
-	Path string
-	Text string
-	// Next, set only on the last match of a page that has more, continues the
-	// search with SearchPage.
-	Next string `json:",omitempty"`
-}
-
-var errSearchPageFull = errors.New("memory search page full")
-
-// Search pins one SHA and returns complete files, not snippets.
-func (m *Memory) Search(ctx context.Context, query string) ([]Match, error) {
-	sha, err := m.revision(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return m.SearchAt(ctx, sha, query)
-}
-
-// SearchAt searches only a request's immutable memory revision. It fails
-// visibly instead of returning one page of a longer result.
-func (m *Memory) SearchAt(ctx context.Context, revision, query string) ([]Match, error) {
-	matches, err := m.SearchPage(ctx, Pinned(revision), query, "")
-	if err == nil && len(matches) > 0 && matches[len(matches)-1].Next != "" {
-		return nil, errors.New("memory search result exceeds limit; narrow the query")
-	}
-	return matches, err
-}
-
-// SearchPage returns one bounded page of the files in view whose path or
-// text contains query as one literal, case-insensitive substring, in tree
-// order. next is "" or the Next of the previous page's last match, which binds
-// the revision and the query.
-func (m *Memory) SearchPage(ctx context.Context, view View, query, next string) ([]Match, error) {
-	if err := m.validateRepository(); err != nil {
-		return nil, err
-	}
-	if err := m.validateRevision(ctx, view.revision); err != nil {
-		return nil, err
-	}
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" || len(query) > 4096 {
-		return nil, errors.New("search query must be nonempty and at most 4096 bytes")
-	}
-	entries, err := view.entries(ctx, m)
-	if err != nil {
-		return nil, err
-	}
-	// Keep the cursor fixed-size even for long paths and reserve its JSON overhead.
-	cursor := func(path string) string {
-		digest := sha256.Sum256([]byte(view.revision + view.last + "\x00" + query + "\x00" + path))
-		return hex.EncodeToString(digest[:])
-	}
-	if next != "" {
-		after := slices.IndexFunc(entries, func(e entry) bool { return cursor(e.path) == next })
-		if after < 0 {
-			return nil, errors.New("memory search next belongs to another query or memory revision; search again")
-		}
-		entries = entries[after+1:]
-	}
-	matches := []Match{}
-	chars, size := 0, len(`[],"Next":""`)+2*sha256.Size
-	err = m.readBlobs(ctx, entries, func(e entry, content string) error {
-		if err := validContent(e.path, content); err != nil {
-			return err
-		}
-		if !strings.Contains(strings.ToLower(e.path), query) && !strings.Contains(strings.ToLower(content), query) {
-			return nil
-		}
-		match := Match{Path: e.path, Text: strings.Clone(content)}
-		encoded, err := json.Marshal(match)
-		if err != nil {
-			return err
-		}
-		chars += utf8.RuneCountInString(content)
-		size += len(encoded) + len(",")
-		if len(matches) >= MaxSearchMatches || chars > MaxCoreChars || size > searchPageBytes {
-			if len(matches) == 0 {
-				return errors.New("memory search path and content exceed the page size")
-			}
-			last := &matches[len(matches)-1]
-			last.Next = cursor(last.Path)
-			return errSearchPageFull
-		}
-		matches = append(matches, match)
-		return nil
-	})
-	if err != nil && !errors.Is(err, errSearchPageFull) {
-		return nil, err
-	}
-	return matches, nil
 }
 
 // PathsAt lists validated committed paths without exposing their contents.

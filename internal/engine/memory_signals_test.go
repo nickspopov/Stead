@@ -27,21 +27,23 @@ except Exception:
 stead.call("memory.list")
 stead.call("recall.search", query="needle-term", scope="here")
 stead.call("recall.search", query="needle-term", scope="here", page=True, limit=1)
-pages, cursor = [], {}
-while True:
-    page = stead.call("memory.search", query="oversize/", **cursor)
-    pages.append([match["Path"] for match in page])
-    if "Next" not in page[-1]:
-        break
-    cursor = {"next": page[-1]["Next"]}
-if pages != [["oversize/a.md"], ["oversize/b.md"], ["oversize/c.md"]]:
-    raise AssertionError(pages)
+found = stead.memory.search("needle-term LIVES notes/fact")
+if found != [{"Path": "notes/fact.md", "Terms": ["needle-term", "LIVES", "notes/fact"], "Lines": [{"Line": 1, "Text": "needle-term lives here"}]}]:
+    raise AssertionError(found)
+if [match["Path"] for match in stead.memory.search("oversize/ needle-term")] != ["notes/fact.md", "oversize/a.md", "oversize/b.md"]:
+    raise AssertionError("three files expected")
 try:
-    stead.call("memory.search", query="needle-term", **cursor)
+    stead.call("memory.search", query="needle-term", next="cursor")
 except Exception:
     pass
 else:
-    raise AssertionError("next of another query accepted")
+    raise AssertionError("next accepted")
+try:
+    stead.memory.search(" ")
+except Exception:
+    pass
+else:
+    raise AssertionError("blank query accepted")
 stead.call("runtime.info")`)}}, nil
 	}))
 	root := filepath.Join(t.TempDir(), "memory")
@@ -56,7 +58,6 @@ stead.call("runtime.info")`)}}, nil
 		"notes/fact.md": "needle-term lives here\n",
 		"oversize/a.md": strings.Repeat("<", 20000),
 		"oversize/b.md": strings.Repeat("<", 20000),
-		"oversize/c.md": strings.Repeat("<", 20000),
 	}, "2026-01-01T00:00:00Z")
 	e.Memory = m
 	if _, err = e.Respond(ctx, id, "look up needle-term"); err != nil {
@@ -88,7 +89,7 @@ stead.call("runtime.info")`)}}, nil
 			t.Fatalf("signal not stamped at cell start %d: %+v", cellStarted, event)
 		}
 	}
-	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "recall.search ok matches=1", "memory.search ok matches=1", "memory.search ok matches=1", "memory.search ok matches=1", "memory.search error"}
+	want := []string{"memory.search ok matches=1", "memory.search ok empty", "memory.read error", "memory.list ok", "recall.search ok", "recall.search ok matches=1", "memory.search ok matches=1", "memory.search ok matches=3", "memory.search error", "memory.search error"}
 	if len(signals) != len(want) {
 		t.Fatalf("signals %q", signals)
 	}

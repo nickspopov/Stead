@@ -50,7 +50,7 @@ func TestViewAppliesOwnFilesOnly(t *testing.T) {
 	if paths := []string{listing.Entries[0].Path, listing.Entries[1].Path}; !slices.Contains(paths, "notes/own.md") || !slices.Contains(paths, "notes/keep.md") {
 		t.Fatalf("listing paths: %v", paths)
 	}
-	matches, err := m.SearchPage(ctx, view, "token", "")
+	matches, err := m.SearchView(ctx, view, "token")
 	if err != nil || len(matches) != 1 || matches[0].Path != "notes/own.md" {
 		t.Fatalf("search: %+v %v", matches, err)
 	}

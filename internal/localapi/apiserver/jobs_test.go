@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +180,21 @@ func TestMemorySearch(t *testing.T) {
 	}
 	if empty, err := d.client.MemorySearch(ctx, "absent-term", results.Revision); err != nil || len(empty.Matches) != 0 {
 		t.Fatalf("no match %+v err=%v", empty, err)
+	}
+	// Several words match as in memory.search; a match only in the path has no snippet.
+	if err := d.host.Memory.Write(ctx, "notes/cutover.md", "Unrelated text.\n", "Add cutover note"); err != nil {
+		t.Fatal(err)
+	}
+	words, err := d.client.MemorySearch(ctx, "cutov RELEASE", "")
+	if err != nil || len(words.Matches) != 2 || words.Matches[0].Path != "notes/deploy.md" || words.Matches[0].Snippet.Text != "The release uses a detached cutover script." || words.Matches[1].Path != "notes/cutover.md" || words.Matches[1].Snippet.Text != "" {
+		t.Fatalf("several words %+v err=%v", words, err)
+	}
+	var many []string
+	for i := range 65 {
+		many = append(many, strconv.Itoa(i))
+	}
+	if status, _ := raw(t, d, http.MethodGet, "/v1/profiles/default/memory/search?q="+strings.Join(many, "+"), ""); status != http.StatusBadRequest {
+		t.Fatalf("too many words status %d", status)
 	}
 	if status, _ := raw(t, d, http.MethodGet, "/v1/profiles/default/memory/search?q=x&revision="+strings.Repeat("0", 40), ""); status != http.StatusNotFound {
 		t.Fatalf("unknown revision status %d", status)

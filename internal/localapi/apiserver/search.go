@@ -1,11 +1,13 @@
 package apiserver
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -62,20 +64,24 @@ func (s *server) memorySearch(w http.ResponseWriter, r *http.Request) error {
 	}
 	matches, err := s.Engine.Memory.SearchAt(ctx, revision, q)
 	if err != nil {
-		if strings.Contains(err.Error(), "narrow the query") {
-			return invalid("too many memory matches; narrow the query")
+		if errors.Is(err, memory.ErrSearchQuery) {
+			return invalid("%v", err)
 		}
 		return notFound("memory revision")
 	}
 	out := localapi.MemorySearchResults{Revision: revision, Query: q, Matches: []localapi.MemoryMatch{}}
 	for _, m := range matches {
-		out.Matches = append(out.Matches, localapi.MemoryMatch{Path: m.Path, Snippet: snippet(m.Text, strings.TrimSpace(q))})
+		match := localapi.MemoryMatch{Path: m.Path}
+		if len(m.Lines) > 0 {
+			match.Snippet = localapi.BoundedText{Text: m.Lines[0].Text, Bytes: len(m.Lines[0].Text)}
+		}
+		out.Matches = append(out.Matches, match)
 	}
 	return writeJSON(w, http.StatusOK, out)
 }
 
 // snippet is store.Snippet as bounded text: the head when q is not found
-// byte-wise (for example a match on the path only).
+// byte-wise.
 func snippet(text, q string) localapi.BoundedText {
 	clipped := store.Snippet(text, q, snippetBytes)
 	return localapi.BoundedText{Text: clipped, Bytes: len(text), Truncated: len(clipped) < len(text)}
