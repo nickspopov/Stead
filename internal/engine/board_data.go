@@ -52,6 +52,16 @@ type boardPush struct {
 	UpdatedAt string          `json:"updated_at"`
 }
 
+// publishedData returns the last board.publish on the board at key, or a zero
+// boardPush. It applies only while its Revision is the board's.
+func (e *Engine) publishedData(ctx context.Context, key string) (push boardPush, err error) {
+	raw, err := e.Store.GetState(ctx, boardKey(key)+"/push")
+	if err == nil && raw != nil {
+		err = json.Unmarshal(raw, &push)
+	}
+	return push, err
+}
+
 func (e *Engine) boardDataCall(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	root, child, err := e.boardRoot(ctx, id)
 	if err != nil {
@@ -109,7 +119,7 @@ func (e *Engine) boardDataCall(ctx context.Context, id, method string, raw json.
 		return nil, errors.New("cannot publish to a pull board")
 	}
 	push := boardPush{b.Revision, a.Data, time.Now().UTC().Format(time.RFC3339Nano)}
-	value, err := json.Marshal(push)
+	value, err := marshalBoard(push)
 	if err != nil {
 		return nil, err
 	}
@@ -157,15 +167,9 @@ func (e *Engine) BoardData(ctx context.Context, key string, revision int64, forc
 	}
 	out := boardSnapshot{Sources: map[string]sourceStatus{}}
 	if !b.Live {
-		raw, err := e.Store.GetState(ctx, boardKey(key)+"/push")
+		push, err := e.publishedData(ctx, key)
 		if err != nil {
 			return nil, err
-		}
-		var push boardPush
-		if raw != nil {
-			if err = json.Unmarshal(raw, &push); err != nil {
-				return nil, err
-			}
 		}
 		if push.Revision == revision {
 			out.Data = push.Data

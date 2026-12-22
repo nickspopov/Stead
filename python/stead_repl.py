@@ -185,7 +185,7 @@ class HostBridge:
             raise RuntimeError("host protocol failed") from self.failure
         if type(method) is not str or not method or len(method.encode()) > 128:
             raise ValueError("host method must be a nonempty string of at most 128 bytes")
-        bound = 1536 * 1024 if method.startswith("board.") else 256 * 1024
+        bound = 1600 * 1024 if method.startswith("board.") else 256 * 1024
         if len(json_bytes(arguments)) > bound:
             raise ValueError("host arguments exceed size bound")
         if len(self.pending) >= 128:

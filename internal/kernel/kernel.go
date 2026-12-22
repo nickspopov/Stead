@@ -24,8 +24,9 @@ const (
 	MaxOutputBytes     = 64 * 1024
 	MaxCheckpointBytes = 5 * 1024 * 1024
 	MaxHostBytes       = 256 * 1024
-	// MaxBoardHostBytes bounds board.* calls: 1 MiB of encoded board content plus 256 KiB of UI state and envelope.
-	MaxBoardHostBytes = 1536 * 1024
+	// MaxBoardHostBytes bounds board.* calls: 1 MiB of encoded board content, 256 KiB
+	// of published data, 256 KiB of UI state and the envelope.
+	MaxBoardHostBytes = 1600 * 1024
 	MaxPendingCalls   = 128
 )
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nickspopov/stead/internal/boardsource"
 	"github.com/nickspopov/stead/internal/kernel"
 )
 
@@ -244,27 +245,21 @@ func TestBoardReadKeepsMarkupUnescaped(t *testing.T) {
 	}
 }
 
-// Markup-heavy template data at the write bound reads back, with a full state,
-// within the Python RPC bound of board.* calls.
+// A markup-heavy document at the write bound reads back, with full published data
+// and a full state, within the Python RPC bound of board.* calls.
 func TestBoardAtTheBoundReadsBackWithinTheRPCBound(t *testing.T) {
 	ctx := context.Background()
 	e, _, parent := roleEngine(t)
 	cell := "<b>&</b>"
-	rows := make([][]string, 0)
-	args := func() []byte {
-		raw, _ := marshalBoard(map[string]any{"template": "table", "data": map[string]any{"columns": []string{"a"}, "rows": rows}}) // like Python's json.dumps: no HTML escaping
-		return raw
-	}
-	row := []string{strings.Repeat(cell, 64)}
-	for n := (MaxBoardBytes - 4096) / (len(cell)*64 + 5); len(rows) < n; {
-		rows = append(rows, row)
-	}
-	raw := args()
+	fill := func(n int) string { return strings.Repeat(cell, n/len(cell)) }
+	raw, _ := marshalBoard(map[string]any{"html": fill(MaxBoardBytes - 64)}) // like Python's json.dumps: no HTML escaping
 	if _, err := e.capability(ctx, parent, "board.write", raw); err != nil {
 		t.Fatalf("write of %d bytes: %v", len(raw), err)
 	}
-	state := []byte(`{"s":"` + strings.Repeat(cell, (MaxBoardStateBytes-64)/len(cell)) + `"}`)
-	if err := e.SetBoardState(ctx, parent, 1, state); err != nil {
+	if _, err := e.capability(ctx, parent, "board.publish", json.RawMessage(`{"data":"`+fill(boardsource.MaxOutput-64)+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetBoardState(ctx, parent, 1, []byte(`{"s":"`+fill(MaxBoardStateBytes-64)+`"}`)); err != nil {
 		t.Fatal(err)
 	}
 	read, err := e.capability(ctx, parent, "board.read", json.RawMessage(`{}`))
@@ -272,6 +267,6 @@ func TestBoardAtTheBoundReadsBackWithinTheRPCBound(t *testing.T) {
 		t.Fatalf("read %d bytes (bound %d): %v", len(read), kernel.MaxBoardHostBytes, err)
 	}
 	if strings.Contains(string(read), `\u003c`) {
-		t.Fatal("stored template data was HTML-escaped")
+		t.Fatal("stored board was HTML-escaped")
 	}
 }

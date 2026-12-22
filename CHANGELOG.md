@@ -6,6 +6,10 @@
 
 - The result of awaiting a `bash` handle can also be read as `r["output"]`, like the dicts that `stead.call` returns, and awaited again to keep waiting on the same command. Both used to end the cell with a TypeError after the command had already run.
 
+### Fixed
+
+- `board.read` returns the data and time of the last `board.publish`, which the owner already saw on the board. It used to return the data of the last `board.write`.
+
 ## v0.2.23-alpha
 
 ### Changes by default

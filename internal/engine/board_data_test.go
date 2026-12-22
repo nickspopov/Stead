@@ -121,11 +121,17 @@ func TestBoardPublishRevision(t *testing.T) {
 	if s := snapshot(1); string(s.Data) != "0" || s.Version == "" {
 		t.Fatalf("snapshot %+v", s)
 	}
+	if got := boardCall(t, e, id, "board.read", `{}`); got["data"] != float64(0) {
+		t.Fatalf("read after publish: %v", got)
+	}
 	write()
 	if err := publish(id); !errors.Is(err, ErrBoardConflict) {
 		t.Fatalf("stale publish: %v", err)
 	}
 	if s := snapshot(2); s.Data != nil {
 		t.Fatal("stale push leaked to replacement")
+	}
+	if got := boardCall(t, e, id, "board.read", `{}`); got["data"] != float64(1) {
+		t.Fatalf("read after replacement: %v", got)
 	}
 }

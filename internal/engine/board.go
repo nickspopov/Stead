@@ -21,7 +21,7 @@ import (
 
 const (
 	// MaxBoardBytes bounds the JSON-encoded board.write arguments, so a board
-	// plus its state always fits kernel.MaxBoardHostBytes on board.read.
+	// plus published data and its state always fits kernel.MaxBoardHostBytes on board.read.
 	MaxBoardBytes      = 1 << 20
 	MaxBoardStateBytes = 256 << 10
 	EventBoardChanged  = "board.changed"
@@ -39,7 +39,7 @@ func init() {
 	name := "optional named global board (lowercase letters, digits, _ and -, at most 64, starting with a letter or digit); implies scope global"
 	registerCapabilities(
 		Capability{"board.write", "Replace a board shown to the owner beside the chat (desktop Board tab, a narrow strip; global boards: Board page) with your own HTML document (sandboxed, inline CSS/JS only, no network) or a template with data; never blocks. A named global board is a project directory boards/<name>/ in the agent home (board.json, index.html; edits to these files show on the next read, other files there are yours); actions on it go to the conversation that first wrote it unless rebind. Recipes: todo for checklists, actions for a yes/no confirmation, options for choosing a direction, questionnaire for several open questions. Inside the board, window.SteadBoard offers templates.{todo,actions,options,questionnaire,kanban,table,chart}(el, data), state.get()/set(obj) persisted per board, onData(fn) called with the board's data first and again on every update, and send(payload, {label}) which arrives later as a [board action: label] input. HTML text {{ path }} and <progress value=\"{{ path }}\" max=\"{{ path }}\"> fill from the data. Live data: source names one data source (its value is the data, alias $), sources maps aliases to sources (data is an object by alias, paths like alias.x); a source is a shared source name or inline {python or command, refresh, timeout}; a board without sources takes board.publish. Forwarded only after an owner click or key in the board (sends within the next few seconds also pass); at most one action per second and 10 per minute. Keeps the persisted state unless reset_state (always reset for actions and options). Arguments at most 1 MiB encoded. Root conversations only (any origin; the owner answers in the desktop app; from Slack, say in the thread that the board is waiting); returns {scope, revision}.", map[string]string{"html": "complete HTML document or fragment, or use template", "template": "todo, actions, options, questionnaire, kanban, table or chart, or use html", "data": "template data object (see board.templates), or initial data for html", "source": "optional data source: shared source name or inline {python|command, refresh, timeout}", "sources": "optional {alias: source} for several data sources", "title": "optional board title", "scope": scope, "name": name, "rebind": "optional bool, default false: send a named board's actions to this conversation from now on", "reset_state": "optional bool, default false: clear the persisted SteadBoard.state"}},
-		Capability{"board.read", "Read a board: title, html or template+data, revision, updated_at, live and the owner's persisted SteadBoard.state (ticked todos, moved cards, draft answers).", map[string]string{"scope": scope, "name": name}},
+		Capability{"board.read", "Read a board: title, html or template, data (the last board.publish if there was one), revision, updated_at, live and the owner's persisted SteadBoard.state (ticked todos, moved cards, draft answers).", map[string]string{"scope": scope, "name": name}},
 		Capability{"board.list", "List the global boards (unnamed and named) with content: scope, name, title, conversation_id (receives actions) and revision.", map[string]string{}},
 		Capability{"board.clear", "Clear a board, its persisted state and data sources (root conversations only); other files of a named board's directory stay.", map[string]string{"scope": scope, "name": name}},
 		Capability{"board.templates", "Data shapes of the board templates (plain text everywhere): todo {groups:[{title,items:[{id,text,done,note}]}]}; actions {prompt,context,buttons:[{id,label,style:primary|secondary|danger}]} sends {choice:id} labelled with the button label, then shows the choice and disables the buttons; options {prompt,context,items:[{id,title,text,recommended:bool}],free_text:bool (default true: one optional note)} sends {choice:id,note} labelled with the item title, recommended items first; questionnaire {submit_label, topics:[{title,questions:[{id,prompt,context,options:[str],recommended:str,free_text:bool}]}]} sends {answers:{id:value}}; kanban {columns:[{id,title,cards:[{id,title,text}]}]} (stacked collapsible columns in the narrow strip); table {columns:[str],rows:[[cell]]}; chart {kind:bar|line,labels:[str],series:[{name,values:[num]}]}. State keys used: todo {done:{itemId:bool}}, actions {choice}, options {choice,note}, questionnaire {answers}, kanban {columns:{cardId:columnId},collapsed:{columnId:bool}}.", map[string]string{}},
@@ -346,9 +346,20 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 		}
 		return json.Marshal(boards)
 	case "board.read":
-		board, err := e.ReadBoard(ctx, key)
+		e.boardMu.Lock()
+		defer e.boardMu.Unlock()
+		board, err := e.readBoard(ctx, key)
 		if err != nil {
 			return nil, err
+		}
+		if boardHasContent(board) && !board.Live {
+			push, err := e.publishedData(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			if push.Revision == board.Revision {
+				board.Data, board.UpdatedAt = push.Data, push.UpdatedAt
+			}
 		}
 		return marshalBoard(board)
 	case "board.write", "board.clear":
