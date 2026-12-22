@@ -29,7 +29,7 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 		return false, nil
 	}
 	usage := func() {
-		fmt.Fprintln(diagnostic, "Usage: stead auth login [--provider codex|anthropic] [--home PATH]\n       stead auth status [--home PATH]\nlogin starts interactive OAuth and saves it in this home's protected auth file;\nfor an agent under a host root (host.json) in the root's, which every agent of the host uses.\ncodex (default) uses a device code; anthropic (Claude Pro/Max) prints a browser URL and also accepts a pasted redirect URL or code.\nstatus checks local protected storage only; it does not verify account access.")
+		fmt.Fprintln(diagnostic, "Usage: stead auth login [--provider codex|anthropic] [--home PATH]\n       stead auth status [--home PATH] [--json]\nlogin starts interactive OAuth and saves it in this home's protected auth file;\nfor an agent under a host root (host.json) in the root's, which every agent of the host uses.\ncodex (default) uses a device code; anthropic (Claude Pro/Max) prints a browser URL and also accepts a pasted redirect URL or code.\nstatus checks local protected storage only; it does not verify account access.")
 	}
 	if len(args) == 1 {
 		return true, errors.New("usage: stead auth login|status [--home PATH]")
@@ -46,8 +46,11 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 	flags.Usage = usage
 	home := flags.String("home", defaultHome(), "agent home")
 	loginProvider := "codex"
+	var asJSON *bool
 	if args[1] == "login" {
 		flags.StringVar(&loginProvider, "provider", "codex", "codex or anthropic")
+	} else {
+		asJSON = flags.Bool("json", false, "print which logins are stored")
 	}
 	if err := flags.Parse(args[2:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -96,6 +99,9 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 		if err != nil {
 			return true, err
 		}
+		if *asJSON {
+			return true, json.NewEncoder(out).Encode(map[string]bool{"codex": stored["codex"], "anthropic": stored["anthropic"]})
+		}
 		fmt.Fprintln(out, "Auth file:", authFile)
 		for _, p := range []struct{ key, label, missing string }{
 			{"codex", "Codex", "Run stead auth login [--home PATH]."},
@@ -121,6 +127,9 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 			fmt.Fprintln(out)
 		}
 		return true, nil
+	}
+	if err = bundledRuntime(c.Repository, &c.Python, &c.Node); err != nil {
+		return true, err
 	}
 	if c.Node == "" || c.Repository == "" || !filepath.IsAbs(c.Repository) {
 		return true, errors.New("login requires configured Node executable and absolute repository path")

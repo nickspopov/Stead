@@ -71,6 +71,9 @@ func skillsCommandIO(ctx context.Context, args []string, out, diagnostic io.Writ
 	if err = json.Unmarshal(data, &c); err != nil {
 		return errors.New("invalid home configuration")
 	}
+	if err = applyInstallation(absolute, &c); err != nil {
+		return err
+	}
 	owner, err := service.Acquire(absolute)
 	if err != nil {
 		if errors.Is(err, service.ErrOwned) {

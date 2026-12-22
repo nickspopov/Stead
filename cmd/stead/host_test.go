@@ -405,8 +405,12 @@ func TestNewHostRequiresInstallationFields(t *testing.T) {
 		t.Fatalf("missing host.json: %v", err)
 	}
 	os.WriteFile(filepath.Join(root, "host.json"), []byte(`{"python":"python3"}`), 0600)
-	if _, err := newHost(root); err == nil || !strings.Contains(err.Error(), "required") {
+	if _, err := newHost(root); err == nil || !strings.Contains(err.Error(), "repository is required") {
 		t.Fatalf("incomplete host.json: %v", err)
+	}
+	os.WriteFile(filepath.Join(root, "host.json"), []byte(`{"repository":"/missing"}`), 0600)
+	if _, err := newHost(root); err == nil || !strings.Contains(err.Error(), "/missing/"+bundledPython) {
+		t.Fatalf("release without a runtime: %v", err)
 	}
 }
 

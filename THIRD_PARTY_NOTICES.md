@@ -2,6 +2,12 @@
 
 Generated when the tree is built; do not edit by hand.
 
+## Release archive (`scripts/build-release`)
+
+The macOS archive also contains Node.js (`runtime/node/LICENSE`), a CPython build by python-build-standalone with the libraries
+linked into it (`runtime/python/LICENSES.rst`), the npm packages the provider bridge uses, each with its licence file in
+`provider/node_modules` (copies of those that npm omits: `third_party/npm-licenses/`), and the licence texts of the Go modules in `licenses/`.
+
 ## Desktop and web frontend (bundled in `desktop/frontend/dist`)
 
 The built frontend in `desktop/frontend/dist/` contains third-party JavaScript and is embedded in the desktop app and
@@ -91,9 +97,9 @@ Listed for macOS builds. The full license texts are in each module's source.
 | @aws-sdk/xml-builder | 3.972.42 | Apache-2.0 |
 | @aws/lambda-invoke-store | 0.3.0 | Apache-2.0 |
 | @babel/runtime | 7.29.10 | MIT |
-| @earendil-works/pi-ai | 1.6.1 | MIT |
-| @earendil-works/pi-schema | 1.6.1 | MIT |
-| @earendil-works/pi-telemetry | 1.6.1 | MIT |
+| @earendil-works/pi-ai | 1.10.0 | MIT |
+| @earendil-works/pi-schema | 1.10.0 | MIT |
+| @earendil-works/pi-telemetry | 1.10.0 | MIT |
 | @google/genai | 3.6.1 | Apache-2.0 |
 | @protobufjs/aspromise | 1.1.2 | BSD-3-Clause |
 | @protobufjs/base64 | 1.1.2 | BSD-3-Clause |

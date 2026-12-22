@@ -16,6 +16,49 @@ Stead is a personal, stateful agent that lives on your machine. It keeps one lon
 
 The screenshots are rendered from fixture data (`desktop/frontend/preview/readme.ts`), not from a live account.
 
+## Install
+
+On a Mac with Apple silicon and macOS 13 or newer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nickspopov/stead/main/install.sh | bash
+```
+
+The command installs Stead for the current user, starts it, asks you to sign in to Claude or ChatGPT and opens the app. Stead brings its own Python and Node. The only other thing it needs is Apple's Command Line Tools, for Git; if they are missing, the installer says how to get them. Nothing needs `sudo`. If the installation is interrupted, run the command again.
+
+| What | Where |
+|---|---|
+| App | `~/Applications/Stead.app` |
+| Agents, memory, history, logins | `~/.stead` |
+| Releases, and `current`, a link to the active one | `~/.local/share/stead` |
+| `stead` command | `~/.local/bin/stead` |
+| Service, starts at login | `~/Library/LaunchAgents/dev.stead.<hash>.plist` |
+
+The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser`. Options for scripts: `--no-web`, `--no-login`, `--no-open`, `--version TAG`; with the piped command they follow `bash -s --`.
+
+**From a file, or for another user of the same Mac.** Get `stead-macos-arm64.tar.gz`, its `.sha256` file and `install.sh` from a release, or [build them](#build-the-release-archive). The checksum shows that the archive arrived undamaged. It is not a signature: the file comes from the same place as the archive, so it does not protect against someone who can replace both. Get them only from a source you trust. The programs are not notarized by Apple. An archive downloaded with a browser carries a quarantine mark, with which macOS would refuse to start them; the installer verifies the checksum and installs without the mark. Start `install.sh` with `bash` as below, not with a double click.
+
+Every user has a separate Stead. Other users cannot read your home folder, so put the three files in a shared one. Then log in to macOS as the other user (fast user switching works; `su` in a Terminal does not, because the service needs a desktop session) and run:
+
+```sh
+bash /Users/Shared/stead/install.sh --from /Users/Shared/stead/stead-macos-arm64.tar.gz
+```
+
+### Update
+
+Run the install command again. If there is a newer release, it backs up `~/.stead` to `~/.stead/backups`, switches, checks that no message, run or memory commit is missing and that the agents that were running run again, and returns to the old release if anything fails. Without a newer release it only repairs what is missing. Your configuration and the web address stay as they are; if another program has taken the address since, change `web.listen` in `~/.stead/host.json` and run `stead host restart`. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 240 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see everything, for example an agent home without a service or a project environment made with the Python of an old release.
+
+### Uninstall
+
+If the installer said that it left an app or a `stead` command of yours unchanged, leave that one out of the second line.
+
+```sh
+~/.local/share/stead/current/bin/stead host uninstall    # stops the service and removes it from login
+rm -rf ~/Applications/Stead.app ~/.local/bin/stead ~/.local/share/stead
+```
+
+Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
+
 ## Features
 
 - **One tool, a real environment.** The model has a single tool, `python_repl`: a persistent CPython kernel per conversation. Inside it, `import stead` exposes the host: memory, history search, subagents, schedules, boards, files, skills, MCP servers and Slack. Shell commands run as tracked background processes whose completion wakes the conversation.
@@ -61,16 +104,16 @@ flowchart LR
 - Each source of truth has one owner: Git for memory, SQLite for operational state, the filesystem for skills.
 - Clients talk to the daemon over a private Unix socket; the web gateway adds HTTP with device tokens.
 
-## Requirements
+## Build from source
+
+This is for development and for Linux; to use Stead on a Mac, see [Install](#install).
+
+Requirements:
 
 - macOS (developed on Apple Silicon), or Linux for headless use
 - Go (version in `go.mod`), Python 3.13, Node 22.19 or newer, Git
 - Credentials for at least one provider
 - Optional: Wails CLI v2.17.1 to build the desktop app; a Slack workspace where you can install an app
-
-## Build and run
-
-There are no prebuilt packages; build from source.
 
 ```sh
 git clone https://github.com/nickspopov/stead.git
@@ -105,6 +148,17 @@ cd .. && ./bin/stead desktop       # opens Stead.app for the current agent home
 ```
 
 The app is a thin window: it attaches to the running daemon and never starts one.
+
+### Build the release archive
+
+`scripts/build-release` makes the archive that `install.sh` installs, with its checksum and a copy of `install.sh`, from the current commit of a clean checkout on an Apple silicon Mac:
+
+```sh
+(cd provider && npm ci --ignore-scripts)
+python3.13 scripts/build-release --out /Users/Shared/stead
+```
+
+It downloads the official Node and python-build-standalone archives that `scripts/runtimes.json` pins by version, URL and SHA-256, and keeps them in `~/Library/Caches/stead-build`. The archive is about 80 MB, unpacked about 240 MB, of which Node and Python are 170. It holds only what a running Stead needs: no Go sources, tests or npm packages of providers that Stead does not offer.
 
 ### Live boards
 
@@ -178,17 +232,17 @@ During a call OpenAI receives audio, recent conversation context and delegated r
 
 ### Web gateway
 
-Add a listen address to the home's `config.json` (for a host root, to `host.json`) and create a device token:
+The installer sets this up. Otherwise add a listen address to the home's `config.json` (for a host root, to `host.json`) and create a device token:
 
 ```json
 "web": { "listen": "127.0.0.1:8787" }
 ```
 
 ```sh
-./bin/stead web token create laptop    # prints the token once
+stead web token create laptop    # prints the token once
 ```
 
-Restart the daemon and open `http://127.0.0.1:8787`. A non-loopback address outside the Tailscale range prints a warning: tokens travel over plain HTTP.
+Restart the daemon (`stead host restart` for the installed service) and open `http://127.0.0.1:8787`. If another program uses the address, `stead host` runs without the gateway, says so in `stead status` and in its log, and tries again every 15 seconds. To reach the gateway from another device, listen on another address, for example the Mac's Tailscale address. A non-loopback address outside the Tailscale range prints a warning: tokens travel over plain HTTP.
 
 To drive an agent from a script or another program, see [Driving an agent from another program](docs/agent-api.md).
 
@@ -211,13 +265,13 @@ REL=~/.local/share/stead/releases/<revision>
 (cd "$REL/provider" && npm ci --ignore-scripts)
 ```
 
-Create the root and its agents with absolute interpreter paths:
+Create the root and its agents. A release directory made this way has no `runtime/`, so `host.json` needs absolute interpreter paths:
 
 ```sh
 PY=$(uv python find 3.13); NODE=$(command -v node)
 mkdir -p ~/.stead/agents
 printf '{"python":"%s","node":"%s","repository":"%s"}\n' "$PY" "$NODE" "$REL" > ~/.stead/host.json
-"$REL/bin/stead" init --home ~/.stead/agents/default --repo "$REL" --python "$PY" --node "$NODE" \
+"$REL/bin/stead" init --home ~/.stead/agents/default \
   --provider anthropic --model claude-opus-5-5
 "$REL/bin/stead" agent create Coder --model anthropic/claude-opus-5-5
 ```
@@ -234,9 +288,9 @@ sudo loginctl enable-linger "$USER"                           # start at boot wi
 
 The unit (`~/.config/systemd/user/dev.stead.<hash>.service`, the name is printed) runs `stead host`, restarts it 10 seconds after a crash, logs to `~/.stead/service/stdout.log` and `stderr.log` (`stead logs`), and honours an intentional stop across reboots. The unit caps memory at `MemoryHigh=3G` and `MemoryMax=4G`, sized for an 8 GB device shared with other programs. Stead itself is small (about 30 MB for the host plus about 30 MB per live Python kernel; each child agent adds a kernel), so the real load is the builds and tests the agent runs. Change the limits with `systemctl --user edit <unit>`; they take effect only where the memory cgroup controller is delegated to user services. Check with `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`; if `memory` is missing, add `cgroup_enable=memory` to the kernel command line (on Raspberry Pi OS, `/boot/firmware/cmdline.txt`) and reboot. With `OOMPolicy=continue` an out-of-memory kill ends only the offending process. Stop and restart signal only the host (`KillMode=process`): it ends its ordinary shells itself, and persistent shells keep running across a restart. Paths with `"`, `\`, `$` or control characters are refused by `install`; it warns when `service/env` is readable by group or others.
 
-The unit's `PATH` is systemd's minimal default, so `claude` in `~/.local/bin` is not found (`claude_cli_missing`): set an absolute `claudeCommand` in `~/.stead/host.json`. `stead restart` restarts an agent inside the running host and does not reread `host.json` or `service/env`; after changing either, run `"$PY" "$REL/scripts/stead-service" restart --root ~/.stead`.
+The unit's `PATH` is systemd's minimal default, so `claude` in `~/.local/bin` is not found (`claude_cli_missing`): set an absolute `claudeCommand` in `~/.stead/host.json`. `stead restart` restarts an agent inside the running host and does not reread `host.json` or `service/env`; after changing either, run `stead host restart`.
 
-**Update and rollback.** Install the new release directory as above, then stop the service, set `repository` in `host.json` and each agent's `config.json` to it, rerun `install` with the new release's `stead-service` and `bin/stead`, and `start`. Rolling back is the same with the previous directory. Optionally point a `~/.local/share/stead/current` symlink at the active release for your shell; `stead status` shows the release name. `stead-service switch`, which automates this with backups on macOS, is not available on Linux.
+**Update and rollback.** Install the new release directory as above, then stop the service, set `repository` in `host.json` to it, rerun `install` with the new release's `stead-service` and `bin/stead`, and `start`. Rolling back is the same with the previous directory. Optionally point a `~/.local/share/stead/current` symlink at the active release for your shell; `stead status` shows the release name. `stead-service switch`, which automates this with backups on macOS, is not available on Linux.
 
 ## Configuration
 
@@ -261,7 +315,7 @@ The unit's `PATH` is systemd's minimal default, so `claude` in `~/.local/bin` is
 | `STEAD_AUTH_FILE` | Absolute path of the provider auth file used by `stead host`, `stead daemon`/`slack` and `stead auth login`/`status` instead of `<root or home>/auth/providers.json`. Several roots may name the same file: refreshes are serialized under `<file>.lock`. Do not copy or hard-link the file. The same 0700 directory / 0600 file ownership rules apply; a relative path is an error. |
 | `STEAD_SLACK_API_URL` | Absolute `http(s)` base URL of the Slack Web API (default `https://slack.com/api/`) for `stead host` and `stead slack`, e.g. a local fake server. Socket Mode connects to the WebSocket URL that server returns from `apps.connections.open`. |
 
-**Several agents.** Create `~/.stead/host.json` with `python`, `node` and `repository` (the same values as in `config.json`), then:
+**Several agents.** The installer sets up a host root. From source, create `~/.stead/host.json` with `python`, `node` and `repository` (the same values as in `config.json`). `python` and `node` are optional when the release named by `repository` has its own in `runtime/`; leave them out and an update moves them too. `stead host` takes these fields only from `host.json`. Then:
 
 ```sh
 ./bin/stead agent create Research --model openai-codex/gpt-6-astra
@@ -308,7 +362,6 @@ The agent answers the owner's DMs and mentions, follows threads, and accepts `/s
 - The background service for a single home (`scripts/stead-service --home`) runs the Slack transport (`stead slack`), so it needs a configured Slack app. For a host root (`--root`) it runs `stead host`, which does not.
 - Slack tokens for non-default profiles of `stead host` are read from the macOS Keychain. On Linux only the default profile has Slack, with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in its environment.
 - The desktop app is built and tested on macOS only.
-- There are no prebuilt releases or packages yet.
 
 ## Development
 

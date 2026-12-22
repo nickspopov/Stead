@@ -31,8 +31,9 @@ import (
 // hostConfig is <root>/host.json: installation-wide settings. These fields are
 // read only from here in host mode; the same fields in a profile config.json are ignored.
 type hostConfig struct {
-	Python        string `json:"python"`
-	Node          string `json:"node"`
+	// Python and Node are optional: unset means the ones inside Repository (bundledRuntime).
+	Python        string `json:"python,omitempty"`
+	Node          string `json:"node,omitempty"`
 	Repository    string `json:"repository"`
 	BridgeScript  string `json:"bridgeScript,omitempty"`
 	ClaudeCommand string `json:"claudeCommand,omitempty"`
@@ -92,7 +93,15 @@ func defaultRoot() string {
 }
 
 func hostCommand(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "start", "stop", "restart", "uninstall":
+			return hostServiceCommand(args[0], args[1:], os.Stdout, os.Stderr)
+		}
+	}
+	timestampStderr() // service logs
 	flags := flag.NewFlagSet("host", flag.ContinueOnError)
+	flags.Usage = func() { fmt.Fprintln(flags.Output(), hostUsage) }
 	root := flags.String("root", defaultRoot(), "Stead root holding host.json and agents/<id>/")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -129,6 +138,7 @@ type steadHost struct {
 	slackTokens func(ctx context.Context, id string, c config) (bot, app string, err error)
 	slackAPIURL string        // "" is Slack's production API
 	slackRetry  time.Duration // first delay before re-running a failed Slack transport
+	web         hostWeb
 
 	ctx context.Context // the host's lifetime; each profile runs under a child context
 	// ops serialises lifecycle operations (create, rename, archive, start, stop).
@@ -146,16 +156,9 @@ func newHost(root string) (*steadHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(absolute, "host.json"))
+	c, err := readHostConfig(absolute)
 	if err != nil {
-		return nil, fmt.Errorf("host configuration: %w", err)
-	}
-	var c hostConfig
-	if err = json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("host.json: %w", err)
-	}
-	if c.Python == "" || c.Node == "" || c.Repository == "" {
-		return nil, errors.New("host.json: python, node and repository are required")
+		return nil, err
 	}
 	authFile, err := providerAuthFile(absolute)
 	if err != nil {
@@ -165,7 +168,7 @@ func newHost(root string) (*steadHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
+	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, web: hostWeb{retry: webRetry}, profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
 }
 
 // slackAPIURL is $STEAD_SLACK_API_URL, the Slack Web API base for a fake
@@ -327,8 +330,14 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 	}
 	api := h.apiConfig()
 	controls := service.Controls{Stop: stop, Restart: stop, ConnContext: localapi.ConnContext,
-		Status: func(context.Context) (any, error) { return map[string]any{"mode": "host", "profiles": h.list()}, nil },
-		API:    apiserver.NewHostHandler(api)}
+		Status: func(context.Context) (any, error) {
+			details := map[string]any{"mode": "host", "profiles": h.list()}
+			if web := h.web.status(); web != nil {
+				details["web"] = web
+			}
+			return details, nil
+		},
+		API: apiserver.NewHostHandler(api)}
 	// Lifecycle requests may arrive once control listens; h.ops makes them wait
 	// until every initial launch is registered (not composed).
 	h.ops.Lock()
@@ -337,12 +346,12 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 		return err
 	}
 	if web := h.config.Web; web != nil && web.Listen != "" {
-		server, err := startWeb(*web, h.root, h.config.Repository, apiserver.NewHostGatewayHandler(api))
-		if err != nil {
-			h.ops.Unlock()
-			return err
-		}
-		defer server.Close()
+		gateway := apiserver.NewHostGatewayHandler(api)
+		webCtx, closeWeb := context.WithCancel(ctx)
+		stopped := h.web.serve(webCtx, web.Listen, func() (*http.Server, error) {
+			return startWeb(*web, h.root, h.config.Repository, gateway)
+		})
+		defer func() { closeWeb(); <-stopped }()
 	}
 	var composed sync.WaitGroup
 	for _, p := range h.snapshot() {
@@ -539,8 +548,7 @@ func (h *steadHost) runProfile(ctx context.Context, p *hostProfile, explicit boo
 	p.mu.Lock()
 	c, name := p.config, p.nameLocked()
 	p.mu.Unlock()
-	c.Python, c.Node, c.Repository = h.config.Python, h.config.Node, h.config.Repository
-	c.BridgeScript, c.ClaudeCommand, c.AgyCommand = h.config.BridgeScript, h.config.ClaudeCommand, h.config.AgyCommand
+	h.config.apply(&c)
 	var slot *slackSlot
 	if slackConfigured(p.id, c) {
 		slot = &slackSlot{}

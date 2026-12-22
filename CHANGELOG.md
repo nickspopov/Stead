@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.2.27-alpha
 
 ### Changes by default
 
+- A host whose web address is busy or does not exist yet now runs without the web gateway instead of exiting. `stead status` and the log name the address, and the host tries it again every 15 seconds.
+- `python` and `node` in `host.json` and `config.json` are optional. Unset means the interpreters inside the release that `repository` names (`runtime/python`, `runtime/node`), so an update cannot leave a stale path. Explicit paths work as before.
+- Commands that run on an agent under a host root while the host is stopped (`stead chat`, `stead model`, `stead skills install`) take `python`, `node`, `repository` and the CLI paths from `host.json`, like the host itself, not from the agent's `config.json`. `stead init` under a host root no longer writes these fields.
+- `stead chat` on an agent under a host root uses the root's provider logins, where `stead auth login` saves them, not a separate file in the agent home.
+- `stead web token` for an agent under a host root uses the root's tokens, the only ones the host accepts. Without `--root` it used to write a token file in the agent home that nothing read.
+- `stead-service switch --root` without `--launcher` rewrites the launchd job to run through `~/.local/share/stead/current`. If the job runs a launcher script, `switch` now asks for `--launcher` before it stops anything. A stopped host can be switched too.
+- `stead-service switch` changes the configuration last. If it dies before that, repeat the same command; if `repository` already names the new release, start the service. The receipt field `install_skipped` is now `job`.
+- `stead desktop` no longer mistakes another user's open Stead window for yours.
 - Agents can set reminders for the owner that wake no model: `reminders.create(text, at)`, `reminders.list()`, `reminders.done(reminder_id)` and `reminders.cancel(reminder_id)`, in root conversations. When a reminder is due, its conversation goes to **Needs you** with the text, also when it is pinned, running or in Background; the Resident keeps its row at the top and shows the text there. In the conversation, each due reminder is a card among the messages at the time it was shown, with three actions. **Kick off** sends "Let's do this: …" as your message, which closes the reminder; one showing sends one message, however often or wherever you click, and a message that is refused or stopped before it reaches the conversation brings the card back. **Mark as done** closes it. **Snooze** brings it back in 1 hour, tomorrow at 9:00 or at a custom time. Opening the conversation or writing a message closes nothing by itself. A small button by the composer leads to cards that are off screen.
 - No run starts when a reminder is due; only Kick off starts one. Your next message tells the model which reminders were shown, and it closes one that you clearly took up or dismissed in words. A reminder that came due while the host was off or the machine slept is shown once on return. With desktop notifications on, a banner follows your preview setting, and an open reminder is announced again after the app restarts. Desktop and web show the same state; Slack does not show reminders. Reminders of a stopped agent wait until it runs again.
 - `jobs.schedule` still runs a model turn at each occurrence. Its description now says so and points to `reminders.create` for a note to the owner, and the house prompt names `stead.reminders` in one clause, so existing conversations rewrite their prompt cache once.
@@ -13,6 +21,10 @@
 
 ### Added
 
+- `install.sh` installs and updates Stead on Apple silicon Macs with one command, from a published or a local archive, without Homebrew, Go, npm or uv. An existing agent root is only changed through `stead-service switch`, with its backup and automatic return.
+- `scripts/build-release` builds the self-contained archive with its own Node and Python, pinned in `scripts/runtimes.json`. Without these two a release is 66 MB instead of 185: only the files a running Stead reads, only the npm packages the provider bridge imports, and programs without debug symbols. Stack traces stay readable.
+- `stead host start|stop|restart|uninstall` control the background service of a root. `uninstall` removes only the service.
+- `stead auth status --json`.
 - A board can work with the text files of one folder. The agent asks with `stead.board.request_files(folder, mode, reason)`; you see the exact folder and access above the board and allow, refuse or later revoke it. Board code then uses `SteadBoard.files` to list, read, search, write, create, rename and remove files by relative path, with a version check against overwriting someone else's change. Hidden files, symlinks, your home directory itself and Stead's own data stay out of reach. See "Files in a board" in the README for what the access means.
 
 ## v0.2.26-alpha
