@@ -43,7 +43,7 @@ test("previews are a disclosed choice before Enable, and an existing user can op
   await act(async () => render(<NotificationSettings />, root));
   await flush();
   expect(box(root).checked).toBe(true);
-  expect(root.textContent).toContain("Conversation titles and short reply text are sent to macOS");
+  expect(root.textContent).toContain("Conversation titles, short reply text and reminder text, also of Background conversations, are sent to macOS");
   await act(async () => { box(root).click(); });
   expect(previews).toHaveBeenLastCalledWith(false);
   expect(enable).not.toHaveBeenCalled();

@@ -3,6 +3,7 @@
 .reminder>.icon{margin-top:var(--s0);color:var(--accent)}
 .reminder-text{flex:1 1 0;min-width:0}
 .reminder-text p{margin:0;font:var(--t-ui);white-space:pre-wrap;overflow-wrap:anywhere}
+.reminder-text .reminder-error{margin-top:var(--s1);font:var(--t-small);color:var(--err)}
 .reminder-text small{font:var(--t-caption);color:var(--text-2)}
 .reminder-actions{display:flex;flex-wrap:wrap;gap:var(--s1);margin-top:var(--s2)}
 .reminder-main,.reminder-main:hover:not(:disabled){color:var(--accent)}

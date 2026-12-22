@@ -61,7 +61,7 @@ const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {
   "conversation.rename": ["RenameConversation", (p, c) => [p, c.request_id, c.conversation_id, c.payload.name]],
   "conversation.background": ["SetConversationBackground", (p, c) => [p, c.request_id, c.conversation_id, c.payload.background]],
   "reminder.done": ["ReminderDone", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision]],
-  "reminder.kick_off": ["ReminderKickOff", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision, c.payload.mode]],
+  "reminder.kick_off": ["ReminderKickOff", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision, c.payload.mode, c.payload.resident_epoch ?? 0]],
   "reminder.snooze": ["ReminderSnooze", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision, c.payload.until]],
   "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.reply_to ?? ""]],
   "conversation.stop": ["Stop", (p, c) => [p, c.request_id, c.conversation_id, c.payload.expected_run_id]],

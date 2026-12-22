@@ -223,7 +223,7 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 				a.notices.cancelPreviews()
 			}
 			a.observeNotice(generation, u.Event)
-			a.observeReminders(generation, u)
+			a.observeReminders(u)
 			a.emit(out)
 		}
 		a.mu.Unlock()

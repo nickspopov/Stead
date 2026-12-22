@@ -71,7 +71,7 @@ describe("web host requests", () => {
     await App.RenameConversation("default", "r4", "c1", "Release notes");
     await App.Submit("default", "r5", "c1", "why?", "steer", [], "m:12");
     await App.ReminderDone("default", "r6", "c1", "rem", 2);
-    await App.ReminderKickOff("default", "r8", "c1", "rem", 2, "steer");
+    await App.ReminderKickOff("default", "r8", "c1", "rem", 2, "steer", 3);
     await App.ReminderSnooze("default", "r7", "c1", "rem", 2, "2026-12-22T08:00:00.000Z");
     expect(calls.map((c) => [c.method, c.url, c.headers["Content-Type"]])).toEqual([
       ["POST", "/v1/profiles/default/commands", "application/json"],
@@ -90,7 +90,7 @@ describe("web host requests", () => {
       { request_id: "r4", type: "conversation.rename", conversation_id: "c1", payload: { name: "Release notes" } },
       { request_id: "r5", type: "input.submit", conversation_id: "c1", payload: { text: "why?", mode: "steer", reply_to: "m:12" } },
       { request_id: "r6", type: "reminder.done", conversation_id: "c1", payload: { reminder_id: "rem", revision: 2 } },
-      { request_id: "r8", type: "reminder.kick_off", conversation_id: "c1", payload: { reminder_id: "rem", revision: 2, mode: "steer" } },
+      { request_id: "r8", type: "reminder.kick_off", conversation_id: "c1", payload: { reminder_id: "rem", revision: 2, mode: "steer", resident_epoch: 3 } },
       { request_id: "r7", type: "reminder.snooze", conversation_id: "c1", payload: { reminder_id: "rem", revision: 2, until: "2026-12-22T08:00:00.000Z" } },
     ]);
   });

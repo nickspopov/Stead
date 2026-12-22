@@ -14,10 +14,10 @@ export function tomorrowMorning(now = Date.now()): Date {
 /** localInput formats a time as the value of a datetime-local input. */
 export const localInput = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-/** parseInput reads a datetime-local value; null unless it is a time after now. */
+/** parseInput reads a datetime-local value; null unless it is a time after now that the local clock shows (a spring change skips an hour). */
 export function parseInput(value: string, now = Date.now()): Date | null {
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) || d.getTime() <= now ? null : d;
+  return Number.isNaN(d.getTime()) || d.getTime() <= now || localInput(d) !== value.slice(0, 16) ? null : d;
 }
 
 /** when names a time as short as it stays clear: Today 09:00, Tomorrow 09:00, Wed, Jan 7, 09:00. */

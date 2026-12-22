@@ -12,11 +12,11 @@ function hint({ enabled, status }: Preference): string {
   if (status === "denied") return "Blocked by macOS. Allow Stead in System Settings → Notifications.";
   if (status === "unavailable") return "Notifications unavailable. Check Stead in macOS System Settings.";
   if (status === "off" && enabled) return "Permission needed. Turn off and enable again to request access.";
-  return "Replies and failed runs from all agents while Stead is open.";
+  return "Replies, failed runs and due reminders from all agents while Stead is open.";
 }
 
-const PREVIEWS_ON = "Conversation titles and short reply text are sent to macOS and may appear on the lock screen. Requires macOS 12 or later.";
-const PREVIEWS_OFF = "Banners show only the agent name and “New reply” or “Run failed”.";
+const PREVIEWS_ON = "Conversation titles, short reply text and reminder text, also of Background conversations, are sent to macOS and may appear on the lock screen. Requires macOS 12 or later.";
+const PREVIEWS_OFF = "Banners show only the agent name and “New reply”, “Run failed” or “Reminder”.";
 
 // Settings can close and reopen while the system prompt is on screen.
 const pref = signal<Preference | undefined>(undefined);

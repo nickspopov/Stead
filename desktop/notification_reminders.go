@@ -11,56 +11,92 @@ import (
 )
 
 // reminderTrigger reports whether u may mean a reminder this window has not
-// announced, and in which profile ("" for all of them). The event is only a
-// hint: the daemon's list of shown reminders decides, so one that became due
-// while nobody listened is announced when the window connects.
-func reminderTrigger(u localclient.Update) (profile string, ok bool) {
-	if u.State == localclient.StateConnected {
-		return "", true
-	}
+// announced. The event is only a hint: the daemon's lists of shown reminders
+// decide, so one that became due while nobody listened is announced when the
+// window connects.
+func reminderTrigger(u localclient.Update) bool {
 	if u.Event == nil {
-		return "", false
+		return u.State == localclient.StateConnected
 	}
 	switch u.Event.Kind {
 	case localapi.EventReminderDue, localapi.EventResync:
-		return u.Event.ProfileID, true
+		return true
 	case localapi.EventProfileChanged:
 		var p localapi.Profile
-		return u.Event.ProfileID, json.Unmarshal(u.Event.Payload, &p) == nil && p.State == "running"
+		return json.Unmarshal(u.Event.Payload, &p) == nil && p.State == "running"
 	}
-	return "", false
+	return false
 }
 
-// observeReminders starts a read of the shown reminders after u when
-// notifications are on. The caller holds App.mu.
-func (a *App) observeReminders(generation uint64, u localclient.Update) {
-	profile, ok := reminderTrigger(u)
-	if !ok || !a.notices.enabled || a.client == nil {
+// observeReminders reads the shown reminders after u when notifications are
+// on; triggers during a read cause one more. The caller holds App.mu.
+func (a *App) observeReminders(u localclient.Update) {
+	n := &a.notices
+	if !reminderTrigger(u) || !n.enabled {
 		return
 	}
-	go a.announceReminders(a.client, generation, profile)
+	n.remindAgain = true
+	if !n.reminding {
+		n.reminding = true
+		go a.announceReminders()
+	}
 }
 
-// announceReminders posts one notification for each showing of a reminder
-// that this process has not posted yet. A reminder is an owner's request, so
-// Background does not mute it.
-func (a *App) announceReminders(c *localclient.Client, generation uint64, only string) {
+func (a *App) announceReminders() {
+	n := &a.notices
+	failed := false
+	for {
+		a.mu.Lock()
+		client, generation := a.client, a.generation
+		if !n.remindAgain || client == nil || a.ctx.Err() != nil {
+			n.reminding = false
+			a.mu.Unlock()
+			return
+		}
+		n.remindAgain = false
+		a.mu.Unlock()
+		if a.postReminders(client, generation) || failed {
+			failed = false
+			continue
+		}
+		// One retry; after that the next event or connection reads again.
+		failed = true
+		select {
+		case <-a.ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		a.mu.Lock()
+		n.remindAgain = true
+		a.mu.Unlock()
+	}
+}
+
+// postReminders posts one notification for each showing of a reminder that
+// this process has not posted yet; ok is false when a list could not be read.
+// A reminder is an owner's request, so Background does not mute it.
+func (a *App) postReminders(c *localclient.Client, generation uint64) (ok bool) {
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
 	n := &a.notices
 	if n.permission(false) != "authorized" {
-		return
+		return true
 	}
 	profiles, err := c.Profiles(ctx)
 	if err != nil {
-		return // the next connection reads again
+		return false
 	}
+	ok = true
 	for _, p := range profiles.Profiles {
-		if only != "" && p.ID != only || p.State != "" && p.State != "running" {
+		if p.State != "" && p.State != "running" {
 			continue
 		}
 		list, err := c.Profile(p.ID).Reminders(ctx)
 		if err != nil {
+			ok = false
+			continue
+		}
+		// The owner could have revoked permission during the read.
+		if len(list.Reminders) == 0 || n.permission(false) != "authorized" {
 			continue
 		}
 		a.mu.Lock()
@@ -68,7 +104,7 @@ func (a *App) announceReminders(c *localclient.Client, generation uint64, only s
 			if a.generation != generation || !n.enabled {
 				break
 			}
-			if n.announced[r.ID] == r.Revision {
+			if n.announced[r.ID] >= r.Revision {
 				continue
 			}
 			if n.announced == nil {
@@ -96,4 +132,5 @@ func (a *App) announceReminders(c *localclient.Client, generation uint64, only s
 		}
 		a.mu.Unlock()
 	}
+	return ok
 }

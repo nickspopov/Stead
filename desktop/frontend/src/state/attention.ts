@@ -31,8 +31,6 @@ interface Entry {
   resident?: boolean;
   /** Set when the conversation is opted into Background; suppresses all attention. */
   background?: boolean;
-  /** The conversation has due reminders, as last listed by the daemon. */
-  reminder?: boolean;
   /** Last observed server opt-out cutoff (Unix ms) to prevent resurrecting Background-era runs. */
   clearedAt?: number;
   /** Local-audience Resident replies: what is known and what the chat rendered. */
@@ -124,11 +122,6 @@ export function observe(profileId: string, conversations: Conversation[]): void 
       profileId,
       c.id,
       (e) => {
-        if (c.reminders?.length) {
-          e.reminder = true;
-        } else {
-          delete e.reminder;
-        }
         // When leaving Background, clear the prior Background state before recording the incoming run.
         if (e.background && !c.background) {
           delete e.background;
@@ -324,7 +317,8 @@ export function setBackgroundLocal(profileId: string, conversationId: string, ba
 
 /** attention returns the strongest kind for one conversation, or null. */
 export function attention(profileId: string, conversationId: string): AttentionKind | null {
-  return attentionState.value[profileId]?.[conversationId]?.reminder ? "reminder" : unseen(profileId, conversationId);
+  const listed = profileStore(profileId).conversations.value.find((c) => c.id === conversationId);
+  return listed?.reminders?.length ? "reminder" : unseen(profileId, conversationId);
 }
 
 /** unseen is the attention that opening the conversation clears: everything but a due reminder. */

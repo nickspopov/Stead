@@ -12,13 +12,14 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { Menu, Popover } from "../ui/Popover";
 import "../ui/reminders.css";
-import { cardKey, hiddenReminders, revealReminder, watchCard } from "./feed";
+import { cardKey, hiddenReminders, revealNext, watchCard } from "./feed";
 import { inOneHour, localInput, parseInput, tomorrowMorning, when } from "./when";
 
 export function ReminderCard({ store, conversation, reminder }: { store: ProfileStore; conversation: Conversation; reminder: Reminder }) {
   const [open, setOpen] = useState<"menu" | "custom" | null>(null);
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const snooze = useRef<HTMLSpanElement>(null);
   const card = useRef<HTMLElement>(null);
   const block = mutationBlock.value;
@@ -29,12 +30,15 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
   const answer = async (send: () => Promise<unknown>, said: string) => {
     setOpen(null);
     setBusy(true);
+    setError("");
     try {
       await send();
       announce(said);
     } catch (err) {
       if (bridge.isStale(err)) return;
-      announce((err as { message?: string })?.message || "Could not update the reminder");
+      const text = (err as { message?: string })?.message || "Could not update the reminder";
+      setError(text);
+      announce(text);
     } finally {
       // Also after an error: the reminder may have been answered elsewhere.
       await refreshList(store);
@@ -46,8 +50,10 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
     const active = conversation.active || (running.value[store.profileId] ?? []).includes(conversation.id);
     const mode = active && conversation.origin !== "slack" ? "steer" : "follow_up";
     return answer(async () => {
-      await bridge.ReminderKickOff(store.profileId, bridge.requestID(), conversation.id, reminder.id, reminder.revision, mode);
-      reading(readingKey(store.profileId, conversation.id)).follow();
+      await bridge.ReminderKickOff(store.profileId, bridge.requestID(), conversation.id, reminder.id, reminder.revision, mode, conversation.resident?.epoch ?? 0);
+      // As after Send: the newest rows, out of any quoted original.
+      const page = reading(readingKey(store.profileId, conversation.id));
+      (page.view.latest ?? (() => page.follow()))();
     }, "Reminder kicked off");
   };
   const done = () => answer(() => bridge.ReminderDone(store.profileId, bridge.requestID(), conversation.id, reminder.id, reminder.revision), "Reminder done");
@@ -75,6 +81,7 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
             </Button>
           </span>
         </div>
+        {error && <p class="reminder-error">{error}</p>}
       </div>
       {open === "menu" && (
         <Menu
@@ -102,7 +109,7 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
               <span>Snooze until</span>
               <input type="datetime-local" value={custom} min={localInput(new Date())} required onInput={(e) => setCustom(e.currentTarget.value)} />
             </label>
-            <Button type="submit" size="sm" variant="primary" disabled={!picked}>
+            <Button type="submit" size="sm" variant="primary" disabled={!picked} tip={picked ? undefined : "Choose a time that exists and is still ahead"}>
               Snooze
             </Button>
           </form>
@@ -112,14 +119,14 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
   );
 }
 
-/** HiddenReminders is the small button by the composer while due cards are off screen; it goes to the oldest of them. */
+/** HiddenReminders is the small button by the composer while due cards are off screen; it goes through them, oldest first. */
 export function HiddenReminders({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
   const hidden = hiddenReminders(store.profileId, conversation);
   if (!hidden.length) {
     return null;
   }
   return (
-    <button type="button" class="reminders-pill" data-probe="reminders-pill" onClick={() => void revealReminder(store.profileId, conversation, hidden[0])}>
+    <button type="button" class="reminders-pill" data-probe="reminders-pill" onClick={() => void revealNext(store.profileId, conversation)}>
       <Icon name="clock" size={12} />
       {hidden.length === 1 ? "1 reminder" : `${hidden.length} reminders`}
     </button>

@@ -263,10 +263,10 @@ func (a *App) ReminderDone(profile, requestID, conversationID, reminderID string
 	})
 }
 
-// ReminderKickOff submits a reminder's text as the owner's message and closes it.
-func (a *App) ReminderKickOff(profile, requestID, conversationID, reminderID string, revision int64, mode string) (Reply[localapi.Receipt], error) {
+// ReminderKickOff submits a reminder's text as the owner's message, which closes it.
+func (a *App) ReminderKickOff(profile, requestID, conversationID, reminderID string, revision int64, mode string, epoch int64) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
-		return c.ReminderKickOff(ctx, requestID, conversationID, reminderID, revision, mode)
+		return c.ReminderKickOff(ctx, requestID, conversationID, reminderID, revision, mode, epoch)
 	})
 }
 

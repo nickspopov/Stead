@@ -37,6 +37,8 @@ type notifications struct {
 	order           []string
 	// announced is the last posted revision of each reminder.
 	announced map[string]int64
+	// reminding: a read of the shown reminders runs; remindAgain asks for one more.
+	reminding, remindAgain bool
 }
 
 func (n *notifications) resetHome() {

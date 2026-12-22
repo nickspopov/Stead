@@ -154,9 +154,9 @@ export const ReminderDone = (p: string, requestID: string, conversationID: strin
   scoped<api.Receipt>("ReminderDone", p, requestID, conversationID, reminderID, revision);
 export const ReminderSnooze = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number, until: string) =>
   scoped<api.Receipt>("ReminderSnooze", p, requestID, conversationID, reminderID, revision, until);
-/** ReminderKickOff sends the reminder's text as the owner's message and closes it; one showing sends one message however often it is called. */
-export const ReminderKickOff = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number, mode: api.InputMode) =>
-  scoped<api.Receipt>("ReminderKickOff", p, requestID, conversationID, reminderID, revision, mode);
+/** ReminderKickOff sends the reminder's text as the owner's message, which closes it; one showing sends one message however often it is called. epoch is the Resident's, else 0. */
+export const ReminderKickOff = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number, mode: api.InputMode, epoch: number) =>
+  scoped<api.Receipt>("ReminderKickOff", p, requestID, conversationID, reminderID, revision, mode, epoch);
 /** Submit sends input; replyTo is the m:<message id> of the agent message it replies to ("" for none; capability input.reply_to). */
 export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = [], replyTo = "") =>
   scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs, replyTo);

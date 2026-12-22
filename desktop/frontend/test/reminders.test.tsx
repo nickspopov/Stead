@@ -20,13 +20,14 @@ vi.mock("../src/bridge/wails", async (original) => ({
 }));
 
 const { HiddenReminders, ReminderCard } = await import("../src/reminders");
-const { hiddenReminders, interleave, visibleCards, watchCard } = await import("../src/reminders/feed");
+const { hiddenReminders, interleave, onScreen, revealNext, visibleCards, watchCard } = await import("../src/reminders/feed");
 const { configureTranscriptAPI, transcript } = await import("../src/state/transcript");
 configureTranscriptAPI(() => ({}) as never);
 const { inOneHour, localInput, parseInput, tomorrowMorning, when } = await import("../src/reminders/when");
 const { groupConversations } = await import("../src/shell/sidebar");
 const { announcement, home } = { ...(await import("../src/shell/state")), ...(await import("../src/state/profile")) };
 const { attention, attentionState, ingest, observe, seen, unseen } = await import("../src/state/attention");
+const { reading, readingKey } = await import("../src/transcript/reading");
 const { togglePin } = await import("../src/state/pins");
 const { activeProfileId, connection, profileStore } = await import("../src/state/profile");
 
@@ -68,12 +69,14 @@ test("a due reminder keeps every kind of conversation in Needs you; the Resident
 
 test("reading does not clear it, Background does not hide it, only the daemon's list ends it", () => {
   const c = conv("c", { background: true, reminders: due, last_run: { id: "r", status: "completed" } });
+  const store = profileStore("default");
+  store.conversations.value = [c];
   observe("default", [c]);
   seen("default", "c", 9, c.last_run);
   ingest({ seq: 1, cursor: "1", profile_id: "default", conversation_id: "c", kind: "snapshot.invalidate", payload: { reason: "background_enabled" } }, null);
   expect(attention("default", "c")).toBe("reminder");
   expect(unseen("default", "c")).toBeNull();
-  observe("default", [{ ...c, reminders: undefined }]);
+  store.conversations.value = [{ ...c, reminders: undefined }];
   expect(attention("default", "c")).toBeNull();
 });
 
@@ -93,6 +96,7 @@ test("the card answers the showing it shows and reports a conflict", async () =>
   await vi.waitFor(() => expect(document.querySelector("#mi-morning")).toBeTruthy());
   document.querySelector<HTMLButtonElement>("#mi-morning")!.click();
   await vi.waitFor(() => expect(announcement.value).toContain("already answered"));
+  await vi.waitFor(() => expect(host.querySelector(".reminder-error")!.textContent).toContain("already answered"));
   expect(calls[1]).toEqual(["snooze", ["default", "req", "c", "r1", 2, tomorrowMorning().toISOString()]]);
 });
 
@@ -106,7 +110,7 @@ test("Kick off sends once, in the mode Send would use", async () => {
     await vi.waitFor(() => expect(button("Kick off").disabled).toBe(true));
     button("Kick off").click();
     await vi.waitFor(() => expect(button("Kick off").disabled).toBe(false));
-    expect(calls).toEqual([["kick", ["default", "req", "c", "r1", 2, mode]]]);
+    expect(calls).toEqual([["kick", ["default", "req", "c", "r1", 2, mode, 0]]]);
   }
   const off = conv("c", { resident: { mode: "off", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } } });
   render(<ReminderCard key="off" store={store} conversation={off} reminder={due[0]} />, host);
@@ -132,6 +136,31 @@ test("the button counts the cards that are off screen, once the feed is loaded",
   expect(hiddenReminders("default", c).map((r) => r.id)).toEqual(["r2"]);
   stop();
   expect(visibleCards.value).toEqual({});
+});
+
+test("the button walks through the cards off screen and stops when the reader leaves", async () => {
+  const at = (id: string, minute: number) => ({ ...due[0], id, shown_at: new Date(now + minute * 60_000).toISOString() });
+  const c = conv("walk", { reminders: [at("w1", 1), at("w2", 2), at("w3", 3)] });
+  const rows = transcript("default", "walk");
+  rows.loaded.value = true;
+  const page = reading(readingKey("default", "walk"));
+  const seenCards: string[] = [];
+  vi.spyOn(page, "reveal").mockImplementation((n) => void seenCards.push(n.dataset.reminder!));
+  host.innerHTML = c.reminders!.map((r) => `<section data-reminder="${r.id}/2"></section>`).join("");
+  for (let i = 0; i < 4; i++) await revealNext("default", c);
+  expect(seenCards).toEqual(["w1/2", "w2/2", "w3/2", "w1/2"]);
+  page.follow();
+  await revealNext("default", c);
+  expect(seenCards.at(-1)).toBe("w1/2");
+  const jump = revealNext("default", c);
+  page.follow();
+  await jump;
+  expect(seenCards).toHaveLength(5);
+});
+
+test("a card taller than the page counts as on screen", () => {
+  const e = (ratio: number, height: number) => ({ intersectionRatio: ratio, intersectionRect: { height } as DOMRect, rootBounds: { height: 600 } as DOMRect });
+  expect([e(0.5, 40), e(0.3, 600), e(0.3, 100), e(0, 0)].map(onScreen)).toEqual([true, true, false, false]);
 });
 
 test("snooze times are local wall-clock choices", () => {

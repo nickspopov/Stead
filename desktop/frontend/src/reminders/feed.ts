@@ -41,13 +41,17 @@ export const visibleCards = signal<Record<string, boolean>>({});
 
 export const cardKey = (r: Reminder) => `${r.id}/${r.revision}`;
 
+/** onScreen: half of the card shows, or it fills half of the page when it is taller than that. */
+export const onScreen = (e: Pick<IntersectionObserverEntry, "intersectionRatio" | "intersectionRect" | "rootBounds">) =>
+  e.intersectionRatio >= 0.5 || (!!e.rootBounds && e.intersectionRect.height >= e.rootBounds.height / 2);
+
 /** watchCard keeps visibleCards for one mounted card; returns the stop function. */
 export function watchCard(key: string, node: HTMLElement): () => void {
   const set = (on: boolean) => visibleCards.value[key] !== on && (visibleCards.value = { ...visibleCards.value, [key]: on });
   set(true); // until measured, so a card on screen never flashes the button
   const io =
     typeof IntersectionObserver === "function"
-      ? new IntersectionObserver((entries) => set(entries.at(-1)!.intersectionRatio >= 0.5), { root: node.closest("[data-scroll=transcript]"), threshold: [0, 0.5, 1] })
+      ? new IntersectionObserver((entries) => set(onScreen(entries.at(-1)!)), { root: node.closest("[data-scroll=transcript]"), threshold: Array.from({ length: 21 }, (_, i) => i / 20) })
       : null; // jsdom has none
   io?.observe(node);
   return () => {
@@ -87,23 +91,41 @@ export function hiddenReminders(profileId: string, conversation: Conversation): 
   return conversation.reminders.filter((r) => !visibleCards.value[cardKey(r)]);
 }
 
+/** The showing the button went to last in a conversation; the next click goes on from it. */
+const last = new Map<string, number>();
+let revealing = 0;
+
+const frame = () => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done)));
+
 /**
- * revealReminder scrolls to a card. It first loads history back to the
- * showing, so the card is at its place and pages arriving later do not push
- * it away.
+ * revealNext scrolls to the oldest card off screen and, clicked again while
+ * reading, to the one after it. History is loaded back to the showing first,
+ * so pages arriving later do not push the card away. A later click, leaving
+ * the page or going back to the latest rows ends a jump still loading.
  */
-export async function revealReminder(profileId: string, conversation: Conversation, r: Reminder): Promise<void> {
-  const page = reading(readingKey(profileId, conversation.id));
+export async function revealNext(profileId: string, conversation: Conversation): Promise<void> {
+  const hidden = hiddenReminders(profileId, conversation);
+  if (!hidden.length) return;
+  const key = readingKey(profileId, conversation.id);
+  const page = reading(key);
+  const shown = (r: Reminder) => Date.parse(r.shown_at);
+  const from = page.mode.value === "reading" ? (last.get(key) ?? 0) : 0;
+  const r = hidden.find((x) => shown(x) > from) ?? hidden[0];
+  last.set(key, shown(r));
+  const ticket = ++revealing;
   const rows = source(profileId, conversation);
   rows.leave();
   page.read();
-  const shown = Date.parse(r.shown_at);
+  const current = () => ticket === revealing && reading(key) === page && page.mode.value === "reading";
   while (rows.more()) {
     const times = rows.times();
     const oldest = times.find((t) => t !== undefined);
-    if (oldest === undefined || oldest <= shown) break;
+    if (oldest === undefined || oldest <= shown(r)) break;
     await rows.earlier();
+    if (!current()) return;
     if (rows.times().length <= times.length) break;
   }
-  page.revealCard(cardKey(r));
+  await frame(); // the loaded rows render first
+  const card = [...document.querySelectorAll<HTMLElement>("[data-reminder]")].find((n) => n.dataset.reminder === cardKey(r));
+  if (card && current()) page.reveal(card);
 }
