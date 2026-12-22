@@ -156,16 +156,16 @@ func (s *server) boardFiles(w http.ResponseWriter, r *http.Request) error {
 }
 
 // boardMediaCall reads what GET and POST /boards/{scope}/media have in common:
-// ?revision=N&grant=ID&path=P, as in a BoardFilesRequest, and the number named size.
-func (s *server) boardMediaCall(r *http.Request, size string) (key string, revision, n int64, query url.Values, err error) {
+// ?revision=N&grant=ID&path=P, as in a BoardFilesRequest, and the number of bytes ?NAME=N.
+func (s *server) boardMediaCall(r *http.Request, name string) (key string, revision, n int64, query url.Values, err error) {
 	if key, err = s.boardKey(r); err != nil {
 		return
 	}
 	query = r.URL.Query()
 	if revision, err = strconv.ParseInt(query.Get("revision"), 10, 64); err != nil {
 		err = invalid("revision must be the shown board revision")
-	} else if n, err = strconv.ParseInt(query.Get(size), 10, 64); err != nil || n < 0 {
-		err = invalid("%s must be a number of bytes", size)
+	} else if n, err = strconv.ParseInt(query.Get(name), 10, 64); err != nil || n < 0 {
+		err = invalid("%s must be a number of bytes", name)
 	}
 	return
 }

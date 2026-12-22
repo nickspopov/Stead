@@ -69,13 +69,15 @@ func (f *Folder) ReadMedia(path string, offset int64, version string) (Media, er
 			return &Error{Invalid, "the file has no such piece"}
 		}
 		out.Piece = make([]byte, min(out.Size-offset, MediaPieceBytes))
-		if _, err = file.ReadAt(out.Piece, offset); err != nil && err != io.EOF {
+		if _, err = file.ReadAt(out.Piece, offset); err == io.EOF {
+			return errMediaChanged // shorter than it was
+		} else if err != nil {
 			return err
 		}
 		if info, err = file.Stat(); err != nil {
 			return err
 		}
-		if mediaVersion(info) != out.Version { // also when it ended early
+		if mediaVersion(info) != out.Version {
 			return errMediaChanged
 		}
 		return f.holdsAt(dir, path)

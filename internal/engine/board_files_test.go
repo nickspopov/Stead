@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +86,8 @@ func (t *boardFilesTest) allow(key, dir, mode string, target map[string]any) *bo
 		t.Fatalf("request %v", got)
 	}
 	access, _ := t.access(key)
-	if err := t.e.AnswerBoardAccess(context.Background(), key, access.Request.ID, "allow"); err != nil {
+	action := map[bool]string{false: "allow", true: "allow-media"}[access.Request.Media]
+	if err := t.e.AnswerBoardAccess(context.Background(), key, access.Request.ID, action); err != nil {
 		t.Fatal(err)
 	}
 	access, _ = t.access(key)
@@ -490,6 +492,20 @@ func TestAGrantForTextDoesNotCoverMedia(tt *testing.T) {
 	if code := t.picture(revision, grant.ID, "new.png"); code != boardfiles.TextOnly {
 		t.Errorf("create: %q", code)
 	}
+	// The attempt puts the question before the owner, once; it gives nothing by itself.
+	asked, _ := t.access(t.parent)
+	if r := asked.Request; r == nil || !r.Media || r.Folder != t.dir || r.Mode != "read-write" || r.Reason != "" || r.ID == grant.ID || asked.Grant == nil || asked.Grant.Media {
+		t.Fatalf("%+v", asked)
+	}
+	if err := t.e.AnswerBoardAccess(context.Background(), t.parent, asked.Request.ID, "refuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := t.media(revision, grant.ID, "p.png", nil); code != boardfiles.TextOnly {
+		t.Errorf("read after a refusal: %q", code)
+	}
+	if again, _ := t.access(t.parent); again.Request.ID != asked.Request.ID || !again.Request.Refused {
+		t.Errorf("board code asks again after a refusal: %+v", again.Request)
+	}
 	// Asking is not enough either, and the text grant goes on.
 	ask := map[string]any{"folder": t.dir, "mode": "read-write", "media": true, "reason": "Show pictures"}
 	if got := t.must("board.request_files", ask); got["status"] != "pending" {
@@ -504,6 +520,13 @@ func TestAGrantForTextDoesNotCoverMedia(tt *testing.T) {
 	}
 	if _, code := t.call(t.parent, revision, grant.ID, "read", `{"path":"a.md"}`); code != "" {
 		t.Errorf("text while asked: %q", code)
+	}
+	// A page from before media would call this a request for text files.
+	if err := t.e.AnswerBoardAccess(context.Background(), t.parent, access.Request.ID, "allow"); !errors.Is(err, ErrBoardAccessChanged) {
+		t.Errorf("media allowed by a page that does not show it: %v", err)
+	}
+	if now, _ := t.access(t.parent); now.Grant.Media || now.Request == nil {
+		t.Errorf("%+v", now)
 	}
 	// The same question with and without media are two questions.
 	delete(ask, "media")
@@ -606,5 +629,30 @@ func TestMediaCallsAreLimitedAndPicturesWhole(tt *testing.T) {
 	t.e.boardFileRates[boardKey(t.parent)] = boardRate{at: time.Now()}
 	if code := t.picture(revision, grant.ID, "p.png"); code != boardfiles.RateLimited {
 		t.Errorf("create without an allowance: %q", code)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestNoPictureFollowsARevocationDuringItsUpload(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	grant := t.allow(t.parent, t.dir, "read-write", map[string]any{"media": true})
+	_, revision := t.access(t.parent)
+	body := readerFunc(func(p []byte) (int, error) {
+		if err := t.e.AnswerBoardAccess(context.Background(), t.parent, grant.ID, "revoke"); err != nil {
+			t.Fatal(err)
+		}
+		return copy(p, "png"), io.EOF
+	})
+	_, err := t.e.CreateBoardPicture(context.Background(), t.parent, revision, grant.ID, "new/late.png", 3, body)
+	var refused *boardfiles.Error
+	if !errors.As(err, &refused) || refused.Code != boardfiles.NoAccess {
+		t.Errorf("create: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(t.dir, "new")); err == nil {
+		t.Error("something was written after the revocation")
 	}
 }

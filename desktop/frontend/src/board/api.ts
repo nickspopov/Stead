@@ -35,6 +35,9 @@ export interface BoardFolder {
   refused?: boolean;
 }
 
+/** AccessAnswer: a request that includes media is allowed by its own name, so a page that would not say so cannot allow it. */
+export type AccessAnswer = "allow" | "allow-media" | "refuse" | "revoke";
+
 export interface BoardAccess {
   request?: BoardFolder;
   grant?: BoardFolder;
@@ -66,7 +69,7 @@ export const listBoards = (profile: string) => scoped<BoardSummary[]>("Boards", 
 export const readBoard = (profile: string, scope: string) => scoped<Board>("Board", profile, scope);
 export const readBoardData = (profile: string, scope: string, revision: number, force: boolean) => scoped<BoardData>("BoardData", profile, scope, revision, force);
 export const saveBoardState = (profile: string, scope: string, revision: number, state: unknown) => scoped<unknown>("SetBoardState", profile, scope, revision, state);
-export const answerBoardAccess = (profile: string, scope: string, id: string, action: "allow" | "refuse" | "revoke") => scoped<unknown>("AnswerBoardAccess", profile, scope, id, action);
+export const answerBoardAccess = (profile: string, scope: string, id: string, action: AccessAnswer) => scoped<unknown>("AnswerBoardAccess", profile, scope, id, action);
 /** A phone or tablet holds the whole file in the browser's memory and does not say how much there is. */
 const maxTouchMedia = 100 << 20;
 
@@ -81,7 +84,6 @@ export async function callBoardMedia(profile: string, scope: string, revision: n
     return response;
   };
   if (op === "createPicture") {
-    if (!args.blob) throw { code: "invalid", message: "pass the picture as a Blob" };
     // Not the Blob itself: WebKit hands an app's own URL scheme an empty body for one.
     const body = await (args.blob as Blob).arrayBuffer();
     return (await call({ size: body.byteLength }, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body })).json();

@@ -379,7 +379,7 @@ func TestBoardMediaThroughTheLocalAPI(t *testing.T) {
 		}
 	}
 	read()
-	if err := d.client.AnswerBoardAccess(ctx, conv, localapi.BoardAccessRequest{ID: files.Request.ID, Action: "allow"}); err != nil {
+	if err := d.client.AnswerBoardAccess(ctx, conv, localapi.BoardAccessRequest{ID: files.Request.ID, Action: "allow-media"}); err != nil {
 		t.Fatal(err)
 	}
 	read()

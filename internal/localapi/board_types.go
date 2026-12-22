@@ -56,7 +56,9 @@ type BoardStateRequest struct {
 type BoardAccessRequest struct {
 	// ID is the id of the request (allow, refuse) or grant (revoke) the owner
 	// was shown; a conflict means it has changed.
-	ID     string `json:"id"`
+	ID string `json:"id"`
+	// Action is allow, allow-media (for a request with media: true, so that a page
+	// which does not show media cannot allow it), refuse or revoke.
 	Action string `json:"action"`
 }
 

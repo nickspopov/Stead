@@ -226,9 +226,21 @@ test("the dialog says that media is new, and what the board can then do", async 
   await click("Review");
   expect(dialog()).not.toContain("New:");
   await click("Don't allow");
+  // What the board would lose is said as well.
+  await changed({ request: { ...folder("r2", "read"), media: true }, grant: folder("g1") });
+  await click("Review");
+  expect(dialog()).toContain("No longer: changing and adding files.");
+  await click("Don't allow");
+  await changed({ request: folder("r2"), grant: { ...folder("g1", "read"), media: true } });
+  await click("Review");
+  expect(dialog()).toContain("No longer: pictures, video and audio.");
+  expect(dialog()).not.toContain("changing");
+  await click("Don't allow");
   await changed({ request: { ...folder("r3", "read"), media: true } });
   await click("Review");
   expect(dialog()).toContain("Any code in this board can read text files, pictures, video and audio in this folder");
+  await click("Allow");
+  expect(app.AnswerBoardAccess.mock.lastCall).toEqual(["default", "c1", "r3", "allow-media"]);
 });
 
 const piece = (bytes: string, size = bytes.length) => new Response(bytes, { headers: { "Stead-Media": JSON.stringify({ type: "video/mp4", size, version: "v1" }) } });
@@ -254,7 +266,6 @@ test("a media file arrives piece by piece; a refusal of any piece is an error", 
   const [target, init] = fetched.mock.lastCall!;
   expect(target).toContain("path=n.png&size=3");
   expect([init!.method, new TextDecoder().decode(init!.body as ArrayBuffer)]).toEqual(["POST", "png"]);
-  await expect(media("createPicture", { path: "n.png" })).rejects.toMatchObject({ code: "invalid" });
 });
 
 test("a phone refuses a file that could end its tab after the first piece", async () => {
@@ -269,7 +280,7 @@ test("a phone refuses a file that could end its tab after the first piece", asyn
 
 test("a document's transfers end with it, and none starts without a grant", async () => {
   const signals: AbortSignal[] = [];
-  vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => (signals.push(init.signal!), new Promise(() => {}))));
+  vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => (signals.push(init.signal!), new Promise((_, no) => init.signal!.addEventListener("abort", () => no(new Error("aborted")))))));
   board.files = { grant: { ...folder("g1"), media: true } };
   await mount();
   const old = open();
@@ -278,7 +289,8 @@ test("a document's transfers end with it, and none starts without a grant", asyn
   await old.send({ id: 9, op: "list", args: {} });
   expect(old.answers).toMatchObject([{ id: 9, result: { entries: [] } }]); // text goes on
   await changed({ grant: { ...folder("g1"), media: true } }, 5);
-  expect(signals.map((s) => s.aborted)).toEqual(Array(transfersRunning).fill(true));
+  await settle();
+  expect(signals.map((s) => s.aborted)).toEqual(Array(transfersRunning).fill(true)); // and the waiting one never starts
   await changed({}, 6);
   signals.length = 0;
   app.BoardFiles.mockClear();
@@ -321,7 +333,7 @@ test("the bridge bounds calls and keeps codes stable without passing on Stead's 
   fileBridge((_op, args) => (passed.push(args), Promise.resolve()), () => {}).receive({ id: 1, op: "read", args: { path: "😀.md", junk: "x" } });
   expect(passed).toEqual([{ path: "😀.md" }]);
   expect((await answer({}, { op: "write", args: { text: "x".repeat(maxFileText + 1) } })).code).toBe("too_large");
-  for (const blob of ["png", null, { size: 3 }]) expect((await answer({}, { op: "createPicture", args: { path: "p.png", blob } })).code).toBe("invalid");
+  for (const blob of [undefined, "png", null, { size: 3 }]) expect((await answer({}, { op: "createPicture", args: { path: "p.png", blob } })).code).toBe("invalid");
   expect((await answer({}, { op: "createPicture", args: { path: "p.png", blob: new Blob([new Uint8Array(maxNewPicture + 1)]) } })).code).toBe("too_large");
   for (const code of ["not_media", "text_only"]) expect((await answer({ code, message: "m" })).code).toBe(code);
 });

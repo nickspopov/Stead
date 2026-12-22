@@ -22,7 +22,7 @@ import (
 // a board's folder (boardMedia). Wails hands it every
 // request the embedded assets miss. It only forwards to the daemon's byte
 // routes through localclient: it never reads files, redirects, or serves
-// anything that is not an image, video or plain text. A malformed path or a URL of an
+// anything that is not an image, video, plain text or, from a board's folder, a download. A malformed path or a URL of an
 // earlier connection generation answers 404.
 type mediaHandler struct{ app *App }
 

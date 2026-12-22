@@ -384,8 +384,8 @@ export function boardRuntime(boot: BoardBoot): void {
     configurable: false,
   });
   watch(document);
-  // An object URL keeps its file in memory. WebKit does not end it with the document,
-  // so the runtime does; a board still revokes those it no longer shows.
+  // An object URL keeps its file in memory, so the runtime ends those that the board
+  // left; WebKit can keep the document itself until it next collects garbage.
   const { createObjectURL, revokeObjectURL } = URL;
   const objectURLs = new Set<string>();
   URL.createObjectURL = (object) => {

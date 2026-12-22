@@ -34,12 +34,12 @@ const (
 )
 
 func init() {
-	registerCapabilities(Capability{"board.request_files", "Ask the owner to let a written board use the UTF-8 text files of one folder and its subfolders and, with media, also its pictures, video and audio. This only asks: the owner sees the folder, mode and reason above the board and allows or refuses there; board.read shows files.grant and files.request (refused: true after a refusal). A new request replaces a waiting one; another folder, a wider mode or media needs a new approval. Ask for everything the board needs: what is allowed replaces the earlier grant. The grant stays when the board is rewritten and ends with board.clear. The board reloads when a folder is granted. Board code then calls window.SteadBoard.files, every method returning a promise: list(folder=\"\", {recursive}) -> {entries:[{path,type:file|folder,size,modified}],truncated}; read(path) -> {path,text,version}; write(path,text,version), create(path,text), rename(from,to,version) -> {path,version}; remove(path,version); readMedia(path) -> {path,blob}, for URL.createObjectURL in <img>, <video> and <audio> (call URL.revokeObjectURL when done; pictures up to 50 MiB, video and audio up to 500 MiB); createPicture(path,blob) -> {path} (up to 20 MiB); search(query of up to 16 words, files up to 256 KiB) -> {matches:[{path,terms,lines:[{line,text}],moreLines}],moreFiles,truncated}. Paths are relative to the folder. A failure is an Error whose code is no_access, read_only, stale, invalid, not_found, exists, conflict (changed since read: read again), too_large (over 1 MiB), not_text, not_media (not named like a picture, video or audio file), text_only (media not granted), rate_limited (60 calls at once, then 10 a second) or unavailable. Hidden names and symlinks are not available. Show file text with textContent, never as HTML: it could carry a script that uses the same access. Root conversations only; returns {status: pending|granted}.", map[string]string{"folder": "absolute path of an existing folder; not the home directory, a hidden folder or Stead's own data", "mode": "read (default) or read-write", "media": "optional bool, default false: also read pictures, video and audio and, with read-write, add pictures", "reason": "one short sentence for the owner, at most 300 bytes", "scope": "optional conversation (default) or global", "name": "optional named global board; implies scope global"}})
+	registerCapabilities(Capability{"board.request_files", "Ask the owner to let a written board use the UTF-8 text files of one folder and its subfolders and, with media, also its pictures, video and audio. This only asks: the owner sees the folder, mode and reason above the board and allows or refuses there; board.read shows files.grant and files.request (refused: true after a refusal). A new request replaces a waiting one; another folder, a wider mode or media needs a new approval. Ask for everything the board needs: what is allowed replaces the earlier grant. The grant stays when the board is rewritten and ends with board.clear. The board reloads when a folder is granted. Board code then calls window.SteadBoard.files, every method returning a promise: list(folder=\"\", {recursive}) -> {entries:[{path,type:file|folder,size,modified}],truncated}; read(path) -> {path,text,version}; write(path,text,version), create(path,text), rename(from,to,version) -> {path,version}; remove(path,version); readMedia(path) -> {path,blob}, for URL.createObjectURL in <img>, <video> and <audio> (call URL.revokeObjectURL when done; pictures up to 50 MiB, video and audio up to 500 MiB); createPicture(path,blob) -> {path} (up to 20 MiB); search(query of up to 16 words, files up to 256 KiB) -> {matches:[{path,terms,lines:[{line,text}],moreLines}],moreFiles,truncated}. Paths are relative to the folder. A failure is an Error whose code is no_access, read_only, stale, invalid, not_found, exists, conflict (changed since read: read again), too_large (text over 1 MiB, media over its limit), not_text, not_media (not named like a picture, video or audio file), text_only (media not granted; the owner then sees the question above the board, once), rate_limited (60 calls at once, then 10 a second) or unavailable. Hidden names and symlinks are not available. Show file text with textContent, never as HTML: it could carry a script that uses the same access. Root conversations only; returns {status: pending|granted}.", map[string]string{"folder": "absolute path of an existing folder; not the home directory, a hidden folder or Stead's own data", "mode": "read (default) or read-write", "media": "optional bool, default false: also read pictures, video and audio and, with read-write, add pictures", "reason": "one short sentence for the owner, at most 300 bytes", "scope": "optional conversation (default) or global", "name": "optional named global board; implies scope global"}})
 }
 
 var (
 	errBoardReadOnly = &boardfiles.Error{Code: boardfiles.ReadOnly, Message: "the owner gave this board read access only"}
-	errBoardTextOnly = &boardfiles.Error{Code: boardfiles.TextOnly, Message: "the owner allowed text files only; the agent can ask for pictures, video and audio"}
+	errBoardTextOnly = &boardfiles.Error{Code: boardfiles.TextOnly, Message: "the owner allowed text files only; pictures, video and audio need the owner's approval above the board (the agent asks with board.request_files and media=true)"}
 )
 
 type boardFolder struct {
@@ -199,17 +199,22 @@ func (e *Engine) requestBoardFiles(ctx context.Context, id string, raw json.RawM
 }
 
 // AnswerBoardAccess applies the owner's answer. id is the request (allow,
-// refuse) or the grant (revoke) that the owner was shown. When it returns, no
-// change under a revoked grant can follow.
+// allow-media for one that includes media, refuse) or the grant (revoke) that the
+// owner was shown. When it returns, no change under a revoked grant can follow.
 func (e *Engine) AnswerBoardAccess(ctx context.Context, key, id, action string) error {
-	if action != "allow" && action != "refuse" && action != "revoke" {
-		return fmt.Errorf("%w: action must be allow, refuse or revoke", ErrBoardInvalid)
+	allow := action == "allow" || action == "allow-media"
+	if !allow && action != "refuse" && action != "revoke" {
+		return fmt.Errorf("%w: action must be allow, allow-media, refuse or revoke", ErrBoardInvalid)
 	}
-	if action == "allow" {
+	if allow {
 		// Outside the lock: the folder can be on a slow disk.
 		_, _, shown, err := e.shownBoardFolder(ctx, key, id, action)
 		if err != nil {
 			return err
+		}
+		if shown.Media != (action == "allow-media") {
+			// A page from before boards could use media calls every request one for text.
+			return fmt.Errorf("%w: this request includes pictures, video and audio; reload Stead to see all of it", ErrBoardAccessChanged)
 		}
 		policy, err := e.boardPolicy()
 		if err != nil {
@@ -283,7 +288,7 @@ func (e *Engine) answerBoardAccess(ctx context.Context, key, id, action string) 
 		return err
 	}
 	switch action {
-	case "allow":
+	case "allow", "allow-media":
 		grant := *shown
 		grant.At = time.Now().UTC().Format(time.RFC3339)
 		// The id stands for the folder: documents shown with it go on after a change of mode or media.
@@ -421,6 +426,9 @@ func (e *Engine) enterBoardFolder(ctx context.Context, key string, revision int6
 	if err = e.admitBoardFiles(boardKey(key), cost); err == nil {
 		err = again()
 	}
+	if errors.Is(err, errBoardTextOnly) {
+		err = errors.Join(err, e.askForBoardMedia(ctx, key))
+	}
 	e.boardMu.Unlock()
 	if err != nil {
 		return nil, nil, err
@@ -497,6 +505,25 @@ func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, gra
 		return nil, err
 	}
 	return out, nil
+}
+
+// askForBoardMedia puts the question whether a board with access to text files may
+// use media too above the board, where the owner sees it, when the board tries to.
+// A request that waits or was refused stays: board code cannot press the owner. The
+// caller holds boardMu.
+func (e *Engine) askForBoardMedia(ctx context.Context, key string) error {
+	board, err := e.readBoard(ctx, key)
+	if err != nil {
+		return err
+	}
+	access, err := decodeBoardAccess(board.Files)
+	if err != nil || access.Request != nil || access.Grant == nil {
+		return err
+	}
+	request := *access.Grant
+	request.ID, request.Media, request.Reason, request.At = rand.Text(), true, "", time.Now().UTC().Format(time.RFC3339)
+	access.Request = &request
+	return e.putBoardAccess(ctx, key, board, access)
 }
 
 // BoardMedia reads one piece of a picture, video or audio file, as

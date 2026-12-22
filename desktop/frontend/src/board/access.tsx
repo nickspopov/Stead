@@ -6,16 +6,16 @@ import { announce } from "../shell/state";
 import { Button } from "../ui";
 import { Icon } from "../ui/icons";
 import { Sheet } from "../ui/Sheet";
-import { answerBoardAccess, type Board, type BoardFolder } from "./api";
+import { answerBoardAccess, type AccessAnswer, type Board, type BoardFolder } from "./api";
 
 const modeLabel = { read: "Read only", "read-write": "Read and write" };
-/** accessLabel names mode and kinds of files, "Read only: text files only". */
 const accessLabel = (f: BoardFolder) => `${modeLabel[f.mode]}: ${f.media ? "text, pictures, video and audio" : "text files only"}`;
 const folderName = (folder: string) => folder.slice(folder.lastIndexOf("/") + 1) || folder;
 
 /** The caveats are in the README, "Files in a board"; the dialog says the one thing that decides. */
 function Meaning({ shown, before }: { shown: BoardFolder; before?: BoardFolder }) {
   const write = shown.mode === "read-write";
+  const same = before?.folder === shown.folder ? before : undefined;
   const can = shown.media
     ? write
       ? "read, change and delete text files, read pictures, video and audio, and add pictures"
@@ -25,17 +25,19 @@ function Meaning({ shown, before }: { shown: BoardFolder; before?: BoardFolder }
       : "read text files";
   return (
     <div class="board-access-meaning">
-      {shown.media && before?.folder === shown.folder && !before.media && <p>New: pictures, video and audio. So far you allowed text files only.</p>}
+      {same && shown.media && !same.media && <p>New: pictures, video and audio. So far you allowed text files only.</p>}
+      {same?.media && !shown.media && <p>No longer: pictures, video and audio.</p>}
+      {same?.mode === "read-write" && !write && <p>No longer: changing and adding files.</p>}
       <p>Any code in this board can {can} in this folder, now and after the agent rewrites it.</p>
       <p>{write && "Stead keeps no backups. "}You can revoke access at any time.</p>
     </div>
   );
 }
 
-function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; shown: BoardFolder; asked: boolean; answer: (action: "allow" | "refuse" | "revoke") => Promise<string>; onClose: () => void }) {
+function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; shown: BoardFolder; asked: boolean; answer: (action: AccessAnswer) => Promise<string>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const act = async (action: "allow" | "refuse" | "revoke") => {
+  const act = async (action: AccessAnswer) => {
     setBusy(true);
     const failed = await answer(action);
     setBusy(false);
@@ -82,7 +84,7 @@ function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; s
             <Button disabled={busy} onClick={() => void act("refuse")}>
               Don't allow
             </Button>
-            <Button variant="primary" disabled={busy} onClick={() => void act("allow")}>
+            <Button variant="primary" disabled={busy} onClick={() => void act(shown.media ? "allow-media" : "allow")}>
               Allow {modeLabel[shown.mode].toLowerCase()}
             </Button>
           </>
@@ -104,10 +106,10 @@ export function BoardAccessControl({ profileId, scope, board, onChange }: { prof
   const [open, setOpen] = useState<{ shown: BoardFolder; asked: boolean } | null>(null);
   const { grant } = board.files ?? {};
   const request = board.files?.request?.refused ? undefined : board.files?.request;
-  const answer = (shown: BoardFolder) => async (action: "allow" | "refuse" | "revoke") => {
+  const answer = (shown: BoardFolder) => async (action: AccessAnswer) => {
     try {
       await answerBoardAccess(profileId, scope, shown.id, action);
-      announce(action === "allow" ? "Folder access allowed" : action === "refuse" ? "Folder access refused" : "Folder access revoked");
+      announce(action === "refuse" ? "Folder access refused" : action === "revoke" ? "Folder access revoked" : "Folder access allowed");
       return "";
     } catch (err) {
       return (err as { message?: string })?.message ?? String(err);

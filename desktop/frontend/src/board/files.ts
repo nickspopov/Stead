@@ -39,7 +39,7 @@ export const maxNewPicture = 20 << 20;
 const maxFileArgument = 4096;
 
 /** fileArguments copies the known arguments of a call, so nothing else a board sends is kept or passed on. */
-function fileArguments(args: Record<string, unknown>): Record<string, unknown> | { code: string; message: string } {
+function fileArguments(op: string, args: Record<string, unknown>): Record<string, unknown> | { code: string; message: string } {
   const out: Record<string, unknown> = {};
   for (const name of ["path", "to", "version", "query", "text", "recursive"]) {
     const value = args[name];
@@ -52,7 +52,7 @@ function fileArguments(args: Record<string, unknown>): Record<string, unknown> |
     }
     out[name] = value;
   }
-  if (args.blob !== undefined) {
+  if (op === "createPicture") {
     if (!(args.blob instanceof Blob)) return { code: "invalid", message: "blob is not a Blob" };
     if (args.blob.size > maxNewPicture) return { code: "too_large", message: "a new picture can have at most 20 MiB" };
     out.blob = args.blob;
@@ -86,7 +86,7 @@ export function fileBridge(call: FileCall, reply: (message: FileReply, transfer?
     if (typeof op !== "string" || !(ops.has(op) || mediaOps.has(op)) || !args || typeof args !== "object") {
       return refuse("invalid", "the call is not valid");
     }
-    const checked = fileArguments(args as Record<string, unknown>) as Record<string, string>;
+    const checked = fileArguments(op, args as Record<string, unknown>) as Record<string, string>;
     if (checked.code) {
       return refuse(checked.code, checked.message);
     }
