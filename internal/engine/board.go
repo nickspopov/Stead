@@ -305,18 +305,10 @@ var (
 )
 
 // BoardCall runs a board.* capability on behalf of conversation id.
-func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
+func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawMessage) (_ json.RawMessage, err error) {
 	if method == "board.request_files" {
 		return e.requestBoardFiles(ctx, id, raw)
 	}
-	out, err := e.boardCall(ctx, id, method, raw)
-	if err == nil && (method == "board.write" || method == "board.clear") {
-		err = e.awaitBoardFileChange(ctx) // of the document this call replaced
-	}
-	return out, err
-}
-
-func (e *Engine) boardCall(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	var a struct {
 		Scope      string          `json:"scope"`
 		Name       string          `json:"name"`
@@ -396,6 +388,11 @@ func (e *Engine) boardCall(ctx context.Context, id, method string, raw json.RawM
 		}
 		next = Board{Title: deref(a.Title), HTML: html, Template: template, Data: a.Data, Live: len(sources) > 0}
 	}
+	defer func() { // after the unlock
+		if err == nil {
+			err = e.awaitBoardFileChange(ctx, key) // of the document this call replaced
+		}
+	}()
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
 	var current Board

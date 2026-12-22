@@ -138,18 +138,20 @@ func (e *Engine) boardProjectIdentity(slug string) string {
 	if slug == "" {
 		return ""
 	}
-	info, err := os.Lstat(filepath.Join(e.Config.BoardHome, "boards", slug))
+	path := filepath.Join(e.Config.BoardHome, "boards", slug)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return ""
 	}
-	return boardfiles.Identity(info)
+	identity, _ := boardfiles.Identity(path, info)
+	return identity
 }
 
 // boardProjectGone reports whether a named board has no board.json, so that
 // writing it makes another board.
 func (e *Engine) boardProjectGone(slug string) bool {
-	raw, _, _, err := e.readBoardFiles(slug)
-	return err == nil && raw == nil
+	_, err := os.Lstat(filepath.Join(e.Config.BoardHome, "boards", slug, "board.json"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // readBoardBytes reads a regular file of at most limit bytes.

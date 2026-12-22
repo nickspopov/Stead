@@ -32,7 +32,7 @@ const (
 )
 
 func init() {
-	registerCapabilities(Capability{"board.request_files", "Ask the owner to let a written board use the UTF-8 text files of one folder and its subfolders. This only asks: the owner sees the folder, mode and reason above the board and allows or refuses there; board.read shows files.grant and files.request (refused: true after a refusal). A new request replaces a waiting one; another folder or a wider mode needs a new approval. The grant stays when the board is rewritten and ends with board.clear. The board reloads when a folder is granted. Board code then calls window.SteadBoard.files, every method returning a promise: list(folder=\"\", {recursive}) -> {entries:[{path,type:file|folder,size,modified}],truncated}; read(path) -> {path,text,version}; write(path,text,version), create(path,text), rename(from,to,version) -> {path,version}; remove(path,version); search(query) -> {matches:[{path,terms,lines:[{line,text}],moreLines}],moreFiles,truncated}. Paths are relative to the folder. A failure is an Error whose code is no_access, read_only, stale, invalid, not_found, exists, conflict (changed since read: read again), too_large (over 1 MiB), not_text, rate_limited (60 calls at once, then 10 a second) or unavailable. Hidden names and symlinks are not available. Show file text with textContent, never as HTML: it could carry a script that uses the same access. Root conversations only; returns {status: pending|granted}.", map[string]string{"folder": "absolute path of an existing folder; not the home directory, a hidden folder or Stead's own data", "mode": "read (default) or read-write", "reason": "one short sentence for the owner, at most 300 bytes", "scope": "optional conversation (default) or global", "name": "optional named global board; implies scope global"}})
+	registerCapabilities(Capability{"board.request_files", "Ask the owner to let a written board use the UTF-8 text files of one folder and its subfolders. This only asks: the owner sees the folder, mode and reason above the board and allows or refuses there; board.read shows files.grant and files.request (refused: true after a refusal). A new request replaces a waiting one; another folder or a wider mode needs a new approval. The grant stays when the board is rewritten and ends with board.clear. The board reloads when a folder is granted. Board code then calls window.SteadBoard.files, every method returning a promise: list(folder=\"\", {recursive}) -> {entries:[{path,type:file|folder,size,modified}],truncated}; read(path) -> {path,text,version}; write(path,text,version), create(path,text), rename(from,to,version) -> {path,version}; remove(path,version); search(query of up to 16 words, files up to 256 KiB) -> {matches:[{path,terms,lines:[{line,text}],moreLines}],moreFiles,truncated}. Paths are relative to the folder. A failure is an Error whose code is no_access, read_only, stale, invalid, not_found, exists, conflict (changed since read: read again), too_large (over 1 MiB), not_text, rate_limited (60 calls at once, then 10 a second) or unavailable. Hidden names and symlinks are not available. Show file text with textContent, never as HTML: it could carry a script that uses the same access. Root conversations only; returns {status: pending|granted}.", map[string]string{"folder": "absolute path of an existing folder; not the home directory, a hidden folder or Stead's own data", "mode": "read (default) or read-write", "reason": "one short sentence for the owner, at most 300 bytes", "scope": "optional conversation (default) or global", "name": "optional named global board; implies scope global"}})
 }
 
 var errBoardReadOnly = &boardfiles.Error{Code: boardfiles.ReadOnly, Message: "the owner gave this board read access only"}
@@ -84,7 +84,7 @@ func decodeBoardAccess(raw json.RawMessage) (access boardAccess, err error) {
 }
 
 // boardAccessRow reads a board's request and grant, nil for none. What was
-// given to an earlier directory of the same name is not this board's.
+// given to an earlier directory of the same name ends here. The caller holds boardMu.
 func (e *Engine) boardAccessRow(ctx context.Context, key, slug string) (json.RawMessage, error) {
 	raw, err := e.Store.GetState(ctx, boardKey(key)+"/files")
 	if err != nil || raw == nil || string(raw) == "null" {
@@ -97,7 +97,8 @@ func (e *Engine) boardAccessRow(ctx context.Context, key, slug string) (json.Raw
 	project := e.boardProjectIdentity(slug)
 	for _, folder := range []*boardFolder{access.Request, access.Grant} {
 		if folder != nil && folder.Project != project {
-			return nil, nil
+			// Ended for good, also if the earlier directory comes back.
+			return nil, e.Store.PutState(ctx, boardKey(key)+"/files", json.RawMessage(`null`))
 		}
 	}
 	return raw, nil
@@ -214,7 +215,10 @@ func (e *Engine) AnswerBoardAccess(ctx context.Context, key, id, action string) 
 	if err := e.answerBoardAccess(ctx, key, id, action); err != nil {
 		return err
 	}
-	return e.awaitBoardFileChange(ctx)
+	if action == "refuse" {
+		return nil
+	}
+	return e.awaitBoardFileChange(ctx, key)
 }
 
 func (e *Engine) shownBoardFolder(ctx context.Context, key, id, action string) (Board, boardAccess, *boardFolder, error) {
@@ -228,7 +232,7 @@ func (e *Engine) readShownBoardFolder(ctx context.Context, key, id, action strin
 	if board, err = e.readBoard(ctx, key); err != nil {
 		return board, access, nil, err
 	}
-	if !boardHasContent(board) {
+	if action != "revoke" && !boardHasContent(board) {
 		return board, access, nil, ErrBoardNotFound
 	}
 	if access, err = decodeBoardAccess(board.Files); err != nil {
@@ -268,37 +272,62 @@ func (e *Engine) answerBoardAccess(ctx context.Context, key, id, action string) 
 	return e.putBoardAccess(ctx, key, board, access)
 }
 
-// changeBoardFiles runs the last step of a change alone among this agent's
-// boards. It holds the turn, not boardMu, while it touches the disk, so a disk
-// that hangs stops file changes but no board and no revocation.
-func (e *Engine) changeBoardFiles(ctx context.Context, admit, change func() error) error {
-	turn := e.boardFileTurn()
+// boardFileChange is an admitted change to the files of the board at key.
+type boardFileChange struct {
+	key  string
+	done chan struct{}
+}
+
+// changeBoardFiles runs a change, one at a time for this agent. Only the check
+// admit is under boardMu, not the work on the disk: a disk that hangs stops the
+// agent's file changes, but no board.
+func (e *Engine) changeBoardFiles(ctx context.Context, key string, admit, change func() error) error {
+	e.boardMu.Lock()
+	if e.boardFileTurn == nil {
+		e.boardFileTurn = make(chan struct{}, 1)
+	}
+	turn := e.boardFileTurn
+	e.boardMu.Unlock()
 	select {
 	case turn <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	defer func() { <-turn }()
-	if err := admit(); err != nil {
+	running := &boardFileChange{key, make(chan struct{})}
+	e.boardMu.Lock()
+	err := admit()
+	if err == nil {
+		e.boardFileChange = running
+	}
+	e.boardMu.Unlock()
+	if err != nil {
 		return err
 	}
+	defer func() {
+		e.boardMu.Lock()
+		e.boardFileChange = nil
+		e.boardMu.Unlock()
+		close(running.done)
+	}()
 	return change()
 }
 
-func (e *Engine) boardFileTurn() chan struct{} {
+// awaitBoardFileChange waits for a change of the board at key that was admitted
+// before the caller ended its access or replaced its document. Later ones are refused.
+func (e *Engine) awaitBoardFileChange(ctx context.Context, key string) error {
 	e.boardMu.Lock()
-	defer e.boardMu.Unlock()
-	if e.boardFileChange == nil {
-		e.boardFileChange = make(chan struct{}, 1)
+	running := e.boardFileChange
+	e.boardMu.Unlock()
+	if running == nil || running.key != key {
+		return nil
 	}
-	return e.boardFileChange
-}
-
-// awaitBoardFileChange waits for a change that was admitted before the caller
-// ended its access or replaced its document. Later ones are refused.
-func (e *Engine) awaitBoardFileChange(ctx context.Context) error {
-	nothing := func() error { return nil }
-	return e.changeBoardFiles(ctx, nothing, nothing)
+	select {
+	case <-running.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // boardFilesGrant returns the grant of a call from the document at revision
@@ -398,16 +427,15 @@ func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, gra
 		return nil, err
 	}
 	defer folder.Close()
+	// The caller of admit holds boardMu.
 	admit := func() error {
-		e.boardMu.Lock()
-		defer e.boardMu.Unlock()
 		now, err := e.boardFilesGrant(ctx, key, revision, grantID)
 		if err == nil && change && now.Mode != boardModeReadWrite {
 			err = errBoardReadOnly
 		}
 		return err
 	}
-	commit := func(change func() error) error { return e.changeBoardFiles(ctx, admit, change) }
+	commit := func(change func() error) error { return e.changeBoardFiles(ctx, key, admit, change) }
 	var out any
 	switch op {
 	case "list":
@@ -426,7 +454,9 @@ func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, gra
 		out, err = folder.Remove(a.Path, a.Version, commit)
 	}
 	if err == nil && !change {
+		e.boardMu.Lock()
 		err = admit()
+		e.boardMu.Unlock()
 	}
 	if err != nil {
 		return nil, err

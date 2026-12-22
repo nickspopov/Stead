@@ -303,7 +303,12 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     return <p class="board-note">Loading board…</p>;
   }
   if (!shown) {
-    return <p class="board-note board-empty">{empty}</p>;
+    return (
+      <>
+        <p class="board-note board-empty">{empty}</p>
+        {board.files?.grant && <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />}
+      </>
+    );
   }
   return (
     <div class="board-host" ref={host} tabIndex={-1} data-revision={board.revision}>

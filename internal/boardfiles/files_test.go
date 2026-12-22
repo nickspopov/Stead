@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func allowed(change func() error) error { return change() }
@@ -363,20 +363,19 @@ func TestNothingElseIsOverwrittenOrWrittenOutside(t *testing.T) {
 	}
 }
 
-func TestSearchOfAFileMadeOfHitsIsBounded(t *testing.T) {
+// A folder that moves away while it is walked takes its new content out of reach.
+func TestAWalkNoticesAFolderThatMovedAway(t *testing.T) {
 	dir, _, f := granted(t)
-	write(t, filepath.Join(dir, "hits.md"), strings.Repeat("a", MaxFileBytes))
-	var terms []string
-	for i := range 64 {
-		terms = append(terms, strings.Repeat("a", i+1))
-	}
-	started := time.Now()
-	found, err := f.Search(context.Background(), strings.Join(terms, " "))
-	if err != nil || len(found.Matches) == 0 {
-		t.Fatal(found, err)
-	}
-	if passed := time.Since(started); passed > 5*time.Second {
-		t.Errorf("took %v", passed)
+	write(t, filepath.Join(dir, "sub", "b.md"), "beta")
+	outside := filepath.Join(filepath.Dir(dir), "moved")
+	_, err := f.walk(context.Background(), "", true, func(_ *os.Root, path string, _ fs.FileInfo) error {
+		if path == "sub/b.md" {
+			return os.Rename(filepath.Join(dir, "sub"), outside)
+		}
+		return nil
+	})
+	if code(err) != Unavailable {
+		t.Errorf("walk: %v", err)
 	}
 }
 
@@ -402,8 +401,14 @@ func TestTextAndBounds(t *testing.T) {
 	if err != nil || len(found.Matches) != 1 || found.Matches[0].Path != "a.md" || len(found.Matches[0].Terms) != 2 || found.Matches[0].Lines[0] != (Line{1, "alpha one"}) || found.Truncated {
 		t.Errorf("search %+v %v", found, err)
 	}
-	if _, err := f.Search(context.Background(), " "); code(err) != Invalid {
-		t.Error(err)
+	for _, query := range []string{" ", "a b c d e f g h i j k l m n o p q"} {
+		if _, err := f.Search(context.Background(), query); code(err) != Invalid {
+			t.Errorf("%q: %v", query, err)
+		}
+	}
+	write(t, filepath.Join(dir, "long.md"), "needle"+strings.Repeat(" ", maxSearchFile))
+	if found, err := f.Search(context.Background(), "needle"); err != nil || len(found.Matches) != 0 {
+		t.Errorf("a file over the search limit: %+v %v", found, err)
 	}
 	for i := range maxListEntries {
 		write(t, filepath.Join(dir, "many", fmt.Sprintf("%d.md", i)), "")

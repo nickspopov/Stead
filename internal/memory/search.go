@@ -18,7 +18,6 @@ const (
 	MaxSearchLines = 5 // per file
 	maxSearchTerms = 64
 	maxLineChars   = 240
-	maxWindows     = 10000 // of the long lines of one file
 	// searchResultBytes bounds a result as JSON, below the kernel's 256 KiB
 	// host result cap. Only text that JSON escapes heavily, or very long paths,
 	// reach it before MaxSearchFiles.
@@ -94,6 +93,9 @@ func (m *Memory) SearchView(ctx context.Context, view View, query string) ([]Mat
 
 // Query is a parsed search query.
 type Query struct{ terms []searchTerm }
+
+// Terms is the number of distinct words and phrases.
+func (q Query) Terms() int { return len(q.terms) }
 
 // ParseQuery reads a query of 1 to 64 words or quoted phrases, else ErrSearchQuery.
 func ParseQuery(query string) (Query, error) {
@@ -258,7 +260,6 @@ func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines i
 			}
 		}
 	}
-	windows := 0
 	for number, text := range strings.Split(content, "\n") {
 		found := hits[number]
 		if len(found) == 0 {
@@ -277,9 +278,6 @@ func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines i
 		slices.SortFunc(found, func(a, b hit) int { return cmp.Compare(a.at, b.at) })
 		runes, seen := []rune(text), map[uint64]bool{}
 		for i := range found {
-			if windows++; windows > maxWindows {
-				break // a file made of hits: enough to choose from
-			}
 			start, set := window(found, i, len(runes))
 			if !seen[set] {
 				seen[set] = true

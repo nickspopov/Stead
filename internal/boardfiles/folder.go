@@ -6,10 +6,10 @@ package boardfiles
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -82,20 +82,26 @@ func (p Policy) Resolve(folder string) (path, identity string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	return path, Identity(info), nil
+	identity, err = Identity(path, info)
+	return path, identity, err
 }
 
-// Identity tells a folder from another one that took its path later. It leaves
-// the device out: its number can change when the computer restarts.
-func Identity(info fs.FileInfo) string {
+// Identity tells a folder from another one that has its path later: by its
+// inode and when it was made. The device is left out where the time is known,
+// because its number can change when the computer restarts.
+func Identity(path string, info fs.FileInfo) (string, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ""
+		return "", errors.New("the folder cannot be identified")
 	}
-	return strconv.FormatUint(stat.Ino, 10)
+	made, err := birth(path, stat)
+	if err != nil {
+		return "", errors.New("the folder cannot be identified")
+	}
+	return fmt.Sprintf("%d/%s", stat.Ino, made), nil
 }
 
-// check returns the identity of a canonical folder that may be granted. It
+// check returns a canonical folder that may be granted. It
 // compares directories by identity, not by name: a name has other spellings on
 // a file system that ignores letter case.
 func (p Policy) check(path string) (fs.FileInfo, error) {
@@ -194,7 +200,7 @@ func (p Policy) Open(path, identity string) (*Folder, error) {
 		root.Close()
 		return nil, err
 	}
-	for _, path := range p.Protected {
+	for _, path := range append([]string{p.Home}, p.Protected...) { // a mount can bring them here
 		if info, err := os.Stat(path); err == nil {
 			f.protected = append(f.protected, info)
 		}
@@ -215,7 +221,10 @@ func (f *Folder) verify() error {
 		return errGone
 	}
 	checked, err := f.policy.check(path)
-	if err != nil || !os.SameFile(opened, checked) || Identity(checked) != f.identity {
+	if err != nil || !os.SameFile(opened, checked) {
+		return errGone
+	}
+	if identity, err := Identity(path, checked); err != nil || identity != f.identity {
 		return errGone
 	}
 	return nil

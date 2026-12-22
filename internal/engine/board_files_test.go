@@ -264,6 +264,20 @@ func TestBoardFileGrantBelongsToOneBoardAndItsShownDocument(tt *testing.T) {
 	if access, _ := t.access("global:notes"); access.Grant != nil {
 		t.Error("a board directory put in the place of another has its grant")
 	}
+	if err := errors.Join(os.RemoveAll(project), os.Rename(project+"-old", project)); err != nil {
+		t.Fatal(err)
+	}
+	if access, _ := t.access("global:notes"); access.Grant != nil {
+		t.Error("the grant came back with the earlier directory")
+	}
+	// Without its HTML the board shows nothing, and its access can still be revoked.
+	grant := t.allow("global:notes", t.dir, "read-write", target)
+	if err := os.Remove(filepath.Join(project, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := t.e.AnswerBoardAccess(context.Background(), "global:notes", grant.ID, "revoke"); err != nil {
+		t.Errorf("revoke on a board without content: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(t.dir, "stale.md")); !os.IsNotExist(err) {
 		t.Error("stale.md was written")
 	}
@@ -304,7 +318,7 @@ func TestAHangingChangeDoesNotHoldTheBoards(tt *testing.T) {
 	grant := t.allow(t.parent, t.dir, "read-write", nil)
 	hang := make(chan struct{})
 	started := make(chan struct{})
-	go t.e.changeBoardFiles(context.Background(), func() error { return nil }, func() error { close(started); <-hang; return nil })
+	go t.e.changeBoardFiles(context.Background(), t.parent, func() error { return nil }, func() error { close(started); <-hang; return nil })
 	<-started
 	defer close(hang)
 	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -314,6 +328,11 @@ func TestAHangingChangeDoesNotHoldTheBoards(tt *testing.T) {
 	}
 	if access, _ := t.access(t.parent); access.Grant != nil {
 		t.Error("the grant is still there")
+	}
+	other, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := t.e.BoardCall(other, t.parent, "board.write", json.RawMessage(`{"name":"other","html":"<p>x</p>"}`)); err != nil {
+		t.Errorf("another board waits for the change: %v", err)
 	}
 }
 
