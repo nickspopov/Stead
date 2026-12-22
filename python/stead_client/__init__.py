@@ -94,7 +94,7 @@ def install(module):
         "video": ("view",),
         "cache": ("retention",),
         "kernel": ("checkpoint",),
-        "board": ("write", "read", "clear", "templates", "list", "publish"),
+        "board": ("write", "read", "clear", "templates", "list", "publish", "request_files"),
         "slack": ("whereami", "thread", "history", "channels", "members", "users", "user", "permalink",
                   "canvas_read", "canvas_sections", "list_items", "list_info",
                   "reply", "post", "edit", "delete", "react", "canvas_create", "canvas_edit", "canvas_share", "canvas_delete",

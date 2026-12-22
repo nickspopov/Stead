@@ -223,6 +223,13 @@ install(daemon, {
   Board: (_p, scope: string) => scenario.boards?.[scope] ?? { scope: scope.startsWith("global") ? scope : "conversation", title: "", revision: 0 },
   BoardData: (_p, scope: string) => scenario.boardData?.(scope) ?? { version: "", sources: {} },
   SetBoardState: (_p, scope: string, _revision: number, state: Record<string, unknown>) => (scenario.boards?.[scope] && (scenario.boards[scope].state = state), {}),
+  AnswerBoardAccess: (_p, scope: string, _id: string, action: string) => {
+    const b = scenario.boards![scope];
+    const { request, grant } = b.files ?? {};
+    scenario.boards![scope] = { ...b, files: action === "allow" ? { grant: request } : action === "refuse" ? { grant, request: { ...request!, refused: true } } : { request } };
+    return {};
+  },
+  BoardFiles: (_p, _scope: string, _revision: number, _grant: string, op: string) => (op === "list" ? { entries: [{ path: "v1.md", type: "file", size: 120, modified: new Date().toISOString() }, { path: "v2.md", type: "file", size: 80, modified: new Date().toISOString() }], truncated: false } : {}),
   BoardAction: (_p, scope: string, requestID: string, _revision: number, label: string, payload: unknown) => {
     const b = scenario.boards?.[scope];
     const target = b?.conversation_id ?? scope;

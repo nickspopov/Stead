@@ -9,9 +9,11 @@ import { announce } from "../shell/state";
 import { relative } from "../shell/time";
 import { IconButton } from "../ui/Button";
 import { Spinner } from "../ui/labels";
-import { readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
+import { BoardAccessControl } from "./access";
+import { callBoardFiles, readBoard, readBoardData, saveBoardState, sendBoardAction, type Board, type BoardSource } from "./api";
 import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
+import { fileBridge } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
 import { activationGuard, boardTick, markSeen } from "./state";
 
@@ -95,6 +97,9 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
   /** The newest data of the shown revision. */
   const latest = useRef<{ revision: number; version: string; data: unknown }>({ revision: 0, version: "", data: undefined });
   const feed = useRef<DataFeed | null>(null);
+  /** The last grant seen. A newly granted folder starts the board again; a revocation leaves it (and unsaved text) as it is. */
+  const grant = useRef("");
+  grant.current = board?.files?.grant?.id ?? grant.current;
   current.current = board;
 
   useEffect(() => {
@@ -200,6 +205,11 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
       }
       void OpenBoardURL(url).catch((err: { message?: string }) => announce(err?.message ?? "The link could not be opened."));
     };
+    const shownGrant = grant.current;
+    const onFiles = fileBridge((op, args) => {
+      if (!shownGrant) return Promise.reject({ code: "no_access", message: "the owner has not given this board access to a folder" });
+      return callBoardFiles(profileId, scope, revision, shownGrant, op, args);
+    }, (message) => reply({ ...message }));
     const save = () => {
       timer = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
@@ -233,6 +243,8 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
       } else if (e.data.type === "state") {
         pending = e.data.state;
         timer ??= setTimeout(save, stateSaveMs);
+      } else if (e.data.type === "files") {
+        onFiles(e.data);
       } else if (e.data.type === "send") {
         // Only an owner click or key inside this board counts: the page is activated and focus is in this frame.
         const refused = guard.allow(userActive() && document.activeElement === frame.current);
@@ -275,7 +287,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
         save();
       }
     };
-  }, [profileId, scope, revision, mount, frameMounted]);
+  }, [profileId, scope, revision, mount, frameMounted, grant.current]);
 
   if (error) {
     return <p class="board-note err">{error}</p>;
@@ -300,10 +312,11 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
             {dataError}
           </span>
         )}
+        <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />
         <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
       </div>
       {pendingLink && <BoardLinkBar url={pendingLink} onDismiss={() => setPendingLink("")} />}
-      <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />
+      <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}\n${grant.current}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />
     </div>
   );
 }

@@ -99,13 +99,16 @@ const ops: Board = {
 <script>SteadBoard.onData((d) => { const li = document.createElement("li"); li.textContent = "update: " + d.queue.done; document.getElementById("log").prepend(li); });</script>`,
 };
 
+const asked = { id: "r1", folder: "/Users/sam/Documents/Team handbook/Release notes", mode: "read-write" as const, reason: "Edit the release notes from this board.", at };
+const notes: Board = { scope: "conversation", title: "Release notes", revision: 2, updated_at: at, html: "<h1>Release notes</h1><p id=s></p><script>SteadBoard.files.list().then((r) => (document.getElementById('s').textContent = r.entries.map((e) => e.path).join(', ')), (e) => (document.getElementById('s').textContent = 'Waiting for a folder (' + e.code + ')'))</script>" };
+
 const liveData = (scope: string) => {
   if (scope !== "global:ops") return undefined;
   const done = Math.floor(Date.now() / 1000) % 41;
   return { version: String(done), data: { queue: { done, total: 40 }, host: "m1" }, sources: { $: { updated_at: new Date().toISOString() } } };
 };
 
-export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html };
+export const boardFixtures: Record<string, Board> = { questionnaire, kanban, todo, actions, options, html, files: { ...notes, files: { request: asked } }, "files-granted": { ...notes, files: { grant: asked } } };
 
 function boardScenario(kind: string): Scenario {
   const d = new Daemon();
@@ -119,5 +122,5 @@ function boardScenario(kind: string): Scenario {
 }
 
 export const boardScenarios: Record<string, () => Scenario> = Object.fromEntries(
-  ["questionnaire", "kanban", "todo", "actions", "options", "html", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
+  ["questionnaire", "kanban", "todo", "actions", "options", "html", "files", "files-granted", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
 );

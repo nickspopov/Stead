@@ -126,6 +126,39 @@ HTML runs in a network-isolated frame. Use `SteadBoard.onData(fn)` for custom up
 
 **Source scripts are trusted local programs, not sandboxed HTML.** Only use code you trust to run with your permissions. A command runs as an argument list, without an implicit shell. Keep sources read-only and keep secrets out of their output: JSON is cached locally and sent to the view. Each run defaults to a 10-second timeout and may return up to 256 KiB.
 
+#### Files in a board
+
+A board can work with the UTF-8 text files of one folder if you allow it. The agent writes the board and asks:
+
+```python
+stead.board.request_files(name="notes", folder="/path/to/notes", mode="read-write",
+                          reason="Edit your notes from this board.")
+```
+
+The request appears above the board, outside its frame. **Review…** shows the exact folder, the access and the agent's reason; only you can allow it, in the desktop app or the signed-in web page. Afterwards the folder's name stays beside the board's title: select it to revoke the access. Another folder or a wider access needs a new approval.
+
+**What you allow.** Any code in this board can read the text files in that folder and its subfolders and, with `read-write`, change, rename and delete them, without asking again. The access belongs to this one board. It stays when the agent rewrites the board and ends when you revoke it or the board is cleared or deleted. Stead keeps no backup or older version of the files. The board still has no network, but what it reads can reach the agent and its model provider, and can leave in a link you open from the board. The access limits the board's code, not the agent: the agent's own tools already run with your permissions.
+
+**What stays out of reach.** Everything outside the folder, names that start with a dot (`.env`, `.git`) and symlinks, including those that stay inside. Stead refuses the filesystem root, your home directory or a folder that contains it, hidden folders, and any folder inside or around Stead's own data. The board's code sees only paths relative to the folder.
+
+In the board, every method of `SteadBoard.files` returns a promise:
+
+| Call | Result |
+|---|---|
+| `list(folder = "", {recursive})` | `{entries: [{path, type, size, modified}], truncated}`; `type` is `file` or `folder` |
+| `read(path)` | `{path, text, version}` |
+| `search(query)` | `{matches: [{path, terms, lines: [{line, text}], moreLines}], moreFiles, truncated}`; several words or `"a phrase"`, as in memory search |
+| `write(path, text, version)` | `{path, version}`; replaces an existing file in one step and keeps its permissions |
+| `create(path, text)` | `{path, version}`; never overwrites, and makes missing folders |
+| `rename(from, to, version)` | `{path, version}`; never overwrites |
+| `remove(path, version)` | `{path}` |
+
+Pass the `version` you got from `read` or the last change. If the file has changed since, the call fails with `conflict` and nothing is written. An editor outside Stead that saves in the instant between this check and the replacement can still lose its text. A failed call rejects with an `Error` whose `code` is `no_access`, `read_only`, `stale` (the board was rewritten), `invalid`, `not_found`, `exists`, `conflict`, `too_large`, `not_text`, `rate_limited` or `unavailable`.
+
+Limits: 1 MiB per file, 2,000 entries per list, 50 files per search, and 60 calls at once per board, then 10 a second; a search counts as five. A search leaves out files that are larger or not text.
+
+**Show text from a file with `textContent`, never as HTML.** HTML in a file can carry a script, which would run in the board with the same access.
+
 ### Voice calls
 
 Set one OpenAI API key per host in desktop **Settings → Voice** or from a terminal on the host:

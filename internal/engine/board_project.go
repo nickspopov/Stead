@@ -82,7 +82,11 @@ func (e *Engine) readBoardProject(ctx context.Context, slug string) (Board, json
 		meta.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		value, err := json.Marshal(meta)
 		if err == nil {
-			err = e.Store.PutState(ctx, boardKey(key), value)
+			values := map[string]json.RawMessage{boardKey(key): value}
+			if raw == nil {
+				values[boardKey(key)+"/files"] = json.RawMessage(`null`) // deleted: its file access ends
+			}
+			err = e.Store.PutStates(ctx, values)
 		}
 		if err != nil {
 			return board, nil, err
@@ -123,6 +127,13 @@ func (e *Engine) readBoardFiles(slug string) (raw []byte, file boardFile, html [
 		}
 	}
 	return raw, file, html, err
+}
+
+// boardProjectGone reports whether a named board has no board.json, so that
+// writing it makes another board.
+func (e *Engine) boardProjectGone(slug string) bool {
+	raw, _, _, err := e.readBoardFiles(slug)
+	return err == nil && raw == nil
 }
 
 // readBoardBytes reads a regular file of at most limit bytes.

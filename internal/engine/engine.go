@@ -26,7 +26,8 @@ import (
 )
 
 type Config struct {
-	BoardHome string // agent home for board projects, shared data sources and oversized host results (spill/)
+	SteadDirs []string // directories with Stead's own data besides BoardHome, never granted to a board
+	BoardHome string   // agent home for board projects, shared data sources and oversized host results (spill/)
 	// ArtifactDirectory is the transport-configured absolute staging directory, not an agent cwd.
 	ArtifactDirectory                                                         string
 	Python, KernelScript, Provider, Model, System, Thinking, WorkingDirectory string
@@ -94,6 +95,7 @@ type Engine struct {
 	boardMu             sync.Mutex
 	boardData           boardDataRuntime
 	compactMu           sync.Mutex             // compaction request state, compaction.go
+	boardFileRates      map[string]boardRate   // file calls per board, board_files.go
 	boardActed          map[string][]time.Time // accepted board actions per board in the last minute, board.go
 	closed              bool
 	sessions            map[string]*session

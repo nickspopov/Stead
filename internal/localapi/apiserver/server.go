@@ -167,6 +167,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /boards/{scope}/data":    s.boardData,
 		"POST /boards/{scope}/state":  s.boardState,
 		"POST /boards/{scope}/action": s.boardAction,
+		"POST /boards/{scope}/access": s.boardAccess,
+		"POST /boards/{scope}/files":  s.boardFiles,
 	}
 	for pattern, handle := range s.voiceRoutes() {
 		scoped[pattern] = handle
@@ -242,6 +244,9 @@ func limitBody(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/state") && strings.Contains(r.URL.Path, "/boards/") {
 			limit = engine.MaxBoardStateBytes + 16<<10
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/files") && strings.Contains(r.URL.Path, "/boards/") {
+			limit = engine.MaxBoardFilesBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, int64(limit))
 		next.ServeHTTP(w, r)

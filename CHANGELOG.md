@@ -5,6 +5,11 @@
 ### Changes by default
 
 - A structured refusal now stops the model step with `provider_refusal` and marks the run `model/refusal`. Local diagnostics show a known category when available. Stead does not retry the refusal or switch models. Ordinary replies that decline a request in words remain replies.
+- None for boards: a board has no access to files until you allow a request.
+
+### Added
+
+- A board can work with the text files of one folder. The agent asks with `stead.board.request_files(folder, mode, reason)`; you see the exact folder and access above the board and allow, refuse or later revoke it. Board code then uses `SteadBoard.files` to list, read, search, write, create, rename and remove files by relative path, with a version check against overwriting someone else's change. Hidden files, symlinks, your home directory itself and Stead's own data stay out of reach. See "Files in a board" in the README for what the access means.
 
 ## v0.2.25-alpha
 
