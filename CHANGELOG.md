@@ -6,6 +6,7 @@
 
 - The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
 - Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each. Both models bill the same tokens for the same image.
+- A Resident now writes folds and merges with every qualifier, condition and hedge kept in quoted decisions and permissions, its own paraphrase marked as such, what a short reply answered, no judgement by later knowledge, and in the language you speak with it. Existing folds stay as they are.
 
 ### Fixed
 
