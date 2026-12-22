@@ -279,13 +279,16 @@ func TestKickOffSubmitsOneOwnerMessage(t *testing.T) {
 	// The message was admitted and its receipt lost: the same request finds it.
 	r = f.shown(t, "receipt lost")
 	restore = f.refuse(t, "state.sqlite", "BEFORE INSERT ON state WHEN NEW.key='host/v1/request/kick-unwritten'")
-	first, err := f.kick("kick-unwritten", r, host.ModeFollowUp)
-	if err != nil {
-		t.Fatal(err)
+	if got, err := f.kick("kick-unwritten", r, host.ModeFollowUp); !errors.Is(err, host.ErrUnknown) {
+		t.Fatal("acknowledged without a receipt:", got, err)
 	}
 	restore()
-	if again, err := f.kick("kick-unwritten", r, host.ModeFollowUp); err != nil || again.WorkID != first.WorkID {
+	again, err := f.kick("kick-unwritten", r, host.ModeFollowUp)
+	if err != nil || again.WorkID == "" || !again.Duplicate {
 		t.Fatal(again, err)
+	}
+	if got, err := f.h.Receipt(ctx, "kick-unwritten"); err != nil || got.CommandID != again.CommandID || got.WorkID != again.WorkID {
+		t.Fatal(got, err)
 	}
 	waitWork(t, f.h, "kick-unwritten", "completed")
 	if n := f.sent(t, r.Text); n != 1 {

@@ -104,7 +104,7 @@ func (a *App) postReminders(c *localclient.Client, generation uint64) (ok bool) 
 			if a.generation != generation || !n.enabled {
 				break
 			}
-			if !r.ShownAt.After(n.announced[r.ID]) {
+			if r.ShownAt.Equal(n.announced[r.ID]) {
 				continue
 			}
 			if n.announced == nil {

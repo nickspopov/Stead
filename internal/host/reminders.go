@@ -144,13 +144,16 @@ func (h *Host) KickOffReminder(ctx context.Context, req KickOffRequest) (Receipt
 		prior.Duplicate = true
 		return h.live(ctx, *prior)
 	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandReminderKickOff, ConversationID: req.ConversationID, Status: ReceiptAccepted, Digest: sum, CreatedAt: time.Now().UTC()}
+	receipt := Receipt{RequestID: req.RequestID, Type: CommandReminderKickOff, ConversationID: req.ConversationID, Status: ReceiptAccepted, Digest: sum, CreatedAt: time.Now().UTC()}
 	durable := context.WithoutCancel(ctx)
 	accept := func(a tasks.Admission) (Receipt, error) {
-		receipt.WorkID, receipt.WorkStatus = a.ID, a.Status
-		// A lost write is repaired by a retry, which finds the same message.
-		_ = h.writeReceipt(durable, receipt)
 		h.emit(req.ConversationID, "conversations", "snapshot")
+		receipt.CommandID, receipt.WorkID, receipt.WorkStatus = a.ID, a.ID, a.Status
+		// Without its receipt the command is not acknowledged: a retry of the
+		// same request finds the message and answers the same command.
+		if err := h.writeReceipt(durable, receipt); err != nil {
+			return Receipt{}, fmt.Errorf("%w: %v", ErrUnknown, err)
+		}
 		return receipt, nil
 	}
 	r, err := h.Store.Reminder(ctx, req.ReminderID)
@@ -170,6 +173,7 @@ func (h *Host) KickOffReminder(ctx context.Context, req KickOffRequest) (Receipt
 		if !alive {
 			return Receipt{}, reminderError(store.ErrInvalidState)
 		}
+		receipt.Duplicate = true
 		return accept(a)
 	}
 	origin, err := h.requireRoot(ctx, req.ConversationID)

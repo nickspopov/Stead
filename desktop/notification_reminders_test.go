@@ -74,7 +74,7 @@ func TestReminderBanners(t *testing.T) {
 	}
 	// A new showing after a snooze is; without previews it names nothing.
 	mu.Lock()
-	reminders[0].ShownAt = time.Unix(200, 0)
+	reminders[0].ShownAt = time.Unix(50, 0) // the clock was set back meanwhile
 	mu.Unlock()
 	a.notices.previews = false
 	feedNotice(a, localapi.EventReminderDue, `{"reminder_id":"r1"}`)
