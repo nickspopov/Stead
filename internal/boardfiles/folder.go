@@ -1,5 +1,5 @@
-// Package boardfiles gives a board the UTF-8 text files of one folder its owner
-// granted. It checks the folder and confines every path to it; who may call it,
+// Package boardfiles gives a board the text and media files of one folder its
+// owner granted. It checks the folder and confines every path to it; who may call it,
 // for which board and in which mode is decided by internal/engine.
 package boardfiles
 
@@ -29,6 +29,8 @@ const (
 	Conflict    = "conflict"
 	TooLarge    = "too_large"
 	NotText     = "not_text"
+	NotMedia    = "not_media"
+	TextOnly    = "text_only"
 	RateLimited = "rate_limited"
 	Unavailable = "unavailable"
 )

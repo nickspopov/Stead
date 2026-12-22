@@ -97,8 +97,8 @@ func checkText(data []byte) error {
 	return nil
 }
 
-// load reads the text file name in dir.
-func (f *Folder) load(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
+// open opens the regular file name in dir for reading. The caller closes it.
+func (f *Folder) open(dir *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	seen, err := dir.Lstat(name)
 	if err != nil {
 		return nil, nil, err
@@ -114,14 +114,24 @@ func (f *Folder) load(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer file.Close()
 	info, err := file.Stat()
+	if err == nil && !os.SameFile(seen, info) {
+		err = errNotFound
+	}
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
+// load reads the text file name in dir.
+func (f *Folder) load(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
+	file, info, err := f.open(dir, name)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !os.SameFile(seen, info) {
-		return nil, nil, errNotFound
-	}
+	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, MaxFileBytes+1))
 	if err == nil {
 		err = checkText(data)
@@ -210,18 +220,18 @@ func (f *Folder) Read(path string) (File, error) {
 	return out, nil
 }
 
-// A change puts new text in a hidden temporary file first. Right before the
+// A change puts new content in a hidden temporary file first. Right before the
 // rename it checks once more the version, and that every folder is where the
 // path says, so only another program in that instant can come between.
 
-// stage writes text to a new hidden file in dir.
-func stage(dir *os.Root, text string, mode fs.FileMode) (string, error) {
+// stage writes data to a new hidden file in dir.
+func stage(dir *os.Root, data []byte, mode fs.FileMode) (string, error) {
 	tmp := ".stead-" + rand.Text() + ".tmp"
 	file, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return "", err
 	}
-	_, err = file.WriteString(text)
+	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -243,7 +253,7 @@ func (f *Folder) Write(path, text, want string, commit Commit) (Saved, error) {
 			return err
 		}
 		file.Close()
-		tmp, err := stage(dir, text, 0o600)
+		tmp, err := stage(dir, []byte(text), 0o600)
 		if err != nil {
 			return err
 		}
@@ -279,14 +289,19 @@ func (f *Folder) commit(commit Commit, change func() error) error {
 	})
 }
 
-// Create makes a new file, and the folders above it that are missing.
+// Create makes a new text file, and the folders above it that are missing.
 func (f *Folder) Create(path, text string, commit Commit) (Saved, error) {
-	if err := checkText([]byte(text)); err != nil {
+	data := []byte(text)
+	if err := checkText(data); err != nil {
 		return Saved{}, err
 	}
-	err := f.commit(commit, func() error {
+	return Saved{path, version(data)}, f.create(path, data, commit)
+}
+
+func (f *Folder) create(path string, data []byte, commit Commit) error {
+	return boardError(f.commit(commit, func() error {
 		return f.at(path, true, func(dir *os.Root, name string) error {
-			tmp, err := stage(dir, text, 0o666)
+			tmp, err := stage(dir, data, 0o666)
 			if err != nil {
 				return err
 			}
@@ -296,8 +311,7 @@ func (f *Folder) Create(path, text string, commit Commit) (Saved, error) {
 			}
 			return moveNew(dir, tmp, dir, name)
 		})
-	})
-	return Saved{path, version([]byte(text))}, boardError(err)
+	}))
 }
 
 // Rename moves a file to a path that does not exist, and makes missing folders above it.

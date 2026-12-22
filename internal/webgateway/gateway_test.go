@@ -288,6 +288,9 @@ func TestPublicStaticRoutes(t *testing.T) {
 	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Security-Policy") != "sandbox allow-scripts" || r.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("mermaid page: %d %v", r.StatusCode, r.Header)
 	}
+	if want := "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"; BoardCSP != want {
+		t.Fatalf("a board may load %s", BoardCSP)
+	}
 	r = do(t, "GET", server.URL+"/board.html", nil, nil)
 	if body, _ := io.ReadAll(r.Body); r.StatusCode != http.StatusOK || r.Header.Get("Content-Security-Policy") != BoardCSP || !strings.HasPrefix(BoardCSP, "sandbox allow-scripts;") || string(body) != "<html>board" {
 		t.Fatalf("board page: %d %v %q", r.StatusCode, r.Header, body)

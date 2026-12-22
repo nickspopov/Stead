@@ -5,7 +5,7 @@ import type { Board } from "./api";
 import { boardRuntime, type BoardBoot } from "./runtime";
 
 /** form-action and base-uri do not fall back to default-src; navigation of the frame is bounded by the app's frame-src 'self' and reset by the parent (frame.tsx). */
-export const boardCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+export const boardCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'";
 /** No allow-forms: templates use buttons and script, never native form submission. */
 export const boardSandbox = "allow-scripts";
 export const boardPageURL = "./board.html";

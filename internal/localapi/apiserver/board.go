@@ -1,8 +1,10 @@
 package apiserver
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -125,7 +127,16 @@ var boardFilesStatus = map[string]int{
 	boardfiles.Stale: http.StatusConflict, boardfiles.Exists: http.StatusConflict, boardfiles.Conflict: http.StatusConflict,
 	boardfiles.Invalid: http.StatusBadRequest, boardfiles.NotFound: http.StatusNotFound,
 	boardfiles.TooLarge: http.StatusRequestEntityTooLarge, boardfiles.NotText: http.StatusUnprocessableEntity,
+	boardfiles.NotMedia: http.StatusUnprocessableEntity, boardfiles.TextOnly: http.StatusForbidden,
 	boardfiles.RateLimited: http.StatusTooManyRequests, boardfiles.Unavailable: http.StatusServiceUnavailable,
+}
+
+func boardFilesError(err error) error {
+	var refused *boardfiles.Error
+	if errors.As(err, &refused) {
+		return apiError(boardFilesStatus[refused.Code], refused.Code, refused.Message)
+	}
+	return boardError(err)
 }
 
 func (s *server) boardFiles(w http.ResponseWriter, r *http.Request) error {
@@ -138,14 +149,66 @@ func (s *server) boardFiles(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	out, err := s.Engine.BoardFiles(r.Context(), key, req.Revision, req.Grant, req.Op, req.Args)
-	var refused *boardfiles.Error
-	if errors.As(err, &refused) {
-		return apiError(boardFilesStatus[refused.Code], refused.Code, refused.Message)
-	}
 	if err != nil {
-		return boardError(err)
+		return boardFilesError(err)
 	}
 	return writeJSON(w, http.StatusOK, out)
+}
+
+// boardMediaCall reads what GET and POST /boards/{scope}/media have in common:
+// ?revision=N&grant=ID&path=P, as in a BoardFilesRequest, and the number named size.
+func (s *server) boardMediaCall(r *http.Request, size string) (key string, revision, n int64, query url.Values, err error) {
+	if key, err = s.boardKey(r); err != nil {
+		return
+	}
+	query = r.URL.Query()
+	if revision, err = strconv.ParseInt(query.Get("revision"), 10, 64); err != nil {
+		err = invalid("revision must be the shown board revision")
+	} else if n, err = strconv.ParseInt(query.Get(size), 10, 64); err != nil || n < 0 {
+		err = invalid("%s must be a number of bytes", size)
+	}
+	return
+}
+
+// boardMedia sends the piece of a picture, video or audio file that starts at
+// ?offset=N, with ?version=V of the first piece for all others. The type is always
+// that of a download, so that no file runs as a document in the origin of a Stead page.
+func (s *server) boardMedia(w http.ResponseWriter, r *http.Request) error {
+	key, revision, offset, query, err := s.boardMediaCall(r, "offset")
+	if err != nil {
+		return err
+	}
+	media, err := s.Engine.BoardMedia(r.Context(), key, revision, query.Get("grant"), query.Get("path"), offset, query.Get("version"))
+	if err != nil {
+		return boardFilesError(err)
+	}
+	about, err := json.Marshal(media)
+	if err != nil {
+		return err
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", "attachment")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(media.Piece)))
+	h.Set(localapi.BoardMediaHeader, string(about))
+	_, err = w.Write(media.Piece)
+	return err
+}
+
+// createBoardPicture stores the body, of ?size=N bytes, as a new picture.
+func (s *server) createBoardPicture(w http.ResponseWriter, r *http.Request) error {
+	key, revision, size, query, err := s.boardMediaCall(r, "size")
+	if err != nil {
+		return err
+	}
+	saved, err := s.Engine.CreateBoardPicture(r.Context(), key, revision, query.Get("grant"), query.Get("path"), size, r.Body)
+	if err != nil {
+		return boardFilesError(err)
+	}
+	return writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *server) boardAction(w http.ResponseWriter, r *http.Request) error {

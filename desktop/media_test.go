@@ -103,6 +103,25 @@ func mediaApp(t *testing.T) (*App, *atomic.Int32) {
 			http.NotFound(w, r)
 		}
 	})
+	mux.HandleFunc("/v1/profiles/default/boards/{scope}/media", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Query().Get("path") == "cut.png" {
+			w.Header().Set("Content-Length", "9")
+			fmt.Fprint(w, "part")
+			return
+		}
+		if r.URL.Query().Get("path") == "../x.png" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"code":"invalid","message":"m"}`)
+			return
+		}
+		for name, value := range map[string]string{"Content-Type": "application/octet-stream", "Content-Disposition": "attachment", "Content-Security-Policy": "sandbox", localapi.BoardMediaHeader: "image/svg+xml", "Set-Cookie": "a=b"} {
+			w.Header().Set(name, value)
+		}
+		fmt.Fprintf(w, "%s %s %s %s", r.Method, r.PathValue("scope"), r.URL.RawQuery, body)
+	})
 	mux.HandleFunc("POST /v1/profiles/default/conversations/{id}/attachments/path", func(w http.ResponseWriter, r *http.Request) {
 		var body localapi.StagePathRequest
 		json.NewDecoder(r.Body).Decode(&body)
@@ -384,5 +403,46 @@ func TestRevealArtifactCopiesAndReveals(t *testing.T) {
 	err = app.RevealArtifact(localapi.DefaultProfile, 8)
 	if err == nil || json.Unmarshal([]byte(err.Error()), &page) != nil || page.Code != localapi.CodeGone {
 		t.Fatalf("evicted artifact: %v", err)
+	}
+}
+
+func TestBoardMediaIsPassedOnAsADownload(t *testing.T) {
+	app, hits := mediaApp(t)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		mediaHandler{app}.ServeHTTP(recorder, httptest.NewRequest(method, "http://wails.localhost"+path, strings.NewReader(body)))
+		return recorder
+	}
+	const query = "/media?revision=4&grant=g1&path=a%20%26%20b%2Fp.svg&offset=5&version=v&other=1"
+	r := call("GET", "/media/1/default/boards/global%3Anotes"+query, "")
+	if want := "GET global:notes grant=g1&offset=5&path=a+%26+b%2Fp.svg&revision=4&size=&version=v "; r.Code != http.StatusOK || r.Body.String() != want {
+		t.Fatalf("%d %q", r.Code, r.Body)
+	}
+	for name, want := range map[string]string{"Content-Type": "application/octet-stream", "Content-Disposition": "attachment", "Content-Security-Policy": "sandbox",
+		"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", localapi.BoardMediaHeader: "image/svg+xml", "Set-Cookie": ""} {
+		if got := r.Header().Get(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if r = call("POST", "/media/1/default/boards/"+mediaConv+query+"&size=3", "png"); !strings.HasPrefix(r.Body.String(), "POST "+mediaConv) || !strings.HasSuffix(r.Body.String(), "size=3&version=v png") {
+		t.Errorf("create: %d %q", r.Code, r.Body)
+	}
+	// The page needs the refusal's code.
+	if r = call("GET", "/media/1/default/boards/global/media?path=../x.png", ""); r.Code != http.StatusBadRequest || r.Body.String() != `{"code":"invalid","message":"m"}` {
+		t.Errorf("refusal: %d %q", r.Code, r.Body)
+	}
+	// Wails would end a response that has begun as if it were complete.
+	if r = call("GET", "/media/1/default/boards/global/media?path=cut.png", ""); r.Code != http.StatusBadGateway || strings.Contains(r.Body.String(), "part") {
+		t.Errorf("a piece that breaks off: %d %q", r.Code, r.Body)
+	}
+	before := hits.Load()
+	for _, path := range []string{"/media/2/default/boards/global/media", "/media/1/default/boards/global%2F../media", "/media/1/default/boards/%2e%2e/media", "/media/1/default/boards/global/files",
+		"/media/1/default/boards/global/media/x", "/media/1/default/boards/global:notes/state", "/media/1/default/boards//media"} {
+		if r := call("GET", path, ""); r.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", path, r.Code)
+		}
+	}
+	if r := call("DELETE", "/media/1/default/boards/global"+query, ""); r.Code != http.StatusNotFound || hits.Load() != before {
+		t.Errorf("DELETE: %d, %d calls", r.Code, hits.Load()-before)
 	}
 }

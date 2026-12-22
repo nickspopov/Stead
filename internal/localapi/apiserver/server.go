@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickspopov/stead/internal/boardfiles"
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/hostres"
@@ -170,6 +171,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"POST /boards/{scope}/action": s.boardAction,
 		"POST /boards/{scope}/access": s.boardAccess,
 		"POST /boards/{scope}/files":  s.boardFiles,
+		"GET /boards/{scope}/media":   s.boardMedia,
+		"POST /boards/{scope}/media":  s.createBoardPicture,
 	}
 	for pattern, handle := range s.voiceRoutes() {
 		scoped[pattern] = handle
@@ -248,6 +251,9 @@ func limitBody(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/files") && strings.Contains(r.URL.Path, "/boards/") {
 			limit = engine.MaxBoardFilesBody
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/media") && strings.Contains(r.URL.Path, "/boards/") {
+			limit = boardfiles.MaxNewPictureBytes
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, int64(limit))
 		next.ServeHTTP(w, r)

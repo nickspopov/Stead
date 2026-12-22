@@ -7,6 +7,11 @@
 - The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
 - Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each.
 - A Resident is now asked, when it writes folds and merges, to keep every qualifier, condition and hedge in quoted decisions and permissions, to mark its own paraphrase, to say what a reply answered, not to judge by later knowledge, and to use the language you speak with it. Existing folds stay as they are.
+- Boards keep the folder access you allowed so far, for text files only.
+
+### Added
+
+- A board can show the pictures, videos and sound of its folder, and store a pasted picture there, if you allow it: `board.request_files(..., media=True)`, then `SteadBoard.files.readMedia(path)` and `createPicture(path, blob)`. A board with access to text files has to ask again, and the dialog says what is new. A video can have 500 MiB; it is in memory while the board shows it. Boards may now load `blob:` addresses in `<img>`, `<video>` and `<audio>`; they still have no network. An older version ignores the media part of an access and treats it as one for text files.
 
 ### Fixed
 
