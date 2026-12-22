@@ -21,7 +21,7 @@ func TestBoardHostCallsUseTheBoardBound(t *testing.T) {
 	if result.Error != "" || result.Value != "('board.write', 1024003, 262144)" {
 		t.Fatalf("%+v", result.Error+result.Value)
 	}
-	if result = run(t, k, "stead.call('board.write', html='x' * (1600 * 1024))"); !strings.Contains(result.Error, "arguments exceed size bound") {
+	if result = run(t, k, "stead.call('board.write', html='x' * (3072 * 1024))"); !strings.Contains(result.Error, "arguments exceed size bound") {
 		t.Fatal(result.Error)
 	}
 	if result = run(t, k, "stead.call('other.write', html='x' * (300 * 1024))"); !strings.Contains(result.Error, "arguments exceed size bound") {

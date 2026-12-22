@@ -256,7 +256,9 @@ func TestBoardAtTheBoundReadsBackWithinTheRPCBound(t *testing.T) {
 	if _, err := e.capability(ctx, parent, "board.write", raw); err != nil {
 		t.Fatalf("write of %d bytes: %v", len(raw), err)
 	}
-	if _, err := e.capability(ctx, parent, "board.publish", json.RawMessage(`{"data":"`+fill(boardsource.MaxOutput-64)+`"}`)); err != nil {
+	// Older versions stored published data HTML-escaped.
+	old, _ := json.Marshal(boardPush{Revision: 1, Data: json.RawMessage(`"` + fill(boardsource.MaxOutput-64) + `"`)})
+	if err := e.Store.PutState(ctx, boardKey(parent)+"/push", old); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.SetBoardState(ctx, parent, 1, []byte(`{"s":"`+fill(MaxBoardStateBytes-64)+`"}`)); err != nil {
@@ -265,8 +267,5 @@ func TestBoardAtTheBoundReadsBackWithinTheRPCBound(t *testing.T) {
 	read, err := e.capability(ctx, parent, "board.read", json.RawMessage(`{}`))
 	if err != nil || len(read) > kernel.MaxBoardHostBytes {
 		t.Fatalf("read %d bytes (bound %d): %v", len(read), kernel.MaxBoardHostBytes, err)
-	}
-	if strings.Contains(string(read), `\u003c`) {
-		t.Fatal("stored board was HTML-escaped")
 	}
 }

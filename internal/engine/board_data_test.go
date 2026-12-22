@@ -121,7 +121,7 @@ func TestBoardPublishRevision(t *testing.T) {
 	if s := snapshot(1); string(s.Data) != "0" || s.Version == "" {
 		t.Fatalf("snapshot %+v", s)
 	}
-	if got := boardCall(t, e, id, "board.read", `{}`); got["data"] != float64(0) {
+	if got := boardCall(t, e, id, "board.read", `{}`); got["data"] != float64(0) || got["updated_at"] != snapshot(1).Sources["$"].UpdatedAt {
 		t.Fatalf("read after publish: %v", got)
 	}
 	write()
