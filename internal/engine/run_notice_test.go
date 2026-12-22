@@ -65,6 +65,18 @@ func TestRunNoticeFollowsLocalReplyRoute(t *testing.T) {
 		if status, notice := lastFinish(t, seen); status != c.status || notice != c.notice {
 			t.Fatalf("%+v: status=%q notice=%q", c, status, notice)
 		}
+		// The record says the same as the event, for clients that missed it.
+		unseen, err := e.Store.Unseen(ctx, c.conversation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		final := unseen[c.conversation].MessageID
+		if (final != 0) != (c.notice == NoticeReply) {
+			t.Fatalf("%+v: unseen reply %d", c, final)
+		}
+		if _, err = e.Store.MarkSeen(ctx, c.conversation, store.Seen{MessageID: final}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

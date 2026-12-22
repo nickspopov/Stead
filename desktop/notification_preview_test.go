@@ -22,6 +22,10 @@ import (
 type testBanner struct{ title, body string }
 
 func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner) {
+	return previewAppSeen(t, handler, nil)
+}
+
+func previewAppSeen(t *testing.T, handler, seen http.HandlerFunc) (*App, <-chan testBanner) {
 	t.Helper()
 	dir := t.TempDir()
 	socket, err := service.SocketPath(dir)
@@ -36,7 +40,16 @@ func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner
 	if err = os.Chmod(socket, 0600); err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: handler}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A host from before shared read state, unless the test answers this route.
+		if strings.HasSuffix(r.URL.Path, "/seen") && seen == nil {
+			http.NotFound(w, r)
+		} else if strings.HasSuffix(r.URL.Path, "/seen") {
+			seen(w, r)
+		} else {
+			handler(w, r)
+		}
+	})}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
 	a := newApp("", filepath.Join(dir, "home"))
@@ -55,7 +68,7 @@ func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner
 	}
 	banners := make(chan testBanner, 10)
 	n := &a.notices
-	n.enabled = true
+	n.enabled, n.seenWait = true, 0
 	n.permission = func(request bool) string {
 		if request {
 			t.Error("unexpected prompt")
@@ -218,4 +231,85 @@ func TestNotificationBurst(t *testing.T) {
 			t.Fatalf("only %d of 12 notifications posted", posted)
 		}
 	})
+}
+
+// Permission revoked during the last read still stops the banner.
+func TestPermissionRevokedDuringSeenRead(t *testing.T) {
+	var revoked atomic.Bool
+	a, banners := previewAppSeen(t, http.NotFound, func(w http.ResponseWriter, _ *http.Request) {
+		revoked.Store(true)
+		json.NewEncoder(w).Encode(localapi.SeenItem{})
+	})
+	a.notices.permission = func(bool) string {
+		if revoked.Load() {
+			return "denied"
+		}
+		return "authorized"
+	}
+	feedNotice(a, "run.finished", ordinaryEvent)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		a.mu.Lock()
+		routes := len(a.notices.routes)
+		a.mu.Unlock()
+		if routes == 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("undecided")
+		}
+	}
+	if !revoked.Load() || len(banners) != 0 {
+		t.Fatal("posted after permission was revoked")
+	}
+}
+
+// A banner says what no device has shown yet; the question names the item, so
+// something newer and unseen does not make a seen item news.
+func TestNothingPostedForWhatWasSeenElsewhere(t *testing.T) {
+	const failedEvent = `{"run_id":"r","notice":"failed","status":"failed"}`
+	const finalEvent = `{"kind":"final","audience":"local","message_id":20,"run_id":"r"}`
+	var seen atomic.Bool
+	asked := make(chan string, 1)
+	a, banners := previewAppSeen(t, http.NotFound, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/profiles/p/conversations/chat/seen" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(localapi.SeenItem{Seen: seen.Load()})
+		asked <- r.URL.RawQuery
+	})
+	a.notices.previews = false
+	for _, c := range []struct{ kind, event, query, body string }{
+		{"run.finished", ordinaryEvent, "action_seq=0&message_id=0&run=r", "New reply"},
+		{"run.finished", failedEvent, "action_seq=0&message_id=0&run=r", "Run failed"},
+		{"resident.reply", manualEvent, "action_seq=8&message_id=0&run=r", "New reply"},
+		{"resident.reply", finalEvent, "action_seq=0&message_id=20&run=r", "New reply"},
+	} {
+		seen.Store(false)
+		feedNotice(a, c.kind, c.event)
+		expectBanner(t, banners, "Rowan", c.body)
+		if got := <-asked; got != c.query {
+			t.Fatalf("asked %s, want %s", got, c.query)
+		}
+		a.mu.Lock()
+		clear(a.notices.routes)
+		a.mu.Unlock()
+		seen.Store(true)
+		feedNotice(a, c.kind, c.event)
+		<-asked
+		// The route goes with the decision not to post.
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			a.mu.Lock()
+			routes := len(a.notices.routes)
+			a.mu.Unlock()
+			if routes == 0 {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatal("undecided")
+			}
+		}
+		if len(banners) != 0 {
+			t.Fatal("posted what was seen")
+		}
+	}
 }

@@ -53,6 +53,9 @@ export function profileStore(profileId: string): ProfileStore {
   return store;
 }
 
+/** homeScope keys per-profile local state so two homes or roots with the same profile id never share it. */
+export const homeScope = (profileId: string) => JSON.stringify([home.value?.home ?? "", profileId]);
+
 export const activeStore = computed(() => {
   generation.value;
   return profileStore(activeProfileId.value);

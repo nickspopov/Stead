@@ -36,6 +36,8 @@ type notifications struct {
 	profiles        map[string]string
 	routes          map[string]noticeTarget
 	order           []string
+	// seenWait is how long a banner waits for another device to report the item seen.
+	seenWait time.Duration
 	// announced is the last posted showing (its time) of each reminder.
 	announced map[string]time.Time
 	// reminding: a read of the shown reminders runs; remindAgain asks for one more.
@@ -169,15 +171,44 @@ func (a *App) observeNotice(generation uint64, e *localapi.Event) {
 	target := noticeTarget{Generation: generation, ProfileID: e.ProfileID, ConversationID: e.ConversationID}
 	token := rand.Text()
 	n.addRoute(token, target)
-	var reader *localclient.Client
-	// Bound concurrent content reads, not alerts. Bursts still get
-	// permission-checked generic banners instead of queuing stale previews.
-	if n.previews && !n.failed && a.client != nil && n.pending < 8 && previewsSupported() {
-		n.pending++
-		reader = a.client.Profile(e.ProfileID)
-	}
 	if n.previewCtx == nil {
 		n.previewCtx, n.cancelPreview = context.WithCancel(a.ctx)
 	}
-	go a.preparePreview(n.previewCtx, reader, token, target, title, event)
+	var client *localclient.Client
+	if a.client != nil {
+		client = a.client.Profile(e.ProfileID)
+	}
+	go a.prepareNotice(n.previewCtx, client, token, target, title, event)
+}
+
+// prepareNotice gives another device that shows the conversation the time to
+// report what it rendered, then posts event unless the owner has seen it.
+func (a *App) prepareNotice(scope context.Context, c *localclient.Client, token string, target noticeTarget, agent string, event liveNotice) {
+	n := &a.notices
+	if c != nil && n.permission(false) == "authorized" {
+		select {
+		case <-scope.Done():
+		case <-time.After(n.seenWait):
+		}
+	}
+	// Bound concurrent content reads, not alerts. Bursts still get
+	// permission-checked generic banners instead of queuing stale previews.
+	a.mu.Lock()
+	preview := n.previews && !n.failed && c != nil && n.pending < 8 && previewsSupported()
+	if preview {
+		n.pending++
+	}
+	a.mu.Unlock()
+	a.preparePreview(scope, c, preview, token, target, agent, event)
+}
+
+// seen asks the host whether the owner has seen this very item. A host that
+// cannot tell, an older one included, does not silence it.
+func (e liveNotice) seen(ctx context.Context, c *localclient.Client, conversation string) bool {
+	var message, action int64
+	if e.reply != nil {
+		message, action = e.reply.MessageID, e.reply.ActionSeq
+	}
+	seen, err := c.ItemSeen(ctx, conversation, e.run, message, action)
+	return err == nil && seen
 }

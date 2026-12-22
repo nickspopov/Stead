@@ -54,7 +54,8 @@ WHERE r.conversation_id=? AND r.final_target_id IS NOT NULL`
 
 // ensureResidentChat adds runs.final_audience, the audience of
 // final_target_id written with it at finish, filling it once for runs
-// finished before the column existed, then the Chat indexes.
+// finished before the column existed, then the Chat indexes. In an ordinary
+// conversation it is 'local' for a final that answers in the local chat.
 func ensureResidentChat(tx *sql.Tx) error {
 	columns, err := tableColumns(tx, "runs")
 	if err != nil {

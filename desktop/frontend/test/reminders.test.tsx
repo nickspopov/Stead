@@ -26,9 +26,8 @@ configureTranscriptAPI(() => ({}) as never);
 const { inOneHour, localInput, parseInput, tomorrowMorning, when } = await import("../src/reminders/when");
 const { groupConversations } = await import("../src/shell/sidebar");
 const { notice } = await import("../src/shell/notice");
-const { attention, attentionState, ingest, observe, seen, unseen } = await import("../src/state/attention");
+const { attention, markShown, unseen } = await import("../src/state/attention");
 const { reading, readingKey } = await import("../src/transcript/reading");
-const { togglePin } = await import("../src/state/pins");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
 
 const now = Date.parse("2026-12-21T12:00:00Z");
@@ -40,7 +39,6 @@ let host: HTMLDivElement;
 
 beforeEach(() => {
   localStorage.clear();
-  attentionState.value = {};
   calls.length = 0;
   activeProfileId.value = "default";
   home.value = { home: "/h", generation: 0 } as never;
@@ -53,10 +51,9 @@ afterEach(() => {
 });
 
 test("a due reminder keeps every kind of conversation in Needs you; the Resident keeps its row", () => {
-  togglePin("default", "pinned");
   const list = [
     conv("resident", { resident: { mode: "on", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } }, reminders: due }),
-    conv("pinned", { reminders: due }),
+    conv("pinned", { pinned: 1, reminders: due }),
     conv("selected", { reminders: due }),
     conv("running", { active: true, reminders: due }),
     conv("background", { background: true, reminders: due }),
@@ -68,12 +65,10 @@ test("a due reminder keeps every kind of conversation in Needs you; the Resident
 });
 
 test("reading does not clear it, Background does not hide it, only the daemon's list ends it", () => {
-  const c = conv("c", { background: true, reminders: due, last_run: { id: "r", status: "completed" } });
+  const c = conv("c", { background: true, reminders: due, attention: {} });
   const store = profileStore("default");
   store.conversations.value = [c];
-  observe("default", [c]);
-  seen("default", "c", 9, c.last_run);
-  ingest({ seq: 1, cursor: "1", profile_id: "default", conversation_id: "c", kind: "snapshot.invalidate", payload: { reason: "background_enabled" } }, null);
+  markShown("default", "c", { message_id: 9 });
   expect(attention("default", "c")).toBe("reminder");
   expect(unseen("default", "c")).toBeNull();
   store.conversations.value = [{ ...c, reminders: undefined }];

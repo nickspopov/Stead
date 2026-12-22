@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type notificationState struct {
@@ -24,6 +25,7 @@ func (n *notifications) init(configPath string) {
 	n.path = configPath + ".notifications"
 	n.permission = notificationPermission
 	n.post = postNotification
+	n.seenWait = 1500 * time.Millisecond
 	data, err := os.ReadFile(n.path)
 	if errors.Is(err, os.ErrNotExist) {
 		// Never chosen: the Settings control offers previews before the

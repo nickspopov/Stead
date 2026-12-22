@@ -2,16 +2,16 @@
 // Transcript data belongs to the transcript store; the shell refreshes lists only.
 
 import { slots } from "./slots";
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
-import { observe, seen, unseen } from "../state/attention";
-import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
-import { homeScope } from "../state/pins";
+import { markShown, unseen } from "../state/attention";
+import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
+import { handOverPins } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -85,7 +85,6 @@ async function readList(store: ProfileStore): Promise<void> {
     const conversations = [...rows.values()];
     store.conversations.value = conversations;
     store.error.value = "";
-    observe(store.profileId, conversations);
     seedRunning(store.profileId, conversations);
     // Another agent's list is read for its attention only; the selection is restored once the agent is on screen.
     if (store === activeStore.value && !restored.has(listKey(store))) {
@@ -99,22 +98,57 @@ async function readList(store: ProfileStore): Promise<void> {
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
-    if (store === activeStore.value) {
-      markForegroundSeen();
-    }
+    handOverKept(store);
   } catch (err) {
     report(store, err);
+    // An event asked for this read and may be the last one for long: what another device changed would stay unknown.
+    if (transient.has((err as ApiError).code)) {
+      retryLater(listRetries, store, (s) => void refreshList(s));
+    }
   }
 }
 
-/** markForegroundSeen advances the watermark of the conversation on screen. */
-export function markForegroundSeen(): void {
-  const front = foreground();
-  if (!front || isArchive(front.conversationId)) {
+const transient = new Set(["unavailable", "internal", "overloaded"]);
+const retryMs = 3000;
+const listRetries = new Set<ProfileStore>();
+const pinRetries = new Set<ProfileStore>();
+
+/** retryLater runs once more for a store after a pause, unless its connection or agent is gone by then. */
+function retryLater(waiting: Set<ProfileStore>, store: ProfileStore, run: (store: ProfileStore) => void): void {
+  if (waiting.has(store)) {
     return;
   }
-  const conversation = profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId);
-  seen(front.profileId, front.conversationId, 0, conversation?.last_run);
+  waiting.add(store);
+  setTimeout(() => {
+    waiting.delete(store);
+    const profile = profiles.value.find((p) => p.id === store.profileId);
+    // A reconnect and a start read the list anyway.
+    if (isCurrent(store) && connection.value === "connected" && profile && stateOf(profile) === "running") {
+      run(store);
+    }
+  }, retryMs);
+}
+
+/**
+ * showOutcomes: the page of a conversation shows how its last run ended, so that
+ * and a failed job count as shown while the page is up and the owner can look at
+ * it. Replies count once their rows render (Transcript, ChatView).
+ */
+export function showOutcomes(): () => void {
+  return effect(() => {
+    const page = pageVisible.value && onScreen.value;
+    const listed = page && profileStore(page.profileId).conversations.value.find((c) => c.id === page.conversationId)?.attention;
+    if (page && listed && (listed.failed_run || listed.failed_job)) {
+      markShown(page.profileId, page.conversationId, { run_id: listed.failed_run, failed_job: listed.failed_job });
+    }
+  });
+}
+
+/** handOverKept hands over the pins kept for a loaded profile once the host says it takes them. */
+function handOverKept(store: ProfileStore): void {
+  if (info.value?.capabilities.includes("conversation.pin") && listsLoaded.value.includes(listKey(store))) {
+    void handOverPins(store.profileId).then((done) => done || retryLater(pinRetries, store, handOverKept));
+  }
 }
 
 let pickedGeneration = -1;
@@ -158,6 +192,8 @@ async function loadInfo(): Promise<void> {
   const daemon = await bridge.Info().catch(() => null);
   if (at === generation.value) {
     info.value = daemon;
+    // The lists may have loaded first.
+    profiles.value.forEach((p) => handOverKept(profileStore(p.id)));
   }
 }
 
@@ -216,7 +252,6 @@ export function selectConversation(id: string): void {
   store.selected.value = id;
   store.childPath.value = [];
   section.value = "conversations";
-  markForegroundSeen();
   if (!isArchive(id)) {
     lastSelected[homeScope(store.profileId)] = id;
     writeLocal(lastKey, JSON.stringify(lastSelected));
@@ -348,7 +383,6 @@ export function openChild(store: ProfileStore, tree: WorkTree, childId: string):
   }
   store.childPath.value = [...open.slice(0, at + 1), ...chain];
   section.value = "conversations";
-  markForegroundSeen();
   void refreshChild(store);
 }
 
@@ -412,8 +446,11 @@ function listChanged(envelope: Envelope): boolean {
     case "run.started":
     case "run.finished":
     case "resident.changed":
+    case "resident.reply":
     case "resync":
       return true;
+    case "job.occurred":
+      return (event.payload as { status?: string } | undefined)?.status === "failed";
     case "snapshot.invalidate": {
       const sections = (event.payload as { sections?: string[] } | undefined)?.sections ?? [];
       return sections.length === 0 || sections.includes("conversations") || sections.includes("model");

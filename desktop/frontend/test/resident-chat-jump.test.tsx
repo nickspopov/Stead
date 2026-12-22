@@ -12,7 +12,8 @@ import { cancelChatJump, leaveChatJumps } from "../src/transcript/resident-chat"
 import { ArtifactCards } from "../src/media/thumbnail";
 import { openNotice } from "../src/notifications/route";
 import { info } from "../src/shell/data";
-import { attention, attentionState, ingest, observe } from "../src/state/attention";
+import { attentive } from "../src/shell/state";
+import { attention } from "../src/state/attention";
 import { profiles, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI } from "../src/state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/completeness";
@@ -61,7 +62,7 @@ beforeEach(() => {
   calls = [];
   listeners = [];
   geo.top = 0;
-  attentionState.value = {};
+  attentive.value = true;
   setResidentView("default", id, "chat");
   info.value = fixture("info") as Info;
   profiles.value = [{ id: "default", name: "Atlas" }];
@@ -146,10 +147,11 @@ function readAt(n: number) {
   root.dispatchEvent(new Event("scroll"));
 }
 
+/** list publishes the row as the shell does after an event: what the host says is unseen. */
+const list = (message_id: number, action_seq = 0) => (profileStore("default").conversations.value = [{ ...conv(), attention: { reply: { message_id, action_seq } } }]);
 const mode = () => reading(readingKey("default", id)).mode.value;
 const send = (kind: string, payload: object) => {
   const event = { seq: 2, cursor: "", profile_id: "default", conversation_id: id, kind, payload } as unknown as ApiEvent;
-  ingest(event, null);
   listeners.forEach((l) => l({ generation: gen, profile_id: "default", event } as Envelope));
 };
 
@@ -290,15 +292,13 @@ test("an around read never advances the seen mark", async () => {
   // The detached window holds a local reply the main window does not show.
   all = [input(1), final(5, 1), input(6), input(7), input(8), input(10), input(11), final(12, 6, { audience: "slack" })];
   size = 3;
-  observe("default", [conv({ message_id: 2, action_seq: 0 })]);
-  ingest({ seq: 1, cursor: "", profile_id: "default", conversation_id: id, kind: "resident.reply", payload: { run_id: "r1", kind: "final", audience: "local", message_id: 5 } } as unknown as ApiEvent, null);
+  list(5);
   expect(attention("default", id)).toBe("unread");
   const off = await mount();
   await quote("f:12");
   expect(keys()).toContain("f:5");
   expect(chatStore("default", id).detached.value).not.toBeNull();
   expect(attention("default", id)).toBe("unread");
-  expect(attentionState.value.default[id].reply!.seen.message_id).toBe(2);
   off();
 });
 
@@ -371,9 +371,7 @@ test("a Back whose re-read of a replaced main window is cancelled or fails keeps
     all = [input(1), input(3), input(4), input(5), input(6), input(7), input(8), input(9), final(10, 3)];
     size = 4;
     adopt(++gen);
-    attentionState.value = {};
     setResidentView("default", id, "chat");
-    observe("default", [conv()]);
     const off = await mount();
     readAt(2);
     await quote("f:10");
@@ -382,6 +380,7 @@ test("a Back whose re-read of a replaced main window is cancelled or fails keeps
     for (let n = 20; n < 40; n++) all.push(input(n));
     all.push(final(40, 39));
     send("resident.reply", { run_id: "r39", kind: "final", audience: "local", message_id: 40 });
+    list(40);
     await flush();
     expect(store.items.value.some((i) => i.key === "m:9")).toBe(false);
     const app = window.go!.main.App;
@@ -407,12 +406,12 @@ test("a Back whose re-read of a replaced main window is cancelled or fails keeps
 
 test("replies arriving behind a detached window stay unread until the main window shows them", async () => {
   all = [input(1), input(3), input(4), input(5), input(6), input(7), input(8), input(9), final(10, 3)];
-  observe("default", [conv()]);
   const off = await mount();
   await quote("f:10");
   all.push(final(12, 9), { key: "a:4", kind: "message", audience: "local", run_id: "r9", action_seq: 4, action_id: "resident/r9/c/1", text: txt("also"), created_at: at(13) });
   send("resident.reply", { run_id: "r9", kind: "final", audience: "local", message_id: 12 });
   send("resident.reply", { run_id: "r9", kind: "message", audience: "local", action_seq: 4 });
+  list(12, 4);
   await flush();
   expect(chatStore("default", id).items.value.map((i) => i.key)).toContain("a:4");
   expect(keys()).not.toContain("f:12");
@@ -421,7 +420,6 @@ test("replies arriving behind a detached window stay unread until the main windo
   await flush();
   expect(keys()).toContain("a:4");
   expect(attention("default", id)).toBeNull();
-  expect(attentionState.value.default[id].reply!.seen).toEqual({ message_id: 12, action_seq: 4 });
   off();
 });
 

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt, generation } from "../src/bridge/events";
 import type { ApiEvent, ChatItem, ChatPage, Conversation, Envelope, Info, ReplyMark } from "../src/bridge/types";
 import { info } from "../src/shell/data";
-import { attention, attentionState, ingest, observe } from "../src/state/attention";
+import { attentive } from "../src/shell/state";
+import { attention } from "../src/state/attention";
 import { profiles, profileStore } from "../src/state/profile";
 import { configureTranscriptAPI } from "../src/state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "../src/transcript/completeness";
@@ -63,7 +64,7 @@ beforeEach(() => {
   chatCalls = [];
   listeners = [];
   gate = null;
-  attentionState.value = {};
+  attentive.value = true;
   setResidentView("default", id, "chat");
   info.value = fixture("info") as Info;
   profiles.value = [{ id: "default", name: "Stead" }];
@@ -110,10 +111,10 @@ async function emit(e: Partial<Envelope> & { event?: unknown }) {
   listeners.forEach((l) => l({ generation: gen, ...e } as Envelope));
   await flush();
 }
-/** event delivers an API event as the shell does: to attention, then to the stream listeners. */
+/** list publishes the row as the shell does after an event: what the host says is unseen. */
+const list = (reply?: ReplyMark) => (profileStore("default").conversations.value = [{ ...conv(reply), attention: reply ? { reply } : {} }]);
 async function event(kind: string, payload: Record<string, unknown> = {}) {
   const e = { seq: 1, cursor: "", profile_id: "default", conversation_id: id, kind, payload } as unknown as ApiEvent;
-  ingest(e, null);
   await emit({ profile_id: "default", event: e });
 }
 
@@ -169,8 +170,7 @@ test("Chat shows only communication with honest audience and delivery labels; Ac
 test("a source link opens Activity without marking local Chat replies read", async () => {
   const mark = { message_id: 2, action_seq: 0 };
   all = [input(1, "Hi", "replied"), final(2, 1, "Hello.")];
-  observe("default", [conv()]);
-  observe("default", [conv(mark)]);
+  list(mark);
   expect(attention("default", id)).toBe("unread");
   sourceJump.value = reading(readingKey("default", id));
   try {
@@ -185,7 +185,7 @@ test("a source link opens Activity without marking local Chat replies read", asy
 
 test("quiet events add nothing and mark nothing; a local reply event refreshes, renders and is then seen", async () => {
   all = [input(1, "Hi", "replied"), final(2, 1, "Hello.")];
-  observe("default", [conv({ message_id: 2, action_seq: 0 })]);
+  list();
   await mount(conv({ message_id: 2, action_seq: 0 }));
   expect(attention("default", id)).toBeNull();
   const calls = chatCalls.length;
@@ -201,11 +201,12 @@ test("quiet events add nothing and mark nothing; a local reply event refreshes, 
   }
   expect(keys()).toEqual(["m:1", "f:2"]);
   expect(attention("default", id)).toBeNull();
-  // A local reply: the event raises unread; the refetch renders it and only then clears it.
+  // A local reply is unread in the list; the refetch renders it and only then covers it.
   let release!: () => void;
   gate = new Promise((r) => (release = r));
   all.push(action(4, "message", "One more thing.", "local"));
   await event("resident.reply", { run_id: "rx", kind: "message", audience: "local", action_seq: 4 });
+  list({ message_id: 0, action_seq: 4 });
   expect(keys()).toEqual(["m:1", "f:2"]);
   expect(attention("default", id)).toBe("unread");
   gate = null;
@@ -219,15 +220,25 @@ test("quiet events add nothing and mark nothing; a local reply event refreshes, 
   expect(keys().at(-1)).toBe("m:12");
 });
 
+test("a reply rendered while the window is not focused is seen once it gets the focus", async () => {
+  all = [input(1, "Hi", "replied"), final(2, 1, "Hello.")];
+  list({ message_id: 2, action_seq: 0 });
+  attentive.value = false;
+  await mount();
+  expect(keys()).toEqual(["m:1", "f:2"]);
+  expect(attention("default", id)).toBe("unread");
+  await act(() => void (attentive.value = true));
+  await flush();
+  expect(attention("default", id)).toBeNull();
+});
+
 test("a Slack reply never moves the local watermark", async () => {
-  observe("default", [conv({ message_id: 0, action_seq: 7 })]);
-  observe("default", [conv({ message_id: 0, action_seq: 8 })]);
+  list({ message_id: 0, action_seq: 8 });
   expect(attention("default", id)).toBe("unread");
   all = [input(1, "ping", "replied", "slack"), final(2, 1, "pong", "slack"), action(9, "message", "later", "slack")];
   await mount();
   expect(keys()).toEqual(["m:1", "f:2", "a:9"]);
   expect(attention("default", id)).toBe("unread");
-  expect(attentionState.value.default[id].reply!.seen).toEqual({ message_id: 0, action_seq: 7 });
 });
 
 test("reconnect pages back over a missed burst and merges without holes or duplicates", async () => {
@@ -302,10 +313,9 @@ const slackBurst = (from: number, n: number) => Array.from({ length: n }, (_, k)
 
 test("a local reply older than the newest page is seen through the page watermark", async () => {
   size = 50;
-  observe("default", [conv()]);
   all = [input(1, "Hi", "replied"), final(2, 1, "Hello."), ...slackBurst(10, 60)];
   marks = [{ message_id: 2, action_seq: 0 }];
-  await event("resident.reply", { run_id: "r1", kind: "final", audience: "local", message_id: 2 });
+  list(marks[0]);
   expect(attention("default", id)).toBe("unread");
   await mount();
   expect(keys()).not.toContain("f:2");
@@ -314,18 +324,18 @@ test("a local reply older than the newest page is seen through the page watermar
 
 test("only the newest page's watermark counts, not one read later with an older page", async () => {
   size = 3;
-  observe("default", [conv()]);
   all = slackBurst(1, 3);
   await mount();
   all.push(...slackBurst(4, 7));
   // A local reply is recorded between the newest page and the older pages of the catch-up; it is not in the items.
-  ingest({ seq: 1, cursor: "", profile_id: "default", conversation_id: id, kind: "resident.reply", payload: { run_id: "rx", kind: "message", audience: "local", action_seq: 20 } } as unknown as ApiEvent, null);
+  list({ message_id: 0, action_seq: 20 });
   marks = [{ message_id: 0, action_seq: 3 }, { message_id: 0, action_seq: 20 }];
   chatCalls = [];
   await emit({ state: "connected" });
   expect(chatCalls.length).toBeGreaterThan(1);
   expect(attention("default", id)).toBe("unread");
-  expect(attentionState.value.default[id].reply!.seen.action_seq).toBe(3);
+  list({ message_id: 0, action_seq: 3 });
+  expect(attention("default", id)).toBeNull();
 });
 
 test("catch-up stops after a bounded number of pages and keeps a fresh window with Load earlier", async () => {

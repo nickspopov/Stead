@@ -3,12 +3,12 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { generation } from "../bridge/events";
-import type { Conversation, Profile } from "../bridge/types";
+import type { Conversation, Profile, Receipt } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { openNotice } from "../notifications/route";
-import { attention, attentionRows, attentionState, profileAttention, setBackgroundLocal, unseen, type AttentionKind } from "../state/attention";
+import { attention, attentionRows, failureOf, profileAttention, readFrom, type AttentionKind } from "../state/attention";
 import { prefs, setPref } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
@@ -20,7 +20,6 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
-import { togglePin, pinned } from "../state/pins";
 import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
@@ -29,7 +28,7 @@ import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, ru
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
 
-const attentionLabels: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
+const attentionLabels: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Failed run", unread: "Unread output" };
 
 export function AgentTile() {
   const [open, setOpen] = useState(false);
@@ -90,7 +89,7 @@ export function AgentTile() {
   );
 }
 
-const reasons: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Run failed", finished: "Run finished", unread: "New reply" };
+const reasons: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Run failed", unread: "New reply" };
 
 /** The first due reminder's text, after the count when there are more. */
 const reminderLine = (c: Conversation) => (c.reminders?.length ? (c.reminders.length > 1 ? `${c.reminders.length} reminders · ` : "") + c.reminders[0].text : "");
@@ -123,7 +122,7 @@ function AgentAttention({ profile }: { profile: Profile }) {
           {rows.map(({ conversation: c, kind }) => {
             const title = conversationTitle(c, profile.id);
             const when = relative(c.last_activity_at);
-            const reason = kind === "reminder" ? reminderLine(c) : reasons[kind];
+            const reason = kind === "reminder" ? reminderLine(c) : kind === "failed" && failureOf(c) === "job" ? "Job failed" : reasons[kind];
             return (
               <li key={c.id}>
                 <button
@@ -132,7 +131,7 @@ function AgentAttention({ profile }: { profile: Profile }) {
                   aria-label={`${title} · ${kind === "reminder" ? `${reasons[kind]}: ` : ""}${reason}${when ? ` · ${when}` : ""}`}
                   onClick={() => void openNotice({ generation: generation.value, profile_id: profile.id, conversation_id: c.id }, "attention")}
                 >
-                  <span class={`dot ${kind === "failed" ? "err" : "new"}`} aria-hidden="true" />
+                  <span class={`dot ${leadTone(c, kind)}`} aria-hidden="true" />
                   <span class="attn-text">
                     <span class="t1">{title}</span>
                     <small class={kind === "failed" ? "err" : kind === "reminder" ? "t1" : undefined}>{reason}</small>
@@ -214,7 +213,7 @@ export function inBackgroundSection(c: Conversation, now = Date.now()): boolean 
  */
 export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
   const resident = list.filter((c) => c.resident);
-  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident && !c.background && !c.reminders?.length) ?? []);
+  const pins = list.filter((c) => c.pinned && !c.resident && !c.background && !c.reminders?.length).sort((a, b) => a.pinned! - b.pinned!);
   const groups: Group[] = [
     { label: "Resident", rows: resident },
     { label: "Pinned", rows: pins },
@@ -246,42 +245,55 @@ export function groupConversations(profileId: string, list: Conversation[], sele
 /** pinnable: a root conversation of the list; the Resident is always first, imported history and subagents are not in the list. */
 export const pinnable = (c: Conversation) => !c.resident && !isArchive(c.id) && c.origin !== "child";
 
-export function togglePinned(store: ProfileStore, c: Conversation): void {
-  announce(`${togglePin(store.profileId, c.id) ? "Pinned" : "Unpinned"} ${conversationTitle(c)}`);
-}
-
-export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
-  if (!pinnable(c)) {
-    return [];
-  }
-  const on = pinned(store.profileId).includes(c.id);
-  return [{ id: "pin", icon: "pin", label: on ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", onSelect: () => togglePinned(store, c) }];
-}
-
-function backgroundBlock(): string {
+/** listBlock is why the list cannot be changed now, "" when it can. */
+function listBlock(): string {
   const p = profiles.value.find((x) => x.id === activeProfileId.value);
   return mutationBlock.value || (p && stateOf(p) !== "running" ? `${p.name} is ${stateOf(p)}.` : "");
 }
 
-export async function toggleBackground(store: ProfileStore, c: Conversation): Promise<void> {
-  if (!pinnable(c) || backgroundBlock()) {
-    return;
-  }
-  const next = !c.background;
+/** changeRow sends a change of one conversation's place in the list and rereads the list; it announces the outcome. */
+async function changeRow(store: ProfileStore, send: () => Promise<Receipt>, done: string, failed: string): Promise<void> {
   try {
-    const receipt = await bridge.SetConversationBackground(store.profileId, bridge.requestID(), c.id, next);
+    const receipt = await send();
     if (receipt.status === "rejected") {
-      announce(receipt.detail || "Could not update Background setting");
+      announce(receipt.detail || failed);
       return;
     }
-    setBackgroundLocal(store.profileId, c.id, next);
-    announce(`${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`);
+    announce(done);
     await refreshList(store);
   } catch (err) {
     if (!bridge.isStale(err)) {
-      announce((err as { message?: string })?.message || "Could not update Background setting");
+      announce((err as { message?: string })?.message || failed);
     }
   }
+}
+
+const canPin = () => (info.value?.capabilities ?? []).includes("conversation.pin");
+
+export async function togglePinned(store: ProfileStore, c: Conversation): Promise<void> {
+  const block = canPin() ? listBlock() : "Pins need a newer host.";
+  if (block) {
+    announce(block);
+    return;
+  }
+  const next = !c.pinned;
+  await changeRow(store, () => bridge.PinConversation(store.profileId, bridge.requestID(), c.id, next), `${next ? "Pinned" : "Unpinned"} ${conversationTitle(c)}`, "Could not change the pin");
+}
+
+export function pinItems(store: ProfileStore, c: Conversation): MenuItem[] {
+  if (!pinnable(c) || !canPin()) {
+    return [];
+  }
+  return [{ id: "pin", icon: "pin", label: c.pinned ? "Unpin" : "Pin", hint: phone.value ? undefined : "⇧⌘P", disabled: !!listBlock(), onSelect: () => void togglePinned(store, c) }];
+}
+
+export async function toggleBackground(store: ProfileStore, c: Conversation): Promise<void> {
+  if (!pinnable(c) || listBlock()) {
+    return;
+  }
+  const next = !c.background;
+  const done = `${next ? "Moved" : "Moved out of Background:"} ${conversationTitle(c)}${next ? " to Background" : ""}`;
+  await changeRow(store, () => bridge.SetConversationBackground(store.profileId, bridge.requestID(), c.id, next), done, "Could not update Background setting");
 }
 
 export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[] {
@@ -293,29 +305,15 @@ export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[
       id: "background",
       icon: "layers",
       label: c.background ? "Move out of Background" : "Move to Background",
-      disabled: !!backgroundBlock(),
+      disabled: !!listBlock(),
       onSelect: () => void toggleBackground(store, c),
     },
   ];
 }
 
-/** The lead dot: running, needs you, or the last run's outcome when it happened today. */
-function leadTone(profileId: string, c: Conversation): string {
-  if (c.active) {
-    return "run";
-  }
-  const kind = attention(profileId, c.id);
-  if (kind !== "reminder" && c.background) {
-    return "";
-  }
-  if (kind) {
-    return kind === "failed" ? "err" : "new";
-  }
-  if (!sameLocalDay(c.last_activity_at)) {
-    return "";
-  }
-  const outcome: Record<string, string> = { completed: "ok", failed: "err", interrupted: "warn" };
-  return outcome[c.last_run?.status ?? ""] ?? "";
+/** The lead dot: running, an unseen failure, anything else that needs the owner, or the neutral dot. */
+function leadTone(c: Conversation, kind: AttentionKind | null): string {
+  return c.active ? "run" : kind === "failed" ? "err" : kind ? "new" : "";
 }
 
 function ConversationRow({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
@@ -325,7 +323,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
   const kind = attention(store.profileId, conversation.id);
   const title = conversationTitle(conversation);
   const reminder = reminderLine(conversation);
-  const tone = leadTone(store.profileId, conversation);
+  const tone = leadTone(conversation, kind);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLSpanElement>(null);
   const items: MenuItem[] = [
@@ -352,15 +350,15 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       role="option"
       aria-selected={selected}
       aria-current={selected ? "true" : undefined}
-      aria-label={kind ? `${title} · ${attentionLabels[kind]}${kind === "reminder" ? `: ${reminder}` : ""}` : undefined}
+      aria-label={kind ? `${title} · ${kind === "failed" && failureOf(conversation) === "job" ? "Failed job" : attentionLabels[kind]}${kind === "reminder" ? `: ${reminder}` : ""}` : undefined}
       tabIndex={selected ? 0 : -1}
       data-item
       data-id={conversation.id}
       onClick={() => {
         // From Needs you the page opens at the first unseen word row (spec §5.4 decision 6).
-        const seenId = unseen(store.profileId, conversation.id) ? attentionState.value[store.profileId]?.[conversation.id]?.seen.messageId : 0;
-        if (seenId && !selected) {
-          reading(readingKey(store.profileId, conversation.id)).startAt(seenId);
+        const from = readFrom(store.profileId, conversation);
+        if (from && !selected) {
+          reading(readingKey(store.profileId, conversation.id)).startAt(from);
         }
         selectConversation(conversation.id);
       }}

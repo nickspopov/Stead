@@ -529,7 +529,9 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 		return err
 	}
 	// A steered input's answer belongs to the run that absorbed it; never notify twice.
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=CASE WHEN status='awaiting_response' THEN 0 WHEN ?>=0 THEN ? ELSE notify_parent END,notified=CASE WHEN ? THEN 1 ELSE notified END,status=?,result=?,error=?,delivery_status=?,delivery_text=?,finished_ns=? WHERE id=? AND status IN ('running','interrupted','receipt_unknown','awaiting_response')`, notify, notify, deferred, status, result, errText, deliveryStatus, deliveryText, time.Now().UnixNano(), w.id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=CASE WHEN status='awaiting_response' THEN 0 WHEN ?>=0 THEN ? ELSE notify_parent END,notified=CASE WHEN ? THEN 1 ELSE notified END,status=?,result=?,error=?,delivery_status=?,delivery_text=?,finished_ns=?,
+ failed_seq=CASE WHEN job_id<>'' AND ?='failed' THEN (SELECT COALESCE(MAX(f.failed_seq),0)+1 FROM work f WHERE f.conversation_id=work.conversation_id AND f.failed_seq>0) ELSE 0 END
+ WHERE id=? AND status IN ('running','interrupted','receipt_unknown','awaiting_response')`, notify, notify, deferred, status, result, errText, deliveryStatus, deliveryText, time.Now().UnixNano(), status, w.id); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status=CASE WHEN EXISTS(SELECT 1 FROM work WHERE conversation_id=? AND status='pending') THEN 'pending' ELSE ? END,result=?,error=? WHERE id=? AND status<>'cancelled'`, w.conv, status, result, errText, w.conv); err != nil {

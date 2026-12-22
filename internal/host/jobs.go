@@ -184,6 +184,23 @@ func (h *Host) SetConversationBackground(ctx context.Context, req BackgroundRequ
 		return Receipt{}, fmt.Errorf("%w: resident conversation cannot be moved to Background", ErrUnsupported)
 	}
 	durable := context.WithoutCancel(ctx)
+	if !req.Background {
+		// Leaving Background counts as seeing what happened in it. Failed jobs
+		// are in the task database, so their part comes first: nothing shows yet.
+		failed, err := h.failedJobs(ctx, req.ConversationID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		background, err := h.Store.ConversationBackground(ctx, req.ConversationID)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if background {
+			if _, err = h.Store.MarkSeen(durable, req.ConversationID, store.Seen{FailedJob: failed[req.ConversationID]}); err != nil {
+				return Receipt{}, err
+			}
+		}
+	}
 	if err = h.Store.SetConversationBackground(durable, req.ConversationID, req.Background); err != nil {
 		return Receipt{}, err
 	}

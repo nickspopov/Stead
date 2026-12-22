@@ -298,6 +298,8 @@ type ConversationView struct {
 	BackgroundClearedNS int64 `json:"backgroundClearedNs,omitempty"`
 	// Background is derived from BackgroundSinceNS > 0.
 	Background bool `json:"background,omitempty"`
+	// PinOrder is the place among the pinned conversations, or zero when not pinned.
+	PinOrder int64 `json:"pinOrder,omitempty"`
 }
 
 const firstUserChars = 200
@@ -309,7 +311,7 @@ func (s *Store) ConversationViews(ctx context.Context) ([]ConversationView, erro
     COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id),0),
     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id),
     COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.started_ns,0),COALESCE(r.finished_ns,0),`+firstUserColumn+`,
-    COALESCE(c.background_since,0),COALESCE(c.background_cleared_ns,0)
+    COALESCE(c.background_since,0),COALESCE(c.background_cleared_ns,0),COALESCE(c.pin_order,0)
 FROM conversations c
 LEFT JOIN runs r ON r.rowid=(SELECT MAX(x.rowid) FROM runs x WHERE x.conversation_id=c.id)
 WHERE substr(c.id,1,?)<>?
@@ -321,7 +323,7 @@ ORDER BY COALESCE(r.started_ns,0) DESC, c.rowid DESC`, firstUserChars, len(archi
 	out := []ConversationView{}
 	for rows.Next() {
 		var v ConversationView
-		if err := rows.Scan(&v.ID, &v.LastMessageID, &v.Messages, &v.RunID, &v.RunStatus, &v.RunStartedNS, &v.RunFinishedNS, &v.FirstUserText, &v.BackgroundSinceNS, &v.BackgroundClearedNS); err != nil {
+		if err := rows.Scan(&v.ID, &v.LastMessageID, &v.Messages, &v.RunID, &v.RunStatus, &v.RunStartedNS, &v.RunFinishedNS, &v.FirstUserText, &v.BackgroundSinceNS, &v.BackgroundClearedNS, &v.PinOrder); err != nil {
 			return nil, fmt.Errorf("list conversation views: %w", err)
 		}
 		v.Background = v.BackgroundSinceNS > 0
@@ -347,10 +349,10 @@ func (s *Store) ConversationView(ctx context.Context, id string) (ConversationVi
     COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=c.id),0),
     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id),
     COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.started_ns,0),COALESCE(r.finished_ns,0),`+firstUserColumn+`,
-    COALESCE(c.background_since,0),COALESCE(c.background_cleared_ns,0)
+    COALESCE(c.background_since,0),COALESCE(c.background_cleared_ns,0),COALESCE(c.pin_order,0)
 FROM conversations c
 LEFT JOIN runs r ON r.rowid=(SELECT MAX(x.rowid) FROM runs x WHERE x.conversation_id=c.id)
-WHERE c.id=?`, firstUserChars, id).Scan(&v.LastMessageID, &v.Messages, &v.RunID, &v.RunStatus, &v.RunStartedNS, &v.RunFinishedNS, &v.FirstUserText, &v.BackgroundSinceNS, &v.BackgroundClearedNS)
+WHERE c.id=?`, firstUserChars, id).Scan(&v.LastMessageID, &v.Messages, &v.RunID, &v.RunStatus, &v.RunStartedNS, &v.RunFinishedNS, &v.FirstUserText, &v.BackgroundSinceNS, &v.BackgroundClearedNS, &v.PinOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConversationView{}, fmt.Errorf("conversation %q: %w", id, ErrNotFound)
 	}

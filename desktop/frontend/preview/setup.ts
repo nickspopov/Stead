@@ -27,7 +27,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "reminders", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -106,7 +106,7 @@ install(daemon, {
   Models: () => ({ models }),
   Conversations: (p: string, origin: string, _limit: number, cursor: string) => {
     available(p);
-    const conversations = [...daemon.conversations.values()].map((c) => c.meta)
+    const conversations = [...daemon.conversations.values()].map((c) => ({ ...c.meta, attention: scenario.attention?.[p]?.[c.meta.id] ?? {} }))
       .filter((c) => origin ? c.origin === origin : c.origin !== "child" && c.origin !== "archive")
       .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
     const start = Number(cursor);
@@ -239,6 +239,15 @@ install(daemon, {
   },
   RenameConversation: (_p, requestID: string, id: string, name: string) => (Object.assign(conv(id).meta, { name, title: name }), { ...receipt(requestID, id, "conversation.rename"), status: "settled" }),
   SetConversationBackground: (_p, requestID: string, id: string, background: boolean) => (Object.assign(conv(id).meta, { background, background_since: background ? new Date().toISOString() : undefined }), { ...receipt(requestID, id, "conversation.background"), status: "settled" }),
+  PinConversation: (_p, requestID: string, id: string, pinned: boolean) => (Object.assign(conv(id).meta, { pinned: pinned ? Date.now() : undefined }), { ...receipt(requestID, id, "conversation.pin"), status: "settled" }),
+  ImportPins: () => ({}),
+  Seen: (p: string, id: string) => {
+    if (scenario.attention?.[p]) {
+      delete scenario.attention[p][id];
+      daemon.emit(id, "snapshot.invalidate", { sections: ["conversations"] }, p);
+    }
+    return {};
+  },
   ReminderDone: (_p, requestID: string, id: string, reminder: string) => (dropReminder(id, reminder), { ...receipt(requestID, id, "reminder.done"), status: "settled" }),
   ReminderKickOff: (_p, requestID: string, id: string, reminder: string) => {
     daemon.append(id, { t: "owner", text: `Let's do this: ${conv(id).meta.reminders?.find((r) => r.id === reminder)?.text}` });

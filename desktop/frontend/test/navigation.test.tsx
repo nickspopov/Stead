@@ -1,5 +1,5 @@
 // Everyday navigation: agent shortcuts (⌃⇧Tab, ⌥⌘1–9) with the voice guard,
-// ⌘0 for the Resident, pins (⇧⌘P) per home and profile, the Resident and
+// ⌘0 for the Resident, pins (⇧⌘P) on the host, the Resident and
 // Pinned groups, ⇧⌘A on the Resident, the last conversation per agent, and
 // their discoverability in the agent menu and ⌘K.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -8,6 +8,9 @@ import type { Conversation, Envelope } from "../src/bridge/types";
 const handlers: ((e: Envelope) => void)[] = [];
 let lists: Record<string, Conversation[]>;
 let homePath: string;
+let capabilities: string[];
+let imports: [string, string[]][];
+let importFails: boolean;
 let dispose: (() => void) | null = null;
 
 const conversation = (id: string, over: Partial<Conversation> = {}): Conversation => ({
@@ -36,6 +39,12 @@ function fixture(): Record<string, Conversation[]> {
   };
 }
 
+/** pin is the host's side: a pin goes last. */
+function pin(profile: string, id: string, on: boolean) {
+  const last = Math.max(0, ...lists[profile].map((c) => c.pinned ?? 0));
+  lists[profile] = lists[profile].map((c) => (c.id === id ? { ...c, pinned: on ? last + 1 : undefined } : c));
+}
+
 function installBridge() {
   handlers.length = 0;
   const reply = (data: unknown, profile = "") => Promise.resolve({ generation: 1, profile_id: profile, data: structuredClone(data) });
@@ -51,8 +60,18 @@ function installBridge() {
               { id: "juniper", name: "Juniper", state: "running" },
             ],
           }),
-        Info: () => reply({ product: "Stead", protocol_version: 2, capabilities: [] }),
+        Info: () => reply({ product: "Stead", protocol_version: 2, capabilities }),
         Conversations: (p: unknown) => reply({ conversations: lists[p as string] ?? [] }, p as string),
+        PinConversation: (p: unknown, _request: unknown, id: unknown, pinned: unknown) => {
+          pin(p as string, id as string, pinned as boolean);
+          return reply({ status: "settled" }, p as string);
+        },
+        ImportPins: (p: unknown, ids: unknown) => {
+          imports.push([p as string, ids as string[]]);
+          if (importFails) return Promise.reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true }));
+          (ids as string[]).forEach((id) => pin(p as string, id, true));
+          return reply({}, p as string);
+        },
       },
     },
   };
@@ -142,6 +161,9 @@ beforeEach(() => {
   window.innerWidth = 1280;
   homePath = "/tmp/root";
   lists = fixture();
+  capabilities = ["conversation.pin"];
+  imports = [];
+  importFails = false;
   installBridge();
 });
 
@@ -164,7 +186,7 @@ test("the Resident leads with the agent's name and mark; pinned rows keep pin or
   await select(root, "a2");
   key("KeyP", { shiftKey: true });
   const { announcement, activeStore } = await state();
-  expect(announcement.value).toBe("Pinned today");
+  await until(() => announcement.value === "Pinned today");
   await until(() => groups(root)[1]?.[0] === "Pinned");
   expect(groups(root)).toEqual([
     ["Resident", ["res"]],
@@ -222,33 +244,66 @@ test("the Resident is not pinnable and has no Rename; the page header shows the 
   expect(labels.some((l) => l.startsWith("Pin") || l.startsWith("Rename"))).toBe(false);
 });
 
-test("pins are per profile and home, survive a reload, and ignore ids not in the list", async () => {
+test("pins this page kept go to the host once and are then deleted; another home's stay", async () => {
+  const mine = JSON.stringify(["/tmp/root", "atlas"]);
+  const empty = JSON.stringify(["/tmp/root", "juniper"]);
+  const other = JSON.stringify(["/tmp/other-root", "atlas"]);
+  localStorage.setItem("stead.pins.v1", JSON.stringify({ [mine]: ["a3", "gone", "a2"], [empty]: [], [other]: ["x"] }));
+  importFails = true;
   let root = await mount();
-  await select(root, "a2");
-  key("KeyP", { shiftKey: true });
+  await until(() => imports.length === 1);
+  await tick();
+  expect(Object.keys(JSON.parse(localStorage.getItem("stead.pins.v1")!))).toContain(mine);
+
+  importFails = false;
+  const changed = () => handlers.forEach((fn) => fn({ generation: 1, profile_id: "atlas", event: { seq: 2, cursor: "x:2", profile_id: "atlas", conversation_id: "", kind: "snapshot.invalidate", payload: { sections: ["conversations"] } } }));
+  changed();
+  await until(() => imports.length === 2);
+  await tick();
+  changed(); // the host announces what it took over
+  await until(() => groups(root)[1]?.[0] === "Pinned");
+  expect(groups(root)[1]).toEqual(["Pinned", ["a3", "a2"]]);
+  expect(imports[1]).toEqual(["atlas", ["a3", "gone", "a2"]]);
+  expect(JSON.parse(localStorage.getItem("stead.pins.v1")!)).toEqual({ [other]: ["x"] });
+
+  homePath = "/tmp/other-root";
+  root = await remount();
+  await until(() => imports.length === 3 && localStorage.getItem("stead.pins.v1") === null);
+  expect(imports[2]).toEqual(["atlas", ["x"]]);
+});
+
+test("a pin that a tab of the old version adds during the hand-over is handed over too", async () => {
+  const mine = JSON.stringify(["/tmp/root", "atlas"]);
+  localStorage.setItem("stead.pins.v1", JSON.stringify({ [mine]: ["a3"] }));
+  const app = window.go.main.App as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const take = app.ImportPins;
+  app.ImportPins = (p, ids) => {
+    if (!imports.length) localStorage.setItem("stead.pins.v1", JSON.stringify({ [mine]: ["a3", "a2"] }));
+    return take(p, ids);
+  };
+  await mount();
+  await until(() => localStorage.getItem("stead.pins.v1") === null);
+  expect(imports).toEqual([["atlas", ["a3"]], ["atlas", ["a3", "a2"]]]);
+});
+
+test("a pin changed on another device moves the row here; an older host has no pins and keeps ours", async () => {
+  let root = await mount();
+  pin("atlas", "a3", true);
+  handlers.forEach((fn) => fn({ generation: 1, profile_id: "atlas", event: { seq: 2, cursor: "x:2", profile_id: "atlas", conversation_id: "a3", kind: "snapshot.invalidate", payload: { sections: ["conversations"] } } }));
   await until(() => groups(root)[1]?.[0] === "Pinned");
   agentKey(2);
   await until(() => row(root, "j1"));
   expect(groups(root).map((g) => g[0])).not.toContain("Pinned");
 
-  // A pin for a conversation the list does not show is neither rendered nor dropped.
-  const stored = JSON.parse(localStorage.getItem("stead.pins.v1")!);
-  const scope = Object.keys(stored)[0];
-  localStorage.setItem("stead.pins.v1", JSON.stringify({ [scope]: ["gone", ...stored[scope]] }));
-
+  capabilities = [];
+  localStorage.clear();
+  localStorage.setItem("stead.pins.v1", JSON.stringify({ [JSON.stringify(["/tmp/root", "atlas"])]: ["a2"] }));
   root = await remount();
-  const { activeProfileId } = await state();
-  expect(activeProfileId.value).toBe("juniper");
-  agentKey(1);
-  await until(() => groups(root)[1]?.[0] === "Pinned");
-  expect(groups(root)[1]).toEqual(["Pinned", ["a2"]]);
-  expect(JSON.parse(localStorage.getItem("stead.pins.v1")!)[scope]).toEqual(["gone", "a2"]);
-
-  // Another root with the same profile ids has its own pins.
-  homePath = "/tmp/other-root";
-  root = await remount();
-  await until(() => row(root, "a1"));
-  expect(groups(root).map((g) => g[0])).not.toContain("Pinned");
+  await select(root, "a2");
+  key("KeyP", { shiftKey: true });
+  const { announcement } = await state();
+  expect(announcement.value).toBe("Pins need a newer host.");
+  expect([imports, localStorage.getItem("stead.pins.v1") !== null]).toEqual([[], true]);
 });
 
 test("⌥⌘N and ⌃⇧Tab switch agents and each returns to its last conversation", async () => {

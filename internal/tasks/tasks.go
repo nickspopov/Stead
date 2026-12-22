@@ -1019,6 +1019,29 @@ func (s *Service) Jobs(ctx context.Context) ([]Job, error) {
 	}
 	return out, rows.Err()
 }
+
+// FailedJobs returns the position of the newest failed job occurrence by
+// conversation; an empty conversation means all, one without failures is
+// absent. Each failure gets the next position of its conversation in the
+// transaction that records it; those before positions existed have none.
+func (s *Service) FailedJobs(ctx context.Context, conversation string) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,MAX(failed_seq) FROM work WHERE failed_seq>0 AND (?1='' OR conversation_id=?1) GROUP BY conversation_id`, conversation)
+	if err != nil {
+		return nil, fmt.Errorf("tasks failed jobs: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var seq int64
+		if err = rows.Scan(&id, &seq); err != nil {
+			return nil, fmt.Errorf("tasks failed jobs: %w", err)
+		}
+		out[id] = seq
+	}
+	return out, rows.Err()
+}
+
 func (s *Service) Occurrences(ctx context.Context, jobID string) ([]Occurrence, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,conversation_id,status,result,error,delivery_status,delivery_error,scheduled_ns FROM work WHERE job_id=? ORDER BY created_ns`, jobID)
 	if err != nil {

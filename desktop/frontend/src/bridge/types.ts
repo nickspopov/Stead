@@ -182,10 +182,30 @@ export interface Conversation {
   background?: boolean;
   /** ISO timestamp when the conversation entered Background; absent when not in Background. */
   background_since?: string;
-  /** ISO timestamp when the conversation last left Background; absent if never cleared. */
-  background_cleared_at?: string;
+  /** Place among the pinned conversations, lowest first; absent when not pinned. */
+  pinned?: number;
+  /** What the owner has not seen on any device; {} when nothing. Absent on subagents, archives and older hosts. */
+  attention?: Attention;
   /** Due reminders waiting for the owner's answer, oldest showing first; opening the conversation does not clear them. */
   reminders?: Reminder[];
+}
+
+/** What waits to be seen (localapi.Attention): each part names the newest unseen thing of its kind. */
+export interface Attention {
+  /** The newest unseen local reply; a part is 0 when nothing of that kind is unseen. */
+  reply?: ReplyMark;
+  failed_run?: string;
+  failed_job?: number;
+  /** Reading resumes after this message id. */
+  read_from?: number;
+}
+
+/** What the page has shown the owner (localapi.SeenReport), in the positions Attention names. */
+export interface SeenReport {
+  message_id?: number;
+  action_seq?: number;
+  run_id?: string;
+  failed_job?: number;
 }
 
 /** A due reminder the conversation's agent wrote for the owner. revision names the showing an answer is for. */

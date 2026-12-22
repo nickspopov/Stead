@@ -256,6 +256,28 @@ func (a *App) SetConversationBackground(profile, requestID, conversationID strin
 	return reply, err
 }
 
+// PinConversation pins or unpins one root conversation for every client.
+func (a *App) PinConversation(profile, requestID, conversationID string, pinned bool) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.Pin(ctx, requestID, conversationID, pinned)
+	})
+}
+
+// ImportPins hands over the pins this page kept before they were shared.
+func (a *App) ImportPins(profile string, conversationIDs []string) (Reply[struct{}], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+		return struct{}{}, c.ImportPins(ctx, conversationIDs)
+	})
+}
+
+// Seen reports what of a conversation the page showed the owner; the daemon
+// tells every client when that is news.
+func (a *App) Seen(profile, conversationID string, report localapi.SeenReport) (Reply[struct{}], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+		return struct{}{}, c.Seen(ctx, conversationID, report)
+	})
+}
+
 // ReminderDone and ReminderSnooze answer a due reminder's showing; until is RFC3339.
 func (a *App) ReminderDone(profile, requestID, conversationID, reminderID string, revision int64) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {

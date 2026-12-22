@@ -748,12 +748,13 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 					return "", started, err
 				}
 			}
-			if assistant.ID, err = e.Store.FinishRunMessageStates(ctx, run, "completed", &assistant, notice.Accept); err != nil {
+			runNotice := replyNotice(route, assistant.Text)
+			if assistant.ID, err = e.Store.CompleteRun(ctx, run, assistant, runNotice == NoticeReply, notice.Accept); err != nil {
 				return "", started, err
 			}
 			finished = true
 			e.observeMessages(id, run, []store.Message{assistant})
-			e.observeRun(ctx, EventRunFinished, id, run, "completed", replyNotice(route, assistant.Text))
+			e.observeRun(ctx, EventRunFinished, id, run, "completed", runNotice)
 			prepared = resident
 			if resident != nil && len(routingAccept) == 0 && notes.size(history) == 0 {
 				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemoryBase, notice.Notes, runSystem)
@@ -907,12 +908,13 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		return "", started, err
 	}
 	final := store.Message{Role: "assistant", Text: withHostNote(lastText, note), Source: assistantSource}
-	if final.ID, err = e.Store.FinishRunMessage(ctx, run, "completed", &final); err != nil {
+	runNotice := replyNotice(route, final.Text)
+	if final.ID, err = e.Store.CompleteRun(ctx, run, final, runNotice == NoticeReply, nil); err != nil {
 		return "", started, err
 	}
 	finished = true
 	e.observeMessages(id, run, []store.Message{final})
-	e.observeRun(ctx, EventRunFinished, id, run, "completed", replyNotice(route, final.Text))
+	e.observeRun(ctx, EventRunFinished, id, run, "completed", runNotice)
 	prepared = resident
 	e.maybeReflect(context.WithoutCancel(ctx), id)
 	return final.Text, started, nil

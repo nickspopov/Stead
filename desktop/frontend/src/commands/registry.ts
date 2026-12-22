@@ -54,7 +54,7 @@ export function registerCommands(): () => void {
     register({ id: "focus-composer", title: "Focus composer", shortcut: "⌘L", run: focusComposer }),
     register({ id: "previous-agent", title: "Previous agent", shortcut: "⌃⇧Tab", run: switchToPrevious }),
     register({ id: "open-resident", title: "Open Resident", shortcut: "⌘0", run: showResident }),
-    register({ id: "pin", title: "Pin or unpin conversation", shortcut: "⇧⌘P", run: pinSelected }),
+    register({ id: "pin", title: "Pin or unpin conversation", shortcut: "⇧⌘P", capability: "conversation.pin", run: pinSelected }),
     register({ id: "resident-view", title: "Switch Chat / Activity", shortcut: "⇧⌘A", run: switchResidentView }),
     register({ id: "details", title: "Conversation details", run: (_args, ctx) => void (ctx.conversationId && openPanel({ kind: "details", conversationId: ctx.conversationId })) }),
     register({ id: "copy-cwd", title: "Copy working directory", run: (_args, ctx) => void copyCwd(ctx) }),

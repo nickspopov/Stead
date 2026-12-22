@@ -7,10 +7,11 @@
 
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { onUpdate } from "../bridge/events";
-import type { ChatItem, ChatQuote, Source } from "../bridge/types";
+import type { ChatItem, ChatQuote, ReplyMark, Source } from "../bridge/types";
 import { excerpt, replyRequest } from "../composer/reply";
 import type { ConversationProps } from "../shell/slots";
-import { seenResident, type ReplyMark } from "../state/attention";
+import { pageVisible } from "../shell/state";
+import { markShown } from "../state/attention";
 import { profiles, targets } from "../state/profile";
 import { load, transcript } from "../state/transcript";
 import { Badge, Button, Icon, IconButton, Mark, Segmented, type Tone } from "../ui";
@@ -314,9 +315,10 @@ function ChatView({ store, conversation }: ConversationProps) {
   const listed = chat.localReply.value;
   const shown = localMark(items);
   const mark = { message_id: Math.max(shown.message_id, listed?.message_id ?? 0), action_seq: Math.max(shown.action_seq, listed?.action_seq ?? 0) };
+  const looking = pageVisible.value;
   useEffect(() => {
-    if (!detached && listed && (mark.message_id || mark.action_seq)) seenResident(store.profileId, conversation.id, mark);
-  }, [chat, detached, listed, mark.message_id, mark.action_seq]);
+    if (looking && !detached && listed) markShown(store.profileId, conversation.id, mark);
+  }, [chat, looking, detached, listed, mark.message_id, mark.action_seq]);
   r.view = {
     newest: Math.max(0, ...items.map((i) => i.message_id ?? 0)),
     runRows: new Map(),

@@ -245,7 +245,14 @@ type Conversation struct {
 	// BackgroundSince is when the conversation entered Background; absent when not in Background.
 	BackgroundSince *time.Time `json:"background_since,omitempty"`
 	// BackgroundClearedAt is when the conversation last left Background; absent if never cleared.
+	// Attention covers it; it stays for clients from before Attention.
 	BackgroundClearedAt *time.Time `json:"background_cleared_at,omitempty"`
+	// Pinned is the place among the owner's pinned conversations, lowest
+	// first; absent when not pinned.
+	Pinned int64 `json:"pinned,omitempty"`
+	// Attention is what the owner has not seen. It is always set on the roots
+	// of GET /v1/conversations and in their snapshots, and absent on others.
+	Attention *Attention `json:"attention,omitempty"`
 	// Reminders are the due reminders that wait for the owner, oldest
 	// showing first. Reading the conversation does not clear them.
 	Reminders []Reminder `json:"reminders,omitempty"`

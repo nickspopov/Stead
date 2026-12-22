@@ -87,8 +87,9 @@ func (s *Store) BackgroundConversations(ctx context.Context) (map[string]bool, e
 }
 
 // SetConversationBackground sets or clears background_since for conversation id.
-// Re-enabling preserves an existing background_since; disabling records
-// background_cleared_ns so offline clients do not resurrect Background-era runs.
+// Re-enabling preserves an existing background_since. Leaving Background counts
+// as seeing what happened in it, except the outcome of a run still going; it also
+// records background_cleared_ns, which clients that keep their own marks need.
 func (s *Store) SetConversationBackground(ctx context.Context, id string, background bool) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -100,7 +101,11 @@ func (s *Store) SetConversationBackground(ctx context.Context, id string, backgr
 	if background {
 		res, err = s.db.ExecContext(ctx, "UPDATE conversations SET background_since=COALESCE(background_since, ?) WHERE id=?", now, id)
 	} else {
-		res, err = s.db.ExecContext(ctx, "UPDATE conversations SET background_since=NULL, background_cleared_ns=CASE WHEN background_since IS NOT NULL THEN ? ELSE background_cleared_ns END WHERE id=?", now, id)
+		res, err = s.db.ExecContext(ctx, `UPDATE conversations SET background_since=NULL,
+    background_cleared_ns=CASE WHEN background_since IS NOT NULL THEN ? ELSE background_cleared_ns END,
+    seen_message_id=CASE WHEN background_since IS NOT NULL THEN `+newestMessage+` ELSE seen_message_id END,
+    seen_run_id=CASE WHEN background_since IS NOT NULL THEN COALESCE(`+newestEnded+`,seen_run_id) ELSE seen_run_id END
+WHERE id=?`, now, id)
 	}
 	if err != nil {
 		return fmt.Errorf("set conversation background: %w", err)

@@ -71,7 +71,7 @@ func TestAppendBatchStatesCommitsRowsAndStatesTogether(t *testing.T) {
 	}
 }
 
-func TestFinishRunMessageStatesWritesOnlyWithTheRun(t *testing.T) {
+func TestCompleteRunWritesStatesOnlyWithTheRun(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTestStore(t)
 	id := conversation(t, s)
@@ -80,17 +80,17 @@ func TestFinishRunMessageStatesWritesOnlyWithTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := &Message{Role: "assistant", Text: "answer"}
-	if _, err = s.FinishRunMessageStates(ctx, run, "completed", final, map[string]json.RawMessage{"accepted": json.RawMessage(`{`)}); err == nil {
+	if _, err = s.CompleteRun(ctx, run, *final, false, map[string]json.RawMessage{"accepted": json.RawMessage(`{`)}); err == nil {
 		t.Fatal("invalid state accepted")
 	}
 	if status := runStatus(t, s, run); status != "running" || len(history(t, s, id)) != 1 {
 		t.Fatalf("failed finish wrote: %s %+v", status, history(t, s, id))
 	}
-	finalID, err := s.FinishRunMessageStates(ctx, run, "completed", final, map[string]json.RawMessage{"accepted": json.RawMessage(`1`)})
+	finalID, err := s.CompleteRun(ctx, run, *final, false, map[string]json.RawMessage{"accepted": json.RawMessage(`1`)})
 	if err != nil || finalID == 0 {
 		t.Fatalf("finish %d %v", finalID, err)
 	}
-	if _, err = s.FinishRunMessageStates(ctx, run, "completed", final, map[string]json.RawMessage{"accepted": json.RawMessage(`2`)}); !errors.Is(err, ErrInvalidState) {
+	if _, err = s.CompleteRun(ctx, run, *final, false, map[string]json.RawMessage{"accepted": json.RawMessage(`2`)}); !errors.Is(err, ErrInvalidState) {
 		t.Fatalf("finish of a finished run: %v", err)
 	}
 	if err = s.Close(); err != nil {

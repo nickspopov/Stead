@@ -117,7 +117,7 @@ export function pinSelected(): void {
     return;
   }
   if (pinnable(conversation)) {
-    togglePinned(store, conversation);
+    void togglePinned(store, conversation);
   } else {
     announce("The Resident is always first");
   }

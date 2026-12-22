@@ -44,6 +44,8 @@ func TestSteeringReceiptRecoveryNeverReplaysCommittedHistory(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	var settled []Occurrence
+	s.cfg.JobOccurred = func(_ context.Context, o Occurrence) { settled = append(settled, o) }
 	recovered, err := Open(s.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +53,9 @@ func TestSteeringReceiptRecoveryNeverReplaysCommittedHistory(t *testing.T) {
 	defer recovered.Close()
 	if err = recovered.Start(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if len(settled) != 1 || settled[0].Status != "completed" {
+		t.Fatalf("a steered occurrence was settled without an event: %+v", settled)
 	}
 	occurrences, err = recovered.Occurrences(ctx, job.ID)
 	if err != nil || len(occurrences) != 1 || occurrences[0].Status != "completed" || occurrences[0].Result != "authoritative final" {
