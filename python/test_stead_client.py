@@ -60,6 +60,16 @@ class ShellTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second.truncated)
         self.assertEqual(second.handle.id, handle.id)
 
+    async def test_result_reads_like_a_dict_and_can_be_awaited_again(self):
+        result = await self.bash("printf hello")
+        self.assertEqual(result["output"], result.output)
+        with self.assertRaises(KeyError):
+            result["missing"]
+        self.host.finish(0)
+        again = await result
+        self.assertFalse(again.running)
+        self.assertIs(again.handle, result.handle)
+
     async def test_wait_override_zero_and_maximum(self):
         handle = self.bash("printf hello", yield_after=None)
         await handle.wait(0)

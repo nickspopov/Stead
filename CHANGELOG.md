@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- The result of awaiting a `bash` handle can also be read as `r["output"]`, like the dicts that `stead.call` returns, and awaited again to keep waiting on the same command. Both used to end the cell with a TypeError after the command had already run.
+
 ## v0.2.23-alpha
 
 ### Changes by default

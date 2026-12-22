@@ -23,6 +23,16 @@ def _yield(value):
                     "; for longer work end the turn: [bash-done] wakes this conversation when the command finishes")
 
 
+class ShellResult(SimpleNamespace):
+    """What awaiting a handle returned. Read fields as r.output or r["output"], like the
+    dicts of stead.call; awaiting it again waits on the same command."""
+    def __getitem__(self, name):
+        return vars(self)[name]
+
+    def __await__(self):
+        return self.handle.__await__()
+
+
 class ShellHandle:
     """A managed bash process started by bash().
 
@@ -104,7 +114,7 @@ class ShellHandle:
         values.update(output=output["combined"], stdout=output["stdout"],
                       stderr=output["stderr"], truncated=output["truncated"],
                       duration=self._duration(), handle=self)
-        return SimpleNamespace(**values)
+        return ShellResult(**values)
 
     async def wait(self, yield_after=None):
         seconds = self._yield if yield_after is None else _yield(yield_after)
