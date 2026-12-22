@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Build the self-contained macOS arm64 release archive from the current commit of a clean checkout.
+
+  scripts/build-release --out DIR [--cache DIR]
+
+DIR gets stead-macos-arm64.tar.gz, its .sha256 file and install.sh; these three install Stead on another Mac or
+for another user. Needs an Apple silicon Mac, Go (go.mod), Python 3.13, the Wails CLI v2.17.1 and installed Node
+packages: npm ci --ignore-scripts in provider/ and in desktop/frontend/. The build runs in a temporary worktree.
+
+scripts/runtimes.json pins the bundled Node and Python by version, URL and SHA-256. An archive that --cache already
+has, under the last part of its URL, is not downloaded; its checksum is checked all the same."""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+REPO = Path(__file__).resolve().parent.parent
+NAME = "stead-macos-arm64.tar.gz"
+
+
+def run(*command, cwd=REPO, **options):
+    return subprocess.run([str(c) for c in command], cwd=cwd, check=True, text=True, **options)
+
+
+def output(*command, cwd=REPO):
+    return run(*command, cwd=cwd, stdout=subprocess.PIPE).stdout.strip()
+
+
+def sha256(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def fetch(pin, cache):
+    """The pinned file, from cache or downloaded into it."""
+    path = cache / urllib.parse.unquote(pin["url"].rsplit("/", 1)[1])
+    if not path.is_file():
+        print("Downloading", pin["url"], flush=True)
+        partial = path.with_name(path.name + ".partial")
+        with urllib.request.urlopen(pin["url"], timeout=60) as response, open(partial, "wb") as stream:
+            shutil.copyfileobj(response, stream)
+        os.replace(partial, path)
+    if sha256(path) != pin["sha256"]:
+        raise SystemExit(f"{path} does not match its SHA-256 in the runtimes file")
+    return path
+
+
+def unpack(archive, destination):
+    """Unpack an archive with one top directory and return that directory."""
+    destination.mkdir()
+    run("tar", "-xzf", archive, "-C", destination)
+    top, = destination.iterdir()
+    return top
+
+
+def add_runtimes(release, pins, cache, work):
+    node, python = release / "runtime/node", release / "runtime/python"
+    source = unpack(fetch(pins["node"], cache), work / "node")
+    (node / "bin").mkdir(parents=True)
+    shutil.copy2(source / "bin/node", node / "bin/node")  # the bridge needs no npm
+    shutil.copy2(source / "LICENSE", node / "LICENSE")
+    os.rename(unpack(fetch(pins["python"], cache), work / "python"), python)
+    # The archive has CPython's own licence only; this file covers the libraries linked into it.
+    shutil.copy2(fetch(pins["python-licenses"], cache), python / "LICENSES.rst")
+    if output(node / "bin/node", "--version") != "v" + pins["node"]["version"]:
+        raise SystemExit("the Node archive holds another version than the runtimes file says")
+    if output(python / "bin/python3.13", "-c", "import platform; print(platform.python_version())") != pins["python"]["version"].split("+")[0]:
+        raise SystemExit("the Python archive holds another version than the runtimes file says")
+
+
+def node_modules(package, worktree):
+    """Copy the installed packages after checking them against the lock file."""
+    source = REPO / package / "node_modules"
+    try:
+        installed = json.loads((source / ".package-lock.json").read_text())["packages"]
+    except OSError:
+        raise SystemExit(f"{source} is not installed; run npm ci --ignore-scripts in {package}/") from None
+    locked = json.loads((worktree / package / "package-lock.json").read_text())["packages"]
+    wrong = [name for name, entry in locked.items() if name and (name in installed or not entry.get("optional"))
+             and installed.get(name, {}).get("integrity") != entry.get("integrity")]
+    wrong += [name for name in installed if name not in locked]
+    if wrong:
+        raise SystemExit(f"{source} differs from package-lock.json ({', '.join(wrong[:3])}); run npm ci --ignore-scripts in {package}/")
+    run("cp", "-cR", source, worktree / package / "node_modules")
+
+
+def build(out, cache, pins):
+    revision = output("git", "rev-parse", "HEAD")
+    if not out.is_dir():
+        out.mkdir(parents=True)
+        out.chmod(0o755)
+    cache.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="stead-build-"))
+    source, release = work / "source", work / "stead"
+    try:
+        run("git", "worktree", "add", "--quiet", "--detach", source, revision)
+        release.mkdir()
+        run("git", "archive", "--format=tar", "-o", work / "source.tar", revision)
+        run("tar", "-xf", work / "source.tar", "-C", release)
+        add_runtimes(release, pins, cache, work)
+        environment = {**os.environ, "GOTOOLCHAIN": "local", "PATH": f"{release}/runtime/node/bin:{os.environ['PATH']}"}
+        (release / "bin").mkdir()
+        for name in ("stead", "stead-tui"):
+            run("go", "build", "-trimpath", "-o", release / "bin" / name, f"./cmd/{name}", cwd=source, env=environment)
+        node_modules("provider", source)
+        node_modules("desktop/frontend", source)
+        run("wails", "build", "-skipbindings", "-clean", cwd=source / "desktop", env=environment)
+        run("cp", "-R", source / "desktop/build/bin/Stead.app", release / "Stead.app")
+        run("codesign", "--verify", "--deep", "--strict", release / "Stead.app")
+        os.rename(source / "provider/node_modules", release / "provider/node_modules")
+
+        loader = importlib.machinery.SourceFileLoader("stead_service", str(source / "scripts/stead-service"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        service = importlib.util.module_from_spec(spec)
+        loader.exec_module(service)
+        info = service.build_info(release / "bin/stead")
+        if info["revision"] != revision:
+            raise SystemExit(f"bin/stead was built from {info['revision']}, not {revision}")
+        (release / "release.json").write_text(json.dumps({"version": info["tag"], "revision": revision, "platform": "macos-arm64"}, indent=2) + "\n")
+
+        # Built aside: an interrupted build never leaves a partial archive under the final name.
+        run("tar", "-czf", work / NAME, "--no-xattrs", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "", "-C", work, "stead")
+        shutil.copyfile(release / "install.sh", out / "install.sh")
+        shutil.move(work / NAME, out / NAME)
+        (out / (NAME + ".sha256")).write_text(f"{sha256(out / NAME)}  {NAME}\n")
+        for name, mode in ((NAME, 0o644), (NAME + ".sha256", 0o644), ("install.sh", 0o755)):
+            os.chmod(out / name, mode)  # for another user of this Mac, whatever the umask
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(source)], cwd=REPO, capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"{info['tag']} ({revision[:12]}): {out / NAME}, {(out / NAME).stat().st_size // 10**6} MB")
+
+
+def main():
+    sys.dont_write_bytecode = True
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, default=Path.home() / "Library/Caches/stead-build", help="runtime archives (default ~/Library/Caches/stead-build)")
+    parser.add_argument("--runtimes", type=Path, default=REPO / "scripts/runtimes.json", help="another pin file, for tests")
+    args = parser.parse_args()
+    if (sys.platform, platform.machine()) != ("darwin", "arm64"):
+        raise SystemExit("build-release needs an Apple silicon Mac")
+    if output("git", "status", "--porcelain"):
+        raise SystemExit("the checkout has uncommitted or untracked files; the archive is built from a commit")
+    build(args.out.resolve(), args.cache.resolve(), json.loads(args.runtimes.read_text()))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- A host whose web address is busy or does not exist yet now runs without the web gateway instead of exiting. `stead status` and the log name the address, and the host tries it again every 15 seconds.
+- `python` and `node` in `host.json` and `config.json` are optional. Unset means the interpreters inside the release that `repository` names (`runtime/python`, `runtime/node`), so an update cannot leave a stale path. Explicit paths work as before.
+- Commands that run on an agent under a host root while the host is stopped (`stead chat`, `stead model`, `stead skills install`) take `python`, `node`, `repository` and the CLI paths from `host.json`, like the host itself, not from the agent's `config.json`. `stead init` under a host root no longer writes these fields.
+- `stead web token` for an agent under a host root uses the root's tokens, the only ones the host accepts. Without `--root` it used to write a token file in the agent home that nothing read.
+- `stead-service switch --root` without `--launcher` rewrites the launchd job to run through `~/.local/share/stead/current`. If the job runs a launcher script, `switch` now asks for `--launcher` before it stops anything. A stopped host can be switched too.
+- `stead desktop` no longer mistakes another user's open Stead window for yours.
+
+### Added
+
+- `install.sh` installs and updates Stead on Apple silicon Macs with one command, from a published or a local archive, without Homebrew, Go, npm or uv. An existing agent root is only changed through `stead-service switch`, with its backup and automatic return.
+- `scripts/build-release` builds the self-contained archive with its own Node and Python, pinned in `scripts/runtimes.json`.
+- `stead host start|stop|restart|uninstall` control the background service of a root. `uninstall` removes only the service.
+- `stead auth status --json`.
+
 ## v0.2.26-alpha
 
 ### Changes by default

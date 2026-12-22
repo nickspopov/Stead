@@ -24,6 +24,7 @@ Go tests in `cmd/stead` set these in `TestMain`. Never open the desktop app wind
 - `internal/` — engine, store, tasks, kernel, memory, providers, Slack, local API, TUI.
 - `python/` — the REPL kernel (`stead_repl.py`, `stead_client/`), imported in the REPL as `import stead`.
 - `provider/` — Node provider bridge. `desktop/` — Wails desktop app (own Go module) with the Preact frontend in `desktop/frontend/`.
+- `install.sh`, `scripts/stead-setup` — macOS installer: system checks and download in shell, everything else in Python. `scripts/build-release` — release archive with the runtimes pinned in `scripts/runtimes.json`.
 - `scripts/stead-service` — service install/switch helper. `tests/acceptance/` — end-to-end tests with a deterministic fake provider.
 - `third_party/wails/` — vendored Wails v2.17.1 with one patch (`third_party/wails/STEAD-PATCHES.md`).
 

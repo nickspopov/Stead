@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""Install or update Stead for the current macOS user. install.sh runs this from an unpacked release, with its Python.
+
+Every step looks at what is already there, so a repeated run continues an interrupted one. An existing agent
+root is changed only by "stead-service switch", which backs it up and returns to the old release on a failure."""
+import argparse
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True  # a release directory stays as it was unpacked
+loader = importlib.machinery.SourceFileLoader("stead_service", str(Path(__file__).resolve().with_name("stead-service")))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+service = importlib.util.module_from_spec(spec)
+loader.exec_module(service)
+
+FIRST_PORT = 8787
+# Provider in config.json -> name in "stead auth login", and the model of a new agent.
+LOGINS = {"anthropic": "anthropic", "openai-codex": "codex"}
+MODELS = {"anthropic": "claude-opus-5-5", "openai-codex": "gpt-6.3-astra"}
+
+
+class Stop(Exception):
+    """A reason to stop, worded for the user."""
+
+
+def say(*parts):
+    print(*parts, flush=True)
+
+
+def run(*command, **options):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, **options)
+
+
+# Release directory
+
+def release_info(release):
+    try:
+        info = json.loads((release / "release.json").read_text())
+        if re.fullmatch(r"[0-9a-f]{40}", info["revision"]) and info["platform"] == "macos-arm64" and isinstance(info["version"], str):
+            return info
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def damage(release):
+    """Why the programs of a release do not run, or None."""
+    for command in ([release / "bin/stead", "help"], [release / "runtime/node/bin/node", "--version"],
+                    [release / "runtime/python/bin/python3.13", "-c", "import ssl, sqlite3, ctypes"]):
+        try:
+            result = run(*command, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return str(error)
+        if result.returncode:
+            return f"{command[0]}: exit {result.returncode} {result.stderr.strip()[-300:]}"
+    return None
+
+
+def place(staged, releases):
+    """Move a complete unpacked release to releases/<revision> in one step; returns its path."""
+    info = release_info(staged)
+    if info is None:
+        raise Stop("This archive is not a Stead release for macOS on Apple silicon.")
+    problem = damage(staged)
+    if problem:
+        raise Stop(f"The programs in this archive do not run on this Mac: {problem}")
+    target = releases / info["revision"][:12]
+    if os.path.lexists(target):
+        if release_info(target) != info:
+            raise Stop(f"{target} exists, but this installer did not make it. Move it away and run the installer again.")
+        if damage(target) is None:
+            return target
+        os.rename(target, staged.parent / "damaged")  # install.sh removes its staging directory
+    os.rename(staged, target)
+    return target
+
+
+# Checks before the first change
+
+def check_writable(home):
+    for path in (home / ".stead", home / ".local/share/stead/releases", home / ".local/bin", home / "Applications", home / "Library/LaunchAgents"):
+        while not os.path.lexists(path):
+            path = path.parent
+        if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+            raise Stop(f"Cannot write to {path}. It must be a folder that belongs to you: sudo chown \"$(id -un)\" '{path}'")
+
+
+def profiles(root):
+    return sorted(p.parent for p in (root / "agents").glob("*/config.json") if not p.parent.name.startswith("."))
+
+
+def read_host(root):
+    """host.json, or None where nothing was ever installed."""
+    path = root / "host.json"
+    if not os.path.lexists(path):
+        if profiles(root) or (root / "config.json").exists():
+            raise Stop(f"{root} holds an agent that no installer made (it has no host.json). Nothing was changed. "
+                       "See \"Several agents\" in README.md to put it under a host, then run the installer again.")
+        return None
+    try:
+        config = json.loads(path.read_text())
+        if isinstance(config["repository"], str) and os.path.isabs(config["repository"]):
+            return config
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    raise Stop(f"{path} is not a valid host configuration (\"repository\" must be an absolute path). Nothing was changed.")
+
+
+def version_key(tag):
+    match = re.match(r"v(\d+)\.(\d+)\.(\d+)", tag)
+    return tuple(map(int, match.groups())) if match else None
+
+
+# Web gateway
+
+def free_port(first=FIRST_PORT):
+    """The first port that no program uses on any address.
+
+    Without SO_REUSEADDR on purpose: with it macOS lets 127.0.0.1:PORT be bound over another program's *:PORT."""
+    for port in range(first, first + 200):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+    raise Stop(f"No free port for the web gateway from {first} to {first + 199}. Use --no-web.")
+
+
+def web_listen(config):
+    web = config.get("web")
+    return web.get("listen") if isinstance(web, dict) else None
+
+
+# Service
+
+def host_status(root):
+    try:
+        return service.control(root, "status")
+    except (OSError, ValueError, RuntimeError, service.http.client.HTTPException):
+        return None
+
+
+def web_status(status):
+    return ((status or {}).get("details") or {}).get("web") or {}
+
+
+def stead_service(release, *arguments):
+    result = run(sys.executable, release / "scripts/stead-service", *arguments)
+    if result.returncode:
+        raise Stop(f"stead-service {arguments[0]} failed: {(result.stderr or result.stdout).strip()[-600:]}")
+
+
+def wait_ready(root, seconds=90):
+    """The status of a host whose agents have all left "starting"."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        status = host_status(root)
+        if status and status.get("state") == "running":
+            return status
+        time.sleep(0.3)
+    log = root / "service/stderr.log"
+    tail = "\n".join(log.read_text(errors="replace").splitlines()[-8:]) if log.is_file() else "(no log)"
+    raise Stop(f"Stead did not start within {seconds} seconds. Last lines of {log}:\n{tail}")
+
+
+
+
+def ensure_service(root, release, restart=False):
+    """Install the job unless it is right already, and have it running."""
+    job, wanted = service.service_manager(root), service.current_arguments(root)
+    own = service.job_launcher(job.arguments())
+    if own is not None and f"{release}/bin/stead" not in own.read_text():
+        raise Stop(f"The service starts {own}, which does not run {release}/bin/stead. Correct the path there and run the installer again.")
+    install = own is None and job.arguments() != wanted
+    if not install and not restart and host_status(root):
+        return wait_ready(root)
+    stead_service(release, "stop", "--root", root)
+    if install:
+        stead_service(release, "install", "--root", root, "--binary", service.current_link() / "bin/stead")
+    stead_service(release, "start", "--root", root)
+    return wait_ready(root)
+
+
+# The three ways to reach the new release
+
+def write_host(root, config):
+    service.write_private(root / "host.json", (json.dumps(config, indent=2) + "\n").encode())
+
+
+def create_agent(root, release):
+    """Build the first agent aside and rename it into place."""
+    agents = root / "agents"
+    agents.mkdir(mode=0o700, exist_ok=True)
+    staging = agents / ".install"
+    if staging.exists():
+        shutil.rmtree(staging)  # left by an interrupted run of this function; no agent ever ran there
+    result = run(release / "bin/stead", "init", "--home", staging, "--provider", "anthropic", "--model", MODELS["anthropic"])
+    if result.returncode:
+        raise Stop(f"Cannot create the agent: {result.stderr.strip()}")
+    os.rename(staging, agents / "default")
+
+
+def fresh(root, release, config, web):
+    """First installation, or the rest of an interrupted one: no agent exists yet."""
+    root.mkdir(mode=0o700, exist_ok=True)
+    write_host(root, {**config, "repository": str(release), **web_edits(config, web is not False)})
+    service.point_symlink(service.current_link(), release)
+    create_agent(root, release)
+    say(f"Created your agent in {root}.")
+
+
+def settle_new_port(root, release):
+    """Another program may take the chosen port before the host does: choose again."""
+    status = ensure_service(root, release)
+    for _ in range(3):
+        if not web_status(status).get("error"):
+            break
+        config = read_host(root)
+        config["web"]["listen"] = f"127.0.0.1:{free_port(int(web_listen(config).rsplit(':', 1)[1]) + 1)}"
+        write_host(root, config)
+        status = ensure_service(root, release, restart=True)
+    return status
+
+
+def web_edits(config, web):
+    """Changes to host.json that --web or --no-web asks for; without them the gateway stays as it is."""
+    if web and not web_listen(config):
+        return {"web": {"listen": f"127.0.0.1:{free_port()}"}}
+    if web is False and web_listen(config):
+        return {"web": None}
+    return {}
+
+
+def check_space(root):
+    size, _ = service.tree(root)
+    size -= service.tree(root / "backups")[0] if (root / "backups").is_dir() else 0
+    if shutil.disk_usage(root).free < size * 11 // 10 + 500 * 2**20:
+        raise Stop(f"Not enough free disk space for the backup before the update ({size // 2**20 + 500} MB needed).")
+
+
+def reinstall(root, release, config, edits):
+    """The configured release is gone (Stead was uninstalled): nothing to return to, so back up and go on."""
+    check_space(root)
+    stead_service(release, "stop", "--root", root)
+    destination = root / "backups" / f"pre-reinstall-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+    integrity, _ = service.backup(root, destination, root=True)
+    if any(v["integrity"] != "ok" or v["fk_violations"] for v in integrity.values()):
+        raise Stop(f"The backup check of {root} failed: {integrity}. Nothing was changed.")
+    service.replace_text(root / "host.json", json.dumps({**config, **edits, "repository": str(release)}, indent=2) + "\n")
+    say(f"Found your agent in {root}. Backup: {destination}")
+
+
+def update(root, release, config, edits, lock):
+    old = Path(config["repository"])
+    before, after = service.build_info(old / "bin/stead")["tag"], service.build_info(release / "bin/stead")["tag"]
+    if version_key(before) and version_key(after) and version_key(after) < version_key(before):
+        raise Stop(f"{after} is older than the installed {before}. An older version may not read the newer data. Nothing was changed.")
+    check_space(root)
+    if service.service_manager(root).arguments() is None:
+        # switch returns to the old release through its job, so there must be one.
+        service.point_symlink(service.current_link(), old)
+        stead_service(release, "install", "--root", root, "--binary", service.current_link() / "bin/stead")
+    job = service.Switch(root, release, launcher=service.job_launcher(service.service_manager(root).arguments()), delay=0, wait=120, root=True,
+                         set_config=[f"{key}={json.dumps(value)}" for key, value in edits.items()])
+    job.check()
+    say(f"Updating {before} -> {after} (backup first)...")
+    pid = service.detach(job, lock)
+    try:
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    except KeyboardInterrupt:
+        raise Stop(f"The update goes on in the background. Log: {job.log_path}") from None
+    if code:
+        try:
+            reverted = json.loads(job.receipt_path.read_text()).get("reverted")
+        except (OSError, ValueError):
+            reverted = False
+        raise Stop(f"The update failed. {f'Stead is back on {before}.' if reverted else 'The old version did not come back by itself; try: stead host start'} Log: {job.log_path}")
+    for warning in json.loads(job.receipt_path.read_text()).get("entry_point_warnings", []):
+        say("Note:", warning)
+    return wait_ready(root)
+
+
+# Login and app
+
+def terminal():
+    """The user's terminal; under "curl | bash" standard input is the script."""
+    try:
+        return open("/dev/tty"), open("/dev/tty", "w")
+    except OSError:
+        return None
+
+
+def login(root, release, tty):
+    """Sign in to the provider of the default agent unless that is done; never fails the installation."""
+    home = root / "agents/default"
+    stead = release / "bin/stead"
+    try:
+        config = json.loads((home / "config.json").read_text())
+        stored = json.loads(run(stead, "auth", "status", "--home", home, "--json").stdout)
+    except (OSError, ValueError):
+        return
+    provider = config.get("provider")
+    if provider not in LOGINS or stored.get(LOGINS[provider]):
+        return
+    later = f"Your agent needs a sign-in before it can answer: {stead_command()} auth login --provider {LOGINS[provider]}"
+    if tty is None:
+        say(later)
+        return
+    reader, writer = tty
+    writer.write("\nWhich subscription should your agent use?\n  1  Claude (Pro or Max)\n  2  ChatGPT (Codex)\n  3  Decide later\n")
+    answer = None
+    while answer not in ("1", "2", "3"):
+        writer.write("Choose 1, 2 or 3 [1]: ")
+        writer.flush()
+        line = reader.readline()
+        answer = "3" if not line else line.strip() or "1"
+    if answer == "3":
+        say(later)
+        return
+    chosen = "anthropic" if answer == "1" else "openai-codex"
+    result = subprocess.run([str(stead), "auth", "login", "--provider", LOGINS[chosen], "--home", str(home)], stdin=reader)
+    if result.returncode:
+        say(f"The sign-in did not finish. Try again with: {stead_command()} auth login --provider {LOGINS[chosen]}")
+        return
+    if chosen != provider:
+        result = run(stead, "model", "set", f"{chosen}/{MODELS[chosen]}", "--home", home)
+        if result.returncode:
+            say(f"Cannot select the model: {result.stderr.strip()}")
+
+
+def app_running():
+    return "/Stead.app/Contents/MacOS/stead-desktop" in run("/bin/ps", "-x", "-U", os.getuid(), "-o", "args=").stdout
+
+
+def open_app(app):
+    if service.app_identifier(app) != service.APP_ID:
+        return
+    if app_running():
+        say("Stead.app is open. Quit it (Cmd-Q) and open it again to use the installed version.")
+    elif os.stat("/dev/console").st_uid != os.getuid():
+        say("Another user's desktop is in front; open Stead.app when you switch to yours.")
+    elif run("/usr/bin/open", app).returncode:
+        say(f"Open it yourself: {app}")
+
+
+def on_path():
+    return str(Path.home() / ".local/bin") in os.environ.get("PATH", "").split(":")
+
+
+def stead_command():
+    return "stead" if on_path() else "~/.local/bin/stead"
+
+
+def summary(home, version, status):
+    say(f"\nStead {version} is ready.")
+    say(f"  App      {home}/Applications/Stead.app")
+    web = web_status(status)
+    if web:
+        say(f"  Web      http://{web['listen']}")
+        if web.get("error"):
+            say(f"           Not available now: {web['error']}. Stead runs without it and keeps trying.")
+        say(f"           Sign in with a device token: {stead_command()} web token create my-browser")
+    say(f"  Command  {home}/.local/bin/stead")
+    if not on_path():
+        say("           To type just \"stead\", run: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zprofile")
+    say("  Update   run the install command again")
+
+
+def install(args, lock):
+    home = Path.home()
+    release = args.release.resolve()
+    version = release_info(release)["version"]
+    root = home / ".stead"
+    check_writable(home)
+    current = service.current_link()
+    if os.path.lexists(current) and not current.is_symlink():
+        raise Stop(f"{current} exists and is not a link. Nothing was changed; move it away and run the installer again.")
+    root = root.resolve()
+    config = read_host(root)
+    updated = False
+    if config is None or not profiles(root):
+        fresh(root, release, config or {}, args.web)
+        status = settle_new_port(root, release)
+    else:
+        edits, old = web_edits(config, args.web), Path(config["repository"])
+        if old.resolve() == release:
+            if edits:
+                service.replace_text(root / "host.json", json.dumps({**config, **edits}, indent=2) + "\n")
+            service.point_symlink(current, release)
+            status = ensure_service(root, release, restart=bool(edits))
+        elif not (old / "scripts/stead-service").is_file():
+            reinstall(root, release, config, edits)
+            service.point_symlink(current, release)
+            status = ensure_service(root, release, restart=True)
+        else:
+            status, updated = update(root, release, config, edits, lock), True
+    if not updated:
+        for warning in service.install_entry_points(release):
+            say("Note:", warning)
+    say("Updated." if updated else "Stead is running. It also starts when you log in.")
+    for profile in status["details"]["profiles"]:
+        if profile.get("state") == "failed":
+            say(f"Note: agent {profile['id']} did not start: {profile.get('error')}")
+    if not updated and not args.no_login:
+        login(root, release, terminal())
+    summary(home, version, status)
+    if not args.no_open:
+        open_app(home / "Applications/Stead.app")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--staged", type=Path, help="unpacked release to move into place first")
+    source.add_argument("--release", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--lock", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--no-open", action="store_true", help="do not open the app")
+    parser.add_argument("--no-login", action="store_true", help="do not ask for the provider sign-in")
+    parser.add_argument("--web", action=argparse.BooleanOptionalAction, help="serve the web gateway (default for a new installation)")
+    args = parser.parse_args()
+    for name in ("STEAD_HOME", "STEAD_ROOT", "STEAD_AGENT", "STEAD_AUTH_FILE"):
+        os.environ.pop(name, None)  # the installation is always this user's ~/.stead
+    lock = args.lock
+    if args.staged:
+        share = Path.home() / ".local/share/stead"
+        (share / "releases").mkdir(parents=True, exist_ok=True)
+        lock = os.open(share / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("Another installation or update of Stead is running. Wait for it to end and try again.") from None
+        release = place(args.staged.resolve(), (share / "releases").resolve())
+        say(f"Installed Stead {release_info(release)['version']}.")
+        # This Python's own files have moved: go on with the one in the final place.
+        os.set_inheritable(lock, True)
+        python = str(release / "runtime/python/bin/python3.13")
+        options = [a for a, on in (("--no-open", args.no_open), ("--no-login", args.no_login), ("--web", args.web), ("--no-web", args.web is False)) if on]
+        os.execv(python, [python, str(release / "scripts/stead-setup"), "--release", str(release), "--lock", str(lock), *options])
+    os.set_inheritable(lock, False)
+    install(args, lock)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Stop, OSError, ValueError, KeyError, RuntimeError) as problem:
+        print(f"\nStead installer: {problem}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nInterrupted. Run the same command again to continue.", file=sys.stderr)
+        sys.exit(130)
