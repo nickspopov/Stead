@@ -5,12 +5,12 @@
 ### Changes by default
 
 - The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
-- Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each. Both models bill the same tokens for the same image.
-- A Resident now writes folds and merges with every qualifier, condition and hedge kept in quoted decisions and permissions, its own paraphrase marked as such, what a short reply answered, no judgement by later knowledge, and in the language you speak with it. Existing folds stay as they are.
+- Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each.
+- A Resident is now asked, when it writes folds and merges, to keep every qualifier, condition and hedge in quoted decisions and permissions, to mark its own paraphrase, to say what a reply answered, not to judge by later knowledge, and to use the language you speak with it. Existing folds stay as they are.
 
 ### Fixed
 
-- One named board whose file access row cannot be read no longer empties the whole board list. That board is left out, and reading it reports why.
+- One named board whose file access row does not parse no longer empties the whole board list. That board is left out, and reading it reports why.
 - The one-line install command finds the latest release. It compared the repository name in GitHub's links with the wrong letter case and reported "no published release".
 
 ## v0.2.27-alpha

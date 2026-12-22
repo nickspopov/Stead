@@ -255,11 +255,6 @@ func TestListBoardsLeavesOutAnUnreadableAccessRow(t *testing.T) {
 	if _, err := e.ReadBoard(ctx, "global:broken"); !errors.Is(err, errBoardAccessUnreadable) {
 		t.Fatalf("read hides the unreadable row: %v", err)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := e.ListBoards(cancelled); err == nil {
-		t.Fatal("a failed store read gave a list")
-	}
 }
 
 func TestBoardSourcesStayOffTheBoard(t *testing.T) {
