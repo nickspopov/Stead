@@ -122,17 +122,27 @@ test("the page of a conversation shows how its run ended, only while the owner c
   off();
 });
 
-test("on a phone the side panel covers the page: nothing behind it is shown until it closes", () => {
+test("a side panel over the page hides it until the panel closes; a docked one does not", () => {
   const off = showOutcomes();
   const width = windowWidth.value;
-  windowWidth.value = 390;
   section.value = "conversations";
   onScreen.value = { profileId: "default", conversationId: "c" };
+  let job = 3;
+  for (const kind of ["details", "board"] as const) {
+    for (const covered of [390, 768]) {
+      windowWidth.value = covered;
+      openPanel({ kind, conversationId: "c" });
+      list("default", conv("c", { failed_job: ++job }));
+      expect([kind, covered, panelMode.value, pageVisible.value, attention("default", "c")]).toEqual([kind, covered, "overlay", false, "failed"]);
+      closePanel();
+      expect(attention("default", "c")).toBeNull();
+    }
+  }
+  windowWidth.value = 1800;
   openPanel({ kind: "details", conversationId: "c" });
-  list("default", conv("c", { failed_job: 3 }));
-  expect([panelMode.value, pageVisible.value, attention("default", "c")]).toEqual(["overlay", false, "failed"]);
+  list("default", conv("c", { failed_job: ++job }));
+  expect([panelMode.value, pageVisible.value, attention("default", "c")]).toEqual(["docked", true, null]);
   closePanel();
-  expect(attention("default", "c")).toBeNull();
   windowWidth.value = width;
   off();
 });
