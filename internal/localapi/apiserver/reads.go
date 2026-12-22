@@ -290,11 +290,6 @@ func (s *server) project(ctx context.Context, view store.ConversationView, origi
 			c.Resident.LocalReply = localapi.ReplyMark{MessageID: final, ActionSeq: seq}
 		}
 	}
-	if shown, err := s.Engine.Store.ShownReminders(ctx, view.ID); err == nil {
-		for _, r := range shown {
-			c.Reminders = append(c.Reminders, projectReminder(r))
-		}
-	}
 	if view.RunID != "" {
 		c.LastRun = &localapi.RunState{ID: view.RunID, Status: view.RunStatus, StartedAt: nsTime(view.RunStartedNS), FinishedAt: nsTime(view.RunFinishedNS)}
 		c.Active = view.RunStatus == "running"
@@ -372,6 +367,13 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		list.Conversations = append(list.Conversations, c)
+	}
+	listed := make([]*localapi.Conversation, len(list.Conversations))
+	for i := range list.Conversations {
+		listed[i] = &list.Conversations[i]
+	}
+	if err = s.withReminders(ctx, "", listed...); err != nil {
+		return err
 	}
 	if offset+limit < len(matches) {
 		list.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset+limit)))
@@ -663,6 +665,9 @@ func (s *server) snapshot(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	snapshot := localapi.Snapshot{Version: version, Conversation: s.project(ctx, view, origin, catalog)}
+	if err = s.withReminders(ctx, id, &snapshot.Conversation); err != nil {
+		return err
+	}
 	messages, more, err := s.olderPage(ctx, id, 0, limit)
 	if err != nil {
 		return err

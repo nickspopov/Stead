@@ -456,7 +456,7 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 		return err
 	}
 	d.every(ctx, host.ReminderPoll, func(tickCtx context.Context) {
-		if err := d.host.ShowDueReminders(tickCtx, time.Now()); err != nil && tickCtx.Err() == nil {
+		if err := d.host.CheckReminders(tickCtx, time.Now()); err != nil && tickCtx.Err() == nil {
 			fmt.Fprintln(os.Stderr, "Reminders check failed:", err)
 		}
 	})

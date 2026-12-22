@@ -44,7 +44,24 @@ func (s *server) kickOffReminder(ctx context.Context, command localapi.Command, 
 	if p.ReminderID == "" || p.Revision < 1 {
 		return localapi.Receipt{}, invalid("reminder_id and revision are required")
 	}
-	return receipt(s.Host.KickOffReminder(ctx, host.KickOffRequest{RequestID: command.RequestID, ConversationID: command.ConversationID, ReminderID: p.ReminderID, Revision: p.Revision, Mode: p.Mode}))
+	return receipt(s.Host.KickOffReminder(ctx, host.KickOffRequest{RequestID: command.RequestID, ConversationID: command.ConversationID, ReminderID: p.ReminderID, Revision: p.Revision, Mode: p.Mode, ResidentEpoch: p.ResidentEpoch}))
+}
+
+// withReminders sets the due reminders of listed conversations; an error fails
+// the read, so a client keeps what it has instead of losing reminders.
+func (s *server) withReminders(ctx context.Context, conversation string, list ...*localapi.Conversation) error {
+	shown, err := s.Engine.Store.ShownReminders(ctx, conversation)
+	if err != nil {
+		return err
+	}
+	due := map[string][]localapi.Reminder{}
+	for _, r := range shown {
+		due[r.ConversationID] = append(due[r.ConversationID], projectReminder(r))
+	}
+	for _, c := range list {
+		c.Reminders = due[c.ID]
+	}
+	return nil
 }
 
 // reminders is GET …/reminders.

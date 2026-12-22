@@ -9,8 +9,8 @@ const (
 	CommandReminderDone   = "reminder.done"
 	CommandReminderSnooze = "reminder.snooze"
 	// CommandReminderKickOff submits the reminder's text as an owner message
-	// and closes the reminder; one showing admits one message however often
-	// it is sent. The receipt names that message's work.
+	// which closes the reminder once it is stored; one showing admits one
+	// message however often it is sent, and a lost one shows the reminder again. The receipt names that message's work.
 	CommandReminderKickOff = "reminder.kick_off"
 )
 
@@ -41,8 +41,7 @@ type ShownReminder struct {
 }
 
 // ReminderList is GET /v1/reminders: every shown reminder of the profile,
-// oldest showing first. A delivery channel reads it and tells showings apart
-// by ID and Revision.
+// oldest showing first. Showings differ by ID and Revision.
 type ReminderList struct {
 	Reminders []ShownReminder `json:"reminders"`
 }
@@ -65,4 +64,6 @@ type ReminderKickOffPayload struct {
 	ReminderID string `json:"reminder_id"`
 	Revision   int64  `json:"revision"`
 	Mode       string `json:"mode"`
+	// ResidentEpoch is the epoch the client shows, required in the Resident.
+	ResidentEpoch int64 `json:"resident_epoch,omitempty"`
 }

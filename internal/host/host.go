@@ -120,12 +120,10 @@ type Host struct {
 	SlackStop func(conversation string) error
 	SlackCall func(ctx context.Context, conversation, method string, args json.RawMessage, write bool) (json.RawMessage, error)
 
-	mu sync.Mutex
-	// reminderMu orders the owner's answers to reminders; it is taken before mu.
-	reminderMu sync.Mutex
-	slackMu    sync.Mutex
-	slackDB    *sql.DB
-	fileMu     sync.Mutex
+	mu      sync.Mutex
+	slackMu sync.Mutex
+	slackDB *sql.DB
+	fileMu  sync.Mutex
 }
 
 // Receipt is the durable admission/settlement record of one owner command.

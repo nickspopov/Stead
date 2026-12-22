@@ -27,7 +27,7 @@ func TestReminderListEventAndAnswers(t *testing.T) {
 	}
 	events := rawEvents(t, d.socket, "")
 	time.Sleep(100 * time.Millisecond) // let the handler subscribe
-	if err := d.host.ShowDueReminders(ctx, now); err != nil {
+	if err := d.host.CheckReminders(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -99,11 +99,11 @@ func TestReminderListEventAndAnswers(t *testing.T) {
 	if _, _, err = d.host.Store.CreateReminder(ctx, conv, "third", now); err != nil {
 		t.Fatal(err)
 	}
-	if err = d.host.ShowDueReminders(ctx, now); err != nil {
+	if err = d.host.CheckReminders(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	shown = listed()
-	receipt, err := d.client.ReminderKickOff(ctx, "kick-1", conv, shown[0].ID, shown[0].Revision, localapi.ModeFollowUp)
+	receipt, err := d.client.ReminderKickOff(ctx, "kick-1", conv, shown[0].ID, shown[0].Revision, localapi.ModeFollowUp, 0)
 	if err != nil || receipt.Status != localapi.ReceiptAccepted || receipt.WorkID == "" || receipt.Type != localapi.CommandReminderKickOff {
 		t.Fatal(receipt, err)
 	}

@@ -85,27 +85,27 @@ func TestReminderIsShownOnceHoweverLate(t *testing.T) {
 	// Snooze returns it to waiting; the next showing is a new one.
 	next := late.Add(time.Hour)
 	first := shown[0]
-	snoozed, err := s.SnoozeReminder(ctx, c, r.ID, first.Revision, next)
+	snoozed, err := s.SnoozeReminder(ctx, c, r.ID, first.Revision, next, nil)
 	if err != nil || snoozed.State != ReminderWaiting || snoozed.DueNS != next.UnixNano() {
 		t.Fatal(snoozed, err)
 	}
-	if _, err = s.SnoozeReminder(ctx, c, r.ID, first.Revision, next); err != nil {
+	if _, err = s.SnoozeReminder(ctx, c, r.ID, first.Revision, next, nil); err != nil {
 		t.Fatal("a repeated answer failed:", err)
 	}
-	if _, err = s.FinishReminder(ctx, c, r.ID, first.Revision); !errors.Is(err, ErrInvalidState) {
+	if _, err = s.FinishReminder(ctx, c, r.ID, first.Revision, nil); !errors.Is(err, ErrInvalidState) {
 		t.Fatal("a late Done undid the snooze:", err)
 	}
 	second := show(t, s, next)
 	if len(second) != 1 || second[0].Revision <= snoozed.Revision {
 		t.Fatal(second)
 	}
-	if _, err = s.FinishReminder(ctx, c, r.ID, first.Revision); !errors.Is(err, ErrInvalidState) {
+	if _, err = s.FinishReminder(ctx, c, r.ID, first.Revision, nil); !errors.Is(err, ErrInvalidState) {
 		t.Fatal("a stale Done finished a later showing:", err)
 	}
-	if _, err = s.FinishReminder(ctx, "other", r.ID, second[0].Revision); !errors.Is(err, ErrNotFound) {
+	if _, err = s.FinishReminder(ctx, "other", r.ID, second[0].Revision, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if done, err := s.FinishReminder(ctx, c, r.ID, second[0].Revision); err != nil || done.State != ReminderDone {
+	if done, err := s.FinishReminder(ctx, c, r.ID, second[0].Revision, nil); err != nil || done.State != ReminderDone {
 		t.Fatal(done, err)
 	}
 	// Done is final for every later look, repeat and cancel.
@@ -128,19 +128,29 @@ func TestReminderAnswersRace(t *testing.T) {
 		r := mustRemind(t, s, c, strings.Repeat("x", i+1), now)
 		rev := show(t, s, now)[0].Revision
 		var wg sync.WaitGroup
-		results := make([]error, 2)
-		wg.Add(4)
-		go func() { defer wg.Done(); _, results[0] = s.FinishReminder(ctx, c, r.ID, rev) }()
-		go func() { defer wg.Done(); _, results[1] = s.SnoozeReminder(ctx, c, r.ID, rev, now.Add(time.Hour)) }()
+		results := make([]error, 3)
+		wg.Add(5)
+		go func() { defer wg.Done(); _, results[0] = s.FinishReminder(ctx, c, r.ID, rev, nil) }()
+		go func() { defer wg.Done(); _, results[1] = s.SnoozeReminder(ctx, c, r.ID, rev, now.Add(time.Hour), nil) }()
+		go func() { defer wg.Done(); _, results[2] = s.KickOffReminder(ctx, c, r.ID, rev, nil) }()
 		go func() { defer wg.Done(); _, _ = s.CancelReminder(ctx, r.ID) }()
 		go func() { defer wg.Done(); _, _ = s.ShowDueReminders(ctx, now) }()
 		wg.Wait()
-		if results[0] == nil && results[1] == nil {
-			t.Fatal("both answers won")
+		won := 0
+		for _, err := range results {
+			if err == nil {
+				won++
+			}
+		}
+		if won > 1 {
+			t.Fatal("two answers won")
 		}
 		got, err := s.Reminder(ctx, r.ID)
 		if err != nil || got.State == ReminderShown {
 			t.Fatal(got, err)
+		}
+		if _, err = s.ReopenReminder(ctx, got); err != nil {
+			t.Fatal(err)
 		}
 		if _, err = s.CancelReminder(ctx, r.ID); err != nil {
 			t.Fatal(err)
@@ -180,7 +190,7 @@ func TestOwnerMessageCarriesEachShowingOnce(t *testing.T) {
 		t.Fatal(note)
 	}
 	show(t, s, now)
-	if _, err := s.FinishReminder(ctx, c, done.ID, 2); err != nil {
+	if _, err := s.FinishReminder(ctx, c, done.ID, 2, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CancelReminder(ctx, withdrawn.ID); err != nil {
@@ -204,12 +214,32 @@ func TestOwnerMessageCarriesEachShowingOnce(t *testing.T) {
 	if note = owner("again"); note != "" {
 		t.Fatal("told twice:", note)
 	}
-	// Recall for the agent leaves host notes out, as it does voice context.
-	if _, err := s.SnoozeReminder(ctx, c, open.ID, 2, now.Add(time.Minute)); err != nil {
+	messages, err := s.Messages(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := messages[len(messages)-1].ID
+	if page, err := s.RecallRead(ctx, c, last, 0, 5, 0, 0, 1<<16); err != nil || len(page.Messages) == 0 {
+		t.Fatal(page, err)
+	} else {
+		for _, m := range page.Messages {
+			if m.Source != nil && m.Source.ReminderNote != "" {
+				t.Fatal("recall shows the host note:", m.Source.ReminderNote)
+			}
+		}
+	}
+	// An owner message after the showing is what lets the agent close it.
+	if _, err := s.SnoozeReminder(ctx, c, open.ID, 2, now.Add(time.Minute), nil); err != nil {
 		t.Fatal(err)
 	}
 	show(t, s, now.Add(time.Minute))
+	if r, err := s.CloseReminder(ctx, c, open.ID); !errors.Is(err, ErrInvalidState) || r.State != ReminderShown {
+		t.Fatal("closed a showing no owner message followed:", r, err)
+	}
 	if note = owner("third"); !strings.Contains(note, open.ID) || strings.Contains(note, done.ID) {
 		t.Fatal("a new showing was not told:", note)
+	}
+	if r, err := s.CloseReminder(ctx, c, open.ID); err != nil || r.State != ReminderDone {
+		t.Fatal(r, err)
 	}
 }

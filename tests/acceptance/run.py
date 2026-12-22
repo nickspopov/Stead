@@ -852,6 +852,66 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         self.assertTrue(channel[0]["text"].startswith("[channel mail from bob (external)]\nreply: local - "), channel)
         self.assertEqual(stead("deliver", "--channel", "mail", "--name", "inbox", "hello").returncode, 2)
 
+    def test_reminder_due_while_off_waits_for_the_owner_and_runs_no_model(self):
+        root = self.root / "stead-root"
+        result = subprocess.run([self.binary, "init", "--home", str(root / "agents/default"), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+        process, socket_path = self.launch_host(root, 1)
+        base = "/v1/profiles/default"
+
+        def command(request_id, kind, payload, conversation=None):
+            body = {"request_id": request_id, "type": kind, "payload": payload}
+            if conversation:
+                body["conversation_id"] = conversation
+            status, receipt = self.host_request(socket_path, "POST", base + "/commands", body)
+            self.assertIn(status, (200, 202), receipt)
+            return receipt
+
+        def completed(request_id):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                receipt = self.host_request(socket_path, "GET", base + "/commands/" + request_id)[1]
+                if receipt.get("work_status") == "completed":
+                    return
+                time.sleep(0.05)
+            self.fail(receipt)
+
+        def snapshot():
+            return self.host_request(socket_path, "GET", f"{base}/conversations/{conversation}/snapshot")[1]
+
+        conversation = command("create", "conversation.create", {"name": "reminded"})["conversation_id"]
+        code = """import datetime, stead
+at = (datetime.datetime.now().astimezone() + datetime.timedelta(seconds=2)).isoformat(timespec='seconds')
+first = stead.reminders.create(text='renew the certificate', at=at)
+again = stead.reminders.create(text='renew the certificate', at=at)
+assert first['id'] == again['id'] and again['existing']"""
+        command("ask", "input.submit", {"text": json.dumps({"mode": "tool", "code": code}), "mode": "follow_up"}, conversation)
+        completed("ask")
+        before = snapshot()
+        self.assertEqual([r["step"]["status"] for r in before["rows"] if r["kind"] == "step"], ["ok"], before)
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+        os.unlink(socket_path)
+        time.sleep(3)
+        process, socket_path = self.launch_host(root, 1)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not snapshot()["conversation"].get("reminders"):
+            time.sleep(0.1)
+        time.sleep(1)
+        shown = snapshot()
+        (reminder,) = shown["conversation"]["reminders"]
+        self.assertEqual(reminder["text"], "renew the certificate")
+        # Being shown and being read started nothing and wrote no message.
+        self.assertEqual([r["id"] for r in shown["rows"]], [r["id"] for r in before["rows"]])
+        self.assertEqual(shown["conversation"]["last_run"]["id"], before["conversation"]["last_run"]["id"])
+        for request_id in ("kick", "kick-again"):
+            command(request_id, "reminder.kick_off", {"reminder_id": reminder["id"], "revision": reminder["revision"], "mode": "follow_up"}, conversation)
+        completed("kick")
+        after = snapshot()
+        self.assertNotIn("reminders", after["conversation"])
+        self.assertEqual([r["text"]["text"] for r in after["rows"][len(shown["rows"]):] if r["kind"] == "user"], ["Let's do this: renew the certificate"])
+
     def test_follow_ends_only_when_the_daemon_reports_the_subtree_settled(self):
         stead = self.start_coder_host()
         untimed = lambda text: re.sub(r"(?m)^\[\d\d:\d\d:\d\d\] ", "", text).splitlines()

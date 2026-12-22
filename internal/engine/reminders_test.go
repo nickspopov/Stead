@@ -42,7 +42,7 @@ func TestReminderCapabilities(t *testing.T) {
 		t.Fatalf("repeat %s %v", raw, err)
 	}
 	for _, bad := range []map[string]any{
-		{"text": "", "at": at}, {"text": strings.Repeat("я", 501), "at": at}, {"text": "x", "at": "2030-01-01T09:00:00"},
+		{"text": "", "at": at}, {"text": strings.Repeat("é", 501), "at": at}, {"text": "x", "at": "2030-01-01T09:00:00"},
 		{"text": "x", "at": time.Now().Add(-time.Minute).Format(time.RFC3339)}, {"text": "x", "at": "2300-01-01T00:00:00Z"}, {"text": "x", "at": "1500-01-01T00:00:00Z"}, {"text": "x", "at": at, "kind": "once"},
 	} {
 		if raw, err := call(target.ID, "reminders.create", bad); err == nil {
@@ -53,7 +53,7 @@ func TestReminderCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = call(child.ID, "reminders.create", args); err == nil || !strings.Contains(err.Error(), "root conversation") {
+	if _, err = call(child.ID, "reminders.create", args); err == nil || !strings.Contains(err.Error(), "subagent") {
 		t.Fatal("a subagent set a reminder:", err)
 	}
 
@@ -89,6 +89,12 @@ func TestReminderCapabilities(t *testing.T) {
 	}
 	if _, err = call(caller.ID, "reminders.done", map[string]any{"reminder_id": soon.ID}); err == nil {
 		t.Fatal("closed a foreign reminder")
+	}
+	if _, err = call(target.ID, "reminders.done", map[string]any{"reminder_id": soon.ID}); err == nil || !strings.Contains(err.Error(), "has not written") {
+		t.Fatal("closed a reminder the owner has not answered:", err)
+	}
+	if err = e.Store.Append(ctx, target.ID, store.Message{Role: "user", Text: "ok, let's do it", Source: store.Source{Kind: "owner"}}); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		if raw, err = call(target.ID, "reminders.done", map[string]any{"reminder_id": soon.ID}); err != nil || !strings.Contains(string(raw), `"state":"done"`) {

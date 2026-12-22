@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,7 +48,7 @@ func TestDueReminderRunsNoModel(t *testing.T) {
 	sub, _ := hub.Subscribe(hub.Seq(), 64)
 	defer sub.Close()
 	for range 2 {
-		if err = f.h.ShowDueReminders(ctx, now.Add(time.Second)); err != nil {
+		if err = f.h.CheckReminders(ctx, now.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -137,14 +138,14 @@ func TestReminderOfAnOffResidentIsShownAndAnswered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err = f.h.ShowDueReminders(ctx, now); err != nil {
+	if err = f.h.CheckReminders(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	shown, err := f.e.Store.ShownReminders(ctx, id)
 	if err != nil || len(shown) != 1 {
 		t.Fatal(shown, err)
 	}
-	if _, err = f.h.KickOffReminder(ctx, host.KickOffRequest{RequestID: "k", ConversationID: id, ReminderID: shown[0].ID, Revision: shown[0].Revision, Mode: host.ModeFollowUp}); !errors.Is(err, engine.ErrResidentOff) {
+	if _, err = f.h.KickOffReminder(ctx, host.KickOffRequest{RequestID: "k", ConversationID: id, ReminderID: shown[0].ID, Revision: shown[0].Revision, Mode: host.ModeFollowUp, ResidentEpoch: state.Epoch}); !errors.Is(err, engine.ErrResidentOff) {
 		t.Fatal("an Off Resident was started:", err)
 	}
 	until := now.Add(time.Hour)
@@ -156,78 +157,74 @@ func TestReminderOfAnOffResidentIsShownAndAnswered(t *testing.T) {
 	}
 }
 
-// Kick off is one owner message per showing, whatever is clicked, retried or lost.
-func TestKickOffSubmitsOneOwnerMessageAndCloses(t *testing.T) {
+type kickFixture struct {
+	*fixture
+	conv string
+}
+
+func (f kickFixture) shown(t *testing.T, text string) store.Reminder {
+	t.Helper()
+	ctx, now := context.Background(), time.Now()
+	r, _, err := f.e.Store.CreateReminder(ctx, f.conv, text, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.h.CheckReminders(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	return f.now(t, r)
+}
+
+func (f kickFixture) now(t *testing.T, r store.Reminder) store.Reminder {
+	t.Helper()
+	r, err := f.e.Store.Reminder(context.Background(), r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (f kickFixture) kick(request string, r store.Reminder, mode string) (host.Receipt, error) {
+	return f.h.KickOffReminder(context.Background(), host.KickOffRequest{RequestID: request, ConversationID: f.conv, ReminderID: r.ID, Revision: r.Revision, Mode: mode})
+}
+
+func (f kickFixture) sent(t *testing.T, text string) int {
+	t.Helper()
+	messages, err := f.e.Store.Messages(context.Background(), f.conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, m := range messages {
+		if m.Role == "user" && m.Text == "Let's do this: "+text && m.Source.Kind == "owner" {
+			n++
+		}
+	}
+	return n
+}
+
+// Kick off is one owner message per showing, whatever is clicked or refused.
+func TestKickOffSubmitsOneOwnerMessage(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
 	var requests []string
-	f := newFixture(t, &scripted{answer: func(r provider.Request) (provider.Result, error) {
+	f := kickFixture{fixture: newFixture(t, &scripted{answer: func(r provider.Request) (provider.Result, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		requests = append(requests, lastUser(r))
 		return provider.Result{Text: "ok"}, nil
-	}}, "")
-	conv := f.create(t, "create", "kicked")
-	now := time.Now()
-	shown := func(text string) store.Reminder {
-		t.Helper()
-		r, _, err := f.e.Store.CreateReminder(ctx, conv, text, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = f.h.ShowDueReminders(ctx, now); err != nil {
-			t.Fatal(err)
-		}
-		if r, err = f.e.Store.Reminder(ctx, r.ID); err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	kick := func(request string, r store.Reminder, mode string) (host.Receipt, error) {
-		return f.h.KickOffReminder(ctx, host.KickOffRequest{RequestID: request, ConversationID: conv, ReminderID: r.ID, Revision: r.Revision, Mode: mode})
-	}
-	state := func(r store.Reminder) string {
-		t.Helper()
-		got, err := f.e.Store.Reminder(ctx, r.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got.State
-	}
-	inputs := func() []store.Message {
-		t.Helper()
-		messages, err := f.e.Store.Messages(ctx, conv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var owner []store.Message
-		for _, m := range messages {
-			if m.Role == "user" {
-				owner = append(owner, m)
-			}
-		}
-		return owner
-	}
+	}}, "")}
+	f.conv = f.create(t, "create", "kicked")
 
-	// The host dies between the message and the close: the reminder is still
-	// open, and the next clicks, from any device and in any mode, find that message.
-	r := shown("renew the certificate")
-	restore := f.refuse(t, "state.sqlite", "BEFORE UPDATE ON reminders")
-	if _, err := kick("kick-lost", r, host.ModeFollowUp); err == nil {
-		t.Fatal("no error")
-	}
-	if state(r) != store.ReminderShown {
-		t.Fatal(state(r))
-	}
-	restore()
+	r := f.shown(t, "renew the certificate")
 	var wg sync.WaitGroup
-	ids := []string{"kick-a", "kick-b", "kick-a", "kick-lost"}
+	ids := []string{"kick-a", "kick-b", "kick-c", "kick-d"}
 	errs := make([]error, len(ids))
 	for i, id := range ids {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = kick(id, r, []string{host.ModeFollowUp, host.ModeSteer}[i%2])
+			_, errs[i] = f.kick(id, r, []string{host.ModeFollowUp, host.ModeSteer}[i%2])
 		}()
 	}
 	wg.Wait()
@@ -235,40 +232,109 @@ func TestKickOffSubmitsOneOwnerMessageAndCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWork(t, f.h, "kick-a", "completed")
-	if got := inputs(); len(got) != 1 || got[0].Text != "Let's do this: renew the certificate" || got[0].Source.Kind != "owner" || state(r) != store.ReminderDone {
-		t.Fatalf("%+v %s", got, state(r))
+	if again, err := f.kick("kick-a", r, host.ModeFollowUp); err != nil || !again.Duplicate {
+		t.Fatal(again, err)
+	}
+	if n, state := f.sent(t, r.Text), f.now(t, r).State; n != 1 || state != store.ReminderDone {
+		t.Fatal(n, state)
 	}
 	mu.Lock()
-	if len(requests) != 1 || !strings.Contains(requests[0], "the owner kicked it off with the message above") {
+	if len(requests) != 1 || !strings.Contains(requests[0], "with Kick off on the reminder you set (id "+r.ID) || strings.Contains(requests[0], "marked it done") {
 		t.Fatalf("%q", requests)
 	}
 	mu.Unlock()
 
 	// An answer given first wins: a stale card sends nothing.
-	r = shown("answered elsewhere")
-	if _, err := f.h.AnswerReminder(ctx, host.ReminderRequest{RequestID: "done", Type: host.CommandReminderDone, ConversationID: conv, ReminderID: r.ID, Revision: r.Revision}); err != nil {
+	r = f.shown(t, "answered elsewhere")
+	if _, err := f.h.AnswerReminder(ctx, host.ReminderRequest{RequestID: "done", Type: host.CommandReminderDone, ConversationID: f.conv, ReminderID: r.ID, Revision: r.Revision}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kick("kick-stale", r, host.ModeFollowUp); !errors.Is(err, host.ErrConflict) {
+	if _, err := f.kick("kick-stale", r, host.ModeFollowUp); !errors.Is(err, host.ErrConflict) {
 		t.Fatal(err)
 	}
 
-	// A refused message leaves the reminder open; the same click works later.
-	r = shown("try twice")
-	refuse := f.refuse(t, "tasks.sqlite", "BEFORE INSERT ON work")
-	if _, err := kick("kick-retry", r, host.ModeSteer); err == nil {
+	// A refused message leaves the reminder open, and a new click works.
+	r = f.shown(t, "try twice")
+	restore := f.refuse(t, "tasks.sqlite", "BEFORE INSERT ON work")
+	if _, err := f.kick("kick-refused", r, host.ModeSteer); err == nil {
 		t.Fatal("no error")
 	}
-	if state(r) != store.ReminderShown {
-		t.Fatal("lost the reminder")
+	restore()
+	if r = f.now(t, r); r.State != store.ReminderShown {
+		t.Fatal(r)
 	}
-	refuse()
-	if _, err := kick("kick-retry", r, host.ModeFollowUp); err != nil {
+	if _, err := f.kick("kick-again", r, host.ModeFollowUp); err != nil {
 		t.Fatal(err)
 	}
-	waitWork(t, f.h, "kick-retry", "completed")
-	if got := inputs(); len(got) != 2 || state(r) != store.ReminderDone {
-		t.Fatalf("%+v %s", got, state(r))
+	waitWork(t, f.h, "kick-again", "completed")
+	if n, state := f.sent(t, r.Text), f.now(t, r).State; n != 1 || state != store.ReminderDone {
+		t.Fatal(n, state)
+	}
+}
+
+// A message lost between the click and history brings the reminder back.
+func TestLostKickOffReopensTheReminder(t *testing.T) {
+	ctx := context.Background()
+	p := &scripted{release: make(chan struct{}), started: make(chan string, 4)}
+	f := kickFixture{fixture: newFixture(t, p, "")}
+	f.conv = f.create(t, "create", "stopped")
+
+	// Stop drops the queued message while another run is active.
+	if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: "busy", ConversationID: f.conv, Text: "block: work"}); err != nil {
+		t.Fatal(err)
+	}
+	<-p.started
+	r := f.shown(t, "dropped before it was stored")
+	if _, err := f.kick("kick-stop", r, host.ModeFollowUp); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.CheckReminders(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.now(t, r); got.State != store.ReminderStarting {
+		t.Fatal("a queued message is not lost:", got)
+	}
+	// No other answer gets between the click and the message.
+	starting := f.now(t, r)
+	for _, revision := range []int64{r.Revision, starting.Revision} {
+		if _, err := f.h.AnswerReminder(ctx, host.ReminderRequest{RequestID: fmt.Sprint("late-", revision), Type: host.CommandReminderSnooze, ConversationID: f.conv, ReminderID: r.ID, Revision: revision, Until: time.Now().Add(time.Hour)}); !errors.Is(err, host.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	if got, err := f.e.Store.CancelReminder(ctx, r.ID); err != nil || got.State != store.ReminderStarting {
+		t.Fatal(got, err)
+	}
+	if _, err := f.h.Stop(ctx, host.StopRequest{RequestID: "stop", ConversationID: f.conv}); err != nil {
+		t.Fatal(err)
+	}
+	// A worker may still be giving the cancelled item back; a later check settles it.
+	for deadline := time.Now().Add(10 * time.Second); f.now(t, r).State == store.ReminderStarting && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if err := f.h.CheckReminders(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.now(t, r); got.State != store.ReminderShown || got.ShownNS != r.ShownNS || f.sent(t, r.Text) != 0 {
+		t.Fatal(got, f.sent(t, r.Text))
+	}
+
+	// The host died after the reservation, before the message was admitted.
+	r = f.now(t, r)
+	if _, err := f.e.Store.KickOffReminder(ctx, f.conv, r.ID, r.Revision, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.CheckReminders(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r = f.now(t, r); r.State != store.ReminderShown {
+		t.Fatal(r)
+	}
+	close(p.release)
+	if _, err := f.kick("kick-last", r, host.ModeFollowUp); err != nil {
+		t.Fatal(err)
+	}
+	waitWork(t, f.h, "kick-last", "completed")
+	if n, state := f.sent(t, r.Text), f.now(t, r).State; n != 1 || state != store.ReminderDone {
+		t.Fatal(n, state)
 	}
 }
 
