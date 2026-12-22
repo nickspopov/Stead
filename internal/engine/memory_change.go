@@ -40,6 +40,20 @@ func digestMemory(text *string) memoryDigest {
 	return sha256.Sum256([]byte(*text))
 }
 
+// memoryStale is a record that matches no text and no missing file.
+var memoryStale = memoryDigest{1}
+
+// staleMemory voids an existing record: the conversation changed a text it
+// had not seen, so an older state that comes back is not what it knows.
+func (e *Engine) staleMemory(id, path string) {
+	s := &e.memorySeen
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.files[memorySeenKey{id, path}]; ok {
+		s.files[memorySeenKey{id, path}] = memoryStale
+	}
+}
+
 // sawMemory records what conversation id knows path to hold; nil is no file.
 func (e *Engine) sawMemory(id, path string, text *string) {
 	s := &e.memorySeen
@@ -77,7 +91,7 @@ func (e *Engine) checkMemorySeen(ctx context.Context, id, path, head string, cur
 		return nil
 	}
 	if current == nil {
-		return fmt.Errorf("%s was deleted (%s). %s, or write it again if it should come back", path, by, redo)
+		return fmt.Errorf("%s was deleted (%s). %s; if the file should come back, write it after that read", path, by, redo)
 	}
 	return fmt.Errorf("%s changed after this conversation last read or wrote it (%s). %s; for a small change use memory.edit or memory.append", path, by, redo)
 }
@@ -150,10 +164,12 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 			unseen = e.checkMemorySeen(ctx, id, path, head, current)
 			return change(current, unseen)
 		})
-		// An edit of a text the conversation has not seen leaves its record
-		// alone: a later whole write must still be refused.
+		// An edit of a text the conversation has not seen is not a reading
+		// of it: a later whole write must still be refused.
 		if err == nil && unseen == nil {
 			e.sawMemory(id, path, &text)
+		} else if err == nil {
+			e.staleMemory(id, path)
 		}
 		content = text
 		return revision, err

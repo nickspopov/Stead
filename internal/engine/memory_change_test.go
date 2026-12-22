@@ -231,6 +231,15 @@ func TestMemoryWriteNeedsTheSeenVersion(t *testing.T) {
 	mustMemory(t, e, "b", "memory.write", write("b's\n"))
 	refused(t, e, "a", "memory.write", write("a's\n"), "changed after")
 
+	// An own edit over unseen text voids the older record, also when that
+	// older state, here a missing file, comes back.
+	back := func(text string) map[string]string { return map[string]string{"path": "back.md", "content": text} }
+	readBeforeWrite(e, "a", "back.md")
+	mustMemory(t, e, "b", "memory.write", back("b1\n"))
+	mustMemory(t, e, "a", "memory.edit", map[string]string{"path": "back.md", "old_str": "b1", "new_str": "B1"})
+	mustMemory(t, e, "b", "memory.delete", map[string]string{"path": "back.md"})
+	refused(t, e, "a", "memory.write", back("a\n"), "was deleted")
+
 	// Two conversations create the same file.
 	fresh := func(text string) map[string]string { return map[string]string{"path": "new.md", "content": text} }
 	mustMemory(t, e, "a", "memory.write", fresh("a\n"))
