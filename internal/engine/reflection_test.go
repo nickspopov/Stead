@@ -246,6 +246,7 @@ func TestReflectionAutoCommitOnePerHomeAndCleanup(t *testing.T) {
 		case <-ctx.Done():
 			return provider.Result{}, ctx.Err()
 		}
+		readBeforeWrite(f.e, r.Conversation, "human.md")
 		if _, err := f.e.capability(ctx, r.Conversation, "memory.write", json.RawMessage(`{"path":"human.md","content":"Owner drinks tea.","message":"reflection(test): tea"}`)); err != nil {
 			return provider.Result{}, err
 		}
@@ -753,6 +754,8 @@ func TestReflectionRetainedChildCannotMutate(t *testing.T) {
 	}
 	for _, call := range []struct{ method, args string }{
 		{"memory.write", `{"path":"bypass.md","content":"must stay off main","message":"x"}`},
+		{"memory.edit", `{"path":"MEMORY.md","old_str":"# Agent memory","new_str":"# x"}`},
+		{"memory.append", `{"path":"MEMORY.md","text":"x"}`},
 		{"memory.delete", `{"path":"MEMORY.md","message":"x"}`},
 	} {
 		if _, err := f.e.capability(ctx, run.Child, call.method, json.RawMessage(call.args)); err == nil {

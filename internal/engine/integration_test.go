@@ -449,6 +449,7 @@ func TestReviewSameCellWriteIsReadAndNextRequestAdvances(t *testing.T) {
 		switch calls {
 		case 1:
 			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("write-and-read", `import stead
+stead.call("memory.read", path="deferred/pinned.md")
 stead.call("memory.write", path="deferred/pinned.md", content="written-new", message="write in current cell")
 print("READ=" + stead.call("memory.read", path="deferred/pinned.md"))
 print("SEARCH=" + str(stead.call("memory.search", query="written-new")))`)}}, nil

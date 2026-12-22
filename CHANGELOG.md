@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- `memory.write` can now be refused, with nothing written. It replaces a whole file, so until now two conversations that worked on the same file at once could silently undo each other's change. A write is accepted when the file is new or still holds the text this conversation last got from `memory.read` or committed itself. If another conversation changed or deleted the file since, the error names the commit; the agent reads the file again in its next step and redoes the change. An existing file the conversation has not read is refused too, root files included, and so is every file until it is read again after the host restarts.
+- `memory.write` refuses a new path that names an existing file on disk, such as `Notes.md` beside `notes.md` on a Mac. Before, both were committed over one disk file and every later memory change failed.
+- The system prompt says when to use the new methods, and that a kernel restart also keeps paths and most standard-library imports. Every conversation therefore writes its prompt cache anew once after the update.
+- The background reflector is told about the new methods.
+- If a Resident changes a file that another conversation changed moments before, its memory update now says so and shows the difference, instead of only "changed by you".
+
+### Added
+
+- `memory.edit(path, old_str, new_str)` replaces one exact, unique piece of text, and `memory.append(path, text)` adds lines at the end or creates the file. Both apply to the file as it is at that moment, so changes others made elsewhere in it stay, and neither needs a `memory.read` first. The limits, the protection of `AGREEMENT.md` and the commit record are those of `memory.write`.
+- `memory.write`, `memory.edit` and `memory.append` return the size of the file in `characters`, and the error for a file that is too long says how long it would be.
+
 ## v0.2.29-alpha
 
 ### Changes by default

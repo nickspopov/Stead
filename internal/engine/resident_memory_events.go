@@ -350,6 +350,10 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 	}
 	for i, f := range changes.Files {
 		writer := e.writerClass(ctx, id, f.Conversation)
+		mine := writer == "you" && !f.Others
+		if writer == "you" && f.Others {
+			writer = "you and another writer"
+		}
 		line := fmt.Sprintf("\n- %s — %s by %s", f.Path, f.Status, writer)
 		if f.Subject != "" {
 			subject, _ := json.Marshal(clipText(f.Subject, 80))
@@ -365,7 +369,7 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 			write("; its text in the snapshot no longer applies")
 			continue
 		}
-		if !content || writer == "you" && !own || room(len(changes.Files)-i-1) < 64 {
+		if !content || mine && !own || room(len(changes.Files)-i-1) < 64 {
 			continue
 		}
 		body, err := e.Memory.ReadAt(ctx, to, f.Path)

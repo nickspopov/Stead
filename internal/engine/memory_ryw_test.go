@@ -20,6 +20,7 @@ func TestMemoryReadYourWritesSameCell(t *testing.T) {
 		t.Fatal(err)
 	}
 	output, _ := memoryTestCell(t, e, id, `import stead
+stead.call("memory.read", path="projects/old.md")
 stead.call("memory.write", path="projects/old.md", content="# Old\n\nnew-token\n")
 stead.call("memory.write", path="projects/new.md", content="# New\n")
 got = stead.call("memory.read", path="projects/old.md")
@@ -120,6 +121,9 @@ func TestMemoryPinIsPerStep(t *testing.T) {
 	writerPin := &memoryPin{view: memory.Pinned(base.Revision)}
 	writer := context.WithValue(ctx, memoryPinKey{}, writerPin)
 	reader := context.WithValue(ctx, memoryPinKey{}, &memoryPin{view: memory.Pinned(base.Revision)})
+	if _, err = e.capability(writer, "owner", "memory.read", json.RawMessage(`{"path":"projects/a.md"}`)); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := e.capability(writer, "owner", "memory.write", json.RawMessage(`{"path":"projects/a.md","content":"# A2\n"}`))
 	if err != nil {
 		t.Fatal(err)

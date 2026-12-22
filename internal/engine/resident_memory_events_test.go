@@ -95,9 +95,10 @@ func memoryCursor(t *testing.T, e *Engine, id string) contextmanager.MemoryCurso
 	return cursor
 }
 
-// foreignWrite commits through the capability, as another conversation's cell does.
+// foreignWrite reads and commits through the capability, as another conversation's cell does.
 func foreignWrite(t *testing.T, e *Engine, writer, path, content string) {
 	t.Helper()
+	readBeforeWrite(e, writer, path)
 	args, _ := json.Marshal(map[string]string{"path": path, "content": content, "message": "edit " + path})
 	if _, err := e.capability(context.Background(), writer, "memory.write", args); err != nil {
 		t.Fatal(err)

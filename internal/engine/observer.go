@@ -86,7 +86,7 @@ const (
 	EventToolFinished       = "tool.finished"
 	EventChildChanged       = "child.changed"
 	EventShellChanged       = "shell.changed"
-	// EventMemoryCommitted covers agent memory.write/memory.delete only, not
+	// EventMemoryCommitted covers agent memory changes (memoryMutations) only, not
 	// compaction commits.
 	EventMemoryCommitted = "memory.committed"
 	EventResidentReply   = "resident.reply"

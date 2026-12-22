@@ -107,6 +107,7 @@ type Engine struct {
 	residentStopMu      sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
 	residentChangedMu   sync.Mutex // order the state read and publication of resident.changed
 	memoryEventsMu      sync.Mutex // the Resident's memory cursor and its rows, resident_memory_events.go
+	memorySeen          memorySeen // what each conversation last read or wrote, memory_change.go
 	// residentVoice holds the cancel funcs of in-flight Resident voice session
 	// requests by conversation; guarded by residentStopMu.
 	residentVoice map[string]map[*int]context.CancelFunc
@@ -1138,26 +1139,13 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		if err == nil && e.Store != nil && ctx.Err() == nil {
 			_ = e.Store.RecordMemoryRead(ctx, a.Path, time.Now())
 		}
-	case "memory.write":
-		if e.Memory == nil {
-			return nil, errors.New("memory unavailable")
+		if text, ok := value.(string); ok && err == nil {
+			e.sawMemory(id, a.Path, &text)
+		} else if errors.Is(err, os.ErrNotExist) {
+			e.sawMemory(id, a.Path, nil)
 		}
-		if strings.TrimSpace(a.Message) == "" {
-			a.Message = "Update agent memory"
-		}
-		if err = e.agreementGuard(ctx, id, method, a.Path); err != nil {
-			return nil, err
-		}
-		var revision string
-		revision, err = pinnedCommit(ctx, func() (string, error) {
-			return e.Memory.WriteAt(ctx, "", a.Path, a.Content, withWriter(a.Message, id))
-		}, func(v memory.View, commit string) memory.View { return v.Wrote(commit, a.Path, a.Content) })
-		if err == nil {
-			e.observe(Event{Kind: EventMemoryCommitted})
-			e.noteMemoryChange(context.WithoutCancel(ctx))
-			err = e.noteReflectorCommit(ctx, id)
-		}
-		value = map[string]string{"revision": revision, "path": a.Path}
+	case "memory.write", "memory.edit", "memory.append":
+		value, err = e.memoryChangeCapability(ctx, id, method, args)
 	case "memory.search":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")
@@ -1184,12 +1172,14 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			return nil, err
 		}
 		_, err = pinnedCommit(ctx, func() (string, error) {
-			return e.Memory.DeleteAt(ctx, "", a.Path, withWriter(a.Message, id))
+			revision, err := e.Memory.DeleteAt(ctx, "", a.Path, withWriter(a.Message, id))
+			if err == nil {
+				e.sawMemory(id, a.Path, nil)
+			}
+			return revision, err
 		}, func(v memory.View, commit string) memory.View { return v.Deleted(commit, a.Path) })
 		if err == nil {
-			e.observe(Event{Kind: EventMemoryCommitted})
-			e.noteMemoryChange(context.WithoutCancel(ctx))
-			err = e.noteReflectorCommit(ctx, id)
+			err = e.memoryCommitted(ctx, id)
 		}
 		value = "committed"
 	case "memory.log":

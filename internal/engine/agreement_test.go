@@ -11,7 +11,17 @@ import (
 )
 
 func agreementCall(e *Engine, id, method, path string) error {
-	args, _ := json.Marshal(map[string]string{"path": path, "content": "# Agreement\n\nSYNTHETIC\n"})
+	call := map[string]string{"path": path}
+	switch method {
+	case "memory.write":
+		readBeforeWrite(e, id, path)
+		call["content"] = "# Agreement\n\nSYNTHETIC\n"
+	case "memory.edit":
+		call["old_str"], call["new_str"] = "SYNTHETIC", "SYNTHETIC EDIT"
+	case "memory.append":
+		call["text"] = "SYNTHETIC LINE"
+	}
+	args, _ := json.Marshal(call)
 	_, err := e.capability(context.Background(), id, method, args)
 	return err
 }
@@ -60,8 +70,10 @@ func TestAgreementAttachedOnlyActiveResidentEdits(t *testing.T) {
 	ctx := context.Background()
 	e, _, root := memoryModeEngine(t)
 	resident := agreementResident(t, e, true)
-	if err := agreementCall(e, resident, "memory.write", "AGREEMENT.md"); err != nil {
-		t.Fatal(err)
+	for _, method := range []string{"memory.write", "memory.edit", "memory.append"} {
+		if err := agreementCall(e, resident, method, "AGREEMENT.md"); err != nil {
+			t.Fatal(method, err)
+		}
 	}
 	callers := map[string]string{
 		"ordinary root":         root,
@@ -75,7 +87,7 @@ func TestAgreementAttachedOnlyActiveResidentEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, id := range callers {
-		for _, method := range []string{"memory.write", "memory.delete"} {
+		for _, method := range memoryMutations {
 			for _, path := range []string{"AGREEMENT.md", "agreement.md", "Agreement.MD"} {
 				if err := agreementCall(e, id, method, path); err == nil || !strings.Contains(err.Error(), "only by the active Resident") {
 					t.Errorf("%s %s %s: %v", name, method, path, err)
@@ -98,7 +110,7 @@ func TestAgreementAttachedOnlyActiveResidentEdits(t *testing.T) {
 			t.Errorf("%s nested write: %v", name, err)
 		}
 	}
-	for _, method := range []string{"memory.write", "memory.delete"} {
+	for _, method := range memoryMutations {
 		if err := agreementCall(e, resident, method, "agreement.md"); err == nil || !strings.Contains(err.Error(), "exactly AGREEMENT.md") {
 			t.Errorf("Resident %s case variant: %v", method, err)
 		}
@@ -114,7 +126,7 @@ func TestAgreementAttachedOnlyActiveResidentEdits(t *testing.T) {
 		if err := e.Store.TransitionResident(ctx, resident, 1, from, to); err != nil {
 			t.Fatal(err)
 		}
-		for _, method := range []string{"memory.write", "memory.delete"} {
+		for _, method := range memoryMutations {
 			if err := agreementCall(e, resident, method, "AGREEMENT.md"); err == nil || !strings.Contains(err.Error(), "only by the active Resident") {
 				t.Errorf("Resident %s %s: %v", to, method, err)
 			}

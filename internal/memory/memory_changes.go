@@ -19,6 +19,8 @@ type FileChange struct {
 	// touched Path: its ConversationTrailer (empty when it has none) and the
 	// first line of its message.
 	Conversation, Subject string
+	// Others is set when a different writer also touched Path in from..to.
+	Others bool
 }
 
 // Root reports whether the file is shown whole in the snapshot.
@@ -98,29 +100,41 @@ func (m *Memory) ChangesAt(ctx context.Context, from, to string) (Changes, error
 	}
 	for i, c := range changes.Files {
 		a := authors[c.Path]
-		changes.Files[i].Conversation, changes.Files[i].Subject = a[0], a[1]
+		changes.Files[i].Conversation, changes.Files[i].Subject, changes.Files[i].Others = a.conversation, a.subject, a.others
 	}
 	return changes, nil
 }
 
-// authors maps each path touched in from..to to the trailer and subject of
-// the newest commit that touched it.
-func (m *Memory) authors(ctx context.Context, from, to string) (map[string][2]string, error) {
+// author is the trailer and subject of the newest commit that touched a path.
+type author struct {
+	conversation, subject string
+	others                bool // an older commit has another trailer
+}
+
+// authors maps each path touched in from..to to its author.
+func (m *Memory) authors(ctx context.Context, from, to string) (map[string]author, error) {
 	out, err := m.command(ctx, nil, nil, "log", "-z", "--no-renames", "--name-only",
 		"--format=%x1e%s%x1f%(trailers:key="+ConversationTrailer+",valueonly,separator=%x2c)%x1f", from+".."+to)
 	if err != nil {
 		return nil, err
 	}
-	authors := map[string][2]string{}
+	authors := map[string]author{}
 	for _, record := range strings.Split(out, "\x1e") {
 		fields := strings.SplitN(record, "\x1f", 3)
 		if len(fields) != 3 {
 			continue
 		}
 		for _, path := range strings.Split(strings.TrimLeft(fields[2], "\x00\n"), "\x00") {
-			if _, seen := authors[path]; path != "" && !seen {
-				authors[path] = [2]string{strings.TrimSpace(fields[1]), fields[0]}
+			if path == "" {
+				continue
 			}
+			conversation := strings.TrimSpace(fields[1])
+			a, seen := authors[path]
+			if !seen {
+				a = author{conversation: conversation, subject: fields[0]}
+			}
+			a.others = a.others || a.conversation != conversation
+			authors[path] = a
 		}
 	}
 	return authors, nil

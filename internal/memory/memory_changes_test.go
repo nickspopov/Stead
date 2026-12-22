@@ -121,6 +121,9 @@ func TestChangesAtNamesTheNewestWriterAndDiffAtShowsHunks(t *testing.T) {
 	if got := listed(changes); got != "persona.md changed conv-bsecond|notes/x.md new manual|" {
 		t.Fatalf("changes %s", got)
 	}
+	if !changes.Files[0].Others || changes.Files[1].Others {
+		t.Fatalf("other writers %+v", changes.Files)
+	}
 	diff, err := m.DiffAt(ctx, base.Revision, current.Revision, "persona.md")
 	if err != nil || !strings.HasPrefix(diff, "@@") || !strings.Contains(diff, "+SECOND\n") || strings.Contains(diff, "diff --git") {
 		t.Fatalf("diff %q %v", diff, err)

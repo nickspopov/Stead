@@ -320,8 +320,8 @@ func validContent(path, content string) error {
 	if len(content) > MaxBlobBytes {
 		return fmt.Errorf("memory file %s exceeds %d byte safety cap", path, MaxBlobBytes)
 	}
-	if utf8.RuneCountInString(content) > MaxFileChars {
-		return fmt.Errorf("memory file %s exceeds %d characters", path, MaxFileChars)
+	if n := utf8.RuneCountInString(content); n > MaxFileChars {
+		return fmt.Errorf("memory file %s exceeds %d characters (%d)", path, MaxFileChars, n)
 	}
 	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
 		return fmt.Errorf("memory file %s must be UTF-8 text without NUL", path)
@@ -600,6 +600,67 @@ func (m *Memory) WriteAt(ctx context.Context, baseRevision, path, content, messa
 		return "", ErrConflict
 	}
 	return m.commit(ctx, current, map[string]string{path: content}, nil, message)
+}
+
+// Update commits what change makes of path's current text, under the writer
+// lock, and returns the new text. current is nil when the file does not
+// exist; an error from change commits nothing.
+func (m *Memory) Update(ctx context.Context, path, message string, change func(current *string) (string, error)) (revision, content string, err error) {
+	if err = validPath(path); err != nil {
+		return "", "", err
+	}
+	if strings.TrimSpace(message) == "" || strings.ContainsRune(message, 0) || len(message) > 4096 {
+		return "", "", errors.New("commit message must be nonempty and at most 4096 bytes")
+	}
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer unlock()
+	head, err := m.revision(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	entries, err := m.entries(ctx, head)
+	if err != nil {
+		return "", "", err
+	}
+	var current *string
+	for _, e := range entries {
+		if e.path == path {
+			text, err := m.blob(ctx, e.oid)
+			if err != nil {
+				return "", "", err
+			}
+			current = &text
+		}
+	}
+	if current == nil {
+		if err = m.checkAlias(entries, path); err != nil {
+			return "", "", err
+		}
+	}
+	if content, err = change(current); err != nil {
+		return "", "", err
+	}
+	revision, err = m.commit(ctx, head, map[string]string{path: content}, nil, message)
+	return revision, content, err
+}
+
+// checkAlias refuses a new path that names an existing file's place on disk,
+// as a case variant does on a case-insensitive volume: Git would hold two
+// files over one, and the worktree would stay dirty and block every write.
+func (m *Memory) checkAlias(entries []entry, path string) error {
+	target, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(path)))
+	if err != nil {
+		return nil // free, or checkFilePath reports it at commit
+	}
+	for _, e := range entries {
+		if info, err := os.Lstat(filepath.Join(m.root, filepath.FromSlash(e.path))); err == nil && os.SameFile(target, info) {
+			return fmt.Errorf("memory path %s is the existing file %s on this disk; use that exact path", path, e.path)
+		}
+	}
+	return nil
 }
 
 // CommitAt atomically writes files and removes existing paths on top of

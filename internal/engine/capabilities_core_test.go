@@ -98,7 +98,7 @@ func TestCoreCapabilityArgumentShapes(t *testing.T) {
 		"runtime.info": {}, "models.list": {}, "kernel.checkpoint": {},
 		"context.inspect": {}, "context.compact": {"instructions"}, "context.status": {}, "context.dump": {}, "session.notes.read": {},
 		"memory.stats": {"limit", "offset"}, "memory.read": {"path"}, "memory.search": {"query"}, "recall.search": {"query", "scope", "limit", "source", "from_id", "through", "casefold", "page"}, "recall.read": {"message_id", "through", "before", "after", "offset", "max_bytes"}, "recall.summaries": {"conversation", "from", "offset", "since", "until", "level", "max_bytes"}, "memory.log": {"path", "limit"},
-		"memory.write": {"path", "content", "message"}, "memory.delete": {"path", "message"},
+		"memory.write": {"path", "content", "message"}, "memory.edit": {"path", "old_str", "new_str", "message"}, "memory.append": {"path", "text", "message"}, "memory.delete": {"path", "message"},
 		"session.notes.write": {"content"}, "agents.spawn": {"name", "prompt", "provider", "model", "thinking", "role", "cwd", "memory", "cache_retention"},
 		"jobs.cancel_occurrence": {"occurrence_id"},
 		"agents.collect":         {"targets", "timeout_ms"},

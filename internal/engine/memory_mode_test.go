@@ -107,6 +107,8 @@ func TestSpawnMemoryNoneHidesMemoryFromPromptAndCapabilities(t *testing.T) {
 		"memory.stats":  `{}`,
 		"memory.search": `{"query":"ROOT"}`,
 		"memory.write":  `{"path":"x.md","content":"# X\n"}`,
+		"memory.edit":   `{"path":"facts.md","old_str":"a","new_str":"b"}`,
+		"memory.append": `{"path":"facts.md","text":"x"}`,
 		"memory.delete": `{"path":"facts.md"}`,
 		"memory.log":    `{}`,
 		"recall.search": `{"query":"go"}`,
