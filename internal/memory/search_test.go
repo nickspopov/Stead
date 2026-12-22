@@ -206,6 +206,15 @@ func TestSearchClipsLongLinesAroundMatches(t *testing.T) {
 	}
 }
 
+func TestSearchCountsOverlappingPhrases(t *testing.T) {
+	m := fresh(t)
+	revision := searchSeed(t, m, map[string]string{"a.md": strings.Repeat("zz\n", 8)})
+	matches, err := m.SearchAt(context.Background(), revision, "\"zz\nzz\"")
+	if err != nil || searchPlain(matches) != "a.md [zz\nzz] 1,2,3,4,5 +2" {
+		t.Fatalf("%v\n%s", err, searchPlain(matches))
+	}
+}
+
 func TestSearchShowsEveryTermOfLongLines(t *testing.T) {
 	m := fresh(t)
 	dots := func(n int) string { return strings.Repeat(".", n) }

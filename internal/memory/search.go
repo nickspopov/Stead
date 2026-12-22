@@ -231,6 +231,10 @@ func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines i
 			hits[line] = append(hits[line], hit{t, at, at + length})
 			from += i + len(term.lower)
 			at += length
+			// A phrase over several lines may start again in each of them.
+			if line+1 < len(starts) {
+				from = min(from, starts[line+1])
+			}
 		}
 	}
 	for number, text := range strings.Split(content, "\n") {
