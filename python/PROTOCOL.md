@@ -17,8 +17,8 @@ Requests and terminal replies:
 {"id":1,"method":"execute","code":"x = 40\nx + 2"}
 {"id":1,"result":{"stdout":"","stderr":"","value":"42","error":""}}
 {"id":2,"method":"save"}
-{"id":2,"checkpoint":{"version":1,"variables":{"x":40,"_":42},"bindings":{"Path":{"module":"pathlib","name":"Path"}},"omitted":["stead"]}}
-{"id":3,"method":"restore","checkpoint":{"version":1,"variables":{"x":40},"bindings":{"Path":{"module":"pathlib","name":"Path"}},"omitted":[]}}
+{"id":2,"checkpoint":{"version":1,"variables":{"x":40,"_":42},"bindings":{"dumps":{"module":"json","name":"dumps"}},"omitted":["stead"]}}
+{"id":3,"method":"restore","checkpoint":{"version":1,"variables":{"x":40},"bindings":{"dumps":{"module":"json","name":"dumps"}},"omitted":[]}}
 {"id":3,"restored":true,"unbound":[]}
 ```
 
@@ -43,10 +43,10 @@ Format: version 1, `variables` map of JSON data, `omitted` array of names. A che
 The optional `bindings` map describes names that restore can bind to the same thing again:
 
 - `{"module":"urllib","submodules":["urllib.error","urllib.parse"]}`: a standard-library module; a package lists its loaded submodules.
-- `{"module":"pathlib","name":"Path"}`: a class or function that is an attribute of a standard-library module.
+- `{"module":"json","name":"dumps"}`: a class or function that its defining standard-library module holds under its own name. The module is the one the object names, so `Path` is `pathlib._local` in Python 3.13.
 - `{"path":"/srv","type":"PosixPath"}`: a `PosixPath`, `PurePosixPath` or `PureWindowsPath`.
 
-A module counts as standard library when its name is in `sys.stdlib_module_names` and it was loaded from the interpreter's own library; a local file or replacement with such a name is omitted. Everything else that is not plain data is omitted too, including third-party modules, instances such as `os.environ`, bound methods such as `random.choice`, cached functions such as `urllib.parse.urlsplit`, and paths inside containers. Restore imports standard-library modules only and never runs saved source. A binding that this Python cannot provide, or of an unknown form, costs only that name: `unbound` returns it. State inside modules is not saved.
+A module counts as standard library when its name is in `sys.stdlib_module_names` and it was loaded from the interpreter's own library; a local file or replacement with such a name is omitted. So are `__main__` modules and `antigravity`, which act when imported. Everything else that is not plain data is omitted too, including third-party modules, instances such as `os.environ`, bound methods such as `random.choice`, cached functions such as `urllib.parse.urlsplit`, and paths inside containers. Restore finds modules only in the interpreter's own library, never runs saved source, and binds a value only if it matches its description. A binding that this Python cannot provide, or of an unknown form, costs only that name: `unbound` returns it. A reserved name, or one that is also in `variables`, rejects the checkpoint, as for variables. State inside modules is not saved.
 
 The version stays 1: a Stead without `bindings` ignores the field and restores the variables; one that has it accepts checkpoints without it.
 

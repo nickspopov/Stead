@@ -43,7 +43,7 @@ func requireEvicted(t *testing.T, ctx context.Context, e *Engine, ids []string, 
 }
 
 func TestRecentKernelsOutliveABreak(t *testing.T) {
-	e, ctx := recentEngine(t, RecentKernels+2)
+	e, ctx := recentEngine(t, 10)
 	var ids []string
 	for i := range RecentKernels + 2 {
 		id := fmt.Sprintf("root-%02d", i)
@@ -56,19 +56,19 @@ func TestRecentKernelsOutliveABreak(t *testing.T) {
 	busy.gate <- struct{}{}
 	_, err := e.EvictIdleKernels(ctx)
 	<-busy.gate
-	if err != nil || !lifecycleResident(e, ids[RecentKernels]) || lifecycleResident(e, ids[RecentKernels+1]) {
+	if err != nil || !lifecycleResident(e, ids[8]) || lifecycleResident(e, ids[9]) {
 		t.Fatalf("a running conversation took a place: %v", err)
 	}
-	requireEvicted(t, ctx, e, ids, ids[RecentKernels], ids[RecentKernels+1])
+	requireEvicted(t, ctx, e, ids, ids[8], ids[9])
 
-	lifecycleAge(e, ids[3], RecentKernelIdleTimeout-time.Minute)
-	requireEvicted(t, ctx, e, ids, ids[RecentKernels], ids[RecentKernels+1])
-	lifecycleAge(e, ids[3], RecentKernelIdleTimeout+time.Second)
-	requireEvicted(t, ctx, e, ids, ids[3], ids[RecentKernels], ids[RecentKernels+1])
+	lifecycleAge(e, ids[3], 4*time.Hour-time.Minute)
+	requireEvicted(t, ctx, e, ids, ids[8], ids[9])
+	lifecycleAge(e, ids[3], 4*time.Hour+time.Second)
+	requireEvicted(t, ctx, e, ids, ids[3], ids[8], ids[9])
 }
 
 func TestSubagentKernelsTakeNoRecentPlace(t *testing.T) {
-	e, ctx := recentEngine(t, 3)
+	e, ctx := recentEngine(t, 9)
 	parent, err := e.StartConversation(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -77,11 +77,14 @@ func TestSubagentKernelsTakeNoRecentPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{parent, child.ID}
+	ids := []string{child.ID, parent}
+	for i := range 7 {
+		ids = append(ids, fmt.Sprintf("root-%d", i))
+	}
 	for _, id := range ids {
 		lifecycleCell(t, ctx, e, id, "value = 1")
+		lifecycleAge(e, id, 2*time.Hour)
 	}
-	lifecycleAge(e, parent, 2*time.Hour)
 	lifecycleAge(e, child.ID, 29*time.Minute)
 	requireEvicted(t, ctx, e, ids)
 	lifecycleAge(e, child.ID, 31*time.Minute)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -92,6 +93,8 @@ func TestCheckpointOmitsNearMatches(t *testing.T) {
 		"replaced function":        "import time, functools\n@functools.wraps(time.sleep)\ndef lost(s): pass\ntime.sleep = lost",
 		"replaced python function": "import textwrap, functools\n@functools.wraps(textwrap.dedent)\ndef lost(s): pass\ntextwrap.dedent = lost",
 		"replaced class":           "import datetime\nclass lost(datetime.datetime): pass\ndatetime.datetime = lost",
+		"stale module":             "import sys, colorsys as lost; del sys.modules['colorsys']; import colorsys",
+		"program module":           "import sqlite3.__main__ as lost",
 		"stale function":           "import json, importlib\nfrom json import dumps as lost\nimportlib.reload(json)",
 		"user function":            "def lost(): pass",
 		"path subclass":            "import pathlib\nclass P(pathlib.PosixPath): pass\nlost = P('/a')",
@@ -122,12 +125,23 @@ class Lying:
     @property
     def __class__(self): raise AssertionError('hook')
     def __getattr__(self, name): raise AssertionError('hook')
-lying = Lying()`)
+lying = Lying()
+class Equal(type):
+    def __eq__(cls, other): raise RuntimeError('hook')
+    def __hash__(cls): raise RuntimeError('hook')
+class Compared(metaclass=Equal): pass
+compared = Compared()
+import pathlib
+unset = pathlib.PosixPath.__new__(pathlib.PosixPath)
+space = {'__builtins__': __builtins__}
+exec('class bare: pass', space)
+bare = space['bare']
+del space`)
 	checkpoint, err := k.Save(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"Meta", "Hooked", "Lying", "lying"} {
+	for _, name := range []string{"Meta", "Hooked", "Lying", "lying", "Equal", "Compared", "compared", "unset", "bare"} {
 		if !slices.Contains(checkpoint.Omitted, name) {
 			t.Fatalf("%s not omitted: %+v", name, checkpoint)
 		}
@@ -145,15 +159,19 @@ func TestRestoreReportsWhatItCannotBind(t *testing.T) {
 		"foreign":   json.RawMessage(`{"module":"stead_client.skill_loader"}`),
 		"newer":     json.RawMessage(`{"source":"open('` + marker + `','w')"}`),
 		"malformed": json.RawMessage(`[1]`),
+		"instance":  json.RawMessage(`{"module":"os","name":"environ"}`),
+		"method":    json.RawMessage(`{"module":"random","name":"choice"}`),
+		"alias":     json.RawMessage(`{"module":"multiprocessing","name":"Pool"}`),
+		"program":   json.RawMessage(`{"module":"unittest.__main__"}`),
 		"badpath":   json.RawMessage(`{"path":"/a","type":"Path"}`),
 	}
 	k := startKernel(t)
 	unbound, err := k.Restore(context.Background(), Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"x": json.RawMessage("1")}, Bindings: bindings, Omitted: []string{}})
 	slices.Sort(unbound)
-	if err != nil || !slices.Equal(unbound, []string{"badpath", "foreign", "gone", "malformed", "newer", "removed"}) {
+	if err != nil || !slices.Equal(unbound, []string{"alias", "badpath", "foreign", "gone", "instance", "malformed", "method", "newer", "program", "removed"}) {
 		t.Fatalf("unbound %v, %v", unbound, err)
 	}
-	mustRun(t, k, "assert x == 1 and json.loads('2') == 2\nassert not {'gone', 'removed', 'foreign', 'newer', 'malformed', 'badpath'} & set(globals())")
+	mustRun(t, k, "assert x == 1 and json.loads('2') == 2\nassert not {'gone', 'removed', 'foreign', 'newer', 'malformed', 'badpath', 'instance', 'method', 'alias', 'program'} & set(globals())\nimport sys\nassert 'unittest' not in sys.modules")
 	if _, err = os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("saved source ran: %v", err)
 	}
@@ -165,5 +183,41 @@ func TestRestoreReportsWhatItCannotBind(t *testing.T) {
 			t.Fatalf("binding %q accepted", name)
 		}
 		mustRun(t, k, "assert 'x' not in globals()")
+	}
+}
+
+// A patched attribute of another module must not decide what comes back.
+func TestCheckpointBindsTheDefiningModule(t *testing.T) {
+	k := startKernel(t)
+	mustRun(t, k, "import multiprocessing, multiprocessing.pool, re\nmultiprocessing.Pool = pool = multiprocessing.pool.Pool\nre.compile = inner = re._compiler.compile")
+	fresh, _ := reopen(t, k)
+	mustRun(t, fresh, "import multiprocessing.pool, re\nassert pool is multiprocessing.pool.Pool and inner is re._compiler.compile and re.compile is not inner")
+}
+
+// An installed package under the name of a missing standard module must not run.
+func TestRestoreImportsOnlyTheStandardLibrary(t *testing.T) {
+	directory := t.TempDir()
+	marker := filepath.Join(directory, "ran")
+	if err := os.WriteFile(filepath.Join(directory, "colorsys.py"), []byte("open("+strconv.Quote(marker)+", 'w').close()\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("../../python/stead_repl.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := fmt.Sprintf(`import sys
+sys.path.insert(0, %q)
+import importlib.util
+spec = importlib.util.spec_from_file_location('repl', %[2]q)
+repl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(repl)
+sys.modules.pop('colorsys', None)
+before = sys.path[:], sys.meta_path[:]
+with repl.only_stdlib_imports():
+    module = repl.resolve({'module': 'colorsys'})
+assert module.__file__.startswith(repl.STDLIB) and before == (sys.path, sys.meta_path)`, directory, script)
+	mustRun(t, startKernel(t), code)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a substitute module ran: %v", err)
 	}
 }

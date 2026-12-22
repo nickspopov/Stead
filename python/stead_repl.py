@@ -4,6 +4,7 @@
 import __future__
 import ast
 import asyncio
+import contextlib
 import contextvars
 from collections import deque
 import inspect
@@ -112,11 +113,12 @@ def supported_data(value, ancestors=None, depth=0):
     if depth > MAX_DATA_DEPTH:
         return False
     kind = type(value)
-    if kind in (type(None), bool, int, str):
+    # Identity, because a metaclass can hook equality.
+    if value is None or kind is str or kind is int or kind is bool:
         return True
     if kind is float:
         return math.isfinite(value)
-    if kind not in (list, dict):
+    if kind is not list and kind is not dict:
         return False
     ancestors = set() if ancestors is None else ancestors
     if id(value) in ancestors:
@@ -136,32 +138,39 @@ def json_bytes(value):
 
 
 STDLIB = os.path.dirname(os.__file__)
-PATH_KINDS = {kind.__name__: kind for kind in (pathlib.PosixPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)}
+PATH_KINDS = (pathlib.PosixPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)
+
+
+def in_stdlib(path):
+    if not (path + os.sep).startswith(STDLIB + os.sep):
+        return False
+    parts = path[len(STDLIB):].split(os.sep)
+    return "site-packages" not in parts and "dist-packages" not in parts
+
+
+def stdlib_name(name):
+    """Report whether importing name again is harmless: __main__ modules run
+    programs and antigravity opens a browser window."""
+    return (type(name) is str and name.partition(".")[0] in sys.stdlib_module_names
+            and name != "antigravity" and name.rpartition(".")[2] != "__main__")
 
 
 def stdlib_module(name):
     """Return the loaded module called name if it is the standard library's own, else None."""
-    module = sys.modules.get(name)
-    # Importing antigravity opens a browser window.
-    if (type(module) is not types.ModuleType or name == "antigravity"
-            or name.partition(".")[0] not in sys.stdlib_module_names):
+    module = sys.modules.get(name) if stdlib_name(name) else None
+    if type(module) is not types.ModuleType:
         return None
     # A local file or an injected module can carry a standard-library name.
     spec = vars(module).get("__spec__")
     origin = spec.origin if type(spec) is importlib.machinery.ModuleSpec else None
     if type(origin) is not str:
         return None
-    if origin in ("built-in", "frozen"):
-        return module
-    if not origin.startswith(STDLIB + os.sep):
-        return None
-    installed = origin[len(STDLIB):].split(os.sep)
-    return None if "site-packages" in installed or "dist-packages" in installed else module
+    return module if origin in ("built-in", "frozen") or in_stdlib(origin) else None
 
 
 def module_binding(module):
     name = vars(module).get("__name__")
-    if type(name) is not str or stdlib_module(name) is not module:
+    if stdlib_module(name) is not module:
         return None
     if "__path__" not in vars(module):
         return {"module": name}
@@ -178,51 +187,61 @@ def object_binding(value):
     if issubclass(kind, type):
         # Plain descriptors, because a metaclass can hook attribute access.
         module, name = (type.__dict__[key].__get__(value) for key in ("__module__", "__qualname__"))
-    elif kind in (types.FunctionType, types.BuiltinFunctionType):
+    elif kind is types.FunctionType or kind is types.BuiltinFunctionType:
         module, name = value.__module__, value.__name__
     else:
         return None
-    if type(module) is not str or type(name) is not str or stdlib_module(module) is None:
+    # Only the defining module: another one may hold the object under a patched name.
+    owner = stdlib_module(module)
+    if owner is None or type(name) is not str or vars(owner).get(name) is not value:
         return None
     # functools.wraps gives a replacement the names of the original, but not its globals.
-    if kind is types.FunctionType and value.__globals__ is not vars(sys.modules[module]):
+    if kind is types.FunctionType and value.__globals__ is not vars(owner):
         return None
-    # Prefer the public package: pathlib.Path rather than pathlib._local.Path.
-    parts = module.split(".")
-    for end in range(1, len(parts) + 1):
-        owner = stdlib_module(".".join(parts[:end]))
-        if owner is not None and vars(owner).get(name) is value:
-            return {"module": ".".join(parts[:end]), "name": name}
-    return None
+    return {"module": module, "name": name}
 
 
 def binding(value):
     """Describe a standard-library import or a pathlib path so that resolve() returns
-    the same thing in a fresh process, or return None. Runs no user code."""
+    the same thing in a fresh process, or return None."""
     kind = type(value)
     if kind is types.ModuleType:
         return module_binding(value)
-    if kind in PATH_KINDS.values():
-        text = str(value)
-        return {"path": text, "type": kind.__name__} if kind(text).parts == value.parts else None
+    if any(kind is known for known in PATH_KINDS):
+        return {"path": str(value), "type": kind.__name__}
     return object_binding(value)
 
 
 def resolve(saved):
     """Return the value that binding() described; raise if this Python cannot provide it."""
-    if type(saved) is dict and set(saved) == {"path", "type"} and type(saved["path"]) is str:
-        return PATH_KINDS[saved["type"]](saved["path"])
-    if type(saved) is not dict or set(saved) not in ({"module"}, {"module", "submodules"}, {"module", "name"}):
-        raise ValueError("unknown binding")
-    for name in (saved["module"], *saved.get("submodules", ())):
-        # Check the name first: only standard-library code may run here.
-        if name.partition(".")[0] not in sys.stdlib_module_names or name == "antigravity":
+    if "path" in saved:
+        value = {kind.__name__: kind for kind in PATH_KINDS}[saved["type"]](saved["path"])
+    else:
+        names = [saved["module"], *saved.get("submodules", ())]
+        if not all(stdlib_name(name) for name in names):
             raise ValueError("not a standard-library module")
-        importlib.import_module(name)
-        if stdlib_module(name) is None:
-            raise ValueError("not a standard-library module")
-    module = sys.modules[saved["module"]]
-    return getattr(module, saved["name"]) if "name" in saved else module
+        for name in names:
+            importlib.import_module(name)
+        value = vars(sys.modules[names[0]])[saved["name"]] if "name" in saved else sys.modules[names[0]]
+    # A package may have loaded more submodules by now; anything else must match.
+    found = binding(value)
+    if found is None or {**found, "submodules": None} != {**saved, "submodules": None}:
+        raise ValueError("not the saved object")
+    return value
+
+
+@contextlib.contextmanager
+def only_stdlib_imports():
+    """Let imports find nothing but the interpreter's own library: a package
+    installed under the name of a missing module must not run."""
+    path, finders = sys.path[:], sys.meta_path[:]
+    sys.path[:] = [entry for entry in path if in_stdlib(entry)]
+    sys.meta_path[:] = [importlib.machinery.BuiltinImporter, importlib.machinery.FrozenImporter,
+                        importlib.machinery.PathFinder]
+    try:
+        yield
+    finally:
+        sys.path[:], sys.meta_path[:] = path, finders
 
 
 class HostBridge:
@@ -443,7 +462,11 @@ class Session:
             target, encoded = variables, None
             if name != "stead" and name.isidentifier():
                 if not supported_data(value):
-                    target, value = bindings, binding(value)
+                    target = bindings
+                    try:
+                        value = binding(value)
+                    except Exception:  # an odd object costs its own name, not the worker
+                        value = None
                 if target is variables or value is not None:
                     try:
                         encoded = json_bytes(value)
@@ -484,12 +507,13 @@ class Session:
                     or name in checkpoint["variables"]):
                 raise ValueError("unsupported checkpoint binding")
         bound, unbound = {}, []
-        for name, saved in bindings.items():
-            # Another Python version may lack a module; that costs one name, not the kernel.
-            try:
-                bound[name] = resolve(saved)
-            except Exception:
-                unbound.append(name)
+        with only_stdlib_imports():
+            for name, saved in bindings.items():
+                # Another Python version may lack a module; that costs one name, not the kernel.
+                try:
+                    bound[name] = resolve(saved)
+                except (Exception, SystemExit):
+                    unbound.append(name)
         self.namespace.update(checkpoint["variables"])
         self.namespace.update(bound)
         self.used = True
