@@ -14,7 +14,7 @@
 ### Added
 
 - `install.sh` installs and updates Stead on Apple silicon Macs with one command, from a published or a local archive, without Homebrew, Go, npm or uv. An existing agent root is only changed through `stead-service switch`, with its backup and automatic return.
-- `scripts/build-release` builds the self-contained archive with its own Node and Python, pinned in `scripts/runtimes.json`.
+- `scripts/build-release` builds the self-contained archive with its own Node and Python, pinned in `scripts/runtimes.json`. Without these two a release is 66 MB instead of 185: only the files a running Stead reads, only the npm packages the provider bridge imports, and programs without debug symbols. Stack traces stay readable.
 - `stead host start|stop|restart|uninstall` control the background service of a root. `uninstall` removes only the service.
 - `stead auth status --json`.
 

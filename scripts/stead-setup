@@ -288,7 +288,12 @@ def update(root, release, config, edits, lock):
             reverted = json.loads(job.receipt_path.read_text()).get("reverted")
         except (OSError, ValueError):
             reverted = False
-        raise Stop(f"The update failed. {f'Stead is back on {before}.' if reverted else 'The old version did not come back by itself; try: stead host start'} Log: {job.log_path}")
+        try:
+            if reverted:
+                wait_ready(root)  # launchd waits 10 seconds between two starts
+        except Stop:
+            reverted = False
+        raise Stop(f"The update failed. {f'Stead is back on {before}.' if reverted else f'The old version did not come back by itself; try: {stead_command()} host start'} Log: {job.log_path}")
     for warning in json.loads(job.receipt_path.read_text()).get("entry_point_warnings", []):
         say("Note:", warning)
     return wait_ready(root)

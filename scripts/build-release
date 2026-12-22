@@ -27,6 +27,15 @@ import urllib.request
 REPO = Path(__file__).resolve().parent.parent
 NAME = "stead-macos-arm64.tar.gz"
 
+# What a running Stead reads from its release, and the documents that belong to it. Nothing else is packed.
+FILES = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/agent-api.md", "third_party/wails/v2/LICENSE",
+         "scripts/stead-service", "scripts/stead-setup", "python/stead_repl.py", "python/stead_client", "desktop/frontend/dist",
+         "provider/package.json", "provider/auth-lock.py", *(f"provider/{name}.mjs" for name in ("bridge", "core", "auth", "login", "pi", "video"))]
+# The npm packages that bridge.mjs and login.mjs import, directly or through each other. The rest of the lock file
+# serves providers that Stead does not offer. check_release runs the provider tests against exactly these.
+PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-schema", "@earendil-works/pi-telemetry", "@anthropic-ai/sdk", "openai",
+            "partial-json", "standardwebhooks", "@stablelib/base64", "fast-sha256"]
+
 
 def run(*command, cwd=REPO, **options):
     return subprocess.run([str(c) for c in command], cwd=cwd, check=True, text=True, **options)
@@ -74,7 +83,7 @@ def add_runtimes(release, pins, cache, work):
     shutil.copy2(fetch(pins["python-licenses"], cache), python / "LICENSES.rst")
     if output(node / "bin/node", "--version") != "v" + pins["node"]["version"]:
         raise SystemExit("the Node archive holds another version than the runtimes file says")
-    if output(python / "bin/python3.13", "-c", "import platform; print(platform.python_version())") != pins["python"]["version"].split("+")[0]:
+    if output(python / "bin/python3.13", "-B", "-c", "import platform; print(platform.python_version())") != pins["python"]["version"].split("+")[0]:
         raise SystemExit("the Python archive holds another version than the runtimes file says")
 
 
@@ -91,7 +100,53 @@ def node_modules(package, worktree):
     wrong += [name for name in installed if name not in locked]
     if wrong:
         raise SystemExit(f"{source} differs from package-lock.json ({', '.join(wrong[:3])}); run npm ci --ignore-scripts in {package}/")
-    run("cp", "-cR", source, worktree / package / "node_modules")
+    return source
+
+
+def add_packages(source, release):
+    """Copy PACKAGES without type declarations, their sources and source maps; licence files stay."""
+    for name in PACKAGES:
+        shutil.copytree(source / name, release / "provider/node_modules" / name, symlinks=True,
+                        ignore=shutil.ignore_patterns("*.map", "*.ts", "*.mts", "*.cts"))
+
+
+def add_go_licenses(source, release, environment):
+    """The licence texts of the Go modules compiled into the programs and the app, and of Go itself."""
+    modules = set()
+    for directory, targets, tags in ((source, ["./cmd/stead", "./cmd/stead-tui"], ""), (source / "desktop", ["."], "desktop,production")):
+        listing = run("go", "list", "-deps", "-tags", tags, "-f", "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}\t{{.Dir}}{{end}}{{end}}", *targets,
+                      cwd=directory, env=environment, stdout=subprocess.PIPE).stdout
+        modules.update(line for line in listing.splitlines() if line)
+    goroot = run("go", "env", "GOROOT", cwd=source, env=environment, stdout=subprocess.PIPE).stdout.strip()
+    for line in sorted([*modules, f"go\t{goroot}"]):
+        module, directory = line.split("\t")
+        if module.startswith("github.com/nickspopov/stead"):
+            continue
+        texts = [p for p in Path(directory).iterdir() if p.is_file() and p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE"))]
+        if not texts:
+            raise SystemExit(f"{module} has no licence file")
+        target = release / "licenses" / module
+        target.mkdir(parents=True)
+        for text in texts:
+            shutil.copyfile(text, target / text.name)
+
+
+def check_release(release, source, work):
+    """Run the provider tests and the programs from the finished files, with the bundled interpreters only."""
+    environment = {"HOME": str(work), "TMPDIR": tempfile.gettempdir(), "PYTHONDONTWRITEBYTECODE": "1",
+                   "PATH": f"{release}/runtime/node/bin:{release}/runtime/python/bin:/usr/bin:/bin"}
+    trial = work / "trial"
+    run("cp", "-cR", release / "provider", trial)
+    run("cp", "-R", source / "provider/test", trial / "test")
+    tests = sorted(f"test/{path.name}" for path in (trial / "test").glob("*.test.mjs"))
+    result = subprocess.run(["node", "--test", *tests], cwd=trial, env=environment, capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit("the provider tests fail with the packed npm packages:\n" + result.stdout[-4000:])
+    home = work / "home"
+    run(release / "bin/stead", "init", "--home", home, "--repo", release, "--provider", "anthropic", "--model", "claude-opus-5-5", env=environment, stdout=subprocess.DEVNULL)
+    models = run(release / "bin/stead", "model", "list", "--home", home, env=environment, stdout=subprocess.PIPE).stdout
+    if any(f"{provider}/" not in models for provider in ("anthropic", "openai-codex", "kimi-coding")):
+        raise SystemExit("stead model list from the finished release misses a provider:\n" + models)
 
 
 def build(out, cache, pins):
@@ -105,19 +160,20 @@ def build(out, cache, pins):
     try:
         run("git", "worktree", "add", "--quiet", "--detach", source, revision)
         release.mkdir()
-        run("git", "archive", "--format=tar", "-o", work / "source.tar", revision)
+        run("git", "archive", "--format=tar", "-o", work / "source.tar", revision, "--", *FILES)
         run("tar", "-xf", work / "source.tar", "-C", release)
         add_runtimes(release, pins, cache, work)
         environment = {**os.environ, "GOTOOLCHAIN": "local", "PATH": f"{release}/runtime/node/bin:{os.environ['PATH']}"}
         (release / "bin").mkdir()
         for name in ("stead", "stead-tui"):
-            run("go", "build", "-trimpath", "-o", release / "bin" / name, f"./cmd/{name}", cwd=source, env=environment)
-        node_modules("provider", source)
-        node_modules("desktop/frontend", source)
-        run("wails", "build", "-skipbindings", "-clean", cwd=source / "desktop", env=environment)
+            run("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", release / "bin" / name, f"./cmd/{name}", cwd=source, env=environment)
+        add_packages(node_modules("provider", source), release)
+        run("cp", "-cR", node_modules("desktop/frontend", source), source / "desktop/frontend/node_modules")
+        run("wails", "build", "-skipbindings", "-clean", "-ldflags", "-s -w", cwd=source / "desktop", env=environment)
         run("cp", "-R", source / "desktop/build/bin/Stead.app", release / "Stead.app")
         run("codesign", "--verify", "--deep", "--strict", release / "Stead.app")
-        os.rename(source / "provider/node_modules", release / "provider/node_modules")
+        add_go_licenses(source, release, environment)
+        check_release(release, source, work)
 
         loader = importlib.machinery.SourceFileLoader("stead_service", str(source / "scripts/stead-service"))
         spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -130,7 +186,7 @@ def build(out, cache, pins):
 
         # Built aside: an interrupted build never leaves a partial archive under the final name.
         run("tar", "-czf", work / NAME, "--no-xattrs", "--uid", "0", "--gid", "0", "--uname", "", "--gname", "", "-C", work, "stead")
-        shutil.copyfile(release / "install.sh", out / "install.sh")
+        shutil.copyfile(source / "install.sh", out / "install.sh")
         shutil.move(work / NAME, out / NAME)
         (out / (NAME + ".sha256")).write_text(f"{sha256(out / NAME)}  {NAME}\n")
         for name, mode in ((NAME, 0o644), (NAME + ".sha256", 0o644), ("install.sh", 0o755)):

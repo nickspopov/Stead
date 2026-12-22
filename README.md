@@ -46,7 +46,7 @@ bash /Users/Shared/stead/install.sh --from /Users/Shared/stead/stead-macos-arm64
 
 ### Update
 
-Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, switches to the new release, checks that agents, history and memory are all there, and returns to the old release if anything fails. Your configuration and the web address stay as they are. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 350 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see an agent home that has no service.
+Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, switches to the new release, checks that agents, history and memory are all there, and returns to the old release if anything fails. Your configuration and the web address stay as they are. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 240 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see an agent home that has no service.
 
 ### Uninstall
 
@@ -155,7 +155,7 @@ The app is a thin window: it attaches to the running daemon and never starts one
 python3.13 scripts/build-release --out /Users/Shared/stead
 ```
 
-It downloads the official Node and python-build-standalone archives that `scripts/runtimes.json` pins by version, URL and SHA-256, and keeps them in `~/Library/Caches/stead-build`.
+It downloads the official Node and python-build-standalone archives that `scripts/runtimes.json` pins by version, URL and SHA-256, and keeps them in `~/Library/Caches/stead-build`. The archive is about 80 MB, unpacked about 240 MB, of which Node and Python are 170. It holds only what a running Stead needs: no Go sources, tests or npm packages of providers that Stead does not offer.
 
 ### Live boards
 

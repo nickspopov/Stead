@@ -2,6 +2,12 @@
 
 Generated when the tree is built; do not edit by hand.
 
+## Release archive (`scripts/build-release`)
+
+The macOS archive also contains Node.js (`runtime/node/LICENSE`), a CPython build by python-build-standalone with the libraries
+linked into it (`runtime/python/LICENSES.rst`), the npm packages the provider bridge uses, with the licence files they publish, in
+`provider/node_modules`, and the licence texts of the Go modules in `licenses/`.
+
 ## Desktop and web frontend (bundled in `desktop/frontend/dist`)
 
 The built frontend in `desktop/frontend/dist/` contains third-party JavaScript and is embedded in the desktop app and
