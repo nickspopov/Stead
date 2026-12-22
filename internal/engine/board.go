@@ -164,7 +164,7 @@ func (e *Engine) readBoardRow(ctx context.Context, key string, board Board) (Boa
 }
 
 // ListBoards returns the global boards with content or file access, the unnamed one first, then by name.
-// A named board whose files do not parse is left out; reading it reports why.
+// A named board whose files or access row do not parse is left out; reading it reports why.
 func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
@@ -187,7 +187,7 @@ func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 		}
 		access, err := decodeBoardAccess(raw)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		// A board that lost its content but has a grant stays, so that the owner can revoke it.
 		if board, _, err := e.readBoardProject(ctx, slug); err == nil && (boardHasContent(board) || access.Grant != nil) {

@@ -187,10 +187,15 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		childSystem = systemPrompt(name, command, d.command == "slack", true)
 		residentSystem = residentSystemPrompt(name, command, d.command == "slack")
 	}
+	// The root is Stead's own data also for an agent of it that runs without stead host.
+	root := d.root
+	if hosting, hosted := hostedRoot(home); hosted {
+		root = hosting
+	}
 	if authFile == "" {
 		var err error
 		base := home
-		if root, hosted := hostedRoot(home); hosted {
+		if root != "" {
 			base = root // stead auth login saves there for every agent of the root
 		}
 		if authFile, err = providerAuthFile(base); err != nil {
@@ -260,7 +265,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		return err
 	}
 	artifactDir := filepath.Join(home, "artifacts")
-	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, SteadDirs: []string{d.root, defaultRoot()}, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, ResidentSystem: residentSystem, SlackConfigured: d.command == "slack" || d.slackSlot != nil, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens, VoiceName: d.voiceName(), ShellEnv: c.ShellEnv}}
+	runtime := &engine.Engine{Memory: mem, Store: db, Provider: bridge, ResolveModel: bridge.ResolveModel, ValidateModel: bridge.ValidateAuthorization, Config: engine.Config{BoardHome: home, SteadDirs: []string{root, defaultRoot()}, Python: workerPython, KernelScript: filepath.Join(c.Repository, "python/stead_repl.py"), Provider: c.Provider, Model: c.Model, Thinking: c.Thinking, CacheRetention: c.CacheRetention, System: system, ChildSystem: childSystem, ResidentSystem: residentSystem, SlackConfigured: d.command == "slack" || d.slackSlot != nil, MemoryPrompt: memoryPrompt, MaxSteps: maxSteps(c.MaxSteps), MaxKernels: c.MaxKernels, KernelIdleTimeout: time.Duration(c.KernelIdleSeconds) * time.Second, KernelEnv: kernelEnv, RequestDumps: requestDumps, ContextTailTokens: c.ContextTailTokens, VoiceName: d.voiceName(), ShellEnv: c.ShellEnv}}
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}

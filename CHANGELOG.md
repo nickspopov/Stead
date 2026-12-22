@@ -17,7 +17,7 @@
 - `jobs.schedule` still runs a model turn at each occurrence. Its description now says so and points to `reminders.create` for a note to the owner, and the house prompt names `stead.reminders` in one clause, so existing conversations rewrite their prompt cache once.
 - `sessions.delete` refuses a conversation with open reminders and lists them. The root that created the conversation may cancel them first.
 - `state.sqlite` gains a `reminders` table when the agent starts. An older version ignores it, but cannot delete a conversation that has reminders in it.
-- None for boards: a board has no access to files until you allow a request.
+- None for boards: a board has no access to files until you allow a request. An older version ignores allowed folders and does not end the access when it clears a board; revoke it before going back.
 
 ### Added
 

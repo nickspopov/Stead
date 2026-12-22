@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,6 +241,34 @@ func TestChatCommandKeepsConsoleDelivery(t *testing.T) {
 	}
 	if d.engine.SendFile != nil || d.engine.Config.ArtifactDirectory != "" || d.slack != nil {
 		t.Fatal("chat must keep its embedded console behavior")
+	}
+}
+
+// The other agents and logins of a root stay out of boards' reach also when one
+// of its agents runs without stead host.
+func TestComposeKeepsItsRootFromBoards(t *testing.T) {
+	home, c := daemonHome(t, false)
+	root := t.TempDir()
+	hosted := filepath.Join(root, "agents", "default")
+	if err := os.MkdirAll(filepath.Dir(hosted), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(home, hosted); err != nil {
+		t.Fatal(err)
+	}
+	writeFileJSON(t, filepath.Join(root, "host.json"), hostConfig{})
+	owner, err := service.Acquire(hosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	d := &daemonRuntime{command: "chat", home: hosted, config: c, owner: owner}
+	defer d.Close()
+	if err = d.compose(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(d.engine.Config.SteadDirs, root) {
+		t.Fatalf("root %s is not protected: %v", root, d.engine.Config.SteadDirs)
 	}
 }
 
