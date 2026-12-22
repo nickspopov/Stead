@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+None.
+
+### Fixed
+
+- The one-line install command finds the latest release. It compared the repository name in GitHub's links with the wrong letter case and reported "no published release".
+
 ## v0.2.27-alpha
 
 ### Changes by default

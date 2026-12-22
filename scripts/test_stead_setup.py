@@ -501,8 +501,9 @@ class InstallScriptTest(unittest.TestCase):
         self.tool("curl", f"""url="${{@: -1}}"; out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 case "$url" in *api.github.com*) cat '{self.top}/releases.json' ;; *.sha256) cat '{self.archive}.sha256' ;; *) cp '{self.archive}' "$out" ;; esac; echo "$url" >>'{self.top}/urls'""")
         base = "https://github.com/nickspopov/stead/releases/download"
+        listed = base.replace("/stead/", "/Stead/")  # the spelling GitHub answers with
         # A newer release without the archive is passed over, and v0.2.10 is newer than v0.2.9.
-        listing = [{"tag_name": tag, "prerelease": True, "assets": [{"name": name, "browser_download_url": f"{base}/{tag}/{name}"} for name in names]}
+        listing = [{"tag_name": tag, "prerelease": True, "assets": [{"name": name, "browser_download_url": f"{listed}/{tag}/{name}"} for name in names]}
                    for tag, names in (("v0.3.0-alpha", ["notes.txt"]), ("v0.2.9-alpha", ["stead-macos-arm64.tar.gz"]),
                                       ("v0.2.10-alpha", ["stead-macos-arm64.tar.gz", "stead-macos-arm64.tar.gz.sha256"]))]
         for indent in (2, None):
@@ -513,7 +514,7 @@ case "$url" in *api.github.com*) cat '{self.top}/releases.json' ;; *.sha256) cat
             self.assertIn("setup", result.stdout)
         self.run_script("--version", "v1", piped=True)
         self.assertEqual((self.top / "urls").read_text().split(), ["https://api.github.com/repos/nickspopov/stead/releases?per_page=100",
-                         *(f"{base}/{tag}/stead-macos-arm64.tar.gz{end}" for tag in ("v0.2.10-alpha", "v1") for end in (".sha256", ""))])
+                         *(f"{at}/{tag}/stead-macos-arm64.tar.gz{end}" for at, tag in ((listed, "v0.2.10-alpha"), (base, "v1")) for end in (".sha256", ""))])
         (self.top / "releases.json").write_text("[]")
         result = self.run_script(piped=True)
         self.assertEqual(result.returncode, 1)

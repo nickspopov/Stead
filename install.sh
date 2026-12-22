@@ -44,12 +44,13 @@ When that has finished, run this command again."
 Log in to this Mac as $(id -un) (fast user switching works) and run this command in a Terminal there."
 }
 
-# The download folder of the newest release that has the archive. GitHub's "latest" link skips prereleases.
+# The download folder of the newest release that has the archive. GitHub's "latest" link skips prereleases,
+# and its links spell the repository as it was created, not as this script does.
 latest_release() {
   local list url
   list=$(curl -fsSL --proto '=https' --retry 3 "https://api.github.com/repos/nickspopov/stead/releases?per_page=100") ||
     fail "cannot read the list of releases from api.github.com. Check the internet connection, try again later, or name a release with --version TAG."
-  url=$(printf '%s\n' "$list" | grep -oE "\"browser_download_url\": *\"${1//./\\.}/v[0-9][^\"/]*/${2//./\\.}\"" | cut -d'"' -f4 | sort -V | tail -n 1) ||
+  url=$(printf '%s\n' "$list" | grep -ioE "\"browser_download_url\": *\"${1//./\\.}/v[0-9][^\"/]*/${2//./\\.}\"" | cut -d'"' -f4 | sort -V | tail -n 1) ||
     fail "no published release has $2 yet."
   printf '%s\n' "${url%/*}"
 }
