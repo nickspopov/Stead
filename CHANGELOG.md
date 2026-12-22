@@ -6,7 +6,7 @@
 
 - `memory.search` takes several words at once and returns matching lines instead of whole files. Whitespace separates terms, `"double quotes"` keep a phrase as one term, and each term is a case-insensitive substring of the path or text, so a word stem finds its other forms. A file matches if any term does; files that match more distinct terms come first. A query of several words used to match only as one literal phrase: put it in double quotes for that.
 - The result of `memory.search` is still a list, `[]` for no matches, but its shape changed. Each file has `Path`, the `Terms` that matched and up to 5 matching `Lines` (`Line` number and `Text`, clipped to about 240 characters around a match), with `MoreLines` counting the matching lines left out. `Text` and `Next` are gone, and so is the `next` argument. Open a file with `memory.read(path)` for its text. A search returns at most 50 files; `MoreFiles` on the last one counts the rest, so use more specific terms instead of paging.
-- Memory search in the desktop and web palette uses the same matching. A broad query now shows the best 50 files instead of an error, and a file matched only by its path shows no text beside it.
+- Memory search in the desktop and web palette uses the same matching. A broad query now shows the best files, up to 50, instead of an error, and a file matched only by its path shows no text beside it.
 
 ## v0.2.24-alpha
 

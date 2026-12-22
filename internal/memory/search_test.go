@@ -206,6 +206,34 @@ func TestSearchClipsLongLinesAroundMatches(t *testing.T) {
 	}
 }
 
+func TestSearchShowsEveryTermOfLongLines(t *testing.T) {
+	m := fresh(t)
+	dots := func(n int) string { return strings.Repeat(".", n) }
+	revision := searchSeed(t, m, map[string]string{
+		"near.md":  dots(300) + "xdeploy" + dots(180) + "xrollback" + dots(300),
+		"later.md": "xdeploy" + dots(900) + "xrollback" + dots(200) + "xdeploy" + dots(300),
+		"far.md":   "xdeploy" + dots(300) + "xrollback\nxdeploy\n",
+	})
+	matches, err := m.SearchAt(context.Background(), revision, "xdeploy xrollback")
+	if err != nil || searchPlain(matches) != "far.md [xdeploy|xrollback] 1,1,2 +0\nlater.md [xdeploy|xrollback] 1 +0\nnear.md [xdeploy|xrollback] 1 +0" {
+		t.Fatalf("%v\n%s", err, searchPlain(matches))
+	}
+	if first, second := matches[0].Lines[0].Text, matches[0].Lines[1].Text; !strings.HasPrefix(first, "xdeploy") || !strings.HasSuffix(second, "xrollback") {
+		t.Errorf("far excerpts %q %q", first, second)
+	}
+	for _, match := range matches[1:] {
+		if text := match.Lines[0].Text; !strings.Contains(text, "xdeploy") || !strings.Contains(text, "xrollback") {
+			t.Errorf("%s: %q", match.Path, text)
+		}
+	}
+}
+
+func TestSearchFailsWhenOnePathExceedsTheResult(t *testing.T) {
+	if _, err := boundMatches([]Match{{Path: strings.Repeat("<", searchResultBytes/6)}}); err == nil {
+		t.Fatal("oversized first match returned")
+	}
+}
+
 func TestSearchBoundsFilesAndBytes(t *testing.T) {
 	m := fresh(t)
 	files := map[string]string{"z/best.md": "common word"}

@@ -67,8 +67,11 @@ func (m *Memory) SearchView(ctx context.Context, view View, query string) ([]Mat
 	if err := m.validateRevision(ctx, view.revision); err != nil {
 		return nil, err
 	}
+	if len(query) > 4096 {
+		return nil, ErrSearchQuery
+	}
 	terms := searchTerms(query)
-	if len(terms) == 0 || len(terms) > maxSearchTerms || len(query) > 4096 {
+	if len(terms) == 0 || len(terms) > maxSearchTerms {
 		return nil, ErrSearchQuery
 	}
 	entries, err := view.entries(ctx, m)
@@ -101,7 +104,10 @@ func boundMatches(matches []Match) ([]Match, error) {
 			return nil, err
 		}
 		size += len(encoded) + len(",")
-		if i > 0 && (i == MaxSearchFiles || size > searchResultBytes) {
+		if i == 0 && size > searchResultBytes {
+			return nil, errors.New("memory search path exceeds the result size")
+		}
+		if i == MaxSearchFiles || size > searchResultBytes {
 			matches[i-1].MoreFiles = len(matches) - i
 			return matches[:i], nil
 		}
@@ -148,9 +154,9 @@ func cutPhrase(query string) (phrase, rest string, ok bool) {
 
 // excerpt is one candidate for a file's Lines; terms is the set it shows.
 type excerpt struct {
-	line  int
-	text  string
-	terms uint64
+	line, start int
+	text        string
+	terms       uint64
 }
 
 func matchFile(path, content string, terms []searchTerm) (Match, bool) {
@@ -164,27 +170,41 @@ func matchFile(path, content string, terms []searchTerm) (Match, bool) {
 	if len(match.Terms) == 0 {
 		return Match{}, false
 	}
-	excerpts, lines := excerpts(content, lower, terms)
-	match.MoreLines = lines
+	candidates, lines := excerpts(content, lower, terms)
+	var picked []excerpt
 	var shown uint64
-	for len(match.Lines) < MaxSearchLines && len(excerpts) > 0 {
-		// Most terms not shown yet, then most terms, then the earliest line.
-		best := slices.MaxFunc(excerpts, func(a, b excerpt) int {
+	pickedLines := map[int]int{}
+	for len(picked) < MaxSearchLines && len(candidates) > 0 {
+		// Most terms not shown yet, then a new line, then most terms, then the
+		// earliest line. Up to MaxSearchLines terms are therefore all shown.
+		best := slices.MaxFunc(candidates, func(a, b excerpt) int {
 			return cmp.Or(
 				cmp.Compare(bits.OnesCount64(a.terms&^shown), bits.OnesCount64(b.terms&^shown)),
+				cmp.Compare(pickedLines[b.line], pickedLines[a.line]),
 				cmp.Compare(bits.OnesCount64(a.terms), bits.OnesCount64(b.terms)))
 		})
+		picked = append(picked, best)
 		shown |= best.terms
-		match.Lines = append(match.Lines, MatchLine{best.line + 1, strings.Clone(best.text)})
-		match.MoreLines--
-		excerpts = slices.DeleteFunc(excerpts, func(e excerpt) bool { return e.line == best.line })
+		pickedLines[best.line] = 1
+		// A long line comes again only for a term that nothing shows yet.
+		candidates = slices.DeleteFunc(candidates, func(e excerpt) bool { return pickedLines[e.line] > 0 && e.terms&^shown == 0 })
 	}
-	slices.SortFunc(match.Lines, func(a, b MatchLine) int { return cmp.Compare(a.Line, b.Line) })
+	match.MoreLines = lines - len(pickedLines)
+	slices.SortFunc(picked, func(a, b excerpt) int {
+		return cmp.Or(cmp.Compare(a.line, b.line), cmp.Compare(a.start, b.start))
+	})
+	for _, e := range picked {
+		match.Lines = append(match.Lines, MatchLine{e.line + 1, strings.Clone(e.text)})
+	}
 	return match, true
 }
 
+// hit is a term's occurrence in a line, in characters.
+type hit struct{ term, at, end int }
+
 // excerpts returns, in file order, every line where a term starts, and their
-// number. A line too long to show whole has one excerpt around each term.
+// number. A line too long to show whole has one excerpt for each set of terms
+// that fits together.
 func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines int) {
 	starts := []int{0}
 	for i := range len(lower) {
@@ -192,22 +212,25 @@ func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines i
 			starts = append(starts, i+1)
 		}
 	}
-	// Lowering maps rune to rune, so rune offsets, unlike bytes, hold in content.
-	type hit struct{ term, at int }
 	hits := map[int][]hit{}
 	for t, term := range terms {
-		for from := 0; ; {
+		length := utf8.RuneCountInString(term.lower)
+		line, from, at := -1, 0, 0
+		for {
 			i := strings.Index(lower[from:], term.lower)
 			if i < 0 {
 				break
 			}
-			at := from + i
-			line := sort.SearchInts(starts, at+1) - 1
-			hits[line] = append(hits[line], hit{t, utf8.RuneCountInString(lower[starts[line]:at])})
-			if line+1 == len(starts) {
-				break
+			// Lowering maps rune to rune, so rune offsets, unlike bytes, hold in content.
+			if found := sort.SearchInts(starts, from+i+1) - 1; found != line {
+				line = found
+				at = utf8.RuneCountInString(lower[starts[line] : from+i])
+			} else {
+				at += utf8.RuneCountInString(lower[from : from+i])
 			}
-			from = starts[line+1]
+			hits[line] = append(hits[line], hit{t, at, at + length})
+			from += i + len(term.lower)
+			at += length
 		}
 	}
 	for number, text := range strings.Split(content, "\n") {
@@ -225,25 +248,51 @@ func excerpts(content, lower string, terms []searchTerm) (out []excerpt, lines i
 			out = append(out, e)
 			continue
 		}
-		runes := []rune(text)
-		for _, h := range found {
-			e := excerpt{line: number, text: clipAround(runes, h.at, utf8.RuneCountInString(terms[h.term].lower)), terms: 1 << h.term}
-			clipped := strings.ToLower(e.text)
-			for _, other := range found {
-				if strings.Contains(clipped, terms[other.term].lower) {
-					e.terms |= 1 << other.term
-				}
+		slices.SortFunc(found, func(a, b hit) int { return cmp.Compare(a.at, b.at) })
+		runes, seen := []rune(text), map[uint64]bool{}
+		for i := range found {
+			start, set := window(found, i, len(runes))
+			if !seen[set] {
+				seen[set] = true
+				out = append(out, excerpt{number, start, clip(runes, start), set})
 			}
-			out = append(out, e)
 		}
 	}
 	return out, lines
 }
 
-// clipAround cuts line to maxLineChars centred on the length characters at at.
-func clipAround(line []rune, at, length int) string {
-	start := at - max(0, maxLineChars-length)/2
-	start = min(max(0, start), len(line)-maxLineChars)
+// window places maxLineChars of a longer line around hits[first] and the later
+// hits that fit with it. It returns the start and the set of terms inside.
+func window(hits []hit, first, length int) (start int, terms uint64) {
+	at, end := hits[first].at, hits[first].end
+	for _, h := range hits[first:] {
+		if h.at >= at+maxLineChars {
+			break
+		}
+		if h.end <= at+maxLineChars {
+			end = max(end, h.end)
+		}
+	}
+	start = at - max(0, maxLineChars-(end-at))/2
+	start = min(max(0, start), length-maxLineChars)
+	terms = 1 << hits[first].term // even when longer than the window
+	for i := first; i >= 0 && hits[i].at >= start; i-- {
+		if hits[i].end <= start+maxLineChars {
+			terms |= 1 << hits[i].term
+		}
+	}
+	for _, h := range hits[first:] {
+		if h.at >= start+maxLineChars {
+			break
+		}
+		if h.end <= start+maxLineChars {
+			terms |= 1 << h.term
+		}
+	}
+	return start, terms
+}
+
+func clip(line []rune, start int) string {
 	end := start + maxLineChars
 	text := string(line[start:end])
 	if start > 0 {

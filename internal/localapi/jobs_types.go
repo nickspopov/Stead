@@ -52,7 +52,8 @@ type SearchResults struct {
 }
 
 // MemoryMatch is one committed memory file matching the query. Snippet is a
-// matching line as memory.search clips it, empty for a match only in the path.
+// matching line as memory.search clips it, empty for a match only in the path;
+// its Bytes and Truncated describe that excerpt, not the file.
 type MemoryMatch struct {
 	Path    string      `json:"path"`
 	Snippet BoundedText `json:"snippet"`
