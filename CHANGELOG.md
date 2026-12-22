@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- A structured refusal now stops the model step with `provider_refusal` and marks the run `model/refusal`. Local diagnostics show a known category when available. Stead does not retry the refusal or switch models. Ordinary replies that decline a request in words remain replies.
+
 ## v0.2.25-alpha
 
 ### Changes by default

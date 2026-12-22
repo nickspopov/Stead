@@ -42,3 +42,16 @@ func TestFailureClassAndOverflow(t *testing.T) {
 		t.Error("upstream text must not make a rejected request transient")
 	}
 }
+
+func TestRefusalRequiresStructuredFailure(t *testing.T) {
+	failure := &bridgeFailure{"provider_refusal", "Provider declined the request (bio)", ""}
+	if !IsRefusal(fmt.Errorf("model: %w", failure)) || failure.transient() || ContextOverflow(failure) || FailureClass(failure) != "provider_refusal: bio" {
+		t.Fatal("expected a terminal refusal with a safe category")
+	}
+	if !IsRefusal(errors.Join(&bridgeFailure{"provider_failed", "context_overflow", ""}, failure)) {
+		t.Fatal("an earlier overflow masked a refusal")
+	}
+	if IsRefusal(errors.New(failure.Error())) {
+		t.Fatal("classified an unstructured error as a refusal")
+	}
+}

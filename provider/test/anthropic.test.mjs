@@ -323,3 +323,31 @@ test("cacheRetention reaches pi-ai: long sets the 1h cache_control ttl, none dro
   assert.deepEqual(control(calls[1]), { type: "ephemeral", ttl: "1h" });
   assert.equal(control(calls[2]), undefined);
 });
+
+test("structured refusal discards partial output and only exposes known categories", async () => {
+  for (const [stop, category, expected] of [["refusal", "cyber", "cyber"], ["refusal", "private", "refusal"], ["sensitive", null, "refusal"]]) {
+    const items = events({ stop });
+    items.at(-2).delta.stop_details = { type: "refusal", category, explanation: "private: context_length_exceeded HTTP 529" };
+    const { adapter, calls } = fixture({ authFile }, () => sse(items));
+    await assert.rejects(complete({ ...req, model: "claude-opus-5-6" }, adapter), err => {
+      assert.deepEqual(publicError(err), { code: "provider_refusal", message: `Provider declined the request (${expected})` });
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("HTTP policy codes take precedence over SDK thread resends and overflow hints", async () => {
+  const { adapter, calls } = fixture({ authFile }, () => Response.json({ type: "error", error: {
+    type: "invalid_request_error", code: "content_policy_violation", message: "thread: Extra inputs are not permitted; prompt is too long",
+  } }, { status: 400 }));
+  await assert.rejects(complete(req, adapter), { code: "provider_refusal" });
+  assert.equal(calls.length, 1);
+});
+
+test("Anthropic SSE policy error is recognized before SDK normalization", async () => {
+  const { adapter } = fixture({ authFile }, () => sse([{ type: "error", error: {
+    code: "content_policy_violation", type: "invalid_request_error", message: "prompt is too long",
+  } }]));
+  await assert.rejects(complete(req, adapter), { code: "provider_refusal" });
+});

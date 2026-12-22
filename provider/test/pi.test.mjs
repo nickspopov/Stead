@@ -155,3 +155,33 @@ test("minimum-thinking summaries use the actual Kimi supported minimum, not fore
   assert.deepEqual(body.thinking, { type: "enabled" });
   assert.equal(body.reasoning_effort, undefined);
 });
+
+test("Kimi distinguishes policy signals from ordinary assistant and error text", async () => {
+  const run = response => complete(req, createAdapter({ env: { KIMI_API_KEY: "fake-key" }, fetch: async () => response }));
+  const filtered = { code: "provider_refusal", message: "Provider declined the request (content_filter)" };
+  await assert.rejects(run(sse([{ index: 0, delta: {}, finish_reason: "content_filter" }])), filtered);
+  await assert.rejects(run(sse([{ index: 0, delta: { refusal: "private" }, finish_reason: "stop" }])), { code: "provider_refusal" });
+  const rejected = (code, status = 400) => Response.json({ error: { code, message: "content_filter" } }, { status });
+  await assert.rejects(run(rejected("content_policy_violation", 429)), filtered);
+  await assert.rejects(run(rejected("content_policy_violation")), filtered);
+  await assert.rejects(run(rejected("bad_request")), { code: "provider_failed" });
+  assert.equal((await run(sse([{ index: 0, delta: { content: "refusal" }, finish_reason: "stop" }]))).text, "refusal");
+});
+
+test("Kimi policy stops do not need a subsequent chunk or EOF", { timeout: 3000 }, async () => {
+  for (const payload of [
+    { error: { code: "content_policy_violation", message: "prompt is too long" } },
+    { choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }] },
+  ]) {
+    const fetch = async () => new Response(new ReadableStream({ start(controller) {
+      for (const piece of ["dat", `a: ${JSON.stringify(payload)}\r\n`, "\r\n"]) controller.enqueue(Buffer.from(piece));
+    } }), { headers: { "content-type": "text/event-stream" } });
+    await assert.rejects(complete(req, createAdapter({ env: { KIMI_API_KEY: "fake-key" }, fetch })), { code: "provider_refusal" });
+  }
+});
+
+test("Kimi SDK also consumes a final SSE error without a blank separator", async () => {
+  const fetch = async () => new Response('data: {"error":{"code":"content_policy_violation","message":"prompt is too long"}}\n',
+    { headers: { "content-type": "text/event-stream" } });
+  await assert.rejects(complete(req, createAdapter({ env: { KIMI_API_KEY: "fake-key" }, fetch })), { code: "provider_refusal" });
+});

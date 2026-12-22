@@ -25,6 +25,7 @@ test("actual pinned Codex adapter uses only explicit protected token and rejects
   const path = join(dir, "auth.json");
   const token = "fake." + Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })).toString("base64") + ".fake";
   await withAuthFile(path, async (_, save) => save({ type: "oauth", access: token, refresh: "fake-refresh", accountId: "test-account", expires: Date.now() + 3_600_000 }));
+  let wire;
   let status = "completed";
   let usage = { input_tokens: 20, output_tokens: 7, total_tokens: 27, input_tokens_details: { cached_tokens: 5, cache_write_tokens: 2 } };
   let headers;
@@ -36,7 +37,7 @@ test("actual pinned Codex adapter uses only explicit protected token and rejects
     body = JSON.parse(typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("utf8"));
     assert.equal(headers.get("authorization"), "Bearer " + token);
     assert.equal(headers.get("chatgpt-account-id"), "test-account");
-    return new Response(payload(status, usage), { headers: { "content-type": "text/event-stream" } });
+    return new Response(wire ?? payload(status, usage), { headers: { "content-type": "text/event-stream" } });
   } });
   const req = { id: "codex-fixture", method: "complete", provider: "openai-codex", model: "gpt-6-sol", system: "system", messages: [{ role: "user", text: "hi" }] };
   const result = await complete({ ...req, conversation: "conv-1" }, a);
@@ -62,6 +63,15 @@ test("actual pinned Codex adapter uses only explicit protected token and rejects
   status = "incomplete";
   // pi reports an incomplete Codex response as a length stop.
   await assert.rejects(complete(req, a), { code: "output_limit" });
+  for (const event of [
+    { type: "response.incomplete", response: { status, incomplete_details: { reason: "content_filter" } } },
+    { type: "response.failed", response: { error: { code: "content_policy_violation", message: "private" } } },
+    { type: "response.refusal.delta", delta: "private" },
+    { type: "response.output_item.done", item: { type: "message", content: [{ type: "refusal", refusal: "private" }] } },
+  ]) {
+    wire = `data: ${JSON.stringify(event)}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n`;
+    await assert.rejects(complete(req, a), { code: "provider_refusal" });
+  }
 });
 
 test("actual pinned Codex serializes tool-result images and applies catalog thinking aliases", async (t) => {

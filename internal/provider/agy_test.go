@@ -334,6 +334,33 @@ func TestAgyStopReasonFails(t *testing.T) {
 	}
 }
 
+// ACP's refusal stop reason ends the step without its partial text, and the
+// next step replays the history in a new session.
+func TestAgyRefusal(t *testing.T) {
+	agy, logs := fakeAgy(t, "refusal")
+	db, conversation := sessionStore(t)
+	agy.Home, agy.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	req := agyRequest(Message{Role: "user", Text: "hello"})
+	req.Conversation = conversation
+	result, err := agy.Complete(ctx, req)
+	if FailureClass(err) != "provider_refusal: refusal" || result.Text != "" || result.ToolCalls != nil {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if _, found, _ := db.CLISession(ctx, conversation, AgyProvider); found || agy.take(conversation) != nil {
+		t.Fatalf("refused session kept: recorded %v", found)
+	}
+	waitGone(t, logs())
+	req.Messages = append(req.Messages, Message{Role: "user", Text: "go on"})
+	if result, err = agy.Complete(ctx, req); err != nil || result.Text != "pong" {
+		t.Fatalf("next step = %+v, %v", result, err)
+	}
+	rows := logs()
+	if got := prompts(t, rows); !slices.Equal(got, []string{"hello", "hello|go on"}) || len(logged(rows, "resume")) != 0 {
+		t.Fatalf("prompts = %q", got)
+	}
+}
+
 func TestAgyCatalogAndThinking(t *testing.T) {
 	agy, _ := fakeAgy(t, "text")
 	ctx := context.Background()

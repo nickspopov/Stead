@@ -440,6 +440,7 @@ type claudeEvent struct {
 	Error     string          `json:"error"`
 	Version   string          `json:"claude_code_version"`
 	// result fields
+	claudeStop
 	IsError    bool `json:"is_error"`
 	NumTurns   int  `json:"num_turns"`
 	ModelUsage map[string]struct {
@@ -600,15 +601,49 @@ func (s *claudeSession) control(ev claudeEvent) error {
 	return s.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": ev.RequestID, "error": "unsupported control request"}})
 }
 
+// claudeStop carries model stop information from assistant, delta and result frames.
+type claudeStop struct {
+	StopReason  string `json:"stop_reason"`
+	StopDetails struct {
+		Category string `json:"category"`
+	} `json:"stop_details"`
+}
+
+// refusalCategories are the ones the Anthropic API documents. Its explanation
+// is upstream text and stays out of the failure.
+var refusalCategories = []string{"cyber", "cryptanalysis", "bio", "frontier_llm", "reasoning_extraction", "general_harms"}
+
+func providerRefusal(category string) error {
+	if !slices.Contains(refusalCategories, category) {
+		category = "refusal"
+	}
+	return &bridgeFailure{code: "provider_refusal", message: "Provider declined the request (" + category + ")"}
+}
+
+func (stop claudeStop) refusal() error {
+	switch stop.StopReason {
+	case "refusal":
+		return providerRefusal(stop.StopDetails.Category)
+	case "sensitive":
+		return providerRefusal("")
+	}
+	return nil
+}
+
 // assistant merges per-block assistant events of the single model response.
 func (s *claudeSession) assistant(ev claudeEvent) error {
 	var message struct {
 		ID      string            `json:"id"`
 		Model   string            `json:"model"`
 		Content []json.RawMessage `json:"content"`
+		claudeStop
 	}
 	if json.Unmarshal(ev.Message, &message) != nil {
 		return errors.New("provider failed (claude_cli_protocol): malformed assistant event")
+	}
+	// The CLI reports a refusal as an assistant event with error invalid_request.
+	if err := message.refusal(); err != nil {
+		return err
 	}
 	if ev.Error != "" {
 		var text []string
@@ -689,10 +724,8 @@ func (s *claudeSession) await() (claudeEvent, error) {
 			err = s.assistant(ev)
 		case "stream_event":
 			var stream struct {
-				Type  string `json:"type"`
-				Delta struct {
-					StopReason string `json:"stop_reason"`
-				} `json:"delta"`
+				Type  string       `json:"type"`
+				Delta claudeStop   `json:"delta"`
 				Usage *claudeUsage `json:"usage"`
 			}
 			if json.Unmarshal(ev.Event, &stream) != nil {
@@ -700,6 +733,9 @@ func (s *claudeSession) await() (claudeEvent, error) {
 			}
 			switch stream.Type {
 			case "message_delta":
+				if err := stream.Delta.refusal(); err != nil {
+					return ev, err
+				}
 				s.stopReason, s.usage = stream.Delta.StopReason, stream.Usage
 			case "message_stop":
 				if s.stopReason == "tool_use" {
@@ -715,7 +751,7 @@ func (s *claudeSession) await() (claudeEvent, error) {
 				s.rateLimit = ev.RateLimit.RateLimitType + " " + ev.RateLimit.Status
 			}
 		case "result":
-			return ev, nil
+			return ev, ev.refusal()
 		}
 		if err != nil {
 			return ev, err

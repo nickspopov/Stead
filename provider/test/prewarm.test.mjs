@@ -137,6 +137,7 @@ test("Opus prewarm fails closed on content, tool use, another model, missing usa
 });
 
 test("Opus prewarm upstream errors pass through once: no retry, no thread resend, no completion", async () => {
+  await refused(prewarm, warm(opus), () => anthropicWarm({ stop_reason: "refusal" }), "provider_refusal");
   const overloaded = () => json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, 529);
   const calls = await refused(prewarm, warm(opus), overloaded, "provider_failed");
   assert.equal(calls.length, 1);

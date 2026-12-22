@@ -140,9 +140,9 @@ def turn(prompt):
             if m.get("method") == "session/cancel":
                 record("cancel", True)
                 return {"stopReason": "cancelled"}
-    if scenario == "max_tokens":
+    if scenario == "max_tokens" or (scenario == "refusal" and texts == ["hello"]):
         chunk("partial")
-        return {"stopReason": "max_tokens"}
+        return {"stopReason": scenario}
     chunk("pong")
     return {"stopReason": "end_turn", "usage": usage}
 

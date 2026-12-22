@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -253,4 +255,20 @@ func (m failingMemory) SnapshotAt(ctx context.Context, revision string) (memory.
 func (m failingMemory) Revision(ctx context.Context) (string, error) {
 	snapshot, err := m.Snapshot(ctx)
 	return snapshot.Revision, err
+}
+
+func TestProviderRefusalRun(t *testing.T) {
+	ctx := context.Background()
+	script := filepath.Join(t.TempDir(), "refusal.py")
+	const reply = `import json
+print(json.dumps({"id":json.loads(input())["id"],"ok":False,"error":{"code":"provider_refusal","message":"Provider declined the request (cyber)"}}))`
+	if err := os.WriteFile(script, []byte(reply), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, id := reviewEngine(t, &provider.Bridge{Node: os.Getenv("STEAD_TEST_PYTHON"), Script: script, Env: []string{}})
+	_, err := e.RespondInput(ctx, id, "input-1", "hello")
+	if !provider.IsRefusal(err) || !strings.Contains(err.Error(), "(cyber)") {
+		t.Fatalf("expected a categorized refusal, got %v", err)
+	}
+	requireOneFailure(t, ctx, e, id, store.FailureModelRefusal)
 }

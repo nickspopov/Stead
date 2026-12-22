@@ -152,6 +152,7 @@ const FailurePrefix = "failure: "
 // set is closed: FailRun records only these and consumers render nothing else.
 const (
 	FailureModelProvider     = "model/provider"
+	FailureModelRefusal      = "model/refusal"
 	FailureModelTimeout      = "model/first-output-timeout"
 	FailureContextCompaction = "context/compaction"
 	FailureContextSummary    = "context/summary"
@@ -167,7 +168,7 @@ const (
 // KnownFailure reports whether label is one of the Failure labels.
 func KnownFailure(label string) bool {
 	switch label {
-	case FailureModelProvider, FailureModelTimeout, FailureContextCompaction, FailureContextSummary, FailureKernelStart, FailureExecute,
+	case FailureModelProvider, FailureModelRefusal, FailureModelTimeout, FailureContextCompaction, FailureContextSummary, FailureKernelStart, FailureExecute,
 		FailureCheckpointSave, FailureCheckpointEncode, FailureCheckpointStore, FailureHostTimeout, FailureHostInternal:
 		return true
 	}

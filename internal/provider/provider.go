@@ -407,6 +407,15 @@ func FailureClass(err error) string {
 	return ""
 }
 
+var errRefusal = errors.New("provider refusal")
+
+func (f *bridgeFailure) Is(target error) bool {
+	return target == errRefusal && f.code == "provider_refusal"
+}
+
+// IsRefusal also recognizes a refusal joined with an earlier overflow error.
+func IsRefusal(err error) bool { return errors.Is(err, errRefusal) }
+
 // ContextOverflow reports a request longer than the model's window or the bridge frame.
 func ContextOverflow(err error) bool {
 	if errors.Is(err, ErrRequestTooLarge) {

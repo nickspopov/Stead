@@ -7,6 +7,94 @@ import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { BridgeError, mediaModel, providerFailure } from "./core.mjs";
 import { oauthKey, withAuthFile } from "./auth.mjs";
 import { viewVideo } from "./video.mjs";
+// Inspect protocol fields before the SDK turns refusals into text, length stops or generic errors.
+// Only fixed labels may reach diagnostics, never the explanation or arbitrary category strings.
+const refusalCategories = new Set(["cyber", "cryptanalysis", "bio", "frontier_llm", "general_harms", "reasoning_extraction"]);
+const filterCodes = new Set(["content_filter", "content_policy_violation", "safety_violation", "content_filter_error"]);
+function refusal(category) {
+  return new BridgeError("provider_refusal", `Provider declined the request (${category})`);
+}
+function policyError(error) {
+  if (filterCodes.has(error?.code) || filterCodes.has(error?.type)) return refusal("content_filter");
+}
+async function httpRefusal(response) {
+  const body = await response.clone().json().catch(() => null);
+  return policyError(body?.error);
+}
+// The Anthropic and chat-completions SDKs consume SSE error frames before
+// onProviderStreamEvent. Observe those envelopes without buffering the reply
+// or changing the bytes passed to the SDK.
+function observeErrors(response, provider, onRefusal) {
+  if (!response.body || provider === "openai-codex") return response;
+  const decoder = new TextDecoder();
+  let pending = "", ended = false;
+  function inspect(frame) {
+    const lines = frame.split(/\r\n|[\r\n]/);
+    const name = lines.findLast(line => line.startsWith("event:"))?.slice(6).trim();
+    if (provider === "anthropic" && name !== "error") return;
+    const data = lines.filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n");
+    if (data.trim() === "[DONE]") { ended = true; return; }
+    let payload;
+    try { payload = JSON.parse(data); } catch { return; }
+    const error = policyError(payload?.error ?? (name === "error" ? payload : null));
+    if (error) { onRefusal(error); ended = true; }
+  }
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      if (!ended) {
+        const frames = (pending + decoder.decode(chunk, { stream: true })).split(/\r?\n[\r\n]|\r\r/);
+        pending = frames.pop();
+        for (const frame of frames) {
+          inspect(frame);
+          if (ended) break;
+        }
+      }
+      controller.enqueue(chunk);
+    },
+    flush() {
+      if (!ended) inspect(pending + decoder.decode());
+    },
+  }));
+  return new Response(body, response);
+}
+function anthropicRefusal(message) {
+  if (message?.stop_reason === "sensitive") return refusal("refusal");
+  if (message?.stop_reason === "refusal") {
+    const category = message.stop_details?.category;
+    return refusal(refusalCategories.has(category) ? category : "refusal");
+  }
+}
+function refusedItem(item) {
+  return item?.type === "message" && Array.isArray(item.content) && item.content.some(part => part?.type === "refusal");
+}
+function streamRefusal(provider, event) {
+  if (event?.type === "error") return policyError(event.error) ?? policyError(event);
+  if (provider === "anthropic") {
+    if (event?.type === "message_delta") return anthropicRefusal(event.delta);
+    if (event?.type === "message_start") return anthropicRefusal(event.message);
+  } else if (provider === "kimi-coding") {
+    const choice = event?.choices?.[0];
+    if (choice?.finish_reason === "content_filter") return refusal("content_filter");
+    if (typeof choice?.delta?.refusal === "string" && choice.delta.refusal) return refusal("refusal");
+    return policyError(event?.error);
+  } else if (provider === "openai-codex") {
+    switch (event?.type) {
+      case "response.refusal.delta": case "response.refusal.done": return refusal("refusal");
+      case "response.content_part.added": case "response.content_part.done":
+        if (event.part?.type === "refusal") return refusal("refusal");
+        break;
+      case "response.output_item.added": case "response.output_item.done":
+        if (refusedItem(event.item)) return refusal("refusal");
+        break;
+      case "response.completed": case "response.done": case "response.incomplete": case "response.failed": {
+        const response = event.response;
+        if (response?.incomplete_details?.reason === "content_filter") return refusal("content_filter");
+        if (Array.isArray(response?.output) && response.output.some(refusedItem)) return refusal("refusal");
+        return policyError(response?.error);
+      }
+    }
+  }
+}
 function rawUsageKnown(usage, provider) {
   if (usage === undefined || usage === null) return false;
   if (typeof usage !== "object" || Array.isArray(usage)) throw new BridgeError("invalid_usage", "Provider returned invalid token usage");
@@ -40,10 +128,16 @@ function checkPrewarmBody(params) {
 const invalidPrewarm = (message) => new BridgeError("invalid_prewarm", message);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 async function prewarmUsage(response, model) {
-  if (!response.ok) throw providerFailure({ error: { errorMessage: `${response.status} ${await response.text()}` } });
+  if (!response.ok) {
+    const declined = await httpRefusal(response);
+    if (declined) throw declined;
+    throw providerFailure({ error: { errorMessage: `${response.status} ${await response.text()}` } });
+  }
   let message;
   try { message = await response.json(); } catch { throw invalidPrewarm("Provider returned an unreadable prewarm reply"); }
   if (message?.type !== "message" || message.role !== "assistant") throw invalidPrewarm("Provider returned an unreadable prewarm reply");
+  const declined = anthropicRefusal(message);
+  if (declined) throw declined;
   if (message.model !== model.id) throw invalidPrewarm("Provider served another model for the prewarm");
   if (!Array.isArray(message.content) || message.content.length || message.stop_reason !== "max_tokens") {
     throw invalidPrewarm("Provider generated content during the prewarm");
@@ -186,7 +280,18 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       let payloadError;
       let anthropicInputReported = false;
       let anthropicOutputReported = false;
+      let declined;
+      // Some SDKs discard the error code on HTTP rejection. Leave the original response for their parser.
+      const send = async (url, init) => {
+        if (declined) throw declined;
+        const response = await (transport ?? globalThis.fetch)(url, init);
+        if (response.ok) return observeErrors(response, model.provider, error => { declined = error; });
+        declined = await httpRefusal(response);
+        return response;
+      };
       const onProviderStreamEvent = (event) => {
+        declined ??= streamRefusal(model.provider, event);
+        if (declined) throw declined;
         if (model.provider === "anthropic") {
           // Anthropic splits usage across message_start and message_delta;
           // it has no total_tokens. Pi sums uncached input/output/cache counts.
@@ -215,7 +320,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       };
       // No upstream retries: the Go engine owns retry and interruption policy.
       for await (const event of provider.streamSimple(model, context, {
-        apiKey, signal, fetch: transport,
+        apiKey, signal, fetch: send,
         // Internal summary minimum may be "off". Pi's Anthropic simple API
         // otherwise treats that truthy string as enabled/high thinking.
         reasoning: model.provider === "anthropic" && reasoning === "off" ? undefined : reasoning,
@@ -241,6 +346,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         ...(cacheRetention !== undefined ? { cacheRetention } : {}),
       })) {
         if (payloadError) throw payloadError;
+        if (declined) throw declined;
         if (usageError) throw usageError;
         // Only a stored subscription login is an OAuth token: an environment one is refused in keyFor.
         const binding = event.type === "done" && model.provider === "anthropic" && sessionId !== undefined && /sk-ant-oat/.test(apiKey)

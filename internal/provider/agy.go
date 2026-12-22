@@ -564,8 +564,8 @@ func acpFailure(method string, e *struct {
 
 var errAgyResume = errors.New("provider failed (agy_resume): agy could not resume the session")
 
-// agyStops maps ACP stop reasons other than end_turn to failure codes.
-var agyStops = map[string]string{"max_tokens": "agy_max_tokens", "max_turn_requests": "agy_max_turn_requests", "refusal": "agy_refusal", "cancelled": "agy_cancelled"}
+// agyStops maps ACP stop reasons other than end_turn and refusal to failure codes.
+var agyStops = map[string]string{"max_tokens": "agy_max_tokens", "max_turn_requests": "agy_max_turn_requests", "cancelled": "agy_cancelled"}
 
 // call sends a request and waits for its response; nothing else is in flight
 // during the handshake, so other messages are notifications to skip.
@@ -772,6 +772,9 @@ func (p *agyProc) step(ctx context.Context) (Result, error) {
 				}
 				if json.Unmarshal(msg.Result, &turn) != nil {
 					return Result{}, errors.New("provider failed (agy_protocol): malformed prompt result")
+				}
+				if turn.StopReason == "refusal" {
+					return Result{}, providerRefusal("")
 				}
 				if turn.StopReason != "end_turn" {
 					code, known := agyStops[turn.StopReason]

@@ -324,6 +324,79 @@ func TestClaudeCLIErrorWithRateLimit(t *testing.T) {
 	}
 }
 
+// A refusal ends the step without a result, whatever the model wrote before
+// it, and the next step replays the history in a new session.
+func TestClaudeCLIRefusal(t *testing.T) {
+	recorded, err := os.ReadFile(filepath.Join("testdata", "claude", "parked.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(recorded), "\n")
+	start, called := strings.Join(lines[:8], ""), strings.Join(lines[:13], "")
+	if !strings.Contains(called, `"can_use_tool"`) || strings.Contains(called, `"message_delta"`) {
+		t.Fatal("fixture no longer ends with the tool call at line 13")
+	}
+	errorEvent := func(stop, details string) string {
+		return `{"type":"assistant","message":{"id":"msg_cli","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"private explanation of a refusal"}],"stop_reason":"` +
+			stop + `","stop_details":` + details + `},"error":"invalid_request","parent_tool_use_id":null}` + "\n"
+	}
+	delta := func(details string) string {
+		return `{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":` + details + `},"usage":{"output_tokens":3}}}` + "\n"
+	}
+	result := `{"type":"result","subtype":"success","is_error":true,"num_turns":1}` + "\n"
+	cyber := `{"type":"refusal","category":"cyber","explanation":"private explanation"}`
+	for name, c := range map[string]struct{ stream, class string }{
+		"error event":        {start + errorEvent("refusal", cyber) + delta(cyber) + result, "provider_refusal: cyber"},
+		"result only":        {start + `{"type":"result","stop_reason":"refusal"}` + "\n", "provider_refusal: refusal"},
+		"after a tool call":  {called + delta(`null`) + result, "provider_refusal: refusal"},
+		"unknown category":   {called + errorEvent("refusal", `{"type":"refusal","category":"private explanation"}`) + result, "provider_refusal: refusal"},
+		"refusal only named": {start + errorEvent("stop_sequence", "null") + result, "invalid_request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := filepath.Join(t.TempDir(), "refusal.jsonl")
+			if err := os.WriteFile(fixture, []byte(c.stream), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cli, logs := fakeClaudeCLI(t, "text", "FAKE_CLAUDE_FIXTURE="+fixture)
+			db, conversation := sessionStore(t)
+			cli.Home, cli.Sessions = t.TempDir(), db
+			ctx := context.Background()
+			req := claudeRequest()
+			req.Conversation = conversation
+			got, err := cli.Complete(ctx, req)
+			if FailureClass(err) != c.class || got.Text != "" || got.ToolCalls != nil || got.ProviderData != nil {
+				t.Fatalf("result = %+v, err = %v", got, err)
+			}
+			if !strings.HasPrefix(c.class, "provider_refusal") {
+				return
+			}
+			if strings.Contains(err.Error(), "private") {
+				t.Fatalf("upstream text in %v", err)
+			}
+			rows := logs()
+			if permissions, _ := hostFrames(rows); len(permissions) != 0 || len(cli.Parked()) != 0 {
+				t.Fatalf("permissions = %v, parked = %v", permissions, cli.Parked())
+			}
+			assertGone(t, rows)
+			refused, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+			text, err := filepath.Abs(filepath.Join("testdata", "claude", "text.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cli.Env = append(cli.Env, "FAKE_CLAUDE_FIXTURE="+text)
+			req.Messages = append(req.Messages, Message{Role: "user", Text: "Go on."})
+			if got, err = cli.Complete(ctx, req); err != nil || got.Text == "" {
+				t.Fatalf("next step = %+v, %v", got, err)
+			}
+			processes := perProcess(logs())
+			next, _, _ := db.CLISession(ctx, conversation, ClaudeCLIProvider)
+			if len(processes) != 2 || flag(argvOf(processes[1]), "--resume") != "" || next.SessionID == refused.SessionID || transcriptOf(t, cli, refused.SessionID) != "" {
+				t.Fatalf("processes = %d, refused session %q, next %q", len(processes), refused.SessionID, next.SessionID)
+			}
+		})
+	}
+}
+
 func TestClaudeCLIToolsDisabledRejectsCall(t *testing.T) {
 	cli, _ := fakeClaudeCLI(t, "parked")
 	req := claudeRequest()
