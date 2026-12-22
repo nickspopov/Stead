@@ -171,6 +171,8 @@ func (e *Engine) ListRootSessionPeers(ctx context.Context, viewer string) ([]str
 	return peers, nil
 }
 
+var errNotRoot = errors.New("sessions: lifecycle operations require a root conversation")
+
 func (e *Engine) requireRootSessionCaller(ctx context.Context, caller string) error {
 	if caller == "" {
 		return errors.New("sessions: current conversation required")
@@ -183,7 +185,7 @@ func (e *Engine) requireRootSessionCaller(ctx context.Context, caller string) er
 		return err
 	}
 	if isChild {
-		return errors.New("sessions: lifecycle operations require a root conversation")
+		return errNotRoot
 	}
 	if err = e.RequireSessionAdmission(ctx, caller); err != nil {
 		return err

@@ -132,7 +132,7 @@ func TestReminderAnswersRace(t *testing.T) {
 		wg.Add(5)
 		go func() { defer wg.Done(); _, results[0] = s.FinishReminder(ctx, c, r.ID, rev, nil) }()
 		go func() { defer wg.Done(); _, results[1] = s.SnoozeReminder(ctx, c, r.ID, rev, now.Add(time.Hour), nil) }()
-		go func() { defer wg.Done(); _, results[2] = s.KickOffReminder(ctx, c, r.ID, rev, nil) }()
+		go func() { defer wg.Done(); _, results[2] = s.KickOffReminder(ctx, c, r.ID, rev) }()
 		go func() { defer wg.Done(); _, _ = s.CancelReminder(ctx, r.ID) }()
 		go func() { defer wg.Done(); _, _ = s.ShowDueReminders(ctx, now) }()
 		wg.Wait()

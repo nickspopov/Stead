@@ -33,7 +33,7 @@ type Reminder struct {
 	Revision                        int64
 	// DueNS is the current due time; ShownNS the latest showing, 0 before the first.
 	DueNS, ShownNS int64
-	// Kicked is the revision of the showing last kicked off, 0 for none.
+	// Kicked is the revision of the showing kicked off, 0 when none is or its message was lost.
 	Kicked int64
 }
 
@@ -175,9 +175,9 @@ func (s *Store) SnoozeReminder(ctx context.Context, conversation, id string, rev
 
 // KickOffReminder reserves a showing for its Kick off message: from here on no
 // other answer is accepted. The message closes the reminder when it is stored
-// (closeKickedOff); if it is lost, ReopenReminder shows the reminder again.
-func (s *Store) KickOffReminder(ctx context.Context, conversation, id string, revision int64, states map[string]json.RawMessage) (Reminder, error) {
-	return s.answerReminder(ctx, conversation, id, revision, states, "state='starting',kicked=revision", func(r Reminder) bool {
+// (takeReminderNote); if it is lost, ReopenReminder shows the reminder again.
+func (s *Store) KickOffReminder(ctx context.Context, conversation, id string, revision int64) (Reminder, error) {
+	return s.answerReminder(ctx, conversation, id, revision, nil, "state='starting',kicked=revision", func(r Reminder) bool {
 		return r.Kicked == revision && (r.State == ReminderStarting || r.State == ReminderDone)
 	})
 }
@@ -221,7 +221,7 @@ func (s *Store) StartingReminders(ctx context.Context) ([]Reminder, error) {
 func (s *Store) ReopenReminder(ctx context.Context, r Reminder) (reopened bool, err error) {
 	s.writer.Lock()
 	defer s.writer.Unlock()
-	changed, err := s.updateReminders(ctx, "UPDATE reminders SET state='shown',revision=revision+1 WHERE id=? AND revision=? AND state='starting'", r.ID, r.Revision)
+	changed, err := s.updateReminders(ctx, "UPDATE reminders SET state='shown',kicked=0,revision=revision+1 WHERE id=? AND revision=? AND state='starting'", r.ID, r.Revision)
 	return len(changed) == 1, err
 }
 
@@ -301,7 +301,7 @@ func takeReminderNote(ctx context.Context, tx *sql.Tx, conversation, kickedOff s
 		case ReminderDone:
 			state = "the owner marked it done"
 		case ReminderStarting:
-			state = "the owner kicked it off; that message follows"
+			state = "the owner kicked it off; that message is still queued"
 		case ReminderWaiting:
 			state = "the owner snoozed it until " + local(r.DueNS)
 		}

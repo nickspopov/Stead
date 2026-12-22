@@ -44,17 +44,12 @@ func viewReminder(r store.Reminder) reminderView {
 }
 
 // reminderCapability serves reminders.*. It only writes records: a reminder
-// reaches the owner through the host's clock (Host.ShowDueReminders), never
+// reaches the owner through the host's clock (Host.CheckReminders), never
 // through a run.
 func (e *Engine) reminderCapability(ctx context.Context, caller, method string, raw json.RawMessage) (json.RawMessage, error) {
-	if e.Tasks != nil {
-		if _, child, err := e.Tasks.Parent(ctx, caller); err != nil {
-			return nil, err
-		} else if child {
-			return nil, fmt.Errorf("%s: a subagent has no reminders; tell your parent what the owner should be reminded of", method)
-		}
-	}
-	if err := e.requireRootSessionCaller(ctx, caller); err != nil {
+	if err := e.requireRootSessionCaller(ctx, caller); errors.Is(err, errNotRoot) {
+		return nil, fmt.Errorf("%s: a subagent has no reminders; tell your parent what the owner should be reminded of", method)
+	} else if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	var a struct {

@@ -25,11 +25,11 @@ const { configureTranscriptAPI, transcript } = await import("../src/state/transc
 configureTranscriptAPI(() => ({}) as never);
 const { inOneHour, localInput, parseInput, tomorrowMorning, when } = await import("../src/reminders/when");
 const { groupConversations } = await import("../src/shell/sidebar");
-const { announcement, home } = { ...(await import("../src/shell/state")), ...(await import("../src/state/profile")) };
+const { notice } = await import("../src/shell/notice");
 const { attention, attentionState, ingest, observe, seen, unseen } = await import("../src/state/attention");
 const { reading, readingKey } = await import("../src/transcript/reading");
 const { togglePin } = await import("../src/state/pins");
-const { activeProfileId, connection, profileStore } = await import("../src/state/profile");
+const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
 
 const now = Date.parse("2026-12-21T12:00:00Z");
 const model = { provider: "p", model: "m" };
@@ -95,8 +95,7 @@ test("the card answers the showing it shows and reports a conflict", async () =>
   button("Snooze").click();
   await vi.waitFor(() => expect(document.querySelector("#mi-morning")).toBeTruthy());
   document.querySelector<HTMLButtonElement>("#mi-morning")!.click();
-  await vi.waitFor(() => expect(announcement.value).toContain("already answered"));
-  await vi.waitFor(() => expect(host.querySelector(".reminder-error")!.textContent).toContain("already answered"));
+  await vi.waitFor(() => expect(notice.value?.text).toContain("already answered"));
   expect(calls[1]).toEqual(["snooze", ["default", "req", "c", "r1", 2, tomorrowMorning().toISOString()]]);
 });
 
@@ -140,7 +139,7 @@ test("the button counts the cards that are off screen, once the feed is loaded",
 
 test("the button walks through the cards off screen and stops when the reader leaves", async () => {
   const at = (id: string, minute: number) => ({ ...due[0], id, shown_at: new Date(now + minute * 60_000).toISOString() });
-  const c = conv("walk", { reminders: [at("w1", 1), at("w2", 2), at("w3", 3)] });
+  const c = conv("walk", { reminders: [at("w1", 1), at("w2", 1), at("w3", 1)] });
   const rows = transcript("default", "walk");
   rows.loaded.value = true;
   const page = reading(readingKey("default", "walk"));

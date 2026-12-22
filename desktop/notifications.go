@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"time"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
@@ -35,8 +36,8 @@ type notifications struct {
 	profiles        map[string]string
 	routes          map[string]noticeTarget
 	order           []string
-	// announced is the last posted revision of each reminder.
-	announced map[string]int64
+	// announced is the last posted showing (its time) of each reminder.
+	announced map[string]time.Time
 	// reminding: a read of the shown reminders runs; remindAgain asks for one more.
 	reminding, remindAgain bool
 }

@@ -260,6 +260,7 @@ func TestKickOffSubmitsOneOwnerMessage(t *testing.T) {
 		t.Fatal("no error")
 	}
 	restore()
+	refused := r
 	if r = f.now(t, r); r.State != store.ReminderShown {
 		t.Fatal(r)
 	}
@@ -269,6 +270,26 @@ func TestKickOffSubmitsOneOwnerMessage(t *testing.T) {
 	waitWork(t, f.h, "kick-again", "completed")
 	if n, state := f.sent(t, r.Text), f.now(t, r).State; n != 1 || state != store.ReminderDone {
 		t.Fatal(n, state)
+	}
+	// The refused click never turns into an accepted one.
+	if _, err := f.kick("kick-refused", refused, host.ModeSteer); !errors.Is(err, host.ErrConflict) {
+		t.Fatal(err)
+	}
+
+	// The message was admitted and its receipt lost: the same request finds it.
+	r = f.shown(t, "receipt lost")
+	restore = f.refuse(t, "state.sqlite", "BEFORE INSERT ON state WHEN NEW.key='host/v1/request/kick-unwritten'")
+	first, err := f.kick("kick-unwritten", r, host.ModeFollowUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	if again, err := f.kick("kick-unwritten", r, host.ModeFollowUp); err != nil || again.WorkID != first.WorkID {
+		t.Fatal(again, err)
+	}
+	waitWork(t, f.h, "kick-unwritten", "completed")
+	if n := f.sent(t, r.Text); n != 1 {
+		t.Fatal(n)
 	}
 }
 
@@ -319,10 +340,14 @@ func TestLostKickOffReopensTheReminder(t *testing.T) {
 
 	// The host died after the reservation, before the message was admitted.
 	r = f.now(t, r)
-	if _, err := f.e.Store.KickOffReminder(ctx, f.conv, r.ID, r.Revision, nil); err != nil {
+	if _, err := f.e.Store.KickOffReminder(ctx, f.conv, r.ID, r.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.h.CheckReminders(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// The interrupted click, repeated, says the truth: nothing was sent.
+	if _, err := f.kick("kick-died", r, host.ModeFollowUp); !errors.Is(err, host.ErrConflict) {
 		t.Fatal(err)
 	}
 	if r = f.now(t, r); r.State != store.ReminderShown {

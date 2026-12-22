@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Conversation, Reminder } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { refreshList } from "../shell/data";
+import { notice } from "../shell/notice";
 import { announce, mutationBlock, running } from "../shell/state";
 import type { ProfileStore } from "../state/profile";
 import { reading, readingKey } from "../transcript/reading";
@@ -19,7 +20,6 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
   const [open, setOpen] = useState<"menu" | "custom" | null>(null);
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const snooze = useRef<HTMLSpanElement>(null);
   const card = useRef<HTMLElement>(null);
   const block = mutationBlock.value;
@@ -30,15 +30,13 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
   const answer = async (send: () => Promise<unknown>, said: string) => {
     setOpen(null);
     setBusy(true);
-    setError("");
     try {
       await send();
       announce(said);
     } catch (err) {
       if (bridge.isStale(err)) return;
-      const text = (err as { message?: string })?.message || "Could not update the reminder";
-      setError(text);
-      announce(text);
+      // Not on the card: a refused Kick off shows the reminder anew.
+      notice.value = { text: `Reminder: ${(err as { message?: string })?.message || "could not be updated"}` };
     } finally {
       // Also after an error: the reminder may have been answered elsewhere.
       await refreshList(store);
@@ -81,7 +79,6 @@ export function ReminderCard({ store, conversation, reminder }: { store: Profile
             </Button>
           </span>
         </div>
-        {error && <p class="reminder-error">{error}</p>}
       </div>
       {open === "menu" && (
         <Menu

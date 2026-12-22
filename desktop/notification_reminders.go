@@ -104,13 +104,13 @@ func (a *App) postReminders(c *localclient.Client, generation uint64) (ok bool) 
 			if a.generation != generation || !n.enabled {
 				break
 			}
-			if n.announced[r.ID] >= r.Revision {
+			if !r.ShownAt.After(n.announced[r.ID]) {
 				continue
 			}
 			if n.announced == nil {
-				n.announced = map[string]int64{}
+				n.announced = map[string]time.Time{}
 			}
-			n.announced[r.ID] = r.Revision
+			n.announced[r.ID] = r.ShownAt
 			title, body := p.Name, "Reminder"
 			if title == "" {
 				title = "Stead"

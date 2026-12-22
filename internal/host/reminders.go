@@ -11,6 +11,7 @@ import (
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/store"
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
 const (
@@ -123,6 +124,8 @@ type KickOffRequest struct {
 // the showing, so any number of clicks on any number of devices admits one;
 // and only storing that message closes the reminder. When the message is
 // refused here, or lost later (settleKickOffs), the reminder is shown again.
+// The record and the task queue hold the whole state: the receipt is written
+// once the message is admitted, and before that a retry finds the truth there.
 func (h *Host) KickOffReminder(ctx context.Context, req KickOffRequest) (Receipt, error) {
 	if req.Mode != ModeFollowUp && req.Mode != ModeSteer {
 		return Receipt{}, fmt.Errorf("%w: mode must be follow_up or steer", ErrInvalid)
@@ -137,9 +140,37 @@ func (h *Host) KickOffReminder(ctx context.Context, req KickOffRequest) (Receipt
 	if err != nil {
 		return Receipt{}, err
 	}
-	if prior != nil && prior.Status == ReceiptAccepted {
+	if prior != nil {
 		prior.Duplicate = true
 		return h.live(ctx, *prior)
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandReminderKickOff, ConversationID: req.ConversationID, Status: ReceiptAccepted, Digest: sum, CreatedAt: time.Now().UTC()}
+	durable := context.WithoutCancel(ctx)
+	accept := func(a tasks.Admission) (Receipt, error) {
+		receipt.WorkID, receipt.WorkStatus = a.ID, a.Status
+		// A lost write is repaired by a retry, which finds the same message.
+		_ = h.writeReceipt(durable, receipt)
+		h.emit(req.ConversationID, "conversations", "snapshot")
+		return receipt, nil
+	}
+	r, err := h.Store.Reminder(ctx, req.ReminderID)
+	if err != nil {
+		return Receipt{}, reminderError(err)
+	}
+	if r.ConversationID != req.ConversationID {
+		return Receipt{}, reminderError(store.ErrNotFound)
+	}
+	// This showing was kicked off before: its message is on its way or
+	// stored, or it was lost and the reminder is shown anew.
+	if r.Kicked == req.Revision {
+		a, alive, err := h.settleKickOff(durable, r)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if !alive {
+			return Receipt{}, reminderError(store.ErrInvalidState)
+		}
+		return accept(a)
 	}
 	origin, err := h.requireRoot(ctx, req.ConversationID)
 	if err != nil {
@@ -150,46 +181,28 @@ func (h *Host) KickOffReminder(ctx context.Context, req KickOffRequest) (Receipt
 	} else if epoch != req.ResidentEpoch {
 		return Receipt{}, engine.ErrResidentOff
 	}
-	mode := req.Mode
+	receipt.Mode = req.Mode
 	if origin == OriginSlack {
-		mode = ModeFollowUp // as in admit
+		receipt.Mode = ModeFollowUp // as in admit
 	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandReminderKickOff, ConversationID: req.ConversationID, Status: ReceiptPending, Mode: mode, Digest: sum, CreatedAt: time.Now().UTC()}
-	states, err := storedReceipt(receipt)
-	if err != nil {
-		return Receipt{}, err
-	}
-	durable := context.WithoutCancel(ctx)
-	r, err := h.Store.KickOffReminder(durable, req.ConversationID, req.ReminderID, req.Revision, states)
-	if err != nil {
+	if r, err = h.Store.KickOffReminder(durable, req.ConversationID, req.ReminderID, req.Revision); err != nil {
 		return Receipt{}, reminderError(err)
 	}
-	a, admitted, err := h.Tasks.AdmissionByKey(durable, req.ConversationID, kickOffKey(r))
-	if err == nil && !admitted && r.State == store.ReminderStarting {
-		source := store.Source{Kind: "owner", Via: "local", ReminderID: r.ID}
-		a, err = h.Tasks.EnqueueWithMode(input.WithResidentEpoch(durable, req.ResidentEpoch), req.ConversationID, kickOffKey(r), kickOffPrefix+r.Text, mode, source)
-	}
+	source := store.Source{Kind: "owner", Via: "local", ReminderID: r.ID}
+	a, err := h.Tasks.EnqueueWithMode(input.WithResidentEpoch(durable, req.ResidentEpoch), req.ConversationID, kickOffKey(r), kickOffPrefix+r.Text, receipt.Mode, source)
 	if err != nil {
 		// Whether the message was admitted is decided only by reading it back;
-		// if that fails, the next check decides (settleKickOffs).
-		found, ok, lookupErr := h.Tasks.AdmissionByKey(durable, req.ConversationID, kickOffKey(r))
-		if lookupErr == nil && !ok {
-			_, lookupErr = h.Store.ReopenReminder(durable, r)
+		// if that fails too, the next check decides.
+		found, alive, settleErr := h.settleKickOff(durable, r)
+		if settleErr != nil {
+			return Receipt{}, fmt.Errorf("%w: %v", ErrUnknown, errors.Join(err, settleErr))
 		}
-		if lookupErr != nil {
-			return Receipt{}, fmt.Errorf("%w: %v", ErrUnknown, errors.Join(err, lookupErr))
-		}
-		if !ok {
-			h.emit(req.ConversationID, "conversations")
-			return Receipt{}, h.reject(durable, receipt, err)
+		if !alive {
+			return Receipt{}, err
 		}
 		a = found
 	}
-	h.emit(req.ConversationID, "conversations", "snapshot")
-	receipt.Status, receipt.WorkID, receipt.WorkStatus = ReceiptAccepted, a.ID, a.Status
-	// A lost write leaves the pending receipt; a retry finds the same message.
-	_ = h.writeReceipt(durable, receipt)
-	return receipt, nil
+	return accept(a)
 }
 
 // settleKickOffs reopens reminders whose Kick off message will never be
@@ -210,28 +223,35 @@ func (h *Host) settleKickOffs(ctx context.Context) error {
 		return err
 	}
 	for _, r := range starting {
-		err = errors.Join(err, h.settleKickOff(ctx, r))
+		_, _, settleErr := h.settleKickOff(ctx, r)
+		err = errors.Join(err, settleErr)
 	}
 	return err
 }
 
-func (h *Host) settleKickOff(ctx context.Context, r store.Reminder) error {
+// settleKickOff returns the work of a kicked off reminder's message; alive is
+// false when there is none or it ended without storing the message, and then
+// the reminder is shown again. The caller holds h.mu.
+func (h *Host) settleKickOff(ctx context.Context, r store.Reminder) (a tasks.Admission, alive bool, err error) {
 	a, admitted, err := h.Tasks.AdmissionByKey(ctx, r.ConversationID, kickOffKey(r))
 	if err != nil {
-		return err
+		return a, false, err
 	}
 	if admitted {
 		switch a.Status {
 		case "completed", "failed", "cancelled", "interrupted", "skipped":
 		default:
-			return nil // still on its way
+			return a, true, nil // still on its way
 		}
 	}
 	// Storing the message closes the reminder in the same transaction, so one
 	// still starting after its work ended has no message.
 	reopened, err := h.Store.ReopenReminder(ctx, r)
+	if err != nil {
+		return a, false, err
+	}
 	if reopened {
 		h.emit(r.ConversationID, "conversations")
 	}
-	return err
+	return a, admitted && !reopened, nil
 }

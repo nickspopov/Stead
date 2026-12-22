@@ -71,6 +71,7 @@ function source(profileId: string, conversation: Conversation) {
       times: () => chat.items.value.map((i) => at(i.created_at)),
       earlier: () => loadEarlierChat(chat),
       leave: () => leaveChatJumps(chat),
+      stays: () => residentView(profileId, conversation.id) === "chat" && !chat.jumps.value.length,
     };
   }
   const store = transcript(profileId, conversation.id);
@@ -80,6 +81,7 @@ function source(profileId: string, conversation: Conversation) {
     times: () => store.items.value.map((i) => (i.kind === "row" ? at(i.row.created_at) : undefined)),
     earlier: () => loadEarlier(store),
     leave: () => {},
+    stays: () => !conversation.resident || residentView(profileId, conversation.id) !== "chat",
   };
 }
 
@@ -91,8 +93,8 @@ export function hiddenReminders(profileId: string, conversation: Conversation): 
   return conversation.reminders.filter((r) => !visibleCards.value[cardKey(r)]);
 }
 
-/** The showing the button went to last in a conversation; the next click goes on from it. */
-const last = new Map<string, number>();
+/** The card the button went to last in a conversation; the next click goes on from it. */
+const last = new Map<string, string>();
 let revealing = 0;
 
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done)));
@@ -109,14 +111,16 @@ export async function revealNext(profileId: string, conversation: Conversation):
   const key = readingKey(profileId, conversation.id);
   const page = reading(key);
   const shown = (r: Reminder) => Date.parse(r.shown_at);
-  const from = page.mode.value === "reading" ? (last.get(key) ?? 0) : 0;
-  const r = hidden.find((x) => shown(x) > from) ?? hidden[0];
-  last.set(key, shown(r));
+  // By place in the list: reminders found due by one check share their time.
+  const all = conversation.reminders!;
+  const from = page.mode.value === "reading" ? all.findIndex((x) => cardKey(x) === last.get(key)) : -1;
+  const r = hidden.find((x) => all.indexOf(x) > from) ?? hidden[0];
+  last.set(key, cardKey(r));
   const ticket = ++revealing;
   const rows = source(profileId, conversation);
   rows.leave();
   page.read();
-  const current = () => ticket === revealing && reading(key) === page && page.mode.value === "reading";
+  const current = () => ticket === revealing && reading(key) === page && page.mode.value === "reading" && rows.stays();
   while (rows.more()) {
     const times = rows.times();
     const oldest = times.find((t) => t !== undefined);

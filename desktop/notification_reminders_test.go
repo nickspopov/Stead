@@ -13,7 +13,7 @@ import (
 
 func TestReminderBanners(t *testing.T) {
 	var mu sync.Mutex
-	reminders := []localapi.ShownReminder{{Reminder: localapi.Reminder{ID: "r1", Text: "Decide on\nthe export", Revision: 2}, ConversationID: "chat", Title: "Export"}}
+	reminders := []localapi.ShownReminder{{Reminder: localapi.Reminder{ID: "r1", Text: "Decide on\nthe export", ShownAt: time.Unix(100, 0), Revision: 2}, ConversationID: "chat", Title: "Export"}}
 	reads := make(chan struct{}, 20)
 	a, banners := previewApp(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -58,6 +58,10 @@ func TestReminderBanners(t *testing.T) {
 	// The same showing is not announced again, by an event or a reconnect.
 	feedNotice(a, localapi.EventReminderDue, `{"reminder_id":"r1"}`)
 	quiet()
+	// Nor is it when a lost Kick off message shows the card again.
+	mu.Lock()
+	reminders[0].Revision = 4
+	mu.Unlock()
 	connect()
 	quiet()
 	// Moving the conversation to Background keeps the click of its reminder.
@@ -70,7 +74,7 @@ func TestReminderBanners(t *testing.T) {
 	}
 	// A new showing after a snooze is; without previews it names nothing.
 	mu.Lock()
-	reminders[0].Revision = 4
+	reminders[0].ShownAt = time.Unix(200, 0)
 	mu.Unlock()
 	a.notices.previews = false
 	feedNotice(a, localapi.EventReminderDue, `{"reminder_id":"r1"}`)
@@ -81,7 +85,7 @@ func TestReminderBanners(t *testing.T) {
 	a.notices.enabled = false
 	a.mu.Unlock()
 	mu.Lock()
-	reminders[0].Revision = 6
+	reminders[0].ShownAt = time.Unix(300, 0)
 	mu.Unlock()
 	feedNotice(a, localapi.EventReminderDue, `{"reminder_id":"r1"}`)
 	time.Sleep(50 * time.Millisecond)
