@@ -303,7 +303,7 @@ def unused_releases(root, keep):
     """Installer-made releases other than keep in which nothing visible is running and that no known file names.
 
     Not proof enough to delete them: a root or agent home that has no service here cannot be found."""
-    releases = service.current_link().parent / "releases"
+    releases = (service.current_link().parent / "releases").resolve()
     files = [*(Path.home() / "Library/LaunchAgents").glob("*.plist")]
     roots = {root}
     for path in files:

@@ -219,7 +219,12 @@ class SetupTest(unittest.TestCase):
         (second / "host.json").write_text(json.dumps({"repository": str(other)}))
         service.service_manager(second).write(["python", "wrapper", "run", "--root", str(second), "--binary", str(other / "bin/stead")], second)
         listing = f"n{new}/bin/stead\nn{running}/bin/stead\n"
+        alias = self.home.parent / (self.home.name + " alias")  # a home reached through a link names the same releases
+        alias.symlink_to(self.home)
+        self.addCleanup(alias.unlink)
         with mock.patch.object(setup, "run", lambda *a, **k: mock.Mock(stdout=listing)):
+            with mock.patch.object(service.Path, "home", return_value=alias):
+                self.assertEqual(setup.unused_releases(self.root, (new, old)), [idle])
             self.assertEqual(setup.unused_releases(self.root, (new, old)), [idle])
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
