@@ -229,10 +229,26 @@ func (e *Engine) shownBoardFolder(ctx context.Context, key, id, action string) (
 
 // readShownBoardFolder returns the request or grant that id names; the caller holds boardMu.
 func (e *Engine) readShownBoardFolder(ctx context.Context, key, id, action string) (board Board, access boardAccess, shown *boardFolder, err error) {
-	if board, err = e.readBoard(ctx, key); err != nil {
+	if action == "revoke" {
+		// The row alone decides: a board whose files do not parse can lose its access too.
+		slug, named, err := boardName(key)
+		if err != nil {
+			return board, access, nil, err
+		}
+		switch {
+		case named:
+			board.Scope = key
+		case key == "":
+			board.Scope = BoardScopeGlobal
+		default:
+			board.Scope, slug = boardScopeConv, ""
+		}
+		if board.Files, err = e.boardAccessRow(ctx, key, slug); err != nil {
+			return board, access, nil, err
+		}
+	} else if board, err = e.readBoard(ctx, key); err != nil {
 		return board, access, nil, err
-	}
-	if action != "revoke" && !boardHasContent(board) {
+	} else if !boardHasContent(board) {
 		return board, access, nil, ErrBoardNotFound
 	}
 	if access, err = decodeBoardAccess(board.Files); err != nil {

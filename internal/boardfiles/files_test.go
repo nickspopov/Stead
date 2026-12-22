@@ -368,14 +368,23 @@ func TestAWalkNoticesAFolderThatMovedAway(t *testing.T) {
 	dir, _, f := granted(t)
 	write(t, filepath.Join(dir, "sub", "b.md"), "beta")
 	outside := filepath.Join(filepath.Dir(dir), "moved")
-	_, err := f.walk(context.Background(), "", true, func(_ *os.Root, path string, _ fs.FileInfo) error {
-		if path == "sub/b.md" {
-			return os.Rename(filepath.Join(dir, "sub"), outside)
+	// To the end, cut short by a limit, and cut short by the time.
+	for _, end := range []error{nil, errStop, context.DeadlineExceeded} {
+		_, err := f.walk(context.Background(), "", true, func(_ *os.Root, path string, _ fs.FileInfo) error {
+			if path != "sub/b.md" {
+				return nil
+			}
+			if err := os.Rename(filepath.Join(dir, "sub"), outside); err != nil {
+				t.Fatal(err)
+			}
+			return end
+		})
+		if !errors.Is(err, errMoved) {
+			t.Errorf("a walk that ends with %v: %v", end, err)
 		}
-		return nil
-	})
-	if code(err) != Unavailable {
-		t.Errorf("walk: %v", err)
+		if err := os.Rename(outside, filepath.Join(dir, "sub")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

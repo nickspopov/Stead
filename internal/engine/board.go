@@ -163,7 +163,7 @@ func (e *Engine) readBoardRow(ctx context.Context, key string, board Board) (Boa
 	return board, json.Unmarshal(raw, &board)
 }
 
-// ListBoards returns the global boards with content, the unnamed one first, then by name.
+// ListBoards returns the global boards with content or file access, the unnamed one first, then by name.
 // A named board whose files do not parse is left out; reading it reports why.
 func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 	e.boardMu.Lock()
@@ -181,7 +181,16 @@ func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 		return nil, err
 	}
 	for _, slug := range slugs {
-		if board, _, err := e.readBoardProject(ctx, slug); err == nil && boardHasContent(board) {
+		raw, err := e.boardAccessRow(ctx, boardNamedPrefix+slug, slug)
+		if err != nil {
+			return nil, err
+		}
+		access, err := decodeBoardAccess(raw)
+		if err != nil {
+			return nil, err
+		}
+		// A board that lost its content but has a grant stays, so that the owner can revoke it.
+		if board, _, err := e.readBoardProject(ctx, slug); err == nil && (boardHasContent(board) || access.Grant != nil) {
 			boards = append(boards, boardSummary(board))
 		}
 	}
@@ -400,6 +409,10 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 		// Only the managed row: a write or clear must repair a project whose files no longer read.
 		meta, err := e.readBoardMeta(ctx, key)
 		if err != nil {
+			return nil, err
+		}
+		// Ends the access of an earlier directory before this call puts content in another.
+		if _, err = e.boardAccessRow(ctx, key, a.Name); err != nil {
 			return nil, err
 		}
 		current = Board{Scope: key, Name: a.Name, Revision: meta.Revision, ConversationID: meta.ConversationID, Live: true}

@@ -380,7 +380,13 @@ func (f *Folder) walk(ctx context.Context, path string, recursive bool, visit fu
 	defer top.Close()
 	left := maxScanEntries
 	var scan func(dir *os.Root, parts []string) error
-	scan = func(dir *os.Root, parts []string) error {
+	scan = func(dir *os.Root, parts []string) (err error) {
+		// However the scan ends: what a folder that moved away has now is not the board's.
+		defer func() {
+			if moved := f.holds(dir, parts); moved != nil {
+				err = moved
+			}
+		}()
 		file, err := dir.Open(".")
 		if err != nil {
 			return err
@@ -422,15 +428,12 @@ func (f *Folder) walk(ctx context.Context, path string, recursive bool, visit fu
 				err = scan(sub, at)
 				sub.Close()
 			}
-			if errors.Is(err, errStop) || ctx.Err() != nil {
-				return err
-			}
-			if errors.Is(err, errMoved) {
+			if errors.Is(err, errStop) || errors.Is(err, errMoved) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
 			truncated = truncated || err != nil // a folder that cannot be read
 		}
-		return f.holds(dir, parts)
+		return nil
 	}
 	if err = scan(top, parts); errors.Is(err, errStop) {
 		return true, nil
@@ -493,7 +496,7 @@ func (f *Folder) Search(ctx context.Context, query string) (Matches, error) {
 		}
 		return nil
 	})
-	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		out.Truncated, err = true, nil
 	}
 	if err == nil {

@@ -275,8 +275,35 @@ func TestBoardFileGrantBelongsToOneBoardAndItsShownDocument(tt *testing.T) {
 	if err := os.Remove(filepath.Join(project, "index.html")); err != nil {
 		t.Fatal(err)
 	}
+	if list, err := t.e.ListBoards(context.Background()); err != nil || len(list) != 2 || list[1].Name != "notes" {
+		t.Errorf("a board without content but with access is not listed: %+v %v", list, err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "board.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := t.e.AnswerBoardAccess(context.Background(), "global:notes", grant.ID, "revoke"); err != nil {
-		t.Errorf("revoke on a board without content: %v", err)
+		t.Errorf("revoke on a broken board: %v", err)
+	}
+	write(target, "<p>repaired</p>")
+	if access, _ := t.access("global:notes"); access.Grant != nil {
+		t.Error("access after revoke")
+	}
+	// A list, or a write, that meets another directory ends the access for good.
+	for name, meet := range map[string]func(){
+		"list":  func() { t.e.ListBoards(context.Background()) },
+		"write": func() { write(target, "<p>other</p>") },
+	} {
+		t.allow("global:notes", t.dir, "read-write", target)
+		if err := errors.Join(os.Rename(project, project+"-old"), os.CopyFS(project, os.DirFS(project+"-old"))); err != nil {
+			t.Fatal(err)
+		}
+		meet()
+		if err := errors.Join(os.RemoveAll(project), os.Rename(project+"-old", project)); err != nil {
+			t.Fatal(err)
+		}
+		if access, _ := t.access("global:notes"); access.Grant != nil {
+			t.Errorf("%s: the grant came back with the earlier directory", name)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(t.dir, "stale.md")); !os.IsNotExist(err) {
 		t.Error("stale.md was written")
