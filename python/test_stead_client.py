@@ -200,6 +200,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         module.memory.list("notes/2026/")
         module.memory.log("MEMORY.md", limit=5)
         module.memory.read(path="MEMORY.md")
+        module.memory.edit(path="a.md", old_str="x", new_str="")
+        await module.a.memory.append(path="a.md", text="y")
         module.recall.search("Kira", scope="here")
         module.recall.read(42, before=1)
         await module.a.recall.summaries()
@@ -212,7 +214,8 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         module.agents.progress("halfway")
         self.assertEqual(calls, [
             ("memory.list", dict(dir="notes/2026/")), ("memory.log", dict(path="MEMORY.md", limit=5)),
-            ("memory.read", dict(path="MEMORY.md")), ("recall.search", dict(query="Kira", scope="here")),
+            ("memory.read", dict(path="MEMORY.md")), ("memory.edit", dict(path="a.md", old_str="x", new_str="")),
+            ("memory.append", dict(path="a.md", text="y")), ("recall.search", dict(query="Kira", scope="here")),
             ("recall.read", dict(message_id=42, before=1)), ("recall.summaries", {}),
             ("audio.attach", dict(path="/tmp/voice.wav")),
             ("video.view", dict(source_ref="sediment://file_test", start=3)),

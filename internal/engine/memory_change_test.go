@@ -83,8 +83,10 @@ text = stead.call("memory.read", path=path)`,
     stead.call("memory.write", path=path, content=text.replace("a1", "A2"))
     raise AssertionError("stale write accepted")
 except Exception as error:
-    assert "changed after this conversation last read" in str(error) and "edit " + path in str(error), error`,
-				`text = stead.call("memory.read", path=path)
+    assert "changed after this conversation last read" in str(error) and "edit " + path in str(error), error
+    told = True`,
+				`assert told
+text = stead.call("memory.read", path=path)
 assert "B2" in text, text
 done = stead.call("memory.write", path=path, content=text.replace("a1", "A2"))
 assert done["path"] == path and done["characters"] == len(text), done
@@ -152,8 +154,8 @@ for _ in range(2):
         raise AssertionError("stale write accepted")
     except Exception as error:
         assert "next step" in str(error), error
-stead.call("memory.edit", path="f.md", old_str="a1", new_str="A2")
-stead.call("memory.append", path="f.md", text="c")
+stead.memory.edit(path="f.md", old_str="a1", new_str="A2")
+await stead.a.memory.append(path="f.md", text="c")
 assert stead.call("memory.read", path="f.md") == "A2\nB2\nc\n"
 print("edits ok")`)}}, nil
 	})
@@ -184,7 +186,7 @@ func TestMemoryWriteNeedsTheSeenVersion(t *testing.T) {
 	}
 	e := seededMemory(t, path, "one\ntwo\n")
 
-	refused(t, e, "a", "memory.write", write("x\n"), "has not read it")
+	refused(t, e, "a", "memory.write", write("x\n"), "no record that this conversation read it")
 	mustMemory(t, e, "a", "memory.read", at)
 	mustMemory(t, e, "a", "memory.write", write("one\ntwo\nthree\n"))
 	mustMemory(t, e, "a", "memory.write", write("one\ntwo\n")) // own write counts as seen
@@ -193,7 +195,7 @@ func TestMemoryWriteNeedsTheSeenVersion(t *testing.T) {
 	mustMemory(t, e, "b", "memory.edit", edit("two", "TWO"))
 	mustMemory(t, e, "a", "memory.edit", edit("one", "ONE"))
 	refused(t, e, "a", "memory.write", write("ONE\ntwo\n"), "changed after")
-	refused(t, e, "b", "memory.write", write("one\nTWO\n"), "has not read it") // an edit is not a read
+	refused(t, e, "b", "memory.write", write("one\nTWO\n"), "no record that this conversation read it") // an edit is not a read
 	if got := memoryText(t, e, path); got != "ONE\nTWO\n" {
 		t.Fatalf("file %q", got)
 	}
@@ -205,13 +207,18 @@ func TestMemoryWriteNeedsTheSeenVersion(t *testing.T) {
 
 	// A restart forgets what was read.
 	e.memorySeen.files = nil
-	refused(t, e, "a", "memory.write", write("2\n"), "has not read it")
+	refused(t, e, "a", "memory.write", write("2\n"), "no record that this conversation read it")
 
 	// Deleted by another: neither a write nor an append brings it back unseen.
 	mustMemory(t, e, "a", "memory.read", at)
 	mustMemory(t, e, "b", "memory.delete", at)
-	refused(t, e, "a", "memory.write", write("2\n"), "changed after")
-	refused(t, e, "a", "memory.append", map[string]string{"path": path, "text": "x"}, "changed after")
+	for _, restarted := range []bool{false, true} {
+		if restarted {
+			e.memorySeen.files = nil
+		}
+		refused(t, e, "a", "memory.write", write("2\n"), "was deleted (commit "+short(head(t, e)))
+		refused(t, e, "a", "memory.append", map[string]string{"path": path, "text": "x"}, "was deleted")
+	}
 	if _, err := memoryCall(e, "a", "memory.read", at); err == nil {
 		t.Fatal("deleted file readable")
 	}
@@ -219,13 +226,15 @@ func TestMemoryWriteNeedsTheSeenVersion(t *testing.T) {
 
 	// Deleted here, recreated by another.
 	mustMemory(t, e, "a", "memory.delete", at)
+	refused(t, e, "b", "memory.write", write("b's\n"), "was deleted")
+	readBeforeWrite(e, "b", path) // reports that the file is missing
 	mustMemory(t, e, "b", "memory.write", write("b's\n"))
 	refused(t, e, "a", "memory.write", write("a's\n"), "changed after")
 
 	// Two conversations create the same file.
 	fresh := func(text string) map[string]string { return map[string]string{"path": "new.md", "content": text} }
 	mustMemory(t, e, "a", "memory.write", fresh("a\n"))
-	refused(t, e, "b", "memory.write", fresh("b\n"), "has not read it")
+	refused(t, e, "b", "memory.write", fresh("b\n"), "no record that this conversation read it")
 }
 
 func TestMemoryEditAndAppendContract(t *testing.T) {

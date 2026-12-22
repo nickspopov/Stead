@@ -59,7 +59,7 @@ cache, kernel, board, slack, files, mcp, audio, video.
 memory.search takes several words or word stems at once ("double quotes" keep a phrase) and
 returns the matching lines of each file, best match first; memory.read(path) opens a file.
 memory.edit(path=, old_str=, new_str=) and memory.append(path=, text=) change the file as it is now;
-memory.write(path=, content=) replaces it whole and is refused unless you have read that version.
+memory.write(path=, content=) replaces it whole; an existing file only if you have read that version.
 
 await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
 forms: run independent calls together with asyncio.gather, never dependent mutations.
@@ -79,7 +79,7 @@ def install(module):
     module.describe, module.discover = describe, discover
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
-        "memory": ("read", "write", "search", "delete", "log", "list", "stats"),
+        "memory": ("read", "write", "edit", "append", "search", "delete", "log", "list", "stats"),
         "recall": ("search", "read", "summaries"),
         "reflection": ("settings", "run"),
         "resident": ("settings", "reply", "react", "action", "restore_routing", "turn_off"),

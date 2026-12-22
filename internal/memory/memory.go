@@ -603,9 +603,9 @@ func (m *Memory) WriteAt(ctx context.Context, baseRevision, path, content, messa
 }
 
 // Update commits what change makes of path's current text, under the writer
-// lock, and returns the new text. current is nil when the file does not
-// exist; an error from change commits nothing.
-func (m *Memory) Update(ctx context.Context, path, message string, change func(current *string) (string, error)) (revision, content string, err error) {
+// lock, and returns the new text. change gets the locked revision and that
+// text, nil when the file does not exist; its error commits nothing.
+func (m *Memory) Update(ctx context.Context, path, message string, change func(head string, current *string) (string, error)) (revision, content string, err error) {
 	if err = validPath(path); err != nil {
 		return "", "", err
 	}
@@ -640,7 +640,7 @@ func (m *Memory) Update(ctx context.Context, path, message string, change func(c
 			return "", "", err
 		}
 	}
-	if content, err = change(current); err != nil {
+	if content, err = change(head, current); err != nil {
 		return "", "", err
 	}
 	revision, err = m.commit(ctx, head, map[string]string{path: content}, nil, message)

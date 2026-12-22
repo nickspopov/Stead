@@ -51,37 +51,49 @@ func (e *Engine) sawMemory(id, path string, text *string) {
 	s.files[memorySeenKey{id, path}] = digestMemory(text)
 }
 
-var (
-	errMemoryUnread  = errors.New("memory file not read")
-	errMemoryChanged = errors.New("memory file changed")
-)
-
-// checkMemorySeen returns nil when current is what conversation id last saw
-// at path, or when the file is new to everyone.
-func (e *Engine) checkMemorySeen(id, path string, current *string) error {
-	s := &e.memorySeen
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	seen, ok := s.files[memorySeenKey{id, path}]
-	switch {
-	case !ok && current != nil:
-		return errMemoryUnread
-	case ok && seen != digestMemory(current):
-		return errMemoryChanged
+// checkMemorySeen returns nil when current, path's text at revision head, is
+// what conversation id last saw there. Without a record only a path that never
+// existed passes: a missing one may be another conversation's deletion.
+func (e *Engine) checkMemorySeen(ctx context.Context, id, path, head string, current *string) error {
+	e.memorySeen.mu.Lock()
+	seen, ok := e.memorySeen.files[memorySeenKey{id, path}]
+	e.memorySeen.mu.Unlock()
+	if ok && seen == digestMemory(current) {
+		return nil
 	}
-	return nil
+	const redo = "Nothing was written. Read it in your next step, because reads in this step can still show the old text, and redo the change"
+	if !ok && current != nil {
+		return fmt.Errorf("%s exists, and there is no record that this conversation read it with memory.read since the host started. Nothing was written. Read it first; for a small change use memory.edit or memory.append", path)
+	}
+	commits, err := e.Memory.LogAt(ctx, head, path, 1)
+	if err != nil {
+		return err
+	}
+	by := "no commit names it"
+	if len(commits) > 0 {
+		subject, _, _ := strings.Cut(commits[0].Message, "\n")
+		by = fmt.Sprintf("commit %s, %q", short(commits[0].Hash), clipText(subject, 80))
+	} else if !ok {
+		return nil
+	}
+	if current == nil {
+		return fmt.Errorf("%s was deleted (%s). %s, or write it again if it should come back", path, by, redo)
+	}
+	return fmt.Errorf("%s changed after this conversation last read or wrote it (%s). %s; for a small change use memory.edit or memory.append", path, by, redo)
 }
 
 // memoryChangeCapability is memory.write, memory.edit and memory.append. Each
 // is computed from the file's current text under the memory lock, so none
 // drops another conversation's change unnoticed: a whole write and a file
 // created by append are refused unless the conversation has seen that text.
-func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, raw json.RawMessage) (any, error) {
+func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	if e.Memory == nil {
 		return nil, errors.New("memory unavailable")
 	}
 	var path, message string
-	var change func(current *string) (string, error)
+	// change makes the new text; unseen says why current is not what the
+	// conversation last saw, nil when it is.
+	var change func(current *string, unseen error) (string, error)
 	switch method {
 	case "memory.write":
 		var a struct{ Path, Content, Message string }
@@ -89,7 +101,7 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 			return nil, argumentError{err}
 		}
 		path, message = a.Path, a.Message
-		change = func(current *string) (string, error) { return a.Content, e.checkMemorySeen(id, path, current) }
+		change = func(_ *string, unseen error) (string, error) { return a.Content, unseen }
 	case "memory.edit":
 		var a struct {
 			Path    string  `json:"path"`
@@ -104,7 +116,7 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 			return nil, argumentError{errors.New("old_str must be non-empty and new_str given and different")}
 		}
 		path, message = a.Path, a.Message
-		change = func(current *string) (string, error) { return replaceOnce(path, current, a.Old, *a.New) }
+		change = func(current *string, _ error) (string, error) { return replaceOnce(path, current, a.Old, *a.New) }
 	case "memory.append":
 		var a struct {
 			Path    string `json:"path"`
@@ -118,9 +130,9 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 			return nil, argumentError{errors.New("text must be non-empty")}
 		}
 		path, message = a.Path, a.Message
-		change = func(current *string) (string, error) {
+		change = func(current *string, unseen error) (string, error) {
 			if current == nil {
-				return withNewline(a.Text), e.checkMemorySeen(id, path, nil)
+				return withNewline(a.Text), unseen
 			}
 			return withNewline(*current) + withNewline(a.Text), nil
 		}
@@ -133,49 +145,44 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 	}
 	var content string
 	revision, err := pinnedCommit(ctx, func() (string, error) {
+		var unseen error
+		revision, text, err := e.Memory.Update(ctx, path, withWriter(message, id), func(head string, current *string) (string, error) {
+			unseen = e.checkMemorySeen(ctx, id, path, head, current)
+			return change(current, unseen)
+		})
 		// An edit of a text the conversation has not seen leaves its record
 		// alone: a later whole write must still be refused.
-		var seen bool
-		revision, text, err := e.Memory.Update(ctx, path, withWriter(message, id), func(current *string) (string, error) {
-			seen = e.checkMemorySeen(id, path, current) == nil
-			return change(current)
-		})
-		if err == nil && seen {
+		if err == nil && unseen == nil {
 			e.sawMemory(id, path, &text)
 		}
 		content = text
 		return revision, err
 	}, func(v memory.View, commit string) memory.View { return v.Wrote(commit, path, content) })
-	switch {
-	case errors.Is(err, errMemoryUnread):
-		return nil, fmt.Errorf("%s: %s exists, and this conversation has not read it with memory.read since the host started. Nothing was written. Read it, then write; for a small change use memory.edit or memory.append", method, path)
-	case errors.Is(err, errMemoryChanged):
-		return nil, fmt.Errorf("%s: %s changed after this conversation last read or wrote it%s. Nothing was written. Read it again in your next step, because reads in this step can still show the old text, and redo the change; for a small change use memory.edit or memory.append", method, path, e.lastMemoryCommit(ctx, path))
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	if err = e.memoryCommitted(ctx, id); err != nil {
 		return nil, err
 	}
-	return struct {
+	return json.Marshal(struct {
 		Revision   string `json:"revision"`
 		Path       string `json:"path"`
 		Characters int    `json:"characters"`
-	}{revision, path, utf8.RuneCountInString(content)}, nil
+	}{revision, path, utf8.RuneCountInString(content)})
 }
 
 // replaceOnce replaces the one place where old occurs in current;
 // overlapping places count as several.
 func replaceOnce(path string, current *string, old, replacement string) (string, error) {
 	if current == nil {
-		return "", fmt.Errorf("memory.edit: %s does not exist; create it with memory.write or memory.append", path)
+		return "", fmt.Errorf("%s does not exist; create it with memory.write or memory.append", path)
 	}
 	at := strings.Index(*current, old)
 	if at < 0 {
-		return "", fmt.Errorf("memory.edit: old_str is not in the current text of %s. Nothing was written. It may have changed: read it again in your next step", path)
+		return "", fmt.Errorf("old_str is not in the current text of %s. Nothing was written. It may have changed: read it again in your next step", path)
 	}
 	if strings.Contains((*current)[at+1:], old) {
-		return "", fmt.Errorf("memory.edit: old_str occurs more than once in %s. Nothing was written. Include more of the text around it", path)
+		return "", fmt.Errorf("old_str occurs more than once in %s. Nothing was written. Include more of the text around it", path)
 	}
 	return (*current)[:at] + replacement + (*current)[at+len(old):], nil
 }
@@ -186,20 +193,6 @@ func withNewline(text string) string {
 		return text
 	}
 	return text + "\n"
-}
-
-// lastMemoryCommit names the newest commit of path for an error, or is "".
-func (e *Engine) lastMemoryCommit(ctx context.Context, path string) string {
-	head, err := e.Memory.Revision(ctx)
-	if err != nil {
-		return ""
-	}
-	commits, err := e.Memory.LogAt(ctx, head, path, 1)
-	if err != nil || len(commits) == 0 {
-		return ""
-	}
-	subject, _, _ := strings.Cut(commits[0].Message, "\n")
-	return fmt.Sprintf(" (commit %s, %q)", short(commits[0].Hash), clipText(subject, 80))
 }
 
 // memoryCommitted follows every memory commit of conversation id.

@@ -1089,6 +1089,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	if method == "memory.stats" {
 		return e.memoryStatsCapability(ctx, args)
 	}
+	if method == "memory.write" || method == "memory.edit" || method == "memory.append" {
+		return e.memoryChangeCapability(ctx, id, method, args)
+	}
 	var a struct {
 		Path         string `json:"path"`
 		Content      string `json:"content"`
@@ -1144,8 +1147,6 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		} else if errors.Is(err, os.ErrNotExist) {
 			e.sawMemory(id, a.Path, nil)
 		}
-	case "memory.write", "memory.edit", "memory.append":
-		value, err = e.memoryChangeCapability(ctx, id, method, args)
 	case "memory.search":
 		if e.Memory == nil {
 			return nil, errors.New("memory unavailable")

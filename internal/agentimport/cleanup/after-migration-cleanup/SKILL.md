@@ -27,7 +27,7 @@ If the report mentions `source-review.json`, distinguish custom instructions fro
 
 ## Memory
 
-- Memory is committed Markdown in Git under `<home>/memory`. Change it only with `memory.edit` (one exact piece of text), `memory.append`, `memory.write` (replaces the whole file; refused unless you read it first) and `memory.delete`; each call is a commit. Editing files on disk activates nothing.
+- Memory is committed Markdown in Git under `<home>/memory`. Change it only with `memory.edit` (one exact piece of text), `memory.append`, `memory.write` (replaces the whole file; an existing one only after you read it) and `memory.delete`; each call is a commit. Editing files on disk activates nothing.
 - Root files are always in the prompt: at most 20,000 characters per file and 64,000 for all root files together. Keep identity and standing rules there; move reference material into nested files.
 - Nested files are deferred: the prompt lists every directory with its files and a description of each (one line, at most 120 characters). Give each file a frontmatter `description:` written as "Open when ..." so the right file gets opened, and each directory a `MEMORY.md` that says what it holds. Files of the largest directories are only counted when the listing exceeds about 10,000 tokens. Browse with `memory.list`, read with `memory.read`, find with `memory.search`.
 - Walk every directory with `stead.memory.list`, not just the notes in the report. Record what you checked without copying personal data.
