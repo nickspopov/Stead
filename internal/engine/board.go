@@ -182,12 +182,15 @@ func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 	}
 	for _, slug := range slugs {
 		raw, err := e.boardAccessRow(ctx, boardNamedPrefix+slug, slug)
+		if errors.Is(err, errBoardAccessUnreadable) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		access, err := decodeBoardAccess(raw)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		// A board that lost its content but has a grant stays, so that the owner can revoke it.
 		if board, _, err := e.readBoardProject(ctx, slug); err == nil && (boardHasContent(board) || access.Grant != nil) {

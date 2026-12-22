@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- One named board whose file access row cannot be read no longer empties the whole board list. That board is left out, and reading it reports why.
 - The one-line install command finds the latest release. It compared the repository name in GitHub's links with the wrong letter case and reported "no published release".
 
 ## v0.2.27-alpha

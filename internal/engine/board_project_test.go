@@ -241,6 +241,27 @@ func TestNamedBoardRejectsBadNamesEscapesAndOversizedFiles(t *testing.T) {
 	}
 }
 
+func TestListBoardsLeavesOutAnUnreadableAccessRow(t *testing.T) {
+	ctx := context.Background()
+	e, parent, _ := boardProjectEngine(t)
+	boardCall(t, e, parent, "board.write", `{"name":"broken","html":"<p>a</p>"}`)
+	boardCall(t, e, parent, "board.write", `{"name":"plan","html":"<p>b</p>"}`)
+	if err := e.Store.PutState(ctx, boardKey("global:broken")+"/files", json.RawMessage(`{"grant":5}`)); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := e.ListBoards(ctx); err != nil || len(list) != 1 || list[0].Name != "plan" {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	if _, err := e.ReadBoard(ctx, "global:broken"); !errors.Is(err, errBoardAccessUnreadable) {
+		t.Fatalf("read hides the unreadable row: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := e.ListBoards(cancelled); err == nil {
+		t.Fatal("a failed store read gave a list")
+	}
+}
+
 func TestBoardSourcesStayOffTheBoard(t *testing.T) {
 	ctx := context.Background()
 	e, parent, _ := boardProjectEngine(t)

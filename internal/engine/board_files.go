@@ -76,6 +76,8 @@ func (e *Engine) boardPolicy() (boardfiles.Policy, error) {
 	return policy, nil
 }
 
+var errBoardAccessUnreadable = errors.New("the board's file access row does not parse")
+
 func decodeBoardAccess(raw json.RawMessage) (access boardAccess, err error) {
 	if raw != nil {
 		err = json.Unmarshal(raw, &access)
@@ -84,7 +86,8 @@ func decodeBoardAccess(raw json.RawMessage) (access boardAccess, err error) {
 }
 
 // boardAccessRow reads a board's request and grant, nil for none. What was
-// given to an earlier directory of the same name ends here. The caller holds boardMu.
+// given to an earlier directory of the same name ends here. A row that does not
+// parse is errBoardAccessUnreadable. The caller holds boardMu.
 func (e *Engine) boardAccessRow(ctx context.Context, key, slug string) (json.RawMessage, error) {
 	raw, err := e.Store.GetState(ctx, boardKey(key)+"/files")
 	if err != nil || raw == nil || string(raw) == "null" {
@@ -92,7 +95,7 @@ func (e *Engine) boardAccessRow(ctx context.Context, key, slug string) (json.Raw
 	}
 	access, err := decodeBoardAccess(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errBoardAccessUnreadable, err)
 	}
 	project := e.boardProjectIdentity(slug)
 	for _, folder := range []*boardFolder{access.Request, access.Grant} {
