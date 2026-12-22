@@ -104,7 +104,7 @@ func TestRefreshSkillsDoesNotConsumeFreshRestoreAndDetectsSubmoduleChange(t *tes
 	if err != nil || loaded.Error != "" || len(loaded.Warnings) != 0 {
 		t.Fatal(loaded, err)
 	}
-	if err := k.Restore(context.Background(), Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"restored": json.RawMessage("42")}, Omitted: []string{}}); err != nil {
+	if _, err := k.Restore(context.Background(), Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"restored": json.RawMessage("42")}, Omitted: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if result := run(t, k, "[restored, await submodule_fixture()]"); result.Error != "" || result.Value != "[42, 41]" {

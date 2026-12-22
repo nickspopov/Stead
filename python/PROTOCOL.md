@@ -17,9 +17,9 @@ Requests and terminal replies:
 {"id":1,"method":"execute","code":"x = 40\nx + 2"}
 {"id":1,"result":{"stdout":"","stderr":"","value":"42","error":""}}
 {"id":2,"method":"save"}
-{"id":2,"checkpoint":{"version":1,"variables":{"x":40,"_":42},"omitted":["stead"]}}
-{"id":3,"method":"restore","checkpoint":{"version":1,"variables":{"x":40},"omitted":[]}}
-{"id":3,"restored":true}
+{"id":2,"checkpoint":{"version":1,"variables":{"x":40,"_":42},"bindings":{"Path":{"module":"pathlib","name":"Path"}},"omitted":["stead"]}}
+{"id":3,"method":"restore","checkpoint":{"version":1,"variables":{"x":40},"bindings":{"Path":{"module":"pathlib","name":"Path"}},"omitted":[]}}
+{"id":3,"restored":true,"unbound":[]}
 ```
 
 Checkpoint failures return `{"id":N,"error":"..."}` without closing the worker. Python exceptions instead appear in `result.error`; Go transport/cancellation failures are Go errors, never successful results.
@@ -34,13 +34,23 @@ Async tasks progress while a cell's event loop runs, not while the worker waits 
 
 `Execute`, `Save` and `Restore` serialize. A context canceled while waiting for another operation does not cancel that other operation. Cancellation during an operation, or `Close`, kills the whole worker process group with SIGKILL and reaps the worker before returning. The Kernel then returns `ErrClosed`; the caller must explicitly start a new one. No cell is replayed. A deliberately escaped process group is outside this trusted-host process-management guarantee.
 
-## Data-only checkpoints
+## Checkpoints
 
-Go APIs: `Save(ctx) (Checkpoint,error)` and `Restore(ctx,Checkpoint) error`. The caller owns durable, protected storage. Restore requires a fresh worker before any Execute or earlier successful Restore. All variables are validated before any are installed.
+Go APIs: `Save(ctx) (Checkpoint,error)` and `Restore(ctx,Checkpoint) ([]string,error)`. The caller owns durable, protected storage. Restore requires a fresh worker before any Execute or earlier successful Restore. All variables are validated before any are installed.
 
-Format: version 1, `variables` map of JSON data, `omitted` array of names. A checkpoint is limited to 5,242,880 encoded JSON bytes. Supported values are exact built-in None/bool/int/finite-float/str, lists, and string-keyed dicts. Maximum nesting depth is 32. Subclasses, tuples, cycles, functions, modules, tasks, sockets and arbitrary objects are omitted, not serialized with hooks. Oversized variables are omitted. If even the omitted-name list exceeds the bound, Save fails visibly. Only valid Python identifier names are saved. Non-string namespace keys stay in the live session but are excluded from both checkpoint fields. `__name__` and `__builtins__` are runtime metadata, not checkpointed; reserved `stead` is omitted and rebuilt.
+Format: version 1, `variables` map of JSON data, `omitted` array of names. A checkpoint is limited to 5,242,880 encoded JSON bytes. Supported values are exact built-in None/bool/int/finite-float/str, lists, and string-keyed dicts. Maximum nesting depth is 32. Subclasses, tuples, cycles, user functions, tasks, sockets and arbitrary objects are omitted, not serialized with hooks. Oversized variables are omitted. If even the omitted-name list exceeds the bound, Save fails visibly. Only valid Python identifier names are saved. Non-string namespace keys stay in the live session but are excluded from both checkpoint fields. `__name__` and `__builtins__` are runtime metadata, not checkpointed; reserved `stead` is omitted and rebuilt.
 
-Shared object identity, tasks, functions, compiler flags and executable state are not restored. JSON integer-string limits of the selected CPython still apply. No pickle, arbitrary serializer, or cell replay is used.
+The optional `bindings` map describes names that restore can bind to the same thing again:
+
+- `{"module":"urllib","submodules":["urllib.error","urllib.parse"]}`: a standard-library module; a package lists its loaded submodules.
+- `{"module":"pathlib","name":"Path"}`: a class or function that is an attribute of a standard-library module.
+- `{"path":"/srv","type":"PosixPath"}`: a `PosixPath`, `PurePosixPath` or `PureWindowsPath`.
+
+A module counts as standard library when its name is in `sys.stdlib_module_names` and it was loaded from the interpreter's own library; a local file or replacement with such a name is omitted. Everything else that is not plain data is omitted too, including third-party modules, instances such as `os.environ`, bound methods such as `random.choice`, cached functions such as `urllib.parse.urlsplit`, and paths inside containers. Restore imports standard-library modules only and never runs saved source. A binding that this Python cannot provide, or of an unknown form, costs only that name: `unbound` returns it. State inside modules is not saved.
+
+The version stays 1: a Stead without `bindings` ignores the field and restores the variables; one that has it accepts checkpoints without it.
+
+Shared object identity, tasks, user functions, compiler flags and executable state are not restored. JSON integer-string limits of the selected CPython still apply. No pickle, arbitrary serializer, or cell replay is used.
 
 ## Host capabilities
 

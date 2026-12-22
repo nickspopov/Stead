@@ -124,7 +124,12 @@ func (e *Engine) ensureKernel(ctx context.Context, id string, s *session, config
 		err = json.Unmarshal(saved, restored)
 		if err == nil {
 			stage = kernelStageRestore
-			err = worker.Restore(ctx, *restored)
+			var unbound []string
+			unbound, err = worker.Restore(ctx, *restored)
+			for _, name := range unbound {
+				delete(restored.Bindings, name)
+				restored.Omitted = append(restored.Omitted, name)
+			}
 		}
 	}
 	if err != nil {

@@ -7,6 +7,7 @@
 - The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
 - Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each.
 - A Resident is now asked, when it writes folds and merges, to keep every qualifier, condition and hedge in quoted decisions and permissions, to mark its own paraphrase, to say what a reply answered, not to judge by later knowledge, and to use the language you speak with it. Existing folds stay as they are.
+- A Python kernel that was stopped comes back with its standard-library imports (`import json`, `from pathlib import Path`) and `pathlib` paths, besides plain data. Functions, third-party modules and other objects are still lost and named as before. The restore notice lists the new names separately and says that `os.chdir`, `os.environ` and changes inside modules were reset. After going back to an older version, conversations continue with their plain data; imports and paths are lost there, and the notice does not name them one by one.
 
 ### Fixed
 

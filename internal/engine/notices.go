@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -91,11 +92,7 @@ func restoreNotice(checkpoint kernel.Checkpoint, catalog skills.Catalog) string 
 	for _, module := range catalog.PythonModules() {
 		host = append(host, module.ImportName)
 	}
-	restored := make([]string, 0, len(checkpoint.Variables))
-	for name := range checkpoint.Variables {
-		restored = append(restored, name)
-	}
-	slices.Sort(restored)
+	restored, bound := slices.Sorted(maps.Keys(checkpoint.Variables)), slices.Sorted(maps.Keys(checkpoint.Bindings))
 	var lost []string
 	for _, name := range checkpoint.Omitted {
 		if !slices.Contains(host, name) {
@@ -103,10 +100,13 @@ func restoreNotice(checkpoint kernel.Checkpoint, catalog skills.Catalog) string 
 		}
 	}
 	text := "[python-state-restored] The Python kernel was restarted before this cell (idle or capacity eviction, crash, or host restart) and its data checkpoint was restored. Restored names: " + boundedNames(restored) + "."
+	if len(bound) > 0 {
+		text += " Standard-library imports and paths bound again: " + boundedNames(bound) + "."
+	}
 	if len(lost) > 0 {
 		text += " Not restored (functions, classes, modules, objects or oversized values; re-create them if needed): " + boundedNames(lost) + "."
 	}
-	return text + " Imports, os.chdir and os.environ changes were reset. No earlier cell was replayed."
+	return text + " os.chdir, os.environ and changes inside modules were reset. No earlier cell was replayed."
 }
 
 func boundedNames(names []string) string {

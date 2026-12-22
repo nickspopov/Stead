@@ -347,6 +347,9 @@ func (e *Engine) compactionHostState(ctx context.Context, id string) string {
 			for name := range checkpoint.Variables {
 				keep(name)
 			}
+			for name := range checkpoint.Bindings {
+				keep(name)
+			}
 			for _, name := range checkpoint.Omitted {
 				keep(name)
 			}

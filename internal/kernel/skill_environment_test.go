@@ -72,7 +72,7 @@ func TestRefreshSkillsDisallowsImportTimeHostCallsAndPreservesRestoredVariable(t
 	}
 
 	fresh := startKernel(t)
-	if err = fresh.Restore(context.Background(), Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"restored_fixture": json.RawMessage(`"keep-owner-value"`)}, Omitted: []string{}}); err != nil {
+	if _, err = fresh.Restore(context.Background(), Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"restored_fixture": json.RawMessage(`"keep-owner-value"`)}, Omitted: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	protected := skillModule(t, "restored-fixture", "raise RuntimeError('must not overwrite restored state')\n")

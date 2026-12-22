@@ -15,6 +15,7 @@ import (
 
 	"github.com/nickspopov/stead/internal/kernel"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/skills"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -395,5 +396,34 @@ func TestKernelRestoreFailureIsNotExecutedNotInterrupted(t *testing.T) {
 				t.Fatalf("checkpoint = %s, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestRestoreNoticeSeparatesWhatCameBack(t *testing.T) {
+	e, ctx := lifecycleEngine(t)
+	lifecycleCell(t, ctx, e, "c", "import json, sys\nfrom pathlib import Path\nroot = Path('/srv')\ndata = 1\ndef helper(): pass")
+	lifecycleAge(e, "c", 2*time.Minute)
+	if count, err := e.EvictIdleKernels(ctx); count != 1 || err != nil {
+		t.Fatal(count, err)
+	}
+	// A Python that lost a module costs one name, and the notice says so.
+	saved, err := e.Store.GetState(ctx, "kernel/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(saved), `"bindings":{`, `"bindings":{"old":{"module":"asynchat"},`, 1)
+	if err = e.Store.PutState(ctx, "kernel/c", []byte(changed)); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleCell(t, ctx, e, "c", "assert json.loads('1') == data and str(root) == '/srv'")
+	want := "[python-state-restored] The Python kernel was restarted before this cell (idle or capacity eviction, crash, or host restart) and its data checkpoint was restored. " +
+		"Restored names: data. Standard-library imports and paths bound again: Path, json, root, sys. " +
+		"Not restored (functions, classes, modules, objects or oversized values; re-create them if needed): helper, old. " +
+		"os.chdir, os.environ and changes inside modules were reset. No earlier cell was replayed."
+	if notice := takeRestoreNotice(e.get("c"), skills.Catalog{}); notice != want {
+		t.Fatalf("notice %q", notice)
+	}
+	if notice := restoreNotice(kernel.Checkpoint{}, skills.Catalog{}); strings.Contains(notice, "bound again") {
+		t.Fatalf("notice without bindings %q", notice)
 	}
 }

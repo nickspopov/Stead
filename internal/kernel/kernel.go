@@ -41,11 +41,14 @@ type Result struct {
 	Error  string `json:"error"`
 }
 
-// Checkpoint contains only JSON data. Omitted names were not serializable or
-// exceeded the size budget. Object identity, functions and tasks are not saved.
+// Checkpoint contains only JSON data. Bindings describe names of standard
+// library modules, their classes and functions, and pathlib paths; versions
+// without them ignore the field. Omitted names could not be described or
+// exceeded the size budget. User functions, objects and tasks are not saved.
 type Checkpoint struct {
 	Version   int                        `json:"version"`
 	Variables map[string]json.RawMessage `json:"variables"`
+	Bindings  map[string]json.RawMessage `json:"bindings,omitempty"`
 	Omitted   []string                   `json:"omitted"`
 }
 
@@ -85,6 +88,7 @@ type wireResponse struct {
 	Result     *Result         `json:"result"`
 	Checkpoint *Checkpoint     `json:"checkpoint"`
 	Restored   bool            `json:"restored"`
+	Unbound    []string        `json:"unbound"`
 	Error      string          `json:"error"`
 	CallID     uint64          `json:"callId"`
 	Method     string          `json:"method"`
@@ -214,17 +218,18 @@ func (k *Kernel) Save(ctx context.Context) (Checkpoint, error) {
 }
 
 // Restore only accepts a fresh kernel, before any execution or previous restore.
-// Unsupported data is rejected atomically; omitted names are not recreated.
-func (k *Kernel) Restore(ctx context.Context, checkpoint Checkpoint) error {
+// Unsupported data is rejected atomically; omitted names are not recreated. It
+// returns the bindings that this Python could not provide.
+func (k *Kernel) Restore(ctx context.Context, checkpoint Checkpoint) (unbound []string, err error) {
 	data, err := encodeJSON(checkpoint)
 	if err != nil {
-		return fmt.Errorf("invalid checkpoint: %w", err)
+		return nil, fmt.Errorf("invalid checkpoint: %w", err)
 	}
 	if len(data) > MaxCheckpointBytes {
-		return errors.New("checkpoint exceeds size bound")
+		return nil, errors.New("checkpoint exceeds size bound")
 	}
-	_, err = k.call(ctx, wireRequest{Method: "restore", Checkpoint: &checkpoint})
-	return err
+	response, err := k.call(ctx, wireRequest{Method: "restore", Checkpoint: &checkpoint})
+	return response.Unbound, err
 }
 
 // RefreshSkills imports one configured snapshot in the worker environment. It

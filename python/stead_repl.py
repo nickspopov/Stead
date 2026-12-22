@@ -7,11 +7,14 @@ import asyncio
 import contextvars
 from collections import deque
 import inspect
+import importlib
+import importlib.machinery
 import importlib.util
 import io
 import json
 import math
 import os
+import pathlib
 import selectors
 import struct
 import sys
@@ -130,6 +133,96 @@ def supported_data(value, ancestors=None, depth=0):
 
 def json_bytes(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode()
+
+
+STDLIB = os.path.dirname(os.__file__)
+PATH_KINDS = {kind.__name__: kind for kind in (pathlib.PosixPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)}
+
+
+def stdlib_module(name):
+    """Return the loaded module called name if it is the standard library's own, else None."""
+    module = sys.modules.get(name)
+    # Importing antigravity opens a browser window.
+    if (type(module) is not types.ModuleType or name == "antigravity"
+            or name.partition(".")[0] not in sys.stdlib_module_names):
+        return None
+    # A local file or an injected module can carry a standard-library name.
+    spec = vars(module).get("__spec__")
+    origin = spec.origin if type(spec) is importlib.machinery.ModuleSpec else None
+    if type(origin) is not str:
+        return None
+    if origin in ("built-in", "frozen"):
+        return module
+    if not origin.startswith(STDLIB + os.sep):
+        return None
+    installed = origin[len(STDLIB):].split(os.sep)
+    return None if "site-packages" in installed or "dist-packages" in installed else module
+
+
+def module_binding(module):
+    name = vars(module).get("__name__")
+    if type(name) is not str or stdlib_module(name) is not module:
+        return None
+    if "__path__" not in vars(module):
+        return {"module": name}
+    # "import urllib.request" binds urllib, which is only the same with the submodule loaded.
+    submodules = sorted(key for key, value in list(sys.modules.items())
+                        if type(key) is str and key.startswith(name + ".") and value is not None)
+    if any(stdlib_module(key) is None for key in submodules):
+        return None
+    return {"module": name, "submodules": submodules}
+
+
+def object_binding(value):
+    kind = type(value)
+    if issubclass(kind, type):
+        # Plain descriptors, because a metaclass can hook attribute access.
+        module, name = (type.__dict__[key].__get__(value) for key in ("__module__", "__qualname__"))
+    elif kind in (types.FunctionType, types.BuiltinFunctionType):
+        module, name = value.__module__, value.__name__
+    else:
+        return None
+    if type(module) is not str or type(name) is not str or stdlib_module(module) is None:
+        return None
+    # functools.wraps gives a replacement the names of the original, but not its globals.
+    if kind is types.FunctionType and value.__globals__ is not vars(sys.modules[module]):
+        return None
+    # Prefer the public package: pathlib.Path rather than pathlib._local.Path.
+    parts = module.split(".")
+    for end in range(1, len(parts) + 1):
+        owner = stdlib_module(".".join(parts[:end]))
+        if owner is not None and vars(owner).get(name) is value:
+            return {"module": ".".join(parts[:end]), "name": name}
+    return None
+
+
+def binding(value):
+    """Describe a standard-library import or a pathlib path so that resolve() returns
+    the same thing in a fresh process, or return None. Runs no user code."""
+    kind = type(value)
+    if kind is types.ModuleType:
+        return module_binding(value)
+    if kind in PATH_KINDS.values():
+        text = str(value)
+        return {"path": text, "type": kind.__name__} if kind(text).parts == value.parts else None
+    return object_binding(value)
+
+
+def resolve(saved):
+    """Return the value that binding() described; raise if this Python cannot provide it."""
+    if type(saved) is dict and set(saved) == {"path", "type"} and type(saved["path"]) is str:
+        return PATH_KINDS[saved["type"]](saved["path"])
+    if type(saved) is not dict or set(saved) not in ({"module"}, {"module", "submodules"}, {"module", "name"}):
+        raise ValueError("unknown binding")
+    for name in (saved["module"], *saved.get("submodules", ())):
+        # Check the name first: only standard-library code may run here.
+        if name.partition(".")[0] not in sys.stdlib_module_names or name == "antigravity":
+            raise ValueError("not a standard-library module")
+        importlib.import_module(name)
+        if stdlib_module(name) is None:
+            raise ValueError("not a standard-library module")
+    module = sys.modules[saved["module"]]
+    return getattr(module, saved["name"]) if "name" in saved else module
 
 
 class HostBridge:
@@ -341,24 +434,29 @@ class Session:
         names = sorted(name for name in self.namespace
                        if type(name) is str and name not in ("__name__", "__builtins__"))
         # Reserve room to name every variable first, so data never crowds out the omitted list.
-        size = len(json_bytes({"version": 1, "variables": {}, "omitted": names}))
+        size = len(json_bytes({"version": 1, "variables": {}, "bindings": {}, "omitted": names}))
         if size > MAX_CHECKPOINT_BYTES:
             raise ValueError("checkpoint omitted-name list exceeds size bound")
-        variables, omitted = {}, []
+        variables, bindings, omitted = {}, {}, []
         for name in names:
             value = self.namespace[name]
-            encoded = None
-            if name != "stead" and name.isidentifier() and supported_data(value):
-                try:
-                    encoded = json_bytes(value)
-                except (ValueError, OverflowError):
-                    pass
+            target, encoded = variables, None
+            if name != "stead" and name.isidentifier():
+                if not supported_data(value):
+                    target, value = bindings, binding(value)
+                if target is variables or value is not None:
+                    try:
+                        encoded = json_bytes(value)
+                    except (ValueError, OverflowError):
+                        pass
             if encoded is not None and size + len(encoded) + 2 <= MAX_CHECKPOINT_BYTES:
-                variables[name] = value
+                target[name] = value
                 size += len(encoded) + 2
             else:
                 omitted.append(name)
-        checkpoint = {"version": 1, "variables": variables, "omitted": omitted}
+        # An older Stead drops the unknown bindings field and restores the rest,
+        # so the version stays 1.
+        checkpoint = {"version": 1, "variables": variables, "bindings": bindings, "omitted": omitted}
         if len(json_bytes(checkpoint)) > MAX_CHECKPOINT_BYTES:
             raise ValueError("checkpoint exceeds size bound")
         return checkpoint
@@ -366,9 +464,11 @@ class Session:
     def restore(self, checkpoint):
         if self.used:
             raise ValueError("restore requires a fresh kernel before any execution or restore")
-        if (type(checkpoint) is not dict or set(checkpoint) != {"version", "variables", "omitted"}
+        if (type(checkpoint) is not dict
+                or set(checkpoint) - {"bindings"} != {"version", "variables", "omitted"}
                 or type(checkpoint["version"]) is not int or checkpoint["version"] != 1
                 or type(checkpoint["variables"]) is not dict
+                or type(checkpoint.get("bindings", {})) is not dict
                 or type(checkpoint["omitted"]) is not list
                 or any(type(name) is not str for name in checkpoint["omitted"])):
             raise ValueError("invalid checkpoint format/version")
@@ -378,8 +478,22 @@ class Session:
             if (not name.isidentifier() or name in ("__name__", "__builtins__", "stead")
                     or not supported_data(value)):
                 raise ValueError("unsupported checkpoint variable")
+        bindings = checkpoint.get("bindings", {})
+        for name in bindings:
+            if (not name.isidentifier() or name in ("__name__", "__builtins__", "stead")
+                    or name in checkpoint["variables"]):
+                raise ValueError("unsupported checkpoint binding")
+        bound, unbound = {}, []
+        for name, saved in bindings.items():
+            # Another Python version may lack a module; that costs one name, not the kernel.
+            try:
+                bound[name] = resolve(saved)
+            except Exception:
+                unbound.append(name)
         self.namespace.update(checkpoint["variables"])
+        self.namespace.update(bound)
         self.used = True
+        return unbound
 
     def refresh_skills(self, modules):
         original_stdout, original_stderr = sys.stdout, sys.stderr
@@ -517,7 +631,7 @@ def main():
                     elif method == "refreshSkills":
                         response["skills"] = session.refresh_skills(request["modules"])
                     else:
-                        session.restore(request["checkpoint"])
+                        response["unbound"] = session.restore(request["checkpoint"])
                         response["restored"] = True
                 except (ValueError, TypeError, OverflowError) as error:
                     response["error"] = bounded_text(str(error))

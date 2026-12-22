@@ -37,7 +37,7 @@ custom = Custom(a=1)
 	if checkpoint.Version != 1 || string(checkpoint.Variables["number"]) != "42" {
 		t.Fatalf("%+v", checkpoint)
 	}
-	for _, name := range []string{"math", "cycle", "pair", "not_finite", "callback", "Custom", "custom", "stead"} {
+	for _, name := range []string{"cycle", "pair", "not_finite", "callback", "Custom", "custom", "stead"} {
 		if !slices.Contains(checkpoint.Omitted, name) {
 			t.Fatalf("%s not explicitly omitted: %+v", name, checkpoint)
 		}
@@ -62,11 +62,12 @@ custom = Custom(a=1)
 		t.Fatal(err)
 	}
 	second := startKernel(t)
-	if err := second.Restore(context.Background(), reopened); err != nil {
+	if _, err := second.Restore(context.Background(), reopened); err != nil {
 		t.Fatal(err)
 	}
 	result = run(t, second, `assert number == 42
 assert data == {'names': ['Alice', 'Ζωή'], 'enabled': True, 'missing': None, 'fraction': 1.25}
+assert math.floor(1.5) == 1
 assert 'callback' not in globals()
 assert 'cycle' not in globals()
 assert callable(stead.call)
@@ -74,7 +75,7 @@ number + 1`)
 	if result.Error != "" || result.Value != "43" {
 		t.Fatalf("%+v", result)
 	}
-	if err := second.Restore(context.Background(), reopened); err == nil || !strings.Contains(err.Error(), "fresh kernel") {
+	if _, err := second.Restore(context.Background(), reopened); err == nil || !strings.Contains(err.Error(), "fresh kernel") {
 		t.Fatalf("live restore accepted: %v", err)
 	}
 }
@@ -96,7 +97,7 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 	})
 	t.Run("data filling the bound leaves room for omitted names", func(t *testing.T) {
 		k := startKernel(t)
-		result := run(t, k, fmt.Sprintf("a = 'x' * %d\nfor i in range(200):\n    globals()[f'z{i}'] = object", MaxCheckpointBytes-1024))
+		result := run(t, k, fmt.Sprintf("a = 'x' * %d\nfor i in range(200):\n    globals()[f'z{i}'] = lambda: 0", MaxCheckpointBytes-1024))
 		if result.Error != "" {
 			t.Fatal(result.Error)
 		}
@@ -125,7 +126,7 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 		k := startKernel(t)
 		checkpoint := Checkpoint{Version: 1, Variables: map[string]json.RawMessage{
 			"leaked": json.RawMessage("42"), "__builtins__": json.RawMessage("1")}, Omitted: []string{}}
-		if err := k.Restore(context.Background(), checkpoint); err == nil {
+		if _, err := k.Restore(context.Background(), checkpoint); err == nil {
 			t.Fatal("reserved variable accepted")
 		}
 		result := run(t, k, "'leaked' in globals()")
@@ -136,18 +137,18 @@ func TestCheckpointBoundsAndValidation(t *testing.T) {
 	t.Run("unsupported version does not fence fresh kernel", func(t *testing.T) {
 		k := startKernel(t)
 		checkpoint := Checkpoint{Version: 99, Variables: map[string]json.RawMessage{}, Omitted: []string{}}
-		if err := k.Restore(context.Background(), checkpoint); err == nil {
+		if _, err := k.Restore(context.Background(), checkpoint); err == nil {
 			t.Fatal("unknown version accepted")
 		}
 		checkpoint.Version = 1
-		if err := k.Restore(context.Background(), checkpoint); err != nil {
+		if _, err := k.Restore(context.Background(), checkpoint); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("oversized external checkpoint rejected before dispatch", func(t *testing.T) {
 		k := startKernel(t)
 		checkpoint := Checkpoint{Version: 1, Variables: map[string]json.RawMessage{"large": json.RawMessage(`"` + strings.Repeat("x", MaxCheckpointBytes) + `"`)}, Omitted: []string{}}
-		if err := k.Restore(context.Background(), checkpoint); err == nil {
+		if _, err := k.Restore(context.Background(), checkpoint); err == nil {
 			t.Fatal("oversized checkpoint accepted")
 		}
 		if result := run(t, k, "42"); result.Value != "42" {
@@ -177,7 +178,7 @@ func TestNearLimitCheckpointWithHTMLCharactersRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := startKernel(t)
-	if err := second.Restore(context.Background(), reopened); err != nil {
+	if _, err := second.Restore(context.Background(), reopened); err != nil {
 		t.Fatal(err)
 	}
 	if result := run(t, second, "len(text)"); result.Value != fmt.Sprint((MaxCheckpointBytes-4096)/3*3) {

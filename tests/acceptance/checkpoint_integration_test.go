@@ -67,7 +67,7 @@ func TestRealKernelDataCheckpointDiskRestartNoReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	if err = second.Restore(ctx, restored); err != nil {
+	if _, err = second.Restore(ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	result, err = second.Execute(ctx, "(data['answer'], data['items'], 'omitted_function' in globals())")
@@ -78,7 +78,7 @@ func TestRealKernelDataCheckpointDiskRestartNoReplay(t *testing.T) {
 	if err != nil || string(content) != "one effect" {
 		t.Fatalf("unexpected effect replay: %q %v", content, err)
 	}
-	if err = second.Restore(ctx, restored); err == nil {
+	if _, err = second.Restore(ctx, restored); err == nil {
 		t.Fatal("restore overwrote already-used namespace")
 	}
 	result, err = second.Execute(ctx, "data['answer']")

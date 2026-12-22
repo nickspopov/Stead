@@ -221,10 +221,10 @@ func TestHostStateListsOnlyIdentifierNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = e.Store.PutState(ctx, "kernel/"+id, []byte(`{"version":1,"variables":{"draft":1},"omitted":["probe\n# Injected header","bash","x y"]}`)); err != nil {
+	if err = e.Store.PutState(ctx, "kernel/"+id, []byte(`{"version":1,"variables":{"draft":1},"bindings":{"dt":{"module":"datetime"}},"omitted":["probe\n# Injected header","bash","x y"]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if state := e.compactionHostState(ctx, id); state != `Kernel variables: "draft"; 2 other keys omitted` {
+	if state := e.compactionHostState(ctx, id); state != `Kernel variables: "draft", "dt"; 2 other keys omitted` {
 		t.Fatalf("host state %q", state)
 	}
 }
