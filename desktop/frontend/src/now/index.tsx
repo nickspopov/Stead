@@ -12,7 +12,7 @@ import { openPanel } from "../panel/state";
 import { conversationTitle, selectConversation } from "../shell/data";
 import { mutationBlock } from "../shell/state";
 import { openStop } from "../stop/sheet";
-import { attention, attentionState } from "../state/attention";
+import { attention, attentionState, unseen } from "../state/attention";
 import { reading, readingKey } from "../transcript/reading";
 import { setResidentView } from "../transcript/resident-mode";
 import { relative } from "../shell/time";
@@ -180,7 +180,7 @@ export function NowPage(): JSX.Element {
   const catchUp = conversations.flatMap((c) => {
     const kind = attention(store.profileId, c.id);
     if (!kind || c.origin === "child" || c.origin === "archive") return [];
-    const label = kind === "failed" ? "Needs attention" : kind === "finished" ? "Run ended" : c.resident ? "New reply" : "Unread activity";
+    const label = kind === "reminder" ? `Reminder: ${c.reminders?.[0]?.text ?? ""}` : kind === "failed" ? "Needs attention" : kind === "finished" ? "Run ended" : c.resident ? "New reply" : "Unread activity";
     return [{ c, kind, label }];
   }).sort((a, b) => (b.c.last_activity_at ?? "").localeCompare(a.c.last_activity_at ?? ""));
   const m = buildNow(conversations, work.trees, work.shells, jobs.data ?? [], now);
@@ -210,10 +210,10 @@ export function NowPage(): JSX.Element {
         {!!catchUp.length && (
           <Group label="Catch up" n={catchUp.length}>
             {catchUp.map(({ c, kind, label }) => (
-              <NowRow key={c.id} lead={<Icon name={kind === "failed" ? "alert" : "message"} size={14} />}
+              <NowRow key={c.id} lead={<Icon name={kind === "reminder" ? "clock" : kind === "failed" ? "alert" : "message"} size={14} />}
                 name={conversationTitle(c)} detail={[label, relative(c.last_activity_at)].filter(Boolean).join(" · ")}
                 open={() => {
-                  const seen = attentionState.value[store.profileId]?.[c.id]?.seen.messageId;
+                  const seen = unseen(store.profileId, c.id) ? attentionState.value[store.profileId]?.[c.id]?.seen.messageId : 0;
                   if (c.resident) setResidentView(store.profileId, c.id, kind === "failed" ? "activity" : "chat");
                   else if (seen) reading(readingKey(store.profileId, c.id)).startAt(seen);
                   selectConversation(c.id);

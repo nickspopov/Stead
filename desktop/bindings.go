@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
@@ -253,6 +254,30 @@ func (a *App) SetConversationBackground(profile, requestID, conversationID strin
 		a.mu.Unlock()
 	}
 	return reply, err
+}
+
+// ReminderDone and ReminderSnooze answer a due reminder's showing; until is RFC3339.
+func (a *App) ReminderDone(profile, requestID, conversationID, reminderID string, revision int64) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.ReminderDone(ctx, requestID, conversationID, reminderID, revision)
+	})
+}
+
+// ReminderKickOff submits a reminder's text as the owner's message and closes it.
+func (a *App) ReminderKickOff(profile, requestID, conversationID, reminderID string, revision int64, mode string) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.ReminderKickOff(ctx, requestID, conversationID, reminderID, revision, mode)
+	})
+}
+
+func (a *App) ReminderSnooze(profile, requestID, conversationID, reminderID string, revision int64, until string) (Reply[localapi.Receipt], error) {
+	at, err := time.Parse(time.RFC3339, until)
+	if err != nil {
+		return Reply[localapi.Receipt]{}, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "until must be an RFC3339 time"})
+	}
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.ReminderSnooze(ctx, requestID, conversationID, reminderID, revision, at)
+	})
 }
 
 // Background work (API-8): profile-wide trees and shells, stop one subagent,

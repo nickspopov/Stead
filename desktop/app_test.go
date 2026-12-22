@@ -27,7 +27,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"Content", "Context", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "Info",
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemoryHistory", "MemorySearch", "MemoryStats", "MemoryTree", "MemoryVersion",
 		"Model", "Models", "NotificationStatus", "Occurrences", "OpenBoardURL", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
-		"ReadingChat", "Receipt", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
+		"ReadingChat", "Receipt", "ReminderDone", "ReminderKickOff", "ReminderSnooze", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
 		"Search", "SetBoardState", "SetConversationBackground", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
 		"StageClipboardFile", "StageDropped", "Stop", "Submit", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",

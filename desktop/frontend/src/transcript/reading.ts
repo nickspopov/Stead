@@ -304,6 +304,11 @@ export class Reading {
     this.wait(`[data-key=${JSON.stringify(key)}]`);
   }
 
+  /** revealCard is a jump to a reminder card. Cards are no anchors: they leave the page when answered. */
+  revealCard(card: string): void {
+    this.wait(`[data-reminder=${JSON.stringify(card)}]`);
+  }
+
   private wait(target: string): void {
     this.pending = null;
     this.unseenAfter = null;

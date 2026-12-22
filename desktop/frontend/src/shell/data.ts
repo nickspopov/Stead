@@ -6,7 +6,7 @@ import { signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
-import { attention, observe, seen } from "../state/attention";
+import { observe, seen, unseen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { homeScope } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
@@ -92,7 +92,7 @@ async function readList(store: ProfileStore): Promise<void> {
       restored.add(listKey(store));
       const last = lastSelected[homeScope(store.profileId)];
       // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
-      if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !attention(store.profileId, last)) {
+      if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !unseen(store.profileId, last)) {
         store.selected.value = last;
       }
     }

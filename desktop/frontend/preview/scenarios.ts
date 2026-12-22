@@ -484,10 +484,36 @@ function backgroundScenario(): Scenario {
   return s;
 }
 
+/** reminders: one due reminder at the end of the open conversation; three among the messages of c-launch (select it); two in the Resident. */
+function remindersScenario(): Scenario {
+  const s = navigationScenario();
+  const d = s.daemon;
+  const due = (id: string, text: string, min: number) => ({ id, text, due_at: minutes(min), shown_at: minutes(min), revision: 2 });
+  d.addConversation(conversation("c-billing", "Invoice export drops the last page", { cwd: repo, last_activity_at: minutes(60 * 20), last_run: { id: "r-billing", status: "completed" },
+    reminders: [due("rem-1", "Decide whether to rewrite the invoice export or patch the page counter. The patch is ready on branch fix/last-page; the rewrite also removes the temp files.", 6)] }), [
+    { id: "r-billing", status: "completed", rows: [{ t: "owner", text: "Not today. Remind me tomorrow morning." }, { t: "assistant", text: "Done: I will remind you tomorrow at 9:00. The patch waits on `fix/last-page`." }] },
+  ], Date.now() - 20 * 3600_000);
+  const talk = [
+    ["Where are we with the launch?", "The build is ready and signed. Three things need you, but none today; I set reminders for each."],
+    ["Good. Start with the changelog.", "The changelog draft is in `notes/changelog.md`: 14 entries, grouped by what a reader notices first."],
+    ["Drop the internal entries.", "Removed five internal entries; nine remain. The migration note moved to the top, because it is the only one that needs action."],
+    ["And the screenshots?", "All eight are retaken at the new sizes. Two still show the old logo, so I regenerated those as well and compared them side by side."],
+    ["Check the links on the download page.", "Checked 31 links. One pointed to the previous release; it is fixed and the page is rebuilt."],
+    ["What about the status page?", "It lists the maintenance window for tonight at 22:00. Subscribers get the notice one hour before."],
+  ];
+  d.addConversation(conversation("c-launch", "Launch checklist", { background: true, background_since: minutes(60 * 40), last_activity_at: minutes(20), last_run: { id: "r-l5", status: "completed" },
+    reminders: [due("rem-2", "Renew the signing certificate: it expires on Friday.", 109), due("rem-3", "Answer the vendor about the license", 65), due("rem-4", "Pick the launch date: Tuesday or Thursday", 4)] }),
+    talk.map(([ask, say], i) => ({ id: `r-l${i}`, status: "completed" as const, rows: [{ t: "owner" as const, text: ask }, { t: "assistant" as const, text: say }] })), Date.now() - 140 * 60_000, 11 * 60_000);
+  const resident = [...d.conversations.values()].find((c) => c.meta.resident)!.meta;
+  resident.reminders = [due("rem-5", "Look at the two open questions in the onboarding draft", 100), due("rem-6", "Pick a date for the team offsite", 2)];
+  return { ...s, selected: "c-billing" };
+}
+
 export const scenarios: Record<string, () => Scenario> = {
   navigation: navigationScenario,
   attention: attentionScenario,
   background: backgroundScenario,
+  reminders: remindersScenario,
   agents: agentsScenario,
   "long-run": longRunScenario,
   running: runningScenario,

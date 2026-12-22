@@ -211,6 +211,9 @@ export function createWebHost(deps: WebDeps) {
     CreateConversation: (p, rid: string, conversation: unknown) => command(p, rid, "conversation.create", "", conversation),
     RenameConversation: (p, rid: string, c: string, name: string) => command(p, rid, "conversation.rename", c, { name }),
     SetConversationBackground: (p, rid: string, c: string, background: boolean) => command(p, rid, "conversation.background", c, { background }),
+    ReminderDone: (p, rid: string, c: string, id: string, revision: number) => command(p, rid, "reminder.done", c, { reminder_id: id, revision }),
+    ReminderKickOff: (p, rid: string, c: string, id: string, revision: number, mode: string) => command(p, rid, "reminder.kick_off", c, { reminder_id: id, revision, mode }),
+    ReminderSnooze: (p, rid: string, c: string, id: string, revision: number, until: string) => command(p, rid, "reminder.snooze", c, { reminder_id: id, revision, until }),
     Submit: (p, rid: string, c: string, text: string, mode: string, ids: string[] = [], replyTo = "") =>
       command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), ...(replyTo ? { reply_to: replyTo } : {}) }),
     Stop: (p, rid: string, c: string, run: string) => command(p, rid, "conversation.stop", c, { expected_run_id: run, scope: "conversation" }),

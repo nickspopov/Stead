@@ -16,6 +16,8 @@ type noticeTarget struct {
 	Generation     uint64 `json:"generation"`
 	ProfileID      string `json:"profile_id"`
 	ConversationID string `json:"conversation_id"`
+	// reminder keeps the route when the conversation moves to Background.
+	reminder bool
 }
 
 // Protected by App.mu. Never hold it while waiting for macOS.
@@ -33,6 +35,8 @@ type notifications struct {
 	profiles        map[string]string
 	routes          map[string]noticeTarget
 	order           []string
+	// announced is the last posted revision of each reminder.
+	announced map[string]int64
 }
 
 func (n *notifications) resetHome() {
@@ -46,7 +50,7 @@ func (a *App) ReadingChat(generation uint64, profile, conversation string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if generation == a.generation {
-		a.notices.reading = noticeTarget{generation, profile, conversation}
+		a.notices.reading = noticeTarget{Generation: generation, ProfileID: profile, ConversationID: conversation}
 	}
 }
 
@@ -68,9 +72,22 @@ func (a *App) notificationClick(token string) {
 	}
 }
 
+// addRoute bounds click state even when macOS suppresses or dismisses a banner.
+func (n *notifications) addRoute(token string, target noticeTarget) {
+	if n.routes == nil {
+		n.routes = make(map[string]noticeTarget)
+	}
+	if len(n.order) == 256 {
+		delete(n.routes, n.order[0])
+		n.order = n.order[1:]
+	}
+	n.routes[token] = target
+	n.order = append(n.order, token)
+}
+
 func (n *notifications) cancelConversation(profile, conversation string) {
 	for token, t := range n.routes {
-		if t.ProfileID == profile && t.ConversationID == conversation {
+		if t.ProfileID == profile && t.ConversationID == conversation && !t.reminder {
 			delete(n.routes, token)
 		}
 	}
@@ -146,18 +163,9 @@ func (a *App) observeNotice(generation uint64, e *localapi.Event) {
 	if title == "" {
 		title = "Stead"
 	}
-	target := noticeTarget{generation, e.ProfileID, e.ConversationID}
-	if n.routes == nil {
-		n.routes = make(map[string]noticeTarget)
-	}
-	// Bound click state even when macOS suppresses or dismisses a banner.
-	if len(n.order) == 256 {
-		delete(n.routes, n.order[0])
-		n.order = n.order[1:]
-	}
+	target := noticeTarget{Generation: generation, ProfileID: e.ProfileID, ConversationID: e.ConversationID}
 	token := rand.Text()
-	n.routes[token] = target
-	n.order = append(n.order, token)
+	n.addRoute(token, target)
 	var reader *localclient.Client
 	// Bound concurrent content reads, not alerts. Bursts still get
 	// permission-checked generic banners instead of queuing stale previews.

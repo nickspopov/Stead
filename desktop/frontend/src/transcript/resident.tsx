@@ -15,6 +15,8 @@ import { profiles, targets } from "../state/profile";
 import { load, transcript } from "../state/transcript";
 import { Badge, Button, Icon, IconButton, Mark, Segmented, type Tone } from "../ui";
 import { Markdown, Time } from "./body";
+import { ReminderCard } from "../reminders";
+import { at as timeOf, cardKey, interleave, startOfDay, type FeedRow } from "../reminders/feed";
 import { DayDivider, hhmm, LoadEarlier } from "./markers";
 import { PendingMessages } from "./pending";
 import { reading, readingKey, sourceJump } from "./reading";
@@ -224,11 +226,30 @@ function onInputs(items: readonly ChatItem[]): Map<number, ChatItem[]> {
   return out;
 }
 
-function ChatList({ chat, agentName, replies }: { chat: ChatStore; agentName: string; replies: boolean }) {
+function ChatList({ chat, agentName, replies, store, conversation }: { chat: ChatStore; agentName: string; replies: boolean } & ConversationProps) {
   const detached = chat.detached.value;
   const items = detached?.items ?? chat.items.value;
   const reactions = onInputs(items);
   let day = "";
+  const rows = items.flatMap((item, at): FeedRow[] => {
+    if (item.kind === "reaction" && reactions.has(item.target_message_id ?? 0)) return [];
+    const d = item.created_at ? new Date(item.created_at).toDateString() : day;
+    const divider = d !== day && item.created_at ? <DayDivider key={`day:${d}`} iso={item.created_at} /> : null;
+    day = d;
+    const row = (
+      <ChatRow
+        key={item.key}
+        chat={chat}
+        item={item}
+        items={items}
+        at={at}
+        agentName={agentName}
+        replies={replies && (item.kind === "final" || item.kind === "message")}
+        reactions={reactions.get(item.message_id ?? 0)}
+      />
+    );
+    return [...(divider ? [{ at: startOfDay(item.created_at!), node: divider }] : []), { at: timeOf(item.created_at), node: row }];
+  });
   return (
     <div class="transcript" aria-live="off">
       {(detached ? detached.olderMore : chat.olderMore.value) && <LoadEarlier onLoad={() => void (detached ? loadOlderChat(chat) : loadEarlierChat(chat))} />}
@@ -237,25 +258,8 @@ function ChatList({ chat, agentName, replies }: { chat: ChatStore; agentName: st
           <span class="t1">No messages yet</span>
         </div>
       )}
-      {items.flatMap((item, at) => {
-        if (item.kind === "reaction" && reactions.has(item.target_message_id ?? 0)) return [];
-        const d = item.created_at ? new Date(item.created_at).toDateString() : day;
-        const divider = d !== day && item.created_at ? <DayDivider key={`day:${d}`} iso={item.created_at} /> : null;
-        day = d;
-        const row = (
-          <ChatRow
-            key={item.key}
-            chat={chat}
-            item={item}
-            items={items}
-            at={at}
-            agentName={agentName}
-            replies={replies && (item.kind === "final" || item.kind === "message")}
-            reactions={reactions.get(item.message_id ?? 0)}
-          />
-        );
-        return [divider, row];
-      })}
+      {/* A window around a quoted original is not the feed: its reminders are behind the button by the composer. */}
+      {interleave(rows, detached ? undefined : conversation.reminders, (r) => <ReminderCard key={cardKey(r)} store={store} conversation={conversation} reminder={r} />)}
       {detached?.newerMore && (
         <div class="load-earlier">
           <Button variant="ghost" size="sm" onClick={() => void loadNewerChat(chat)}>
@@ -327,11 +331,11 @@ function ChatView({ store, conversation }: ConversationProps) {
   };
   const jumps = chat.jumps.value;
   // After the rows render, also on a Back within the same window.
-  useLayoutEffect(() => r.sync(), [items, detached, jumps]);
+  useLayoutEffect(() => r.sync(), [items, detached, jumps, conversation.reminders]);
   const agentName = profiles.value.find((p) => p.id === store.profileId)?.name ?? "Stead";
   return (
     <div class="transcript-host">
-      <ChatList chat={chat} agentName={agentName} replies={conversation.resident?.mode === "on"} />
+      <ChatList store={store} conversation={conversation} chat={chat} agentName={agentName} replies={conversation.resident?.mode === "on"} />
       <PendingMessages profileId={store.profileId} conversation={conversation} />
     </div>
   );

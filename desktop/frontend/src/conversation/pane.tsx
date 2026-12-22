@@ -9,6 +9,7 @@
 //         <slots.transcript> rows ([data-key] items)
 //     div.dock               [data-probe=dock], a grid row (never an overlay); its ::before is the 24 px fade
 //       button.latest-pill   [data-probe=latest-pill], only while READING (spec §5.4)
+//       button.reminders-pill       only while a due reminder's card is off screen
 //       div.measure.composer-slot   <slots.composer> or the read-only line
 //
 // Scroll following (transcript/reading.ts) observes the scroller and div.measure.
@@ -28,6 +29,7 @@ import { fullDate } from "../shell/time";
 import { PhoneBack } from "../shell/phone";
 import { renameItems, RenameTitle } from "../shell/rename";
 import { backgroundItems, pinItems } from "../shell/sidebar";
+import { HiddenReminders } from "../reminders";
 import { slots } from "../shell/slots";
 import { announce, phone } from "../shell/state";
 import { prefs } from "../state/prefs";
@@ -253,6 +255,7 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
       </div>
       <div class="dock" data-probe="dock">
         {r.mode.value === "reading" && <LatestPill r={r} />}
+        <HiddenReminders store={store} conversation={conversation} />
         <div class="measure composer-slot">
           {archived ? (
             <p class="readonly">Imported history · Read-only</p>
