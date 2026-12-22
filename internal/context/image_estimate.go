@@ -12,7 +12,7 @@ const imageFramingTokens = 16
 // estimated as ceil(area/750) plus framing; observed medians lie below that rate.
 func imageEstimate(model string, width, height, unknown int) int {
 	switch model {
-	case "anthropic/claude-opus-5-5", "openai-codex/gpt-6.3-astra":
+	case "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6", "openai-codex/gpt-6.3-astra":
 	default:
 		return unknown
 	}

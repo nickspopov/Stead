@@ -125,7 +125,7 @@ go build -o bin/ ./cmd/stead ./cmd/stead-tui      # stead-tui must sit next to s
 
 # Create the agent home (~/.stead/agents/default). Run this from the checkout:
 # the home records it as "repository" and loads the kernel and bridge from it.
-./bin/stead init --provider anthropic --model claude-opus-5-5 \
+./bin/stead init --provider anthropic --model claude-opus-5-6 \
   --python "$(command -v python3.13)" --node "$(command -v node)"
 ```
 
@@ -272,8 +272,8 @@ PY=$(uv python find 3.13); NODE=$(command -v node)
 mkdir -p ~/.stead/agents
 printf '{"python":"%s","node":"%s","repository":"%s"}\n' "$PY" "$NODE" "$REL" > ~/.stead/host.json
 "$REL/bin/stead" init --home ~/.stead/agents/default \
-  --provider anthropic --model claude-opus-5-5
-"$REL/bin/stead" agent create Coder --model anthropic/claude-opus-5-5
+  --provider anthropic --model claude-opus-5-6
+"$REL/bin/stead" agent create Coder --model anthropic/claude-opus-5-6
 ```
 
 **Credentials.** Put API keys (`ANTHROPIC_API_KEY`, `KIMI_API_KEY`, and `SLACK_BOT_TOKEN`/`SLACK_APP_TOKEN` for the default profile) as `KEY=value` lines in `~/.stead/service/env` with mode 0600; the service reads it. Or log in over SSH: `stead auth login --provider anthropic` prints a URL and accepts the pasted redirect URL or code; `stead auth login` (Codex) uses a device code. When copying a home or its `auth/` files from another machine, keep their modes (`rsync -a`): the auth store refuses a directory that is not 0700 or a file that is not 0600, owned by the user. `stead mcp login` prints the authorization URL only in an interactive terminal when no display is available (its callback goes to 127.0.0.1 on the device: forward the port with `ssh -L`); `--device` avoids the callback.

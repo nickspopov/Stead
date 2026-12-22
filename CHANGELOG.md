@@ -4,7 +4,8 @@
 
 ### Changes by default
 
-None.
+- The installer creates a new agent with `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. Existing agents keep their model.
+- Images in the context of `anthropic/claude-opus-5-6` are estimated by their size, like those of 5.5, not at a flat 4096 tokens each. Both models bill the same tokens for the same image.
 
 ### Fixed
 
