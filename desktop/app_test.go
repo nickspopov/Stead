@@ -29,7 +29,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"Model", "Models", "NotificationStatus", "Occurrences", "OpenBoardURL", "OpenFile", "OpenURL", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
 		"ReadingChat", "Receipt", "ReminderDone", "ReminderKickOff", "ReminderSnooze", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
-		"Search", "SetBoardState", "SetConversationBackground", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
+		"Search", "Seen", "SetBoardState", "SetConversationBackground", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "Skill", "Skills", "Snapshot",
 		"StageClipboardFile", "StageDropped", "Stop", "Submit", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}
 	var bound []string

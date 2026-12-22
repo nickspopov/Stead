@@ -375,6 +375,9 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 	if err = s.withReminders(ctx, "", listed...); err != nil {
 		return err
 	}
+	if err = s.withAttention(ctx, "", listed...); err != nil {
+		return err
+	}
 	if offset+limit < len(matches) {
 		list.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset+limit)))
 	}
@@ -666,6 +669,9 @@ func (s *server) snapshot(w http.ResponseWriter, r *http.Request) error {
 	}
 	snapshot := localapi.Snapshot{Version: version, Conversation: s.project(ctx, view, origin, catalog)}
 	if err = s.withReminders(ctx, id, &snapshot.Conversation); err != nil {
+		return err
+	}
+	if err = s.withAttention(ctx, id, &snapshot.Conversation); err != nil {
 		return err
 	}
 	messages, more, err := s.olderPage(ctx, id, 0, limit)

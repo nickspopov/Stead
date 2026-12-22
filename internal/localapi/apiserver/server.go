@@ -115,6 +115,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations/{id}/snapshot":             s.snapshot,
 		"GET /conversations/{id}/history":              s.history,
 		"GET /conversations/{id}/chat":                 s.chat,
+		"POST /conversations/{id}/seen":                s.seen,
 		"GET /conversations/{id}/work":                 s.work,
 		"GET /conversations/{id}/settled":              s.settled,
 		"GET /conversations/{id}/shells":               s.shells,

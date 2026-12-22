@@ -222,6 +222,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 			_, err = tx.Exec(remindersSchema)
 		}
 		if err == nil {
+			err = ensureSeen(tx)
+		}
+		if err == nil {
 			err = tx.Commit()
 		} else {
 			_ = tx.Rollback()
@@ -681,13 +684,15 @@ func (s *Store) FinishRun(ctx context.Context, runID, status string, final *Mess
 // FinishRunMessage is FinishRun that returns the committed row ID of the final
 // message (0 without one). The final message is stored with the run ID.
 func (s *Store) FinishRunMessage(ctx context.Context, runID, status string, final *Message) (int64, error) {
-	return s.finishRun(ctx, runID, status, final, "", nil)
+	return s.finishRun(ctx, runID, status, final, "", false, nil)
 }
 
-// FinishRunMessageStates is FinishRunMessage that also writes states in the
-// same transaction; nothing is written when the run is not running.
-func (s *Store) FinishRunMessageStates(ctx context.Context, runID, status string, final *Message, states map[string]json.RawMessage) (int64, error) {
-	return s.finishRun(ctx, runID, status, final, "", states)
+// CompleteRun completes a run with its final message and writes states in the
+// same transaction; nothing is written when the run is not running. localReply
+// records that an ordinary run's final answers in the local chat; a Resident
+// run's audience follows from its inputs.
+func (s *Store) CompleteRun(ctx context.Context, runID string, final Message, localReply bool, states map[string]json.RawMessage) (int64, error) {
+	return s.finishRun(ctx, runID, "completed", &final, "", localReply, states)
 }
 
 // FailRun marks a running run failed and, in the same transaction, records
@@ -696,11 +701,11 @@ func (s *Store) FailRun(ctx context.Context, runID, failure string) error {
 	if !KnownFailure(failure) {
 		return fmt.Errorf("fail run: unknown failure label: %w", ErrInvalidState)
 	}
-	_, err := s.finishRun(ctx, runID, "failed", nil, failure, nil)
+	_, err := s.finishRun(ctx, runID, "failed", nil, failure, false, nil)
 	return err
 }
 
-func (s *Store) finishRun(ctx context.Context, runID, status string, final *Message, failure string, states map[string]json.RawMessage) (int64, error) {
+func (s *Store) finishRun(ctx context.Context, runID, status string, final *Message, failure string, localReply bool, states map[string]json.RawMessage) (int64, error) {
 	switch status {
 	case "completed", "failed", "cancelled", "interrupted":
 	default:
@@ -745,6 +750,9 @@ func (s *Store) finishRun(ctx context.Context, runID, status string, final *Mess
 	var target ResidentInput
 	if err == nil && reply == "auto" && status == "completed" && final != nil && strings.TrimSpace(final.Text) != "" {
 		target, err = finalTarget(ctx, tx, runID)
+	}
+	if localReply && reply == "" {
+		target.Audience = "local"
 	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, "UPDATE runs SET status = ?,final_message_id = ?,finished_ns = ?,final_target_id = ?,final_audience = ? WHERE id = ?", status, sql.Null[int64]{V: finalID, Valid: final != nil}, now,

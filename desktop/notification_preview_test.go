@@ -22,6 +22,10 @@ import (
 type testBanner struct{ title, body string }
 
 func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner) {
+	return previewAppSeen(t, handler, nil)
+}
+
+func previewAppSeen(t *testing.T, handler, seen http.HandlerFunc) (*App, <-chan testBanner) {
 	t.Helper()
 	dir := t.TempDir()
 	socket, err := service.SocketPath(dir)
@@ -36,7 +40,16 @@ func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner
 	if err = os.Chmod(socket, 0600); err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: handler}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A host from before shared read state, unless the test answers this route.
+		if strings.HasSuffix(r.URL.Path, "/seen") && seen == nil {
+			http.NotFound(w, r)
+		} else if strings.HasSuffix(r.URL.Path, "/seen") {
+			seen(w, r)
+		} else {
+			handler(w, r)
+		}
+	})}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
 	a := newApp("", filepath.Join(dir, "home"))
@@ -55,7 +68,7 @@ func previewApp(t *testing.T, handler http.HandlerFunc) (*App, <-chan testBanner
 	}
 	banners := make(chan testBanner, 10)
 	n := &a.notices
-	n.enabled = true
+	n.enabled, n.seenWait = true, 0
 	n.permission = func(request bool) string {
 		if request {
 			t.Error("unexpected prompt")
@@ -218,4 +231,61 @@ func TestNotificationBurst(t *testing.T) {
 			t.Fatalf("only %d of 12 notifications posted", posted)
 		}
 	})
+}
+
+// A banner says what no device has shown yet; when the host cannot tell, it is posted.
+func TestNothingPostedForWhatWasSeenElsewhere(t *testing.T) {
+	var left atomic.Value
+	a, banners := previewAppSeen(t, http.NotFound, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/profiles/p/conversations/chat/seen" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(left.Load().(localapi.SeenReply))
+	})
+	a.notices.previews = false
+	const failedEvent = `{"run_id":"r","notice":"failed","status":"failed"}`
+	const finalEvent = `{"kind":"final","audience":"local","message_id":20,"run_id":"r"}`
+	reply := func(message, action int64) localapi.SeenReply {
+		return localapi.SeenReply{Attention: localapi.Attention{Reply: &localapi.ReplyMark{MessageID: message, ActionSeq: action}}, LastRun: "r"}
+	}
+	for _, c := range []struct {
+		name, kind, event string
+		left              localapi.SeenReply
+		posted            string
+	}{
+		{"seen reply", "run.finished", ordinaryEvent, localapi.SeenReply{LastRun: "r"}, ""},
+		{"unseen reply", "run.finished", ordinaryEvent, reply(9, 0), "New reply"},
+		{"seen failure", "run.finished", failedEvent, localapi.SeenReply{LastRun: "r"}, ""},
+		{"unseen failure", "run.finished", failedEvent, localapi.SeenReply{Attention: localapi.Attention{FailedRun: "r"}, LastRun: "r"}, "Run failed"},
+		{"failure superseded unseen", "run.finished", failedEvent, localapi.SeenReply{LastRun: "next"}, "Run failed"},
+		{"seen action, unseen final", "resident.reply", manualEvent, reply(20, 0), ""},
+		{"unseen action", "resident.reply", manualEvent, reply(0, 8), "New reply"},
+		{"unseen newer action", "resident.reply", manualEvent, reply(0, 9), "New reply"},
+		{"seen final, unseen action", "resident.reply", finalEvent, reply(0, 8), ""},
+		{"unseen final", "resident.reply", finalEvent, reply(20, 0), "New reply"},
+	} {
+		left.Store(c.left)
+		feedNotice(a, c.kind, c.event)
+		if c.posted != "" {
+			expectBanner(t, banners, "Rowan", c.posted)
+			a.mu.Lock()
+			clear(a.notices.routes)
+			a.mu.Unlock()
+			continue
+		}
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			a.mu.Lock()
+			routes := len(a.notices.routes)
+			a.mu.Unlock()
+			if len(banners) != 0 {
+				t.Fatalf("%s: posted", c.name)
+			}
+			if routes == 0 {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: undecided", c.name)
+			}
+		}
+	}
 }

@@ -256,6 +256,14 @@ func (a *App) SetConversationBackground(profile, requestID, conversationID strin
 	return reply, err
 }
 
+// Seen reports what of a conversation the page showed the owner; the daemon
+// tells every client when that is news.
+func (a *App) Seen(profile, conversationID string, report localapi.SeenReport) (Reply[localapi.SeenReply], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.SeenReply, error) {
+		return c.Seen(ctx, conversationID, report)
+	})
+}
+
 // ReminderDone and ReminderSnooze answer a due reminder's showing; until is RFC3339.
 func (a *App) ReminderDone(profile, requestID, conversationID, reminderID string, revision int64) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
