@@ -87,6 +87,12 @@ type Source struct {
 	// of agent prose in an ordinary conversation. Only the key is kept; its
 	// text is resolved from the target (Message.Reply).
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ReminderID is the reminder an owner input kicks off.
+	ReminderID string `json:"reminder_id,omitempty"`
+	// ReminderNote is the host's note about reminders shown to the owner
+	// before this owner message, set when the row is stored. Like
+	// VoiceContext, only model requests show it.
+	ReminderNote string `json:"reminder_note,omitempty"`
 }
 
 type Store struct {
@@ -211,6 +217,9 @@ INSERT OR IGNORE INTO run_inputs(input_key,run_id) SELECT input_key,id FROM runs
 		}
 		if err == nil {
 			_, err = tx.Exec(residentInspectionSchema)
+		}
+		if err == nil {
+			_, err = tx.Exec(remindersSchema)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -427,6 +436,13 @@ func insertMessage(ctx context.Context, tx *sql.Tx, conversationID string, m Mes
 	}
 	if m.RunID != "" {
 		runID = m.RunID
+	}
+	if m.Role == "user" && m.Source.Kind == "owner" && m.Source.Event == "" {
+		note, err := takeReminderNote(ctx, tx, conversationID, m.Source.ReminderID)
+		if err != nil {
+			return 0, fmt.Errorf("reminder note: %w", err)
+		}
+		m.Source.ReminderNote = note
 	}
 	source := ""
 	if m.Source != (Source{}) {

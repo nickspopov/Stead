@@ -182,6 +182,10 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 		receipt, err = s.rename(ctx, command, payload)
 	case localapi.CommandConversationBackground:
 		receipt, err = s.setBackground(ctx, command, payload)
+	case localapi.CommandReminderDone, localapi.CommandReminderSnooze:
+		receipt, err = s.answerReminder(ctx, command, payload)
+	case localapi.CommandReminderKickOff:
+		receipt, err = s.kickOffReminder(ctx, command, payload)
 	default:
 		return invalid("unknown command type %q", command.Type)
 	}

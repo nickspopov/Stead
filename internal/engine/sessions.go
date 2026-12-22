@@ -24,7 +24,7 @@ func (e *Engine) ConfigureSessions() error {
 		return errors.New("sessions: conversation store unavailable")
 	}
 	service, err := sessions.New(sessions.Config{Store: e.Store,
-		Resolve: e.resolveSessionSelection, Cleanup: e.cleanupSession})
+		Resolve: e.resolveSessionSelection, BeforeDelete: e.refuseOpenReminders, Cleanup: e.cleanupSession})
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func init() {
 		Capability{"sessions.list", "List managed root session metadata; no transcript copying.", map[string]string{"include_deleted": "optional boolean, default false"}},
 		Capability{"sessions.get", "Inspect one managed root or deleted-ID tombstone.", map[string]string{"id": "root session ID"}},
 		Capability{"sessions.rename", "Rename a managed root without changing its identity/history.", map[string]string{"id": "root session ID", "name": "unique root name"}},
-		Capability{"sessions.delete", "Cancel and purge another root's history/state; persistent shells survive. Current session deletion requires another root/operator.", map[string]string{"id": "root session ID"}},
+		Capability{"sessions.delete", "Cancel and purge another root's history/state; persistent shells survive. Refused while it has open reminders for the owner. Current session deletion requires another root/operator.", map[string]string{"id": "root session ID"}},
 	)
 }
 

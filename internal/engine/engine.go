@@ -557,7 +557,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			text, images, audio := projected.Text, projected.Images, projected.Audio
 			if m.Role == "user" {
-				text += contextmanager.VoiceNote(m.Source) + contextmanager.ReplyNote(m)
+				text += contextmanager.OwnerNotes(m)
 			}
 			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
 		}
@@ -951,6 +951,9 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 	}
 	if strings.HasPrefix(method, "sessions.") {
 		return e.sessionCapability(ctx, id, method, args)
+	}
+	if strings.HasPrefix(method, "reminders.") {
+		return e.reminderCapability(ctx, id, method, args)
 	}
 	if strings.HasPrefix(method, "harness.") || strings.HasPrefix(method, "goals.") {
 		return e.harnessCapability(ctx, id, method, args)

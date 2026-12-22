@@ -96,6 +96,9 @@ type Config struct {
 	Store Store
 	// Resolve binds and validates the actual supported provider/model/reasoning.
 	Resolve func(context.Context, Selection) (Selection, error)
+	// BeforeDelete, when set, may refuse a deletion before anything changes.
+	// It is called with the catalog locked and must not reenter the service.
+	BeforeDelete func(context.Context, string) error
 	// Cleanup must be idempotent and prevent new admissions for this root and its
 	// descendants. Stop ordinary shells; persistent shells intentionally survive.
 	Cleanup func(context.Context, string) error
@@ -515,6 +518,11 @@ func (s *Service) beginDelete(ctx context.Context, id string) (Session, error) {
 		return Session{}, err
 	} else if resident {
 		return Session{}, ErrResident
+	}
+	if s.config.BeforeDelete != nil {
+		if err = s.config.BeforeDelete(ctx, id); err != nil {
+			return Session{}, err
+		}
 	}
 	item.Status, item.UpdatedAt = "deleting", time.Now().UTC()
 	c.Sessions[i] = item

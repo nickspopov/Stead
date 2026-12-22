@@ -89,6 +89,7 @@ def install(module):
         "harness": ("create", "get", "list", "update", "delete", "search", "overview"),
         "context": ("inspect", "compact", "status", "dump"),
         "jobs": ("schedule", "update", "list", "pause", "resume", "cancel", "occurrences", "cancel_occurrence"),
+        "reminders": ("create", "list", "done", "cancel"),
         "artifacts": ("publish",),
         "audio": ("attach",),
         "video": ("view",),
