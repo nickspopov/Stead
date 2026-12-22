@@ -126,7 +126,7 @@ func TestRealKernelEvictionUnderPreparationStopsWhenPreparationEnds(t *testing.T
 		t.Fatalf("preparing kernel state %q", state.State)
 	}
 	e.kernelMu.Lock()
-	id, victim, gated := e.idleKernelLocked(time.Time{}, nil)
+	id, victim, gated := e.idleKernelLocked(nil, nil)
 	if id != "resident" || gated {
 		e.kernelMu.Unlock()
 		t.Fatalf("victim %q gated %v", id, gated)

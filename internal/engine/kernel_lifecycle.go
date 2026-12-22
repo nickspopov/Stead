@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nickspopov/stead/internal/kernel"
@@ -18,6 +20,11 @@ const (
 	// turns outside the pool, such as a Slack message, still get a kernel.
 	DefaultMaxKernels        = 24
 	DefaultKernelIdleTimeout = 30 * time.Minute
+	// By default the most recently used kernels stay for a break of the owner.
+	// Subagents take none of these places: they are rarely continued, and one
+	// batch of them would push out every conversation the owner comes back to.
+	RecentKernels           = 8
+	RecentKernelIdleTimeout = 4 * time.Hour
 )
 
 // ErrKernelBusy is retryable: all kernel slots currently belong to active runs.
@@ -99,7 +106,7 @@ func (e *Engine) ensureKernel(ctx context.Context, id string, s *session, config
 		limit = DefaultMaxKernels
 	}
 	for e.liveKernelsLocked() >= limit {
-		victimID, victim, gated := e.idleKernelLocked(time.Time{}, nil)
+		victimID, victim, gated := e.idleKernelLocked(nil, nil)
 		if victim == nil {
 			return fmt.Errorf("%w (limit %d)", ErrKernelBusy, limit)
 		}
@@ -169,11 +176,21 @@ func (e *Engine) EvictIdleKernels(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	defer e.kernelMu.Unlock()
-	timeout := e.Config.KernelIdleTimeout
+	now, timeout := time.Now(), e.Config.KernelIdleTimeout
+	var recent map[string]bool
 	if timeout <= 0 {
 		timeout = DefaultKernelIdleTimeout
+		var err error
+		if recent, err = e.recentKernelsLocked(ctx); err != nil {
+			return 0, err
+		}
 	}
-	cutoff := time.Now().Add(-timeout)
+	due := func(id string, s *session) bool {
+		if recent[id] {
+			return now.Sub(s.lastUsed) >= RecentKernelIdleTimeout
+		}
+		return now.Sub(s.lastUsed) >= timeout
+	}
 	skipped := make(map[string]bool)
 	count := 0
 	var result error
@@ -181,7 +198,7 @@ func (e *Engine) EvictIdleKernels(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return count, errors.Join(result, err)
 		}
-		id, s, gated := e.idleKernelLocked(cutoff, skipped)
+		id, s, gated := e.idleKernelLocked(due, skipped)
 		if s == nil {
 			return count, result
 		}
@@ -213,19 +230,56 @@ func (e *Engine) liveKernelsLocked() int {
 	return count
 }
 
-// idleKernelLocked returns the least-recently-used eligible kernel. A zero
-// cutoff allows capacity eviction before the idle timeout. gated reports that
+// recentKernelsLocked returns the most recently used idle kernels that stay for
+// RecentKernelIdleTimeout. Caller holds kernelMu.
+func (e *Engine) recentKernelsLocked(ctx context.Context) (map[string]bool, error) {
+	type idle struct {
+		id   string
+		used time.Time
+	}
+	var kernels []idle
+	e.mu.Lock()
+	for id, s := range e.sessions {
+		if s.kernel != nil && (s.prep || len(s.gate) == 0) {
+			kernels = append(kernels, idle{id, s.lastUsed})
+		}
+	}
+	e.mu.Unlock()
+	slices.SortFunc(kernels, func(a, b idle) int {
+		return cmp.Or(b.used.Compare(a.used), cmp.Compare(a.id, b.id))
+	})
+	recent := make(map[string]bool, RecentKernels)
+	for _, k := range kernels {
+		if len(recent) == RecentKernels {
+			break
+		}
+		if e.Tasks != nil {
+			_, isChild, err := e.Tasks.Parent(ctx, k.id)
+			if err != nil {
+				return nil, fmt.Errorf("kernel %s: %w", k.id, err)
+			}
+			if isChild {
+				continue
+			}
+		}
+		recent[k.id] = true
+	}
+	return recent, nil
+}
+
+// idleKernelLocked returns the least-recently-used eligible kernel. A nil due
+// allows capacity eviction before the idle timeout. gated reports that
 // the conversation gate was acquired for the caller; otherwise background
 // preparation holds it, which never touches the kernel, so the kernel is idle.
 // Caller holds kernelMu; e.mu protects the session map and last-used timestamps.
-func (e *Engine) idleKernelLocked(cutoff time.Time, skipped map[string]bool) (string, *session, bool) {
+func (e *Engine) idleKernelLocked(due func(string, *session) bool, skipped map[string]bool) (string, *session, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var chosen *session
 	var chosenID string
 	chosenGated := false
 	for id, s := range e.sessions {
-		if s.kernel == nil || skipped[id] || (!cutoff.IsZero() && s.lastUsed.After(cutoff)) {
+		if s.kernel == nil || skipped[id] || (due != nil && !due(id, s)) {
 			continue
 		}
 		gated := false
