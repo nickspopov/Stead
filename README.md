@@ -36,7 +36,9 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 
 The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser`. Options for scripts: `--no-web`, `--no-login`, `--no-open`, `--version TAG`; with the piped command they follow `bash -s --`.
 
-**From a file, or for another user of the same Mac.** Get `stead-macos-arm64.tar.gz`, its `.sha256` file and `install.sh` from a release, or [build them](#build-the-release-archive). Every user has a separate Stead. Other users cannot read your home folder, so put the three files in a shared one. Then log in to macOS as the other user (fast user switching works; `su` in a Terminal does not, because the service needs a desktop session) and run:
+**From a file, or for another user of the same Mac.** Get `stead-macos-arm64.tar.gz`, its `.sha256` file and `install.sh` from a release, or [build them](#build-the-release-archive). The checksum shows that the archive arrived undamaged. It is not a signature: the file comes from the same place as the archive, so it does not protect against someone who can replace both. Get them only from a source you trust. The programs are not notarized by Apple. An archive downloaded with a browser carries a quarantine mark, with which macOS would refuse to start them; the installer verifies the checksum and installs without the mark. Start `install.sh` with `bash` as below, not with a double click.
+
+Every user has a separate Stead. Other users cannot read your home folder, so put the three files in a shared one. Then log in to macOS as the other user (fast user switching works; `su` in a Terminal does not, because the service needs a desktop session) and run:
 
 ```sh
 bash /Users/Shared/stead/install.sh --from /Users/Shared/stead/stead-macos-arm64.tar.gz
@@ -44,7 +46,7 @@ bash /Users/Shared/stead/install.sh --from /Users/Shared/stead/stead-macos-arm64
 
 ### Update
 
-Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, switches to the new release, checks that agents, history and memory are all there, and returns to the old release if anything fails. Your configuration and the web address stay as they are. Quit and reopen the app afterwards. Old releases and backups are kept; delete the ones you do not need.
+Run the install command again. It backs up `~/.stead` to `~/.stead/backups`, switches to the new release, checks that agents, history and memory are all there, and returns to the old release if anything fails. Your configuration and the web address stay as they are. Quit and reopen the app afterwards. Backups are kept until you delete them. So are old releases, about 350 MB each: after an update the installer lists the ones older than the previous release for which it finds no use, with the command to delete them. It does not delete them itself, because it cannot see an agent home that has no service.
 
 ### Uninstall
 

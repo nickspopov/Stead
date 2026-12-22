@@ -206,6 +206,29 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(launcher.read_text(), f"exec {new}/bin/stead host --root {self.root}\n")
         self.assertEqual(self.calls, [])
 
+    def test_unused_releases_are_only_named_when_nothing_uses_them(self):
+        names = [c * 40 for c in "abcdef"]
+        new, old, idle, running, venv, other = (self.release(n) for n in names)
+        (self.releases / "handmade").mkdir()
+        self.installed(new)
+        config = self.root / "agents/default/.venv/pyvenv.cfg"
+        config.parent.mkdir()
+        config.write_text(f"home = {venv}/runtime/python/bin\n")
+        second = self.home / "second root"
+        second.mkdir()
+        (second / "host.json").write_text(json.dumps({"repository": str(other)}))
+        service.service_manager(second).write(["python", "wrapper", "run", "--root", str(second), "--binary", str(other / "bin/stead")], second)
+        listing = f"n{new}/bin/stead\nn{running}/bin/stead\n"
+        with mock.patch.object(setup, "run", lambda *a, **k: mock.Mock(stdout=listing)):
+            self.assertEqual(setup.unused_releases(self.root, (new, old)), [idle])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                setup.report_unused(self.root, (new, old))
+            self.assertIn(f"rm -rf '{idle}'", out.getvalue())
+            listing = ""
+            self.assertEqual(setup.unused_releases(self.root, (new, old)), [])
+        self.assertTrue(idle.is_dir())
+
     def test_older_release_is_refused(self):
         old, new = self.release("a" * 40, "v0.2.10-alpha"), self.release("b" * 40, "v0.2.9-alpha")
         self.installed(old)
@@ -263,7 +286,8 @@ class SetupTest(unittest.TestCase):
         text, calls = answer("2\n", "1")
         self.assertIn("did not finish", text)
         self.assertEqual(calls, ["auth login --provider codex"])
-        self.assertIn("needs a sign-in", answer("")[0])
+        self.assertIn("model set openai-codex/", answer("3\n")[0])
+        self.assertIn("cannot answer before you sign in", answer("")[0])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64", "install.sh is for Apple silicon Macs")
@@ -314,6 +338,15 @@ class InstallScriptTest(unittest.TestCase):
         lines = result.stdout.splitlines()
         self.assertEqual(lines[lines.index("setup") + 1], "--staged")
         self.assertEqual(lines[-2:], ["--no-open", "--no-web"])
+
+    def test_quarantine_of_a_browser_download_does_not_reach_the_programs(self):
+        python = self.top / "stead/runtime/python/bin/python3.13"
+        python.write_text("#!/bin/bash\n/usr/bin/xattr \"$0\"\n")
+        archive = self.pack("browser.tar.gz")
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", str(archive)], check=True)
+        result = self.run_script("--from", archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("quarantine", result.stdout)
 
     def test_wrong_archives_install_nothing(self):
         tampered = self.pack("tampered.tar.gz")

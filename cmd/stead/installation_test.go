@@ -67,6 +67,11 @@ func TestUnsetInterpretersFollowTheRelease(t *testing.T) {
 	if h, err := newHost(root); err != nil || h.config.Python != "/my/python" || h.config.Node != "/my/node" {
 		t.Fatalf("explicit paths: %v %+v", err, h)
 	}
+	// null, as stead-service switch --set-config python=null writes it, is unset.
+	os.WriteFile(filepath.Join(root, "host.json"), []byte(fmt.Sprintf(`{"python":null,"node":null,"repository":%q}`, first)), 0600)
+	if h, err := newHost(root); err != nil || h.config.Python != filepath.Join(first, bundledPython) || h.config.Node != filepath.Join(first, bundledNode) {
+		t.Fatalf("null paths: %v %+v", err, h)
+	}
 	single := config{Repository: first, Node: "/my/node"}
 	if err := applyInstallation(t.TempDir(), &single); err != nil || single.Python != filepath.Join(first, bundledPython) || single.Node != "/my/node" {
 		t.Fatalf("single home: %v %+v", err, single)

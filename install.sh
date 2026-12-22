@@ -89,7 +89,9 @@ main() {
       [ -r "$from.sha256" ] || fail "no checksum: put $(basename "$from").sha256 beside the archive or give --sha256."
       sum=$(cut -d' ' -f1 <"$from.sha256")
     fi
-    cp "$from" "$staging/$name"
+    # Not cp: it copies the quarantine mark of a browser download, and tar would put that on every program.
+    # They are not notarized, so macOS would refuse them, though the user chose to run this installer.
+    cat "$from" >"$staging/$name"
   else
     local base=https://github.com/nickspopov/stead/releases/download
     if [ -n "$version" ]; then base="$base/$version"; else base=$(latest_release "$base" "$name"); fi

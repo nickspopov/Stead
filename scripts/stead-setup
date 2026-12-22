@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -293,6 +294,47 @@ def update(root, release, config, edits, lock):
     return wait_ready(root)
 
 
+def unused_releases(root, keep):
+    """Installer-made releases other than keep in which nothing visible is running and that no known file names.
+
+    Not proof enough to delete them: a root or agent home that has no service here cannot be found."""
+    releases = service.current_link().parent / "releases"
+    files = [*(Path.home() / "Library/LaunchAgents").glob("*.plist")]
+    roots = {root}
+    for path in files:
+        try:
+            arguments = service.plistlib.loads(path.read_bytes()).get("ProgramArguments", [])
+        except (OSError, ValueError, service.ExpatError, AttributeError):
+            continue
+        roots.update(Path(b) for a, b in zip(arguments, arguments[1:]) if a in ("--root", "--home"))
+        if "--binary" in arguments[:-1]:
+            launcher = service.job_launcher(arguments)
+            files += [launcher] if launcher else []
+    for top in roots:
+        for home in (top, *(top / "agents").glob("*"), *(top / "archive").glob("*")):
+            files += [home / "host.json", home / "config.json", home / ".venv/pyvenv.cfg"]
+    used = run("/usr/sbin/lsof", "-nP", "-u", os.getuid(), "-Fn").stdout + run("/bin/ps", "-x", "-U", os.getuid(), "-o", "args=").stdout
+    if f"{keep[0]}/" not in used:
+        return []  # not even the running host is listed, so the listing proves nothing
+    for path in files:
+        try:
+            used += path.read_text(errors="replace") + "\n"
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return []
+    return sorted(path for path in releases.iterdir() if path not in keep and not path.is_symlink() and release_info(path)
+                  and not re.search(f"/releases/{re.escape(path.name)}(?![0-9A-Za-z])", used))
+
+
+def report_unused(root, keep):
+    unused = unused_releases(root, keep)
+    if unused:
+        size = sum(service.tree(path)[0] for path in unused) // 2**20
+        say(f"Older releases take {size} MB. No program or agent of this installation uses them. To delete them:")
+        say("  rm -rf " + " ".join(shlex.quote(str(path)) for path in unused))
+
+
 # Login and app
 
 def terminal():
@@ -315,7 +357,11 @@ def login(root, release, tty):
     provider = config.get("provider")
     if provider not in LOGINS or stored.get(LOGINS[provider]):
         return
-    later = f"Your agent needs a sign-in before it can answer: {stead_command()} auth login --provider {LOGINS[provider]}"
+    later = ("Your agent cannot answer before you sign in to a provider. Run the install command again, or:\n"
+             f"  Claude   {stead_command()} auth login --provider anthropic\n"
+             f"  ChatGPT  {stead_command()} auth login --provider codex && {stead_command()} model set openai-codex/{MODELS['openai-codex']}")
+    if provider != "anthropic":
+        later = f"Your agent cannot answer before you sign in: {stead_command()} auth login --provider {LOGINS[provider]}"
     if tty is None:
         say(later)
         return
@@ -338,7 +384,8 @@ def login(root, release, tty):
     if chosen != provider:
         result = run(stead, "model", "set", f"{chosen}/{MODELS[chosen]}", "--home", home)
         if result.returncode:
-            say(f"Cannot select the model: {result.stderr.strip()}")
+            say(f"Signed in, but the model is still {provider}/{config.get('model')}: {result.stderr.strip()}\n"
+                f"Select it with: {stead_command()} model set {chosen}/{MODELS[chosen]}")
 
 
 def app_running():
@@ -407,6 +454,7 @@ def install(args, lock):
             status = ensure_service(root, release, restart=True)
         else:
             status, updated = update(root, release, config, edits, lock), True
+            report_unused(root, (release, old.resolve()))
     if not updated:
         for warning in service.install_entry_points(release):
             say("Note:", warning)
