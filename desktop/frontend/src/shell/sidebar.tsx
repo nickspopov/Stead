@@ -8,7 +8,7 @@ import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { openNotice } from "../notifications/route";
-import { attention, attentionRows, profileAttention, readFrom, type AttentionKind } from "../state/attention";
+import { attention, attentionRows, failureOf, profileAttention, readFrom, type AttentionKind } from "../state/attention";
 import { prefs, setPref } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
@@ -122,7 +122,7 @@ function AgentAttention({ profile }: { profile: Profile }) {
           {rows.map(({ conversation: c, kind }) => {
             const title = conversationTitle(c, profile.id);
             const when = relative(c.last_activity_at);
-            const reason = kind === "reminder" ? reminderLine(c) : reasons[kind];
+            const reason = kind === "reminder" ? reminderLine(c) : kind === "failed" && failureOf(c) === "job" ? "Job failed" : reasons[kind];
             return (
               <li key={c.id}>
                 <button
@@ -131,7 +131,7 @@ function AgentAttention({ profile }: { profile: Profile }) {
                   aria-label={`${title} · ${kind === "reminder" ? `${reasons[kind]}: ` : ""}${reason}${when ? ` · ${when}` : ""}`}
                   onClick={() => void openNotice({ generation: generation.value, profile_id: profile.id, conversation_id: c.id }, "attention")}
                 >
-                  <span class={`dot ${kind === "failed" ? "err" : "new"}`} aria-hidden="true" />
+                  <span class={`dot ${leadTone(c, kind)}`} aria-hidden="true" />
                   <span class="attn-text">
                     <span class="t1">{title}</span>
                     <small class={kind === "failed" ? "err" : kind === "reminder" ? "t1" : undefined}>{reason}</small>
@@ -350,7 +350,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       role="option"
       aria-selected={selected}
       aria-current={selected ? "true" : undefined}
-      aria-label={kind ? `${title} · ${attentionLabels[kind]}${kind === "reminder" ? `: ${reminder}` : ""}` : undefined}
+      aria-label={kind ? `${title} · ${kind === "failed" && failureOf(conversation) === "job" ? "Failed job" : attentionLabels[kind]}${kind === "reminder" ? `: ${reminder}` : ""}` : undefined}
       tabIndex={selected ? 0 : -1}
       data-item
       data-id={conversation.id}

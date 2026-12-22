@@ -6,7 +6,7 @@ import { generation } from "../bridge/events";
 import type { Conversation, Envelope } from "../bridge/types";
 import { panelStack } from "../panel/state";
 import { prefs } from "../state/prefs";
-import { activeProfileId, activeStore, connection, home, profileStore } from "../state/profile";
+import { activeProfileId, connection, home, profileStore } from "../state/profile";
 import type { IconName } from "../ui/icons";
 import { conversationTitle, invalidateList } from "./data";
 
@@ -107,12 +107,8 @@ export function announce(text: string): void {
   announcementTimer = setTimeout(() => (announcement.value = ""), 5000);
 }
 
-/** The conversation on screen. */
-export function foreground(): { profileId: string; conversationId: string } | null {
-  const store = activeStore.value;
-  const id = store.selected.value;
-  return section.value === "conversations" && id ? { profileId: store.profileId, conversationId: id } : null;
-}
+/** The conversation whose page is mounted, a subagent's included; the selection alone may not be on screen. */
+export const onScreen = signal<{ profileId: string; conversationId: string } | null>(null);
 
 export function seedRunning(profileId: string, conversations: Conversation[]): void {
   running.value = { ...running.value, [profileId]: conversations.filter((c) => c.active).map((c) => c.id) };

@@ -23,8 +23,7 @@ type Attention struct {
 // moves the owner's watermark forward, so a report may be late, repeated or
 // out of order. A position the conversation does not have is ignored. In the
 // Resident MessageID is a Chat final, never a raw Activity row. When something
-// changed, every client gets snapshot.invalidate for conversations. The answer
-// is SeenReply; an empty report only asks for it.
+// changed, every client gets snapshot.invalidate for conversations.
 type SeenReport struct {
 	MessageID int64  `json:"message_id,omitempty"`
 	ActionSeq int64  `json:"action_seq,omitempty"`
@@ -32,9 +31,9 @@ type SeenReport struct {
 	FailedJob int64  `json:"failed_job,omitempty"`
 }
 
-// SeenReply is what is still unseen after a SeenReport. LastRun is the newest
-// run: with FailedRun empty it tells a seen failure from a superseded one.
-type SeenReply struct {
-	Attention Attention `json:"attention"`
-	LastRun   string    `json:"last_run,omitempty"`
+// SeenItem is GET /v1/conversations/{id}/seen: whether the owner has seen, on
+// any device, the thing the query names: message_id or action_seq of a local
+// reply, else the outcome of run. A client asks before it posts a notification.
+type SeenItem struct {
+	Seen bool `json:"seen"`
 }

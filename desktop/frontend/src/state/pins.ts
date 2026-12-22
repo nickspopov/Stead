@@ -5,6 +5,9 @@ import { homeScope } from "./profile";
 import { readLocal, removeLocal, writeLocal } from "./storage";
 
 const pinsKey = "stead.pins.v1";
+/** localapi.MaxImportedPins */
+const batch = 1000;
+const retryMs = 5000;
 
 /** kept reads the pins this page still keeps, by home and profile. */
 function kept(): Record<string, string[]> {
@@ -20,7 +23,7 @@ const handing = new Set<string>();
 /**
  * handOverPins gives the host the pins kept here for a profile of this home and
  * then deletes them. The host leaves alone what was pinned or unpinned on it, so
- * a late or repeated hand-over is harmless; one that fails waits for the next list.
+ * a late or repeated hand-over is harmless; one that fails is repeated.
  */
 export async function handOverPins(profileId: string): Promise<void> {
   const scope = homeScope(profileId);
@@ -30,18 +33,22 @@ export async function handOverPins(profileId: string): Promise<void> {
   }
   handing.add(scope);
   try {
-    if (ids.length) {
-      await bridge.ImportPins(profileId, ids);
-    }
-    const { [scope]: _, ...rest } = kept();
-    if (Object.keys(rest).length) {
-      writeLocal(pinsKey, JSON.stringify(rest));
-    } else {
-      removeLocal(pinsKey);
+    for (let i = 0; i < ids.length; i += batch) {
+      await bridge.ImportPins(profileId, ids.slice(i, i + batch));
     }
   } catch {
-    // Still kept; the next list read tries again.
+    setTimeout(() => void handOverPins(profileId), retryMs);
+    return;
   } finally {
     handing.delete(scope);
+  }
+  const { [scope]: now, ...rest } = kept();
+  if (now && JSON.stringify(now) !== JSON.stringify(ids)) {
+    return handOverPins(profileId); // a tab of the old version changed them meanwhile
+  }
+  if (Object.keys(rest).length) {
+    writeLocal(pinsKey, JSON.stringify(rest));
+  } else {
+    removeLocal(pinsKey);
   }
 }

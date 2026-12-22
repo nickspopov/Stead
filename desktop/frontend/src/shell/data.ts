@@ -11,7 +11,7 @@ import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, p
 import { handOverPins } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, attentive, foreground, handleEnvelope, phone, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, attentive, handleEnvelope, onScreen, phone, renameTarget, running, seedRunning, section } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -98,27 +98,32 @@ async function readList(store: ProfileStore): Promise<void> {
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
-    if (info.value?.capabilities.includes("conversation.pin")) {
-      void handOverPins(store.profileId);
-    }
+    handOverKept(store);
   } catch (err) {
     report(store, err);
   }
 }
 
 /**
- * showOutcomes: the page of a conversation shows how its last run ended and that
- * a job failed, so what the list says of either is shown while the owner looks
- * at it. Replies count only once their rows render (Transcript, ChatView).
+ * showOutcomes: the page of a conversation shows how its last run ended, so that
+ * and a failed job count as shown while the page is up and the owner can look at
+ * it. Replies count once their rows render (Transcript, ChatView).
  */
 export function showOutcomes(): () => void {
   return effect(() => {
-    const front = attentive.value && foreground();
-    const listed = front && profileStore(front.profileId).conversations.value.find((c) => c.id === front.conversationId)?.attention;
-    if (front && listed) {
-      markShown(front.profileId, front.conversationId, { run_id: listed.failed_run, failed_job: listed.failed_job });
+    const page = attentive.value && onScreen.value;
+    const listed = page && profileStore(page.profileId).conversations.value.find((c) => c.id === page.conversationId)?.attention;
+    if (page && listed && (listed.failed_run || listed.failed_job)) {
+      markShown(page.profileId, page.conversationId, { run_id: listed.failed_run, failed_job: listed.failed_job });
     }
   });
+}
+
+/** handOverKept hands over the pins kept for a loaded profile once the host says it takes them. */
+function handOverKept(store: ProfileStore): void {
+  if (info.value?.capabilities.includes("conversation.pin") && listsLoaded.value.includes(listKey(store))) {
+    void handOverPins(store.profileId);
+  }
 }
 
 let pickedGeneration = -1;
@@ -162,6 +167,8 @@ async function loadInfo(): Promise<void> {
   const daemon = await bridge.Info().catch(() => null);
   if (at === generation.value) {
     info.value = daemon;
+    // The lists may have loaded first.
+    profiles.value.forEach((p) => handOverKept(profileStore(p.id)));
   }
 }
 

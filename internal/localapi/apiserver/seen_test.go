@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestSeenIsSharedByClients(t *testing.T) {
 		for _, row := range list.Conversations {
 			if row.ID == id {
 				snapshot, err := c.Snapshot(ctx, id, 1)
-				if err != nil || row.Attention == nil || snapshot.Conversation.Attention == nil {
+				if err != nil || row.Attention == nil || !reflect.DeepEqual(row.Attention, snapshot.Conversation.Attention) {
 					t.Fatalf("list %+v, snapshot %+v: %v", row.Attention, snapshot.Conversation.Attention, err)
 				}
 				return *row.Attention
@@ -72,13 +73,24 @@ func TestSeenIsSharedByClients(t *testing.T) {
 	}
 	report := func(r localapi.SeenReport) {
 		t.Helper()
-		if _, err := d.client.Seen(ctx, id, r); err != nil {
+		if err := d.client.Seen(ctx, id, r); err != nil {
 			t.Fatal(err)
 		}
 	}
 	report(localapi.SeenReport{MessageID: first})
 	if got := attention(phone); got.Reply == nil || got.Reply.MessageID != second {
 		t.Fatalf("reply N cleared N+1: %+v", got)
+	}
+	itemSeen := func(message int64) bool {
+		t.Helper()
+		seen, err := phone.ItemSeen(ctx, id, "", message, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seen
+	}
+	if !itemSeen(first) || itemSeen(second) {
+		t.Fatal("only the first reply was seen")
 	}
 	report(localapi.SeenReport{MessageID: second})
 	report(localapi.SeenReport{MessageID: second}) // announces nothing
@@ -102,10 +114,10 @@ func TestSeenIsSharedByClients(t *testing.T) {
 	if announced != 2 {
 		t.Fatalf("%d announcements, want one per change (2)", announced)
 	}
-	if _, err := d.client.Seen(ctx, "missing", localapi.SeenReport{MessageID: 1}); err == nil {
+	if err := d.client.Seen(ctx, "missing", localapi.SeenReport{MessageID: 1}); err == nil {
 		t.Fatal("a report for an unknown conversation was accepted")
 	}
-	if _, err := d.client.Seen(ctx, id, localapi.SeenReport{MessageID: -1}); err == nil {
+	if err := d.client.Seen(ctx, id, localapi.SeenReport{MessageID: -1}); err == nil {
 		t.Fatal("a negative position was accepted")
 	}
 }

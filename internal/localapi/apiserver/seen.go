@@ -2,7 +2,9 @@ package apiserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
@@ -46,14 +48,32 @@ func (s *server) seen(w http.ResponseWriter, r *http.Request) error {
 	if report.MessageID < 0 || report.ActionSeq < 0 || report.FailedJob < 0 {
 		return invalid("positions must not be negative")
 	}
-	ctx, id := r.Context(), r.PathValue("id")
-	err := s.Host.MarkSeen(ctx, id, store.Seen{MessageID: report.MessageID, ActionSeq: report.ActionSeq, RunID: report.RunID, FailedJob: report.FailedJob})
+	err := s.Host.MarkSeen(r.Context(), r.PathValue("id"), store.Seen{MessageID: report.MessageID, ActionSeq: report.ActionSeq, RunID: report.RunID, FailedJob: report.FailedJob})
 	if err != nil {
 		return hostError(err)
 	}
-	left, err := s.Host.Attention(ctx, id)
+	return writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// itemSeen is GET …/conversations/{id}/seen (localapi.SeenItem).
+func (s *server) itemSeen(w http.ResponseWriter, r *http.Request) error {
+	item := store.Seen{RunID: r.URL.Query().Get("run")}
+	for name, part := range map[string]*int64{"message_id": &item.MessageID, "action_seq": &item.ActionSeq} {
+		raw := r.URL.Query().Get(name)
+		if raw == "" {
+			continue
+		}
+		var err error
+		if *part, err = strconv.ParseInt(raw, 10, 64); err != nil || *part < 0 {
+			return invalid("%s must be a non-negative integer", name)
+		}
+	}
+	seen, err := s.Engine.Store.RunSeen(r.Context(), r.PathValue("id"), item)
+	if errors.Is(err, store.ErrNotFound) {
+		return notFound("conversation")
+	}
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, localapi.SeenReply{Attention: projectAttention(left[id]), LastRun: left[id].LastRun})
+	return writeJSON(w, http.StatusOK, localapi.SeenItem{Seen: seen})
 }

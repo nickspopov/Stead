@@ -181,56 +181,34 @@ func (a *App) observeNotice(generation uint64, e *localapi.Event) {
 	go a.prepareNotice(n.previewCtx, client, token, target, title, event)
 }
 
-// seenElsewhere waits long enough for another device that shows the
-// conversation to report what it rendered, then asks the host whether the owner
-// has seen this very item. A host that cannot tell does not silence it.
-func (a *App) seenElsewhere(scope context.Context, c *localclient.Client, conversation string, event liveNotice) bool {
-	select {
-	case <-scope.Done():
-		return false
-	case <-time.After(a.notices.seenWait):
-	}
-	ctx, cancel := context.WithTimeout(scope, 3*time.Second)
-	defer cancel()
-	left, err := c.Seen(ctx, conversation, localapi.SeenReport{})
-	return err == nil && event.seen(left)
-}
-
-// prepareNotice posts event unless the owner has seen it meanwhile.
+// prepareNotice gives another device that shows the conversation the time to
+// report what it rendered, then posts event unless the owner has seen it.
 func (a *App) prepareNotice(scope context.Context, c *localclient.Client, token string, target noticeTarget, agent string, event liveNotice) {
 	n := &a.notices
-	seen := c != nil && n.permission(false) == "authorized" && a.seenElsewhere(scope, c, target.ConversationID, event)
-	var reader *localclient.Client
-	a.mu.Lock()
-	if seen {
-		delete(n.routes, token)
-		a.mu.Unlock()
-		return
+	if c != nil && n.permission(false) == "authorized" {
+		select {
+		case <-scope.Done():
+		case <-time.After(n.seenWait):
+		}
 	}
 	// Bound concurrent content reads, not alerts. Bursts still get
 	// permission-checked generic banners instead of queuing stale previews.
-	if n.previews && !n.failed && c != nil && n.pending < 8 && previewsSupported() {
+	a.mu.Lock()
+	preview := n.previews && !n.failed && c != nil && n.pending < 8 && previewsSupported()
+	if preview {
 		n.pending++
-		reader = c
 	}
 	a.mu.Unlock()
-	a.preparePreview(scope, reader, token, target, agent, event)
+	a.preparePreview(scope, c, preview, token, target, agent, event)
 }
 
-// seen reports whether the owner has seen this very item, given what is left unseen.
-func (e liveNotice) seen(left localapi.SeenReply) bool {
-	if e.failed {
-		// A newer run hides a failure from the list without anybody having seen it.
-		return left.LastRun == e.run && left.Attention.FailedRun != e.run
+// seen asks the host whether the owner has seen this very item. A host that
+// cannot tell, an older one included, does not silence it.
+func (e liveNotice) seen(ctx context.Context, c *localclient.Client, conversation string) bool {
+	var message, action int64
+	if e.reply != nil {
+		message, action = e.reply.MessageID, e.reply.ActionSeq
 	}
-	reply := left.Attention.Reply
-	switch {
-	case reply == nil:
-		return true
-	case e.reply == nil:
-		return reply.MessageID == 0
-	case e.reply.Kind == localapi.ChatMessage:
-		return reply.ActionSeq < e.reply.ActionSeq
-	}
-	return reply.MessageID < e.reply.MessageID
+	seen, err := c.ItemSeen(ctx, conversation, e.run, message, action)
+	return err == nil && seen
 }

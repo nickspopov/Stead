@@ -36,13 +36,13 @@ func (h *Host) PinConversation(ctx context.Context, req PinRequest) (Receipt, er
 	} else if !ok {
 		return Receipt{}, fmt.Errorf("%w: only root conversations other than the Resident can be pinned", ErrUnsupported)
 	}
-	durable := context.WithoutCancel(ctx)
-	changed, err := h.Store.SetConversationPinned(durable, req.ConversationID, req.Pinned)
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandPin, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	states, err := storedReceipt(receipt)
 	if err != nil {
 		return Receipt{}, err
 	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandPin, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
-	if err = h.writeReceipt(durable, receipt); err != nil {
+	changed, err := h.Store.SetConversationPinned(context.WithoutCancel(ctx), req.ConversationID, req.Pinned, states)
+	if err != nil {
 		return Receipt{}, err
 	}
 	if changed {

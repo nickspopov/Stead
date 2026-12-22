@@ -272,6 +272,20 @@ test("pins this page kept go to the host once and are then deleted; another home
   expect(imports[2]).toEqual(["atlas", ["x"]]);
 });
 
+test("a pin that a tab of the old version adds during the hand-over is handed over too", async () => {
+  const mine = JSON.stringify(["/tmp/root", "atlas"]);
+  localStorage.setItem("stead.pins.v1", JSON.stringify({ [mine]: ["a3"] }));
+  const app = window.go.main.App as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const take = app.ImportPins;
+  app.ImportPins = (p, ids) => {
+    if (!imports.length) localStorage.setItem("stead.pins.v1", JSON.stringify({ [mine]: ["a3", "a2"] }));
+    return take(p, ids);
+  };
+  await mount();
+  await until(() => localStorage.getItem("stead.pins.v1") === null);
+  expect(imports).toEqual([["atlas", ["a3"]], ["atlas", ["a3", "a2"]]]);
+});
+
 test("a pin changed on another device moves the row here; an older host has no pins and keeps ours", async () => {
   let root = await mount();
   pin("atlas", "a3", true);

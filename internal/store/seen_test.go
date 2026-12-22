@@ -44,7 +44,7 @@ func (f seenFixture) unseen(id string) Unseen {
 		f.t.Fatalf("one %+v, listed %+v, %v", one[id], all[id], err)
 	}
 	u := all[id]
-	u.ReadFrom, u.LastRun = 0, ""
+	u.ReadFrom = 0
 	return u
 }
 
@@ -101,6 +101,9 @@ func TestSeenWatermarksOnlyMoveForward(t *testing.T) {
 	f.mark(id, Seen{MessageID: second + 100, ActionSeq: 5}, false)
 	_, foreign := f.run(other, "completed", "elsewhere")
 	_, third := f.run(id, "completed", "three")
+	f.run(other, "completed", "")
+	_, silent := f.run(id, "completed", "")
+	f.mark(id, Seen{MessageID: silent - 2}, false) // a row of the other conversation, above the unseen reply
 	f.want("a new reply", id, Unseen{MessageID: third})
 	f.want("another conversation", other, Unseen{MessageID: foreign})
 }
@@ -198,11 +201,53 @@ SELECT 'a'||n,?1,(SELECT id FROM runs LIMIT 1),'message','t',?2,'',CASE n WHEN 3
 		t.Fatal(err)
 	}
 	f.want("a final and actions", id, Unseen{MessageID: final, ActionSeq: 2})
+	f.mark(id, Seen{ActionSeq: 3}, false) // a Slack action above the local ones
 	f.mark(id, Seen{ActionSeq: 1}, true)
 	f.mark(id, Seen{MessageID: final}, true)
 	f.want("the final and one action were seen", id, Unseen{ActionSeq: 2})
 	f.mark(id, Seen{ActionSeq: 2}, true)
 	f.want("all seen", id, Unseen{})
+	next := reply("local:2")
+	slack := reply("slack:C:2")
+	f.mark(id, Seen{MessageID: next - 1}, false) // the input, a raw Activity row
+	f.mark(id, Seen{MessageID: slack}, false)
+	f.want("raw rows and Slack finals clear nothing", id, Unseen{MessageID: next})
+}
+
+// A thing that was seen stays seen while something newer is unseen.
+func TestRunSeen(t *testing.T) {
+	ctx := context.Background()
+	f := openSeen(t)
+	id := f.conversation()
+	answered, first := f.run(id, "completed", "one")
+	failed, _ := f.run(id, "failed", "")
+	f.mark(id, Seen{MessageID: first, RunID: failed}, true)
+	again, _ := f.run(id, "failed", "")
+	newer, second := f.run(id, "completed", "two")
+	for _, c := range []struct {
+		name string
+		item Seen
+		want bool
+	}{
+		{"seen answer", Seen{RunID: answered}, true},
+		{"unseen answer", Seen{RunID: newer}, false},
+		{"seen failure behind newer runs", Seen{RunID: failed}, true},
+		{"unseen failure behind a newer run", Seen{RunID: again}, false},
+		{"seen message", Seen{MessageID: first, RunID: answered}, true},
+		{"unseen message", Seen{MessageID: second, RunID: newer}, false},
+		{"unseen action", Seen{ActionSeq: 1, RunID: answered}, false},
+		{"unknown run", Seen{RunID: "missing"}, false},
+	} {
+		if got, err := f.s.RunSeen(ctx, id, c.item); err != nil || got != c.want {
+			t.Fatalf("%s: %v, %v", c.name, got, err)
+		}
+	}
+	if err := f.s.SetConversationBackground(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.RunSeen(ctx, id, Seen{RunID: newer}); err != nil || !got {
+		t.Fatalf("in Background: %v, %v", got, err)
+	}
 }
 
 func TestUpgradeCountsEverythingAsSeen(t *testing.T) {

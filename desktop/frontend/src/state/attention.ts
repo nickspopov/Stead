@@ -11,6 +11,7 @@ import { effect, signal } from "@preact/signals";
 import * as bridge from "../bridge/wails";
 import type { Attention, Conversation, SeenReport } from "../bridge/types";
 import { connection, profileStore } from "./profile";
+import { removeLocal } from "./storage";
 
 export type AttentionKind = "reminder" | "failed" | "unread";
 
@@ -20,6 +21,9 @@ interface Shown {
   conversationId: string;
   seen: SeenReport;
 }
+
+/** Answers that will not change: the conversation is gone or not a root, or the connection is another one. */
+const refusals = new Set(["not_found", "read_only", "invalid_request", "unsupported", bridge.staleGeneration]);
 
 /** How long a report that failed on the way waits before it is sent again. */
 const retryMs = 3000;
@@ -44,8 +48,9 @@ export function markShown(profileId: string, conversationId: string, seen: SeenR
     run_id: seen.run_id || had.run_id,
     failed_job: Math.max(had.failed_job ?? 0, seen.failed_job ?? 0),
   };
-  if (JSON.stringify(next) !== JSON.stringify(had)) {
-    shown.value = { ...shown.peek(), [key]: { generation, profileId, conversationId, seen: next } };
+  if (next.message_id !== (had.message_id ?? 0) || next.action_seq !== (had.action_seq ?? 0) || next.run_id !== had.run_id || next.failed_job !== (had.failed_job ?? 0)) {
+    const current = Object.entries(shown.peek()).filter(([, s]) => s.generation === generation);
+    shown.value = { ...Object.fromEntries(current), [key]: { generation, profileId, conversationId, seen: next } };
   }
 }
 
@@ -61,14 +66,17 @@ function news(listed: Attention, seen: SeenReport): SeenReport {
 
 /**
  * reportSeen keeps the host told while the page lives. A report repeats until
- * the host has it or refuses it for good.
+ * the host has it or refuses it for good; one still under way when the
+ * connection breaks is sent again on return.
  */
 export function reportSeen(): () => void {
+  removeLocal("stead.attention.v1"); // the marks each page kept before the host did
   const sent = new Map<string, string>();
   const again = signal(0);
   return effect(() => {
     again.value;
     if (connection.value !== "connected") {
+      sent.clear();
       return;
     }
     for (const [key, { generation, profileId, conversationId, seen }] of Object.entries(shown.value)) {
@@ -80,8 +88,8 @@ export function reportSeen(): () => void {
         continue;
       }
       sent.set(key, body);
-      bridge.Seen(profileId, conversationId, report).catch((err: { retryable?: boolean }) => {
-        if (err.retryable && sent.get(key) === body) {
+      bridge.Seen(profileId, conversationId, report).catch((err: { code?: string }) => {
+        if (!refusals.has(err.code ?? "") && sent.get(key) === body) {
           sent.delete(key);
           setTimeout(() => again.value++, retryMs);
         }
@@ -110,6 +118,9 @@ export function unseen(profileId: string, conversationId: string): Exclude<Atten
   const reply = listed.reply;
   return reply && (reply.message_id > (seen.message_id ?? 0) || reply.action_seq > (seen.action_seq ?? 0)) ? "unread" : null;
 }
+
+/** failureOf names what failed in a conversation marked failed: its run, or only a scheduled job. */
+export const failureOf = (c: Conversation): "run" | "job" => (c.attention?.failed_run ? "run" : "job");
 
 /** readFrom is the message after which a conversation with something unseen opens, else 0. */
 export function readFrom(profileId: string, c: Conversation): number {

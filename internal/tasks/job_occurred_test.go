@@ -36,7 +36,7 @@ func TestJobOccurredReportsAdmissionAndFinish(t *testing.T) {
 }
 
 // Each failed occurrence gets the next position of its conversation; other
-// outcomes and work without a job get none.
+// outcomes get none.
 func TestFailedJobPositions(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t, newFake(), nil)

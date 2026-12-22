@@ -31,7 +31,7 @@ import { renameItems, RenameTitle } from "../shell/rename";
 import { backgroundItems, pinItems } from "../shell/sidebar";
 import { HiddenReminders } from "../reminders";
 import { slots } from "../shell/slots";
-import { announce, phone } from "../shell/state";
+import { announce, onScreen, phone } from "../shell/state";
 import { prefs } from "../state/prefs";
 import type { ProfileStore } from "../state/profile";
 import { IconButton } from "../ui/Button";
@@ -222,6 +222,13 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
     check();
     el.addEventListener("scroll", check, { passive: true });
     return () => el.removeEventListener("scroll", check);
+  }, []);
+  useLayoutEffect(() => {
+    const page = { profileId: store.profileId, conversationId: conversation.id };
+    onScreen.value = page;
+    return () => {
+      if (onScreen.peek() === page) onScreen.value = null;
+    };
   }, []);
   const archived = conversation.origin === "archive";
   const name = conversationTitle(conversation);

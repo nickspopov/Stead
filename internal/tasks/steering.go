@@ -198,6 +198,9 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 		if err = s.finishState(ctx, c.w, result, cause, status == "interrupted", true); err != nil {
 			return err
 		}
+		if c.w.jobID != "" {
+			s.occurred(ctx, c.w.id)
+		}
 	}
 	return missing
 }

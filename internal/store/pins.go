@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 )
 
@@ -11,18 +12,34 @@ import (
 const nextPin = "(SELECT COALESCE(MAX(pin_order),0)+1 FROM conversations)"
 
 // SetConversationPinned pins conversation id after the others, or unpins it,
-// and reports whether that changed anything. It touches no other pin.
-func (s *Store) SetConversationPinned(ctx context.Context, id string, pinned bool) (bool, error) {
+// and reports whether that changed anything. It touches no other pin. states,
+// the command receipt, are written in the same transaction: a command that
+// changed a pin is never run again.
+func (s *Store) SetConversationPinned(ctx context.Context, id string, pinned bool, states map[string]json.RawMessage) (changed bool, err error) {
 	s.writer.Lock()
 	defer s.writer.Unlock()
-	if err := conversationExists(ctx, s.db, id); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("pin conversation: %w", err)
+	}
+	defer tx.Rollback()
+	if err = conversationExists(ctx, tx, id); err != nil {
 		return false, err
 	}
 	statement := "UPDATE conversations SET pin_order=0 WHERE id=? AND pin_order IS NOT 0"
 	if pinned {
 		statement = "UPDATE conversations SET pin_order=" + nextPin + " WHERE id=? AND COALESCE(pin_order,0)=0"
 	}
-	return changedRow(s.db.ExecContext(ctx, statement, id))
+	if changed, err = changedRow(tx.ExecContext(ctx, statement, id)); err != nil {
+		return false, err
+	}
+	if err = putStatesTx(ctx, tx, states); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, fmt.Errorf("pin conversation: %w", err)
+	}
+	return changed, nil
 }
 
 // ImportPins takes over the pins one client kept for itself, in their order.

@@ -25,8 +25,6 @@ type Unseen struct {
 	MessageID, ActionSeq int64
 	FailedRun            string
 	SeenFailedJob        int64
-	// LastRun is the newest run, whatever its status.
-	LastRun string
 	// ReadFrom is the message after which reading resumes: what was seen, or
 	// the input the first unseen reply answers when that is newer.
 	ReadFrom int64
@@ -49,6 +47,14 @@ UPDATE conversations SET seen_message_id=` + newestMessage + `,seen_action_seq=`
 	return err
 }
 
+// A report must name something the conversation shows the owner: in the
+// Resident only local answers, elsewhere any row of the transcript.
+const (
+	knownMessage = `EXISTS(SELECT 1 FROM messages m WHERE m.id=?1 AND m.conversation_id=conversations.id)
+        AND (NOT EXISTS(SELECT 1 FROM resident r WHERE r.conversation_id=conversations.id) OR EXISTS(SELECT 1 FROM runs r WHERE r.conversation_id=conversations.id AND r.final_message_id=?1 AND r.final_audience='local'))`
+	knownAction = "EXISTS(SELECT 1 FROM resident_actions a WHERE a.seq=?2 AND a.conversation_id=conversations.id AND a.audience='local')"
+)
+
 const (
 	newestMessage = "COALESCE((SELECT MAX(id) FROM messages WHERE conversation_id=conversations.id),0)"
 	newestAction  = "COALESCE((SELECT MAX(seq) FROM resident_actions WHERE conversation_id=conversations.id),0)"
@@ -64,7 +70,7 @@ const unseenQuery = `WITH local AS (SELECT c.id,c.seen_message_id AS seen,c.seen
 FROM conversations c WHERE c.background_since IS NULL AND substr(c.id,1,?1)<>?2 AND (?3='' OR c.id=?3))
 SELECT l.id,COALESCE(l.last,0),COALESCE(l.action,0),
     COALESCE((SELECT r.id FROM runs r WHERE r.id=l.run AND r.status IN ('failed','interrupted') AND r.id<>l.seen_run_id),''),
-    l.seen_failed_job,COALESCE(l.run,''),
+    l.seen_failed_job,
     MAX(l.seen,COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.conversation_id=l.id AND m.role='user' AND m.id<COALESCE(l.first,9223372036854775807)),0))
 FROM local l`
 
@@ -81,7 +87,7 @@ func (s *Store) Unseen(ctx context.Context, id string) (map[string]Unseen, error
 	for rows.Next() {
 		var conversation string
 		var u Unseen
-		if err := rows.Scan(&conversation, &u.MessageID, &u.ActionSeq, &u.FailedRun, &u.SeenFailedJob, &u.LastRun, &u.ReadFrom); err != nil {
+		if err := rows.Scan(&conversation, &u.MessageID, &u.ActionSeq, &u.FailedRun, &u.SeenFailedJob, &u.ReadFrom); err != nil {
 			return nil, fmt.Errorf("read unseen: %w", err)
 		}
 		out[conversation] = u
@@ -105,8 +111,8 @@ func (s *Store) MarkSeen(ctx context.Context, id string, seen Seen) (changed boo
 	defer tx.Rollback()
 	var was, now Seen
 	err = tx.QueryRowContext(ctx, `SELECT seen_message_id,seen_action_seq,seen_run_id,seen_failed_job,
-    CASE WHEN ?1<=`+newestMessage+` THEN MAX(seen_message_id,?1) ELSE seen_message_id END,
-    CASE WHEN ?2<=`+newestAction+` THEN MAX(seen_action_seq,?2) ELSE seen_action_seq END,
+    CASE WHEN `+knownMessage+` THEN MAX(seen_message_id,?1) ELSE seen_message_id END,
+    CASE WHEN `+knownAction+` THEN MAX(seen_action_seq,?2) ELSE seen_action_seq END,
     COALESCE((SELECT r.id FROM runs r WHERE r.id=?3 AND r.conversation_id=conversations.id AND r.status<>'running'
         AND r.rowid>COALESCE((SELECT o.rowid FROM runs o WHERE o.id=seen_run_id),0)),seen_run_id),
     MAX(seen_failed_job,?4)
@@ -128,4 +134,25 @@ FROM conversations WHERE id=?5`, seen.MessageID, seen.ActionSeq, seen.RunID, see
 		return false, fmt.Errorf("mark seen: %w", err)
 	}
 	return true, nil
+}
+
+// RunSeen reports whether the owner has seen one thing of conversation id: the
+// local reply with message ID or action seq in item when it names one, else the
+// outcome of run item.RunID, its answer or its failure. In Background nothing
+// waits to be seen, so everything counts as seen.
+func (s *Store) RunSeen(ctx context.Context, id string, item Seen) (seen bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT background_since IS NOT NULL OR CASE
+    WHEN ?1>0 THEN seen_message_id>=?1
+    WHEN ?2>0 THEN seen_action_seq>=?2
+    ELSE COALESCE((SELECT CASE WHEN r.status='completed' THEN COALESCE(r.final_message_id<=seen_message_id,0)
+            ELSE r.rowid<=COALESCE((SELECT o.rowid FROM runs o WHERE o.id=seen_run_id),0) END
+        FROM runs r WHERE r.id=?3 AND r.conversation_id=conversations.id),0) END
+FROM conversations WHERE id=?4`, item.MessageID, item.ActionSeq, item.RunID, id).Scan(&seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("conversation %q: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read seen: %w", err)
+	}
+	return seen, nil
 }

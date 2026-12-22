@@ -36,21 +36,27 @@ func (n *notifications) cancelPreviews() {
 
 // preparePreview runs off the subscription and window threads. Only an
 // authorized, still-current opt-in can release content to Notification Center.
-func (a *App) preparePreview(scope context.Context, c *localclient.Client, token string, target noticeTarget, agent string, event liveNotice) {
+func (a *App) preparePreview(scope context.Context, c *localclient.Client, preview bool, token string, target noticeTarget, agent string, event liveNotice) {
 	n := &a.notices
 	ctx, cancel := context.WithTimeout(scope, 3*time.Second)
 	defer cancel()
 	var title, text string
 	var suppressed bool
 	authorized := scope.Err() == nil && n.permission(false) == "authorized"
-	if authorized && c != nil && ctx.Err() == nil {
+	if authorized && preview && ctx.Err() == nil {
 		title, text, suppressed = event.preview(ctx, c, target.ConversationID)
 		// The owner could have revoked permission during the socket read.
 		authorized = scope.Err() == nil && n.permission(false) == "authorized"
 	}
+	// Last, so that nothing read during the wait or the preview is announced.
+	if authorized && c != nil {
+		ask, cancel := context.WithTimeout(scope, 3*time.Second)
+		suppressed = suppressed || event.seen(ask, c, target.ConversationID)
+		cancel()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if c != nil {
+	if preview {
 		n.pending--
 	}
 	if suppressed || !authorized || scope.Err() != nil || n.routes[token] != target || !n.enabled {

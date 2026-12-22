@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -46,7 +47,7 @@ func TestPinsMergeAndKeepOrder(t *testing.T) {
 	}
 	set := func(id string, pinned, changed bool) {
 		t.Helper()
-		if got, err := s.SetConversationPinned(ctx, id, pinned); err != nil || got != changed {
+		if got, err := s.SetConversationPinned(ctx, id, pinned, nil); err != nil || got != changed {
 			t.Fatalf("set %s %v: changed %v, %v", name[id], pinned, got, err)
 		}
 	}
@@ -70,10 +71,14 @@ func TestPinsMergeAndKeepOrder(t *testing.T) {
 	want("the phone's pins, months later", "ac")
 	set(b, true, true)
 	want("pinned again, last", "acb")
+	if _, err = s.SetConversationPinned(ctx, d, true, map[string]json.RawMessage{"receipt": json.RawMessage("{")}); err == nil {
+		t.Fatal("pinned without a receipt")
+	}
+	want("a pin without its receipt", "acb")
 	set(d, false, true)
 	load(false, d)
 	want("one unpinned before any import", "acb")
-	if _, err = s.SetConversationPinned(ctx, "missing", true); err == nil {
+	if _, err = s.SetConversationPinned(ctx, "missing", true, nil); err == nil {
 		t.Fatal("pinned a conversation that does not exist")
 	}
 }

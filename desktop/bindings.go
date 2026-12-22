@@ -272,9 +272,9 @@ func (a *App) ImportPins(profile string, conversationIDs []string) (Reply[struct
 
 // Seen reports what of a conversation the page showed the owner; the daemon
 // tells every client when that is news.
-func (a *App) Seen(profile, conversationID string, report localapi.SeenReport) (Reply[localapi.SeenReply], error) {
-	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.SeenReply, error) {
-		return c.Seen(ctx, conversationID, report)
+func (a *App) Seen(profile, conversationID string, report localapi.SeenReport) (Reply[struct{}], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+		return struct{}{}, c.Seen(ctx, conversationID, report)
 	})
 }
 

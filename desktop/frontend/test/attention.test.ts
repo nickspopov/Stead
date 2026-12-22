@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt, generation } from "../src/bridge/events";
 import type { Attention, Conversation, SeenReport } from "../src/bridge/types";
-import { listKey, listsLoaded, showOutcomes } from "../src/shell/data";
-import { attentive, section } from "../src/shell/state";
+import { showOutcomes } from "../src/shell/data";
+import { attentive, onScreen } from "../src/shell/state";
 import { attention, attentionRows, markShown, profileAttention, readFrom, reportSeen } from "../src/state/attention";
 import { activeProfileId, connection, profileStore } from "../src/state/profile";
 
@@ -23,7 +23,7 @@ beforeEach(() => {
   activeProfileId.value = "default";
   connection.value = "connected";
   attentive.value = true;
-  section.value = "conversations";
+  onScreen.value = null;
   window.go = { main: { App: { Seen: async (p: string, c: string, r: SeenReport) => {
     reports.push([p, c, r]);
     if (fail) throw fail;
@@ -38,7 +38,7 @@ afterEach(() => {
 
 test("the list alone decides: replies, failures, reminders, nothing", () => {
   const reminders = [{ id: "r", text: "t", due_at: "", shown_at: "", revision: 1 }];
-  list("default", conv("quiet"), conv("old host", undefined), conv("reply", reply(5)), conv("run", { ...reply(5), failed_run: "r1" }), conv("job", { failed_job: 2 }), conv("due", reply(5), { reminders }));
+  list("default", conv("quiet"), conv("old host", {}, { attention: undefined }), conv("reply", reply(5)), conv("run", { ...reply(5), failed_run: "r1" }), conv("job", { failed_job: 2 }), conv("due", reply(5), { reminders }));
   expect(attentionRows("default").map((r) => [r.conversation.id, r.kind])).toEqual([["reply", "unread"], ["run", "failed"], ["job", "failed"], ["due", "reminder"]]);
   expect(attention("default", "a subagent")).toBeNull();
   expect(profileAttention("other")).toBe(0);
@@ -81,8 +81,9 @@ test("what was shown offline is reported after the reconnect, against the new li
   connection.value = "reconnecting";
   markShown("default", "c", { message_id: 7 });
   expect([attention("default", "c"), reports]).toEqual([null, []]);
-  connection.value = "connected";
   list("default", conv("c", reply(9)));
+  expect(reports).toEqual([]);
+  connection.value = "connected";
   expect(reports[0]).toEqual(["default", "c", { message_id: 7 }]);
   expect(attention("default", "c")).toBe("unread");
 });
@@ -92,6 +93,8 @@ test("a report that failed on the way is repeated; a refused one is not", async 
   fail = JSON.stringify({ code: "unavailable", message: "gone", retryable: true });
   list("default", conv("c", reply(7)));
   markShown("default", "c", { message_id: 7 });
+  await vi.advanceTimersByTimeAsync(10);
+  fail = JSON.stringify({ code: "internal", message: "disk", retryable: false });
   await vi.advanceTimersByTimeAsync(3100);
   expect(reports).toHaveLength(2);
   fail = JSON.stringify({ code: "not_found", message: "deleted", retryable: false });
@@ -101,9 +104,7 @@ test("a report that failed on the way is repeated; a refused one is not", async 
 
 test("the page of a conversation shows how its run ended, only while the owner can look at it", () => {
   const off = showOutcomes();
-  const store = profileStore("default");
-  listsLoaded.value = [listKey(store)];
-  store.selected.value = "front";
+  onScreen.value = { profileId: "default", conversationId: "front" };
   attentive.value = false;
   list("default", conv("front", { failed_run: "r1", failed_job: 3, ...reply(5) }), conv("behind", { failed_run: "b1" }));
   expect(attention("default", "front")).toBe("failed");
@@ -112,7 +113,9 @@ test("the page of a conversation shows how its run ended, only while the owner c
   expect(attention("default", "front")).toBe("unread");
   expect(attention("default", "behind")).toBe("failed");
   expect(reports).toEqual([["default", "front", { run_id: "r1", failed_job: 3 }]]);
-  section.value = "now";
+  // A subagent of it is on screen, or another page: the row stays selected, its page is not up.
+  profileStore("default").selected.value = "front";
+  onScreen.value = { profileId: "default", conversationId: "child" };
   list("default", conv("front", { failed_run: "r2" }));
   expect(attention("default", "front")).toBe("failed");
   off();
