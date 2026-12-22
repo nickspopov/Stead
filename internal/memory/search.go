@@ -67,12 +67,9 @@ func (m *Memory) SearchView(ctx context.Context, view View, query string) ([]Mat
 	if err := m.validateRevision(ctx, view.revision); err != nil {
 		return nil, err
 	}
-	if len(query) > 4096 {
-		return nil, ErrSearchQuery
-	}
-	terms := searchTerms(query)
-	if len(terms) == 0 || len(terms) > maxSearchTerms {
-		return nil, ErrSearchQuery
+	parsed, err := ParseQuery(query)
+	if err != nil {
+		return nil, err
 	}
 	entries, err := view.entries(ctx, m)
 	if err != nil {
@@ -83,7 +80,7 @@ func (m *Memory) SearchView(ctx context.Context, view View, query string) ([]Mat
 		if err := validContent(e.path, content); err != nil {
 			return err
 		}
-		if match, ok := matchFile(e.path, content, terms); ok {
+		if match, ok := parsed.Match(e.path, content); ok {
 			matches = append(matches, match)
 		}
 		return nil
@@ -91,6 +88,27 @@ func (m *Memory) SearchView(ctx context.Context, view View, query string) ([]Mat
 	if err != nil {
 		return nil, err
 	}
+	return Rank(matches)
+}
+
+// Query is a parsed search query.
+type Query struct{ terms []searchTerm }
+
+// ParseQuery reads a query of 1 to 64 words or quoted phrases, else ErrSearchQuery.
+func ParseQuery(query string) (Query, error) {
+	if len(query) > 4096 {
+		return Query{}, ErrSearchQuery
+	}
+	terms := searchTerms(query)
+	if len(terms) == 0 || len(terms) > maxSearchTerms {
+		return Query{}, ErrSearchQuery
+	}
+	return Query{terms}, nil
+}
+
+// Rank orders matches, the most distinct terms first and otherwise as given,
+// and keeps the first ones that fit one reply.
+func Rank(matches []Match) ([]Match, error) {
 	slices.SortStableFunc(matches, func(a, b Match) int { return cmp.Compare(len(b.Terms), len(a.Terms)) })
 	return boundMatches(matches)
 }
@@ -159,7 +177,9 @@ type excerpt struct {
 	terms       uint64
 }
 
-func matchFile(path, content string, terms []searchTerm) (Match, bool) {
+// Match reports whether path or content has any term of the query, and where.
+func (q Query) Match(path, content string) (Match, bool) {
+	terms := q.terms
 	match := Match{Path: path, Lines: []MatchLine{}}
 	lowerPath, lower := strings.ToLower(path), strings.ToLower(content)
 	for _, term := range terms {
