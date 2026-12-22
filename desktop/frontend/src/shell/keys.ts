@@ -13,6 +13,7 @@ import { voice } from "../voice/controller";
 import { previousProfile } from "./agents";
 import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation, switchProfile } from "./data";
 import { groupConversations, pinnable, togglePinned } from "./sidebar";
+import { workingIn } from "./slots";
 import { agentOpen, announce, createOpen, mutationBlock, section, sections } from "./state";
 
 /** togglePanel closes the side panel, or opens it on the conversation's last object, else its details. An archive has no panel. */
@@ -67,7 +68,7 @@ export function focusComposer(): void {
 
 function stepConversation(delta: 1 | -1): void {
   const store = activeStore.value;
-  const order = groupConversations(store.profileId, store.conversations.value, store.selected.value).flatMap((g) => g.rows);
+  const order = groupConversations(store.profileId, store.conversations.value, store.selected.value, Date.now(), workingIn(store)).flatMap((g) => g.rows);
   if (order.length === 0) {
     return;
   }

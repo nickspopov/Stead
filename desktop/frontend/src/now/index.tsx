@@ -227,7 +227,7 @@ export function NowPage(): JSX.Element {
             <div class="now-run" key={c.id}>
               <NowRow
                 id={c.id}
-                lead={<Dot tone={c.active ? "run" : undefined} />}
+                lead={<Dot tone="run" />}
                 name={conversationTitle(c)}
                 detail={[c.active ? `run ${since(c.last_run?.started_at)}` : "run finished", c.queued ? `${c.queued} queued` : ""].filter(Boolean).join(" · ")}
                 open={() => selectConversation(c.id)}

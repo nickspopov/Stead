@@ -20,7 +20,8 @@ import { HostResources } from "./resources";
 import { start } from "./shell/app";
 import { info } from "./shell/data";
 import { running } from "./shell/state";
-import { slots, type ConversationProps } from "./shell/slots";
+import { slots, workingIn, type ConversationProps } from "./shell/slots";
+import { workingRoots } from "./now/model";
 import { prefs } from "./state/prefs";
 import { installResident } from "./resident";
 import { ResidentChat } from "./transcript/resident";
@@ -88,13 +89,18 @@ export function boot(root: HTMLElement): () => void {
   slots.overlays = slots.voice ? [WorkSheets, slots.voice.panel] : [WorkSheets];
   slots.counts = {
     subagents: () => workData(activeStore.value).value.trees.reduce((n, t) => n + t.agents.filter(unsettled).length, 0),
-    // Conversations that are running or have queued input (spec §3.3 Running + Waiting).
+    // Conversations that run, have running subagents or shells, or have queued input (spec §3.3 Running + Waiting).
     now: () => {
       const store = activeStore.value;
-      const ids = new Set(running.value[store.profileId] ?? []);
+      const listed = store.conversations.value.filter((c) => workingIn(store).has(c.id)).map((c) => c.id);
+      const ids = new Set([...(running.value[store.profileId] ?? []), ...listed]);
       store.conversations.value.forEach((c) => (c.queued ?? 0) > 0 && ids.add(c.id));
       return ids.size;
     },
+  };
+  slots.working = (store) => {
+    const { trees, shells } = workData(store).value;
+    return workingRoots(trees, shells);
   };
   configureTranscriptAPI((p, c) => ({
     snapshot: (limit) => bridge.Snapshot(p, c, limit) as Promise<TranscriptSnapshot>,

@@ -11,7 +11,7 @@ import { adopt } from "../src/bridge/events";
 import type { Conversation, Envelope, Info, Job, Shell, WorkTree } from "../src/bridge/types";
 import { installJobs } from "../src/jobs/index";
 import { NowPage } from "../src/now/index";
-import { agentLine, buildNow, finishedWindowMs, jobLine, nowSentence, schedule } from "../src/now/model";
+import { agentLine, buildNow, workingRoots, finishedWindowMs, jobLine, nowSentence, schedule } from "../src/now/model";
 import { panelStack } from "../src/panel/state";
 import { info } from "../src/shell/data";
 import { section } from "../src/shell/state";
@@ -164,6 +164,11 @@ test("model: groups, counts, the lede and schedules", () => {
   // A root whose run ended but whose subagent still runs stays in Running.
   const idleRoot = conversations().map((c) => (c.id === ui ? { ...c, active: false } : c));
   expect(buildNow(idleRoot, trees, [], [], now).running.map((r) => r.conversation.id)).toEqual([ui, core]);
+  // So does one with only a shell of its subagent left.
+  const settledTrees = trees.map((t) => ({ ...t, agents: t.agents.map((a) => ({ ...a, status: "completed" })) }));
+  const childShell = { ...shells()[1], conversation_id: researcher };
+  expect([...workingRoots(settledTrees, [childShell])]).toEqual([ui]);
+  expect([...workingRoots(settledTrees, [{ ...childShell, running: false }])]).toEqual([]);
   // A waiting subagent (its commands still run) stays in Running, not Finished.
   const waitingTrees = trees.map((t) => ({ ...t, agents: t.agents.map((a) => (a.name === "summarizer" ? { ...a, status: "waiting" } : a)) }));
   const waiting = buildNow(conversations(), waitingTrees, [], [], now);

@@ -34,6 +34,11 @@ export interface Slots {
   overlays: ComponentType[];
   /** Counts for the agent tile and the Now nav item. */
   counts: { now?: () => number; subagents?: () => number };
+  /** Conversations with a subagent or shell still running, whether or not they run themselves. */
+  working?: (store: ProfileStore) => ReadonlySet<string>;
 }
 
 export const slots: Slots = { sections: {}, overlays: [], counts: {} };
+
+const none: ReadonlySet<string> = new Set();
+export const workingIn = (store: ProfileStore): ReadonlySet<string> => slots.working?.(store) ?? none;

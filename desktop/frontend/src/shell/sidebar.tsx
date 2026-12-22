@@ -23,7 +23,7 @@ import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
 import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
-import { slots } from "./slots";
+import { slots, workingIn } from "./slots";
 import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
@@ -207,11 +207,12 @@ export function inBackgroundSection(c: Conversation, now = Date.now()): boolean 
  * takes precedence over Pinned while background=true (the pin is preserved and
  * restored when moved out). A conversation that needs attention and is not
  * running goes to Needs you, except the selected one, which keeps its place so
- * it never jumps under the pointer. A due reminder stays in Needs you until the
+ * it never jumps under the pointer. One whose subagents or shells still run
+ * (working) is Active unless it needs the owner. A due reminder stays in Needs you until the
  * owner answers it: selected, running, pinned or in Background alike. Only the
  * Resident keeps its place at the top, with the reminder on its row.
  */
-export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
+export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now(), working: ReadonlySet<string> = new Set()): Group[] {
   const resident = list.filter((c) => c.resident);
   const pins = list.filter((c) => c.pinned && !c.resident && !c.background && !c.reminders?.length).sort((a, b) => a.pinned! - b.pinned!);
   const groups: Group[] = [
@@ -236,7 +237,7 @@ export function groupConversations(profileId: string, list: Conversation[], sele
       groups[inBackgroundSection(c, now) ? 5 : 6].rows.push(c);
       continue;
     }
-    const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : c.origin === "slack" ? 7 : sameLocalDay(c.last_activity_at, now) ? 4 : 6;
+    const g = c.active ? 3 : c.id !== selected && attention(profileId, c.id) ? 2 : working.has(c.id) ? 3 : c.origin === "slack" ? 7 : sameLocalDay(c.last_activity_at, now) ? 4 : 6;
     groups[g].rows.push(c);
   }
   return groups.filter((g) => g.rows.length > 0);
@@ -311,19 +312,19 @@ export function backgroundItems(store: ProfileStore, c: Conversation): MenuItem[
   ];
 }
 
-/** The lead dot: running, an unseen failure, anything else that needs the owner, or the neutral dot. */
-function leadTone(c: Conversation, kind: AttentionKind | null): string {
-  return c.active ? "run" : kind === "failed" ? "err" : kind ? "new" : "";
+/** The lead dot: running, an unseen failure, anything else that needs the owner, subagents or shells still running, or the neutral dot. */
+function leadTone(c: Conversation, kind: AttentionKind | null, working = false): string {
+  return c.active ? "run" : kind === "failed" ? "err" : kind ? "new" : working ? "run" : "";
 }
 
-function ConversationRow({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
+function ConversationRow({ store, conversation, working }: { store: ProfileStore; conversation: Conversation; working: boolean }) {
   const selected = store.selected.value === conversation.id;
   // On Now and Memory the nav item is the selection; the row keeps only its tab stop.
   const shown = selected && section.value === "conversations";
   const kind = attention(store.profileId, conversation.id);
   const title = conversationTitle(conversation);
   const reminder = reminderLine(conversation);
-  const tone = leadTone(conversation, kind);
+  const tone = leadTone(conversation, kind, working);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLSpanElement>(null);
   const items: MenuItem[] = [
@@ -370,7 +371,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       <span class="lead">
         {conversation.resident ? (
           <>
-            <Mark state={conversation.active ? "running" : "idle"} />
+            <Mark state={conversation.active || working ? "running" : "idle"} />
             {kind && <span class={`dot ${tone}`} aria-hidden="true" />}
           </>
         ) : (
@@ -443,14 +444,15 @@ export function ConversationList({ store }: { store: ProfileStore }) {
   if (!listsLoaded.value.includes(listKey(store))) {
     return <div class="conv-list" aria-busy="true" aria-label="Loading conversations" />;
   }
-  const groups = groupConversations(store.profileId, list, store.selected.value, now);
+  const working = workingIn(store);
+  const groups = groupConversations(store.profileId, list, store.selected.value, now, working);
   const bgOpen = prefs.value.backgroundOpen;
   return (
     <List label="Conversations" class="conv-list">
       {groups.map((g) => {
         const slack = g.label === "Slack";
         const background = g.label === "Background";
-        const activeCount = background ? g.rows.filter((c) => c.active).length : 0;
+        const activeCount = background ? g.rows.filter((c) => c.active || working.has(c.id)).length : 0;
         const expanded = slack ? slackOpen.value : background ? bgOpen : true;
         return (
           <div class="conv-group" key={g.label} role="group" aria-label={g.label}>
@@ -469,7 +471,7 @@ export function ConversationList({ store }: { store: ProfileStore }) {
             ) : (
               g.label !== "Resident" && <div class="sect">{g.label}</div>
             )}
-            {expanded && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} />)}
+            {expanded && g.rows.map((c) => <ConversationRow key={c.id} store={store} conversation={c} working={working.has(c.id)} />)}
           </div>
         );
       })}

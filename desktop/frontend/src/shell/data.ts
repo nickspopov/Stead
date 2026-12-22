@@ -1,7 +1,7 @@
 // Connection, profile list and conversation list loading for the shell.
 // Transcript data belongs to the transcript store; the shell refreshes lists only.
 
-import { slots } from "./slots";
+import { slots, workingIn } from "./slots";
 import { effect, signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
@@ -344,12 +344,13 @@ export function conversationTitle(c: Conversation, profileId = activeProfileId.v
   return `Untitled · ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
 }
 
-/** runningTitles names the store's running conversations for the agent tile and the rest state. */
+/** runningTitles names the conversations that run, or whose subagents or shells do, for the agent tile and the rest state. */
 export function runningTitles(store: ProfileStore): string[] {
-  return (running.value[store.profileId] ?? []).map((id) => {
-    const c = store.conversations.value.find((x) => x.id === id);
-    return c ? conversationTitle(c) : "a conversation";
-  });
+  const own = running.value[store.profileId] ?? [];
+  const working = workingIn(store);
+  const titles = store.conversations.value.filter((c) => own.includes(c.id) || working.has(c.id)).map((c) => conversationTitle(c));
+  const unlisted = own.filter((id) => !store.conversations.value.some((c) => c.id === id));
+  return [...titles, ...unlisted.map(() => "a conversation")];
 }
 
 function childConversation(agent: WorkAgent): Conversation {

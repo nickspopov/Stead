@@ -333,6 +333,32 @@ test("the lead dot: running, needs you, failed, else neutral whatever the last r
   expect(row(root, "reply").getAttribute("aria-label")).toMatch(/· Unread output$/);
 });
 
+test("a conversation whose subagents or shells still run is active in the list, on the tile and until it needs you", async () => {
+  const { signal } = await import("@preact/signals");
+  const { slots } = await import("../src/shell/slots");
+  (await import("../src/state/prefs")).setPref("backgroundOpen", true);
+  const working = signal(new Set<string>());
+  slots.working = () => working.value;
+  lists.default = [conversation("quiet"), conversation("answered", { attention: { reply: { message_id: 8, action_seq: 0 } } }), conversation("broken", { attention: { failed_run: "x" } }), conversation("bg", { background: true })];
+  const root = await mount();
+  const dot = (id: string) => conv(root, id).querySelector(".lead .dot")!.className;
+  const groupOf = (id: string) => conv(root, id).closest("[role=group]")!.getAttribute("aria-label");
+  const tile = () => root.querySelector(".tile-state")!.getAttribute("aria-label");
+  expect([dot("quiet"), groupOf("quiet"), dot("bg")]).toEqual(["dot", "Today", "dot"]);
+  expect(tile()).toMatch(/^Idle/);
+  working.value = new Set(["quiet", "answered", "broken", "bg"]);
+  await until(() => dot("quiet") === "dot run");
+  expect(["quiet", "answered", "broken", "bg"].map((id) => [dot(id), groupOf(id)])).toEqual([
+    ["dot run", "Active"], ["dot new", "Needs you"], ["dot err", "Needs you"], ["dot run", "Background"],
+  ]);
+  expect(root.querySelector(".sect-meta")!.textContent).toBe("1 active");
+  expect(tile()).toMatch(/^Working in 4 conversations/);
+  working.value = new Set();
+  await until(() => dot("quiet") === "dot");
+  expect(groupOf("quiet")).toBe("Today");
+  slots.working = undefined;
+});
+
 test("the agent tile's state sentence", async () => {
   const { stateSentence } = await import("../src/shell/tile");
   const line = (a: Parameters<typeof stateSentence>[0]) => {

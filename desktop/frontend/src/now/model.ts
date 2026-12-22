@@ -34,6 +34,15 @@ export const finishedWindowMs = 24 * 3600_000;
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
+/** workingRoots are the conversations with a subagent or shell still running, whether or not they run themselves. */
+export function workingRoots(trees: WorkTree[], shells: Shell[]): Set<string> {
+  const root = rootOf(trees);
+  return new Set([
+    ...trees.filter((t) => t.agents.some(unsettled)).map((t) => t.root_id),
+    ...shells.filter((s) => s.running).map((s) => root(s.conversation_id)),
+  ]);
+}
+
 /** buildNow groups the profile's work. A root is running when its run is active or a subagent or shell of it runs. */
 export function buildNow(conversations: Conversation[], trees: WorkTree[], shells: Shell[], jobs: Job[], now = Date.now()): NowModel {
   const runningAgents = new Map<string, WorkAgent[]>();
@@ -54,8 +63,9 @@ export function buildNow(conversations: Conversation[], trees: WorkTree[], shell
     const r = root(s.conversation_id);
     runningShells.set(r, [...(runningShells.get(r) ?? []), s]);
   }
+  const working = workingRoots(trees, shells);
   const running = conversations
-    .filter((c) => c.active || runningAgents.has(c.id) || runningShells.has(c.id))
+    .filter((c) => c.active || working.has(c.id))
     .map((c) => ({ conversation: c, agents: runningAgents.get(c.id) ?? [], shells: runningShells.get(c.id) ?? [] }));
   const runningSet = new Set(running.map((r) => r.conversation.id));
   return {
