@@ -12,9 +12,12 @@ import type { ConversationProps } from "../shell/slots";
 import { seen } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { profiles } from "../state/profile";
+import { ReminderCard } from "../reminders";
+import { at, cardKey, interleave, startOfDay } from "../reminders/feed";
 import { idle, load, loadEarlier, loadGap, transcript, trim, type TranscriptStore } from "../state/transcript";
 import { Avatar, Button, Icon, IconButton, Mark } from "../ui";
-import type { ChatQuote } from "../bridge/types";
+import type { ComponentChildren } from "preact";
+import type { ChatQuote, Reminder } from "../bridge/types";
 import { excerpt, replyRequest } from "../composer/reply";
 import { reveal } from "../palette/palette";
 import { bashDone, Body, firstLine, noticeText, Time, type Row, type RowContext } from "./body";
@@ -217,6 +220,23 @@ export interface TranscriptViewProps {
   freeze?: ReadonlyMap<string, number>;
   /** Agent prose offers Reply. */
   replies?: boolean;
+  /** Due reminders and their card, placed among the rows by the time they were shown. */
+  reminders?: readonly Reminder[];
+  card?: (r: Reminder) => ComponentChildren;
+}
+
+/** blockTime places a block against a reminder; a run's rows stay together under its first one. */
+function blockTime(b: Block): number | undefined {
+  switch (b.t) {
+    case "day":
+      return startOfDay(b.iso);
+    case "flow":
+      return at(b.item.row.created_at);
+    case "rail":
+      return at(b.entries.flatMap((e) => (e.t === "row" ? [e.item.row.created_at] : []))[0] ?? b.header?.run.started_at);
+    default:
+      return undefined;
+  }
 }
 
 const blockKey = (b: Block): string =>
@@ -229,32 +249,33 @@ function livePreviews(store: TranscriptStore) {
 }
 
 /** TranscriptView renders a loaded transcript store. */
-export function TranscriptView({ store, agentName, summaryThrough, freeze, replies = false }: TranscriptViewProps) {
+export function TranscriptView({ store, agentName, summaryThrough, freeze, replies = false, reminders, card = () => null }: TranscriptViewProps) {
   const items = store.items.value;
   const durations = store.durations.value;
   const previews = livePreviews(store);
   const ctx: RowContext = { profileId: store.profileId, conversationId: store.conversationId, agentName, replies };
   const blocks = layout({ items, runs: store.runs.value, previews, summaryThrough, open: runOpen.value, freeze });
+  const block = (b: Block) => {
+    switch (b.t) {
+      case "gap":
+        return <GapRow key={b.item.key} gap={b.item} onLoad={(g) => void loadGap(store, g)} />;
+      case "day":
+        return <DayDivider key={b.key} iso={b.iso} />;
+      case "compaction":
+        return <CompactionMarker key="compaction" through={b.through} />;
+      case "flow":
+        return <Flow key={blockKey(b)} item={b.item} kind={b.kind} head={b.head} time={b.time} ctx={ctx} />;
+      case "rail":
+        return <Rail key={b.key} block={b} ctx={ctx} durations={durations} allRuns={allRuns} />;
+      case "end":
+        return <RunEnd key={b.key} run={b.run} ctx={ctx} />;
+    }
+  };
   const allRuns = () => blocks.flatMap((b) => (b.t === "rail" && b.header ? [b.runId] : []));
   return (
     <div class="transcript" aria-live="off">
       {store.olderMore.value && store.error.value && <LoadEarlier onLoad={() => void loadEarlier(store)} />}
-      {blocks.map((b) => {
-        switch (b.t) {
-          case "gap":
-            return <GapRow key={b.item.key} gap={b.item} onLoad={(g) => void loadGap(store, g)} />;
-          case "day":
-            return <DayDivider key={b.key} iso={b.iso} />;
-          case "compaction":
-            return <CompactionMarker key="compaction" through={b.through} />;
-          case "flow":
-            return <Flow key={blockKey(b)} item={b.item} kind={b.kind} head={b.head} time={b.time} ctx={ctx} />;
-          case "rail":
-            return <Rail key={b.key} block={b} ctx={ctx} durations={durations} allRuns={allRuns} />;
-          case "end":
-            return <RunEnd key={b.key} run={b.run} ctx={ctx} />;
-        }
-      })}
+      {interleave(blocks.map((b) => ({ at: blockTime(b), node: block(b) })), reminders, card)}
       {store.error.value && <p class="error transcript-error">{store.error.value}</p>}
     </div>
   );
@@ -311,7 +332,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
       r.anchorAt(first?.kind === "row" ? { key: first.key, id: first.row.id } : null, after);
     }
   }, [items, store.loaded.value]);
-  useLayoutEffect(() => r.sync(), [items, store.previews.value, runOpen.value, readingNow, store.olderMore.value]);
+  useLayoutEffect(() => r.sync(), [items, store.previews.value, runOpen.value, readingNow, store.olderMore.value, conversation.reminders]);
   const count = items.length;
   useEffect(() => {
     if (count > maxMounted && r.mode.value === "following") {
@@ -333,7 +354,8 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   const replies = conversation.writable && !conversation.parent_id && !conversation.resident && conversation.origin !== "archive" && (info.value?.capabilities ?? []).includes("input.reply_to");
   return (
     <div class="transcript-host" ref={host}>
-      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} replies={replies} />
+      <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} replies={replies}
+        reminders={conversation.reminders} card={(r) => <ReminderCard key={cardKey(r)} store={profile} conversation={conversation} reminder={r} />} />
       <PendingMessages profileId={profile.profileId} conversation={conversation} />
       <CompactionStatus store={profile} conversationId={conversation.id} state={context.data} />
     </div>

@@ -41,6 +41,9 @@ type Event struct {
 	// JobID and OccurrenceID are set on job.occurred.
 	JobID, OccurrenceID string
 
+	// ReminderID is set on reminder.due.
+	ReminderID string
+
 	// Reply is set on resident.reply.
 	Reply *ResidentReply
 

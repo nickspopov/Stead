@@ -184,6 +184,17 @@ export interface Conversation {
   background_since?: string;
   /** ISO timestamp when the conversation last left Background; absent if never cleared. */
   background_cleared_at?: string;
+  /** Due reminders waiting for the owner's answer, oldest showing first; opening the conversation does not clear them. */
+  reminders?: Reminder[];
+}
+
+/** A due reminder the conversation's agent wrote for the owner. revision names the showing an answer is for. */
+export interface Reminder {
+  id: string;
+  text: string;
+  due_at: string;
+  shown_at: string;
+  revision: number;
 }
 
 /** Durable local-reply watermark: the Resident is unread when either part exceeds the seen one. */
@@ -851,6 +862,7 @@ export interface ModelCatalog {
 }
 
 export type EventKind =
+  | "reminder.due"
   | "run.started"
   | "run.finished"
   | "message.appended"

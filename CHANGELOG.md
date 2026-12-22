@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Agents can set reminders for the owner that wake no model: `reminders.create(text, at)`, `reminders.list()`, `reminders.done(reminder_id)` and `reminders.cancel(reminder_id)`, in root conversations. When a reminder is due, its conversation goes to **Needs you** with the text, also when it is pinned, running or in Background; the Resident keeps its row at the top and shows the text there. In the conversation, each due reminder is a card among the messages at the time it was shown, with three actions. **Kick off** sends "Let's do this: …" as your message, which closes the reminder; one showing sends one message, however often or wherever you click, and a message that is refused or stopped before it reaches the conversation brings the card back. **Mark as done** closes it. **Snooze** brings it back in 1 hour, tomorrow at 9:00 or at a custom time. Opening the conversation or writing a message closes nothing by itself. A small button by the composer leads to cards that are off screen.
+- No run starts when a reminder is due; only Kick off starts one. Your next message tells the model which reminders were shown, and it closes one that you clearly took up or dismissed in words. A reminder that came due while the host was off or the machine slept is shown once on return. With desktop notifications on, a banner follows your preview setting, and an open reminder is announced again after the app restarts. Desktop and web show the same state; Slack does not show reminders. Reminders of a stopped agent wait until it runs again.
+- `jobs.schedule` still runs a model turn at each occurrence. Its description now says so and points to `reminders.create` for a note to the owner, and the house prompt names `stead.reminders` in one clause, so existing conversations rewrite their prompt cache once.
+- `sessions.delete` refuses a conversation with open reminders and lists them. The root that created the conversation may cancel them first.
+- `state.sqlite` gains a `reminders` table when the agent starts. An older version ignores it, but cannot delete a conversation that has reminders in it.
+
 ## v0.2.26-alpha
 
 ### Changes by default

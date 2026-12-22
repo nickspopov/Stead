@@ -8,13 +8,15 @@
 // (run.finished notice "reply"); raw messages and child results are not. Seeing a
 // conversation clears its attention, a failed run included; the run keeps its
 // outcome in the conversation itself.
+// A due reminder is the exception to all of it: the daemon lists it until the
+// owner answers it, so seeing does not clear it and Background does not hide it.
 
 import { signal } from "@preact/signals";
 import type { ApiEvent, Conversation, RunStatus } from "../bridge/types";
 import { profileStore } from "./profile";
 import { readLocal, writeLocal } from "./storage";
 
-export type AttentionKind = "failed" | "finished" | "unread";
+export type AttentionKind = "reminder" | "failed" | "finished" | "unread";
 
 interface Entry {
   seen: { messageId: number; runId: string };
@@ -315,12 +317,18 @@ export function setBackgroundLocal(profileId: string, conversationId: string, ba
 
 /** attention returns the strongest kind for one conversation, or null. */
 export function attention(profileId: string, conversationId: string): AttentionKind | null {
+  const listed = profileStore(profileId).conversations.value.find((c) => c.id === conversationId);
+  return listed?.reminders?.length ? "reminder" : unseen(profileId, conversationId);
+}
+
+/** unseen is the attention that opening the conversation clears: everything but a due reminder. */
+export function unseen(profileId: string, conversationId: string): Exclude<AttentionKind, "reminder"> | null {
   const e = attentionState.value[profileId]?.[conversationId];
   if (!e || e.background) {
     return null;
   }
-  const unseen = e.known.runId !== "" && e.known.runId !== e.quiet && e.known.runId !== e.seen.runId;
-  if ((unseen && failedStatuses.has(e.known.status)) || e.marks.some((m) => m.startsWith("job:"))) {
+  const pending = e.known.runId !== "" && e.known.runId !== e.quiet && e.known.runId !== e.seen.runId;
+  if ((pending && failedStatuses.has(e.known.status)) || e.marks.some((m) => m.startsWith("job:"))) {
     return "failed";
   }
   if (e.resident) {
@@ -332,7 +340,7 @@ export function attention(profileId: string, conversationId: string): AttentionK
     return "unread";
   }
   // A run that ended while the app was away (seen in a list, not as an event) says only that it finished.
-  return unseen && finishedStatuses.has(e.known.status) ? "finished" : null;
+  return pending && finishedStatuses.has(e.known.status) ? "finished" : null;
 }
 
 export interface AttentionRow {

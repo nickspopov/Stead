@@ -23,6 +23,20 @@ func VoiceNote(source store.Source) string {
 	return note
 }
 
+// ReminderNote is the host text about reminders shown to the owner before
+// this owner row; it was fixed when the row was stored.
+func ReminderNote(source store.Source) string {
+	if source.Kind != "owner" || source.ReminderNote == "" {
+		return ""
+	}
+	return "\n\n" + source.ReminderNote
+}
+
+// OwnerNotes is all host text an owner row carries in a model request.
+func OwnerNotes(m store.Message) string {
+	return VoiceNote(m.Source) + ReplyNote(m) + ReminderNote(m.Source)
+}
+
 // replyRunes bounds the excerpt of the agent message a ReplyNote quotes.
 const replyRunes = 300
 

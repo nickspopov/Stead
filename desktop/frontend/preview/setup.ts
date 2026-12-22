@@ -27,7 +27,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "reminders", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -37,6 +37,7 @@ const models: CatalogModel[] = [
 ];
 
 const conv = (id: string) => daemon.conversations.get(id)!;
+const dropReminder = (id: string, reminder: string) => (conv(id).meta.reminders = conv(id).meta.reminders?.filter((r) => r.id !== reminder));
 /** summaryThrough puts the compaction marker at row 15 of long histories only (long-run), not inside a short live run. */
 const summaryThrough = (id: string) => (conv(id).rows.length > 30 ? conv(id).rows[14].id : 0);
 const memory = scenario.memory ?? {
@@ -231,6 +232,13 @@ install(daemon, {
   },
   RenameConversation: (_p, requestID: string, id: string, name: string) => (Object.assign(conv(id).meta, { name, title: name }), { ...receipt(requestID, id, "conversation.rename"), status: "settled" }),
   SetConversationBackground: (_p, requestID: string, id: string, background: boolean) => (Object.assign(conv(id).meta, { background, background_since: background ? new Date().toISOString() : undefined }), { ...receipt(requestID, id, "conversation.background"), status: "settled" }),
+  ReminderDone: (_p, requestID: string, id: string, reminder: string) => (dropReminder(id, reminder), { ...receipt(requestID, id, "reminder.done"), status: "settled" }),
+  ReminderKickOff: (_p, requestID: string, id: string, reminder: string) => {
+    daemon.append(id, { t: "owner", text: `Let's do this: ${conv(id).meta.reminders?.find((r) => r.id === reminder)?.text}` });
+    dropReminder(id, reminder);
+    return receipt(requestID, id, "reminder.kick_off");
+  },
+  ReminderSnooze: (_p, requestID: string, id: string, reminder: string) => (dropReminder(id, reminder), { ...receipt(requestID, id, "reminder.snooze"), status: "settled" }),
   CreateConversation: (_p, requestID: string, { name, cwd }: { name: string; cwd?: string }) => {
     const id = `new-${requestID}`;
     daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });

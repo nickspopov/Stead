@@ -455,6 +455,11 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 	if err := d.host.ResumeCompactions(ctx); err != nil {
 		return err
 	}
+	d.every(ctx, host.ReminderPoll, func(tickCtx context.Context) {
+		if err := d.host.CheckReminders(tickCtx, time.Now()); err != nil && tickCtx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Reminders check failed:", err)
+		}
+	})
 	d.every(ctx, time.Minute, func(tickCtx context.Context) {
 		if err := d.engine.PrewarmResident(tickCtx); err != nil && tickCtx.Err() == nil {
 			fmt.Fprintln(os.Stderr, "Resident cache maintenance paused; see the Resident board.")

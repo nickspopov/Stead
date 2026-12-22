@@ -1,0 +1,13 @@
+/* Due reminders in the feed and the button to those off screen (src/reminders). */
+.reminder{display:flex;align-items:flex-start;gap:var(--s2);padding:var(--s3);border-radius:var(--r-md);background:var(--fill-accent)}
+.reminder>.icon{margin-top:var(--s0);color:var(--accent)}
+.reminder-text{flex:1 1 0;min-width:0}
+.reminder-text p{margin:0;font:var(--t-ui);white-space:pre-wrap;overflow-wrap:anywhere}
+.reminder-text small{font:var(--t-caption);color:var(--text-2)}
+.reminder-actions{display:flex;flex-wrap:wrap;gap:var(--s1);margin-top:var(--s2)}
+.reminder-main,.reminder-main:hover:not(:disabled){color:var(--accent)}
+.reminder-custom form{display:flex;align-items:flex-end;gap:var(--s2);padding:var(--s2)}
+.reminders-pill{position:absolute;z-index:1;top:calc(-1 * var(--s4));right:max(var(--s5),calc((100% - var(--measure)) / 2));display:flex;align-items:center;gap:var(--s1);height:var(--row-dense);padding:0 var(--s2);border:0;border-radius:var(--r-full);background:var(--bg-overlay);box-shadow:var(--shadow-pop);font:var(--t-caption);color:var(--accent);white-space:nowrap}
+.reminders-pill:focus-visible{box-shadow:var(--focus)}
+.shell[data-phone] .reminders-pill{top:calc(-1 * (var(--row) + var(--s3)));right:var(--s3);height:var(--row)}
+.shell[data-phone] .reminder-actions .btn{height:var(--row-lg)}

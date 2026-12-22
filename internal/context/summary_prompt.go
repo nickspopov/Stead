@@ -58,7 +58,7 @@ func renderTranscript(messages []store.Message, native, clipTools bool) (string,
 					}
 					text = rendered
 				}
-				if note := ReplyNote(m); note != "" {
+				if note := ReplyNote(m) + ReminderNote(m.Source); note != "" {
 					text += "\n(added by the host, not " + who + "'s words:)\n" + strings.TrimPrefix(note, "\n\n")
 				}
 			}

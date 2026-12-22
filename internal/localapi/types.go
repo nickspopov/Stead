@@ -246,6 +246,9 @@ type Conversation struct {
 	BackgroundSince *time.Time `json:"background_since,omitempty"`
 	// BackgroundClearedAt is when the conversation last left Background; absent if never cleared.
 	BackgroundClearedAt *time.Time `json:"background_cleared_at,omitempty"`
+	// Reminders are the due reminders that wait for the owner, oldest
+	// showing first. Reading the conversation does not clear them.
+	Reminders []Reminder `json:"reminders,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.

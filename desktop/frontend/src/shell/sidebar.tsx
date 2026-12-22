@@ -8,7 +8,7 @@ import * as bridge from "../bridge/wails";
 import { openPanel } from "../panel/state";
 import { openPalette } from "../palette/state";
 import { openNotice } from "../notifications/route";
-import { attention, attentionRows, attentionState, profileAttention, setBackgroundLocal, type AttentionKind } from "../state/attention";
+import { attention, attentionRows, attentionState, profileAttention, setBackgroundLocal, unseen, type AttentionKind } from "../state/attention";
 import { prefs, setPref } from "../state/prefs";
 import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
@@ -29,7 +29,7 @@ import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, ru
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
 
-const attentionLabels: Record<AttentionKind, string> = { failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
+const attentionLabels: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Failed run", finished: "Finished while away", unread: "Unread output" };
 
 export function AgentTile() {
   const [open, setOpen] = useState(false);
@@ -90,7 +90,10 @@ export function AgentTile() {
   );
 }
 
-const reasons: Record<AttentionKind, string> = { failed: "Run failed", finished: "Run finished", unread: "New reply" };
+const reasons: Record<AttentionKind, string> = { reminder: "Reminder", failed: "Run failed", finished: "Run finished", unread: "New reply" };
+
+/** The first due reminder's text, after the count when there are more. */
+const reminderLine = (c: Conversation) => (c.reminders?.length ? (c.reminders.length > 1 ? `${c.reminders.length} reminders · ` : "") + c.reminders[0].text : "");
 
 /**
  * AgentAttention is the line under the tile for another agent whose conversations
@@ -120,18 +123,19 @@ function AgentAttention({ profile }: { profile: Profile }) {
           {rows.map(({ conversation: c, kind }) => {
             const title = conversationTitle(c, profile.id);
             const when = relative(c.last_activity_at);
+            const reason = kind === "reminder" ? reminderLine(c) : reasons[kind];
             return (
               <li key={c.id}>
                 <button
                   type="button"
                   class="attn-row"
-                  aria-label={`${title} · ${reasons[kind]}${when ? ` · ${when}` : ""}`}
+                  aria-label={`${title} · ${kind === "reminder" ? `${reasons[kind]}: ` : ""}${reason}${when ? ` · ${when}` : ""}`}
                   onClick={() => void openNotice({ generation: generation.value, profile_id: profile.id, conversation_id: c.id }, "attention")}
                 >
                   <span class={`dot ${kind === "failed" ? "err" : "new"}`} aria-hidden="true" />
                   <span class="attn-text">
                     <span class="t1">{title}</span>
-                    <small class={kind === "failed" ? "err" : undefined}>{reasons[kind]}</small>
+                    <small class={kind === "failed" ? "err" : kind === "reminder" ? "t1" : undefined}>{reason}</small>
                   </span>
                   <span class="attn-time num">{when}</span>
                 </button>
@@ -204,11 +208,13 @@ export function inBackgroundSection(c: Conversation, now = Date.now()): boolean 
  * takes precedence over Pinned while background=true (the pin is preserved and
  * restored when moved out). A conversation that needs attention and is not
  * running goes to Needs you, except the selected one, which keeps its place so
- * it never jumps under the pointer.
+ * it never jumps under the pointer. A due reminder stays in Needs you until the
+ * owner answers it: selected, running, pinned or in Background alike. Only the
+ * Resident keeps its place at the top, with the reminder on its row.
  */
 export function groupConversations(profileId: string, list: Conversation[], selected: string | null, now = Date.now()): Group[] {
   const resident = list.filter((c) => c.resident);
-  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident && !c.background) ?? []);
+  const pins = pinned(profileId).flatMap((id) => list.find((c) => c.id === id && !c.resident && !c.background && !c.reminders?.length) ?? []);
   const groups: Group[] = [
     { label: "Resident", rows: resident },
     { label: "Pinned", rows: pins },
@@ -221,6 +227,10 @@ export function groupConversations(profileId: string, list: Conversation[], sele
   ];
   for (const c of list) {
     if (c.resident || pins.includes(c)) {
+      continue;
+    }
+    if (c.reminders?.length) {
+      groups[2].rows.push(c);
       continue;
     }
     if (c.background) {
@@ -294,10 +304,10 @@ function leadTone(profileId: string, c: Conversation): string {
   if (c.active) {
     return "run";
   }
-  if (c.background) {
+  const kind = attention(profileId, c.id);
+  if (kind !== "reminder" && c.background) {
     return "";
   }
-  const kind = attention(profileId, c.id);
   if (kind) {
     return kind === "failed" ? "err" : "new";
   }
@@ -314,6 +324,7 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
   const shown = selected && section.value === "conversations";
   const kind = attention(store.profileId, conversation.id);
   const title = conversationTitle(conversation);
+  const reminder = reminderLine(conversation);
   const tone = leadTone(store.profileId, conversation);
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLSpanElement>(null);
@@ -341,13 +352,13 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
       role="option"
       aria-selected={selected}
       aria-current={selected ? "true" : undefined}
-      aria-label={kind ? `${title} · ${attentionLabels[kind]}` : undefined}
+      aria-label={kind ? `${title} · ${attentionLabels[kind]}${kind === "reminder" ? `: ${reminder}` : ""}` : undefined}
       tabIndex={selected ? 0 : -1}
       data-item
       data-id={conversation.id}
       onClick={() => {
         // From Needs you the page opens at the first unseen word row (spec §5.4 decision 6).
-        const seenId = kind ? attentionState.value[store.profileId]?.[conversation.id]?.seen.messageId : 0;
+        const seenId = unseen(store.profileId, conversation.id) ? attentionState.value[store.profileId]?.[conversation.id]?.seen.messageId : 0;
         if (seenId && !selected) {
           reading(readingKey(store.profileId, conversation.id)).startAt(seenId);
         }
@@ -368,11 +379,18 @@ function ConversationRow({ store, conversation }: { store: ProfileStore; convers
           <span class={tone ? `dot ${tone}` : "dot"} aria-hidden="true" />
         )}
       </span>
-      <span class="lbl t1">{title}</span>
+      {reminder ? (
+        <span class="lbl conv-remind">
+          <span class="t1">{title}</span>
+          <small class="t1">{reminder}</small>
+        </span>
+      ) : (
+        <span class="lbl t1">{title}</span>
+      )}
     </button>
   );
   return (
-    <div class={`conv${shown ? " sel" : ""}${kind ? " unread" : ""}${conversation.resident ? " resident" : ""}`}>
+    <div class={`conv${shown ? " sel" : ""}${kind ? " unread" : ""}${conversation.resident ? " resident" : ""}${reminder ? " due" : ""}`}>
       {title.length > 28 ? <Tooltip text={title} side="right">{button}</Tooltip> : button}
       <span class="conv-trail" ref={more}>
         <span class="conv-time num">{relative(conversation.last_activity_at)}</span>

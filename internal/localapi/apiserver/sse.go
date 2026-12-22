@@ -130,6 +130,8 @@ func eventFrame(event engine.Event, profile, cursor string) (string, error) {
 		payload = localapi.MemoryPayload{}
 	case localapi.EventJobOccurred:
 		payload = localapi.JobPayload{JobID: event.JobID, OccurrenceID: event.OccurrenceID, Status: event.Status, Background: event.Background}
+	case engine.EventReminderDue:
+		payload = localapi.ReminderDuePayload{ReminderID: event.ReminderID}
 	case engine.EventResidentReply:
 		r := event.Reply
 		payload = localapi.ResidentReplyPayload{RunID: event.RunID, Kind: r.Kind, Audience: r.Audience, MessageID: r.MessageID, ActionSeq: r.ActionSeq, ActionID: r.ActionID, TargetMessageID: r.TargetMessageID}

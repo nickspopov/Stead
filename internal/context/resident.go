@@ -436,7 +436,7 @@ func residentWeight(messages []store.Message, cfg Config) (weight, media int, er
 		}
 		weight += len(msg.Text) + len(msg.Arguments) + 16
 		if msg.Role == "user" {
-			weight += len(VoiceNote(msg.Source)) + len(ReplyNote(msg))
+			weight += len(OwnerNotes(msg))
 		}
 	}
 	return weight, media, nil

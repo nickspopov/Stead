@@ -62,6 +62,10 @@
 .conv.sel .conv-row,.conv.unread .conv-row{color:var(--text)}
 .conv.unread .lbl{font-weight:600}
 .conv-row .lead{display:grid;place-items:center;flex:none;width:var(--icon);height:var(--icon)}
+/* a due reminder adds its text as a second line */
+.conv.due{height:auto}
+.conv-remind{display:flex;flex-direction:column;flex:1 1 0;min-width:0;padding:var(--s1-5) 0}
+.conv-remind small{font:var(--t-caption);font-weight:400;color:var(--text-2)}
 /* the Resident leads the list with the agent's mark; a needs-you dot sits on its corner */
 .conv.resident{height:var(--row-lg);margin-top:var(--s1)}
 .conv.resident .conv-row{color:var(--text);font-weight:600}
@@ -139,6 +143,7 @@
 .shell[data-phone] .sb-bar{padding:0 var(--s2)}
 .shell[data-phone] .main-bar{gap:var(--s1);padding:0 var(--s1)}
 .shell[data-phone] .conv,.shell[data-phone] .nav-item,.shell[data-phone] .sect.fold{height:var(--touch)}
+.shell[data-phone] .conv.due{height:auto;min-height:var(--touch)}
 .shell[data-phone] .conv-more{opacity:1;pointer-events:auto}
 .shell[data-phone] .conv:has(.conv-more) .conv-time{display:none}
 .shell[data-phone] .measure{padding:0 var(--s3)}

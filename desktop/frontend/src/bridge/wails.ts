@@ -149,6 +149,14 @@ export const RenameConversation = (p: string, requestID: string, conversationID:
   scoped<api.Receipt>("RenameConversation", p, requestID, conversationID, name);
 export const SetConversationBackground = (p: string, requestID: string, conversationID: string, background: boolean) =>
   scoped<api.Receipt>("SetConversationBackground", p, requestID, conversationID, background);
+/** ReminderDone and ReminderSnooze answer one showing (revision) of a reminder; conflict when it was answered already. until is RFC3339. */
+export const ReminderDone = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number) =>
+  scoped<api.Receipt>("ReminderDone", p, requestID, conversationID, reminderID, revision);
+export const ReminderSnooze = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number, until: string) =>
+  scoped<api.Receipt>("ReminderSnooze", p, requestID, conversationID, reminderID, revision, until);
+/** ReminderKickOff sends the reminder's text as the owner's message, which closes it; one showing sends one message however often it is called. epoch is the Resident's, else 0. */
+export const ReminderKickOff = (p: string, requestID: string, conversationID: string, reminderID: string, revision: number, mode: api.InputMode, epoch: number) =>
+  scoped<api.Receipt>("ReminderKickOff", p, requestID, conversationID, reminderID, revision, mode, epoch);
 /** Submit sends input; replyTo is the m:<message id> of the agent message it replies to ("" for none; capability input.reply_to). */
 export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = [], replyTo = "") =>
   scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs, replyTo);

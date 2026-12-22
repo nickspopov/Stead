@@ -121,7 +121,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -367,6 +367,13 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		list.Conversations = append(list.Conversations, c)
+	}
+	listed := make([]*localapi.Conversation, len(list.Conversations))
+	for i := range list.Conversations {
+		listed[i] = &list.Conversations[i]
+	}
+	if err = s.withReminders(ctx, "", listed...); err != nil {
+		return err
 	}
 	if offset+limit < len(matches) {
 		list.NextCursor = base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset+limit)))
@@ -658,6 +665,9 @@ func (s *server) snapshot(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	snapshot := localapi.Snapshot{Version: version, Conversation: s.project(ctx, view, origin, catalog)}
+	if err = s.withReminders(ctx, id, &snapshot.Conversation); err != nil {
+		return err
+	}
 	messages, more, err := s.olderPage(ctx, id, 0, limit)
 	if err != nil {
 		return err

@@ -525,7 +525,7 @@ func historyTokens(messages []store.Message, cfg Config) (int, error) {
 	}
 	for i := range projected {
 		if projected[i].Role == "user" {
-			projected[i].Text += VoiceNote(projected[i].Source) + ReplyNote(projected[i])
+			projected[i].Text += OwnerNotes(projected[i])
 		}
 		if cfg.ProviderData == nil {
 			projected[i].ProviderData = nil
@@ -735,7 +735,7 @@ func writeRequest(out *strings.Builder, request store.Message, when string) {
 	encoded, _ := json.Marshal(request.Text[start:end])
 	fmt.Fprintf(out, "\n\n# Latest request [m%d], verbatim from %s\nThe newest request from %s %s; later messages win.\n", request.ID, from, from, when)
 	out.Write(encoded)
-	if note := ReplyNote(request); note != "" {
+	if note := ReplyNote(request) + ReminderNote(request.Source); note != "" {
 		out.WriteString("\n(added by the host, not " + from + "'s words:)\n" + strings.TrimPrefix(note, "\n\n"))
 	}
 }

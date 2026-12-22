@@ -116,7 +116,7 @@ func testNotificationStream(t *testing.T) {
 			t.Fatal(i, b)
 		}
 	}
-	if n.routes[tokens[2]] != (noticeTarget{3, "q", "chat"}) {
+	if n.routes[tokens[2]] != (noticeTarget{Generation: 3, ProfileID: "q", ConversationID: "chat"}) {
 		t.Fatal(n.routes)
 	}
 	event(3, "p", "profile.changed", `{"id":"p","state":"archived"}`)

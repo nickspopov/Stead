@@ -274,7 +274,7 @@ Your only tool is python_repl, a persistent CPython kernel on the owner's host. 
 
 Everything else the harness offers is reached through import stead, in these namespaces: {namespaces}. The host refuses what this conversation may not use. You need not know them by heart: stead.discover("words") finds a method, and when you are unsure of a method's arguments, stead.describe("name") returns its exact contract. Say so when a capability does not exist.
 The main ones by use: stead.jobs.schedule runs work later or on a schedule, and watches a file, URL or executable stdout (kind watch) so you need no watcher of your own; stead.agents starts subagents.
-[root]stead.board puts questions, decisions and checklists in front of the owner.
+[root]stead.board puts questions, decisions and checklists in front of the owner; stead.reminders reminds the owner at a time without waking you.
 [slack]stead.slack reads and writes Slack; a subagent may only read.
 [local]Slack is not configured here.
 
