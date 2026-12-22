@@ -253,8 +253,67 @@ func TestBoardFileGrantBelongsToOneBoardAndItsShownDocument(tt *testing.T) {
 			t.Errorf("a new board has the deleted one's grant (looked: %v)", look)
 		}
 	}
+	// Another directory under the board's name is another board.
+	t.allow("global:notes", t.dir, "read-write", target)
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(project, os.DirFS(project+"-old")); err != nil {
+		t.Fatal(err)
+	}
+	if access, _ := t.access("global:notes"); access.Grant != nil {
+		t.Error("a board directory put in the place of another has its grant")
+	}
 	if _, err := os.Stat(filepath.Join(t.dir, "stale.md")); !os.IsNotExist(err) {
 		t.Error("stale.md was written")
+	}
+}
+
+func TestAFolderPutInThePlaceOfTheGrantedOneNeedsApproval(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	ask := map[string]any{"folder": t.dir, "mode": "read-write", "reason": "Edit"}
+	swap := func() {
+		t.Helper()
+		for _, move := range [][2]string{{t.dir, t.dir + "3"}, {t.dir + "2", t.dir}, {t.dir + "3", t.dir + "2"}} {
+			if err := os.Rename(move[0], move[1]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.must("board.request_files", ask)
+	access, revision := t.access(t.parent)
+	swap()
+	if err := t.e.AnswerBoardAccess(context.Background(), t.parent, access.Request.ID, "allow"); !errors.Is(err, ErrBoardAccessChanged) {
+		t.Errorf("the folder was replaced while the owner read: %v", err)
+	}
+	grant := t.allow(t.parent, t.dir, "read-write", nil)
+	swap()
+	if _, code := t.call(t.parent, revision, grant.ID, "read", `{"path":"a.md"}`); code != boardfiles.Unavailable {
+		t.Errorf("read of the folder that replaced the granted one: %q", code)
+	}
+	if again := t.allow(t.parent, t.dir, "read-write", nil); again.ID == grant.ID {
+		t.Error("the new folder kept the grant id")
+	}
+}
+
+// A disk that hangs in a change stops neither the boards nor a revocation.
+func TestAHangingChangeDoesNotHoldTheBoards(tt *testing.T) {
+	t := newBoardFilesTest(tt)
+	t.must("board.write", map[string]any{"html": "<p>x</p>"})
+	grant := t.allow(t.parent, t.dir, "read-write", nil)
+	hang := make(chan struct{})
+	started := make(chan struct{})
+	go t.e.changeBoardFiles(context.Background(), func() error { return nil }, func() error { close(started); <-hang; return nil })
+	<-started
+	defer close(hang)
+	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := t.e.AnswerBoardAccess(short, t.parent, grant.ID, "revoke"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("revoke must wait for a change under way: %v", err)
+	}
+	if access, _ := t.access(t.parent); access.Grant != nil {
+		t.Error("the grant is still there")
 	}
 }
 
@@ -298,6 +357,11 @@ func TestBoardFileCallsAreLimitedPerBoardAndChecked(tt *testing.T) {
 	for _, args := range []string{`{"path":1}`, `{"path":"a.md","folder":"/"}`, `null x`} {
 		if _, code := t.call(t.parent, revision, grant.ID, "read", args); code != boardfiles.Invalid {
 			t.Errorf("%s: %q", args, code)
+		}
+	}
+	for _, args := range []string{`{"path":"a.md","version":"v"}`, `{"path":"a.md","version":"v","text":null}`} {
+		if _, code := t.call(t.parent, revision, grant.ID, "write", args); code != boardfiles.Invalid {
+			t.Errorf("write without text: %q", code)
 		}
 	}
 	if _, code := t.call(t.parent, revision, grant.ID, "exec", `{}`); code != boardfiles.Invalid {

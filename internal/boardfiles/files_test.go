@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func allowed(change func() error) error { return change() }
@@ -45,10 +46,11 @@ func granted(t *testing.T) (dir string, policy Policy, open *Folder) {
 	write(t, filepath.Join(base, "home", "stead", "config.json"), "secret")
 	write(t, filepath.Join(base, "home", "docs", "secret.txt"), "secret")
 	write(t, filepath.Join(dir, "a.md"), "alpha one\nsecond line")
-	if resolved, err := policy.Resolve(dir); err != nil || resolved != dir {
+	resolved, identity, err := policy.Resolve(dir)
+	if err != nil || resolved != dir {
 		t.Fatal(resolved, err)
 	}
-	if open, err = policy.Open(dir); err != nil {
+	if open, err = policy.Open(dir, identity); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { open.Close() })
@@ -58,7 +60,7 @@ func granted(t *testing.T) (dir string, policy Policy, open *Folder) {
 func TestFoldersThatCannotBeGranted(t *testing.T) {
 	dir, policy, _ := granted(t)
 	home := policy.Home
-	for _, sub := range []string{".hidden/notes", "stead/agents/a", "docs/.git"} {
+	for _, sub := range []string{".hidden/notes", "stead/agents/a", "docs/.git", "docs/tail "} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -68,19 +70,22 @@ func TestFoldersThatCannotBeGranted(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := []string{"/", home, filepath.Dir(home), filepath.Join(home, "stead"), filepath.Join(home, "stead/agents/a"), link,
-		filepath.Join(home, ".hidden/notes"), filepath.Join(home, "docs/.git"), filepath.Join(dir, "a.md"), filepath.Join(home, "missing"), "docs", ""}
+		filepath.Join(home, ".hidden/notes"), filepath.Join(home, "docs/.git"), filepath.Join(dir, "a.md"), filepath.Join(home, "missing"), "docs", "", filepath.Join(home, "docs", "tail ")}
 	if _, err := os.Stat(filepath.Join(home, "STEAD")); err == nil { // the file system ignores letter case
 		refused = append(refused, filepath.Join(home, "STEAD"), strings.ToUpper(home))
 	}
+	if _, err := os.Stat("/System/Volumes/Data"); err == nil {
+		refused = append(refused, "/System/Volumes/Data", "/System/Volumes", "/System/Volumes/Data"+dir)
+	}
 	for _, folder := range refused {
-		if got, err := policy.Resolve(folder); err == nil {
+		if got, _, err := policy.Resolve(folder); err == nil {
 			t.Errorf("%q granted as %q", folder, got)
 		}
 	}
 	// A folder around a Stead home elsewhere.
 	policy.Protected = append(policy.Protected, filepath.Join(dir, "deep", "agent"))
 	write(t, filepath.Join(dir, "deep", "agent", "config.json"), "x")
-	if _, err := policy.Resolve(filepath.Join(dir, "deep")); err == nil {
+	if _, _, err := policy.Resolve(filepath.Join(dir, "deep")); err == nil {
 		t.Error("a folder that contains a Stead home was granted")
 	}
 	// The request is for the folder a symlink leads to.
@@ -88,30 +93,49 @@ func TestFoldersThatCannotBeGranted(t *testing.T) {
 	if err := os.Symlink(dir, notes); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := (Policy{Home: home}).Resolve(notes); err != nil || got != dir {
+	if got, _, err := (Policy{Home: home}).Resolve(notes); err != nil || got != dir {
 		t.Error(got, err)
 	}
 }
 
 func TestGrantedPathMustStayTheSameFolder(t *testing.T) {
-	dir, policy, _ := granted(t)
+	dir, policy, f := granted(t)
+	identity := f.identity
+	read, err := f.Read("a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(dir, dir+"-old"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := policy.Open(dir); code(err) != Unavailable {
+	// Another folder with the same path, and one that moved while it was open.
+	write(t, filepath.Join(dir, "a.md"), "another folder")
+	if _, err := policy.Open(dir, identity); code(err) != Unavailable {
+		t.Fatalf("a replaced folder: %v", err)
+	}
+	if _, err := f.Read("a.md"); code(err) != Unavailable {
+		t.Errorf("read in a moved folder: %v", err)
+	}
+	if _, err := f.Write("a.md", "x", read.Version, allowed); code(err) != Unavailable {
+		t.Errorf("write in a moved folder: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.Open(dir, identity); code(err) != Unavailable {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(policy.Protected[0], dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := policy.Open(dir); code(err) != Unavailable || strings.Contains(err.Error(), dir) {
+	if _, err := policy.Open(dir, identity); code(err) != Unavailable || strings.Contains(err.Error(), dir) {
 		t.Fatal(err)
 	}
 	// Stead data that appears below a granted folder later is out of reach.
 	os.Remove(dir)
 	write(t, filepath.Join(dir, "agent", "config.json"), "x")
 	policy.Protected = []string{filepath.Join(dir, "agent")}
-	if _, err := policy.Open(dir); code(err) != Unavailable {
+	if _, err := policy.Open(dir, identity); code(err) != Unavailable {
 		t.Fatal(err)
 	}
 }
@@ -147,6 +171,11 @@ func TestPathsCannotLeaveTheFolder(t *testing.T) {
 		}
 		if _, err := f.Create(path, "x", allowed); err == nil {
 			t.Errorf("created %q", path)
+		}
+	}
+	for path, reason := range map[string]string{"in.md": "symlink", "insub/b.md": "symlink", ".env": "hidden", "sub/.x/y.md": "hidden", "../secret.txt": "relative"} {
+		if _, err := f.Read(path); code(err) != Invalid || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%s: %v, want a reason with %q", path, err, reason)
 		}
 	}
 	if _, err := f.Create("up/new.txt", "x", allowed); err == nil {
@@ -293,6 +322,62 @@ func TestChangesNeedTheVersionAndKeepPermissions(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Another program saves or moves things between the slow part of a change and its last step.
+func TestNothingElseIsOverwrittenOrWrittenOutside(t *testing.T) {
+	dir, _, f := granted(t)
+	write(t, filepath.Join(dir, "sub", "b.md"), "beta")
+	between := func(do func()) Commit {
+		return func(change func() error) error { do(); return change() }
+	}
+	if _, err := f.Create("new.md", "mine", between(func() { write(t, filepath.Join(dir, "new.md"), "theirs") })); code(err) != Exists {
+		t.Errorf("create over a new file: %v", err)
+	}
+	a := version([]byte("alpha one\nsecond line"))
+	if _, err := f.Rename("a.md", "to.md", a, between(func() { write(t, filepath.Join(dir, "to.md"), "theirs") })); code(err) != Exists {
+		t.Errorf("rename over a new file: %v", err)
+	}
+	for _, name := range []string{"new.md", "to.md"} {
+		if data, _ := os.ReadFile(filepath.Join(dir, name)); string(data) != "theirs" {
+			t.Errorf("%s has %q", name, data)
+		}
+	}
+	outside := filepath.Join(filepath.Dir(dir), "moved")
+	_, err := f.Write("sub/b.md", "mine", version([]byte("beta")), between(func() {
+		if err := os.Rename(filepath.Join(dir, "sub"), outside); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, "sub", "b.md"), "beta")
+	}))
+	if code(err) != Conflict {
+		t.Errorf("write after its folder moved away: %v", err)
+	}
+	for _, path := range []string{filepath.Join(outside, "b.md"), filepath.Join(dir, "sub", "b.md")} {
+		if data, _ := os.ReadFile(path); string(data) != "beta" {
+			t.Errorf("%s has %q", path, data)
+		}
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Errorf("left outside: %v", entries)
+	}
+}
+
+func TestSearchOfAFileMadeOfHitsIsBounded(t *testing.T) {
+	dir, _, f := granted(t)
+	write(t, filepath.Join(dir, "hits.md"), strings.Repeat("a", MaxFileBytes))
+	var terms []string
+	for i := range 64 {
+		terms = append(terms, strings.Repeat("a", i+1))
+	}
+	started := time.Now()
+	found, err := f.Search(context.Background(), strings.Join(terms, " "))
+	if err != nil || len(found.Matches) == 0 {
+		t.Fatal(found, err)
+	}
+	if passed := time.Since(started); passed > 5*time.Second {
+		t.Errorf("took %v", passed)
+	}
 }
 
 func second[T any](_ T, err error) error { return err }

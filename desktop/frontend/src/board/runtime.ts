@@ -22,13 +22,16 @@ export function boardRuntime(boot: BoardBoot): void {
   /** awaiting is true from a send until its result; settled runs after the result's listeners. */
   let awaiting = false;
   let settled = () => {};
+  const filesPort: MessagePort | undefined = w.steadFilesPort; // this document's own, from board.html
+  delete w.steadFilesPort;
   let fileSeq = 0;
   const fileCalls = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   /** A file call resolves with the host's result or rejects with an Error whose code says why. */
   const file = (op: string, args: Record<string, unknown>) =>
     new Promise<any>((resolve, reject) => {
       const id = ++fileSeq;
-      post({ type: "files", id, op, args }); // throws, so rejects, for a value that cannot be sent
+      if (!filesPort) throw Object.assign(new Error("files are not available here"), { code: "unavailable" });
+      filesPort.postMessage({ id, op, args }); // throws, so rejects, for a value that cannot be sent
       fileCalls.set(id, { resolve, reject });
     });
   window.addEventListener("message", (e) => {
@@ -41,14 +44,16 @@ export function boardRuntime(boot: BoardBoot): void {
       results.forEach((l) => l(e.data));
       awaiting = false;
       settled();
-    } else if (e.data.type === "files") {
-      const call = fileCalls.get(e.data.id);
-      fileCalls.delete(e.data.id);
-      const failed = e.data.error;
-      if (failed) call?.reject(Object.assign(new Error(failed.message), { code: failed.code }));
-      else call?.resolve(e.data.result);
     }
   });
+  if (filesPort) {
+    filesPort.onmessage = ({ data: { id, result, error } }) => {
+      const call = fileCalls.get(id);
+      fileCalls.delete(id);
+      if (error) call?.reject(Object.assign(new Error(error.message), { code: error.code }));
+      else call?.resolve(result);
+    };
+  }
 
   function h(tag: string, attrs: Record<string, any> = {}, ...children: any[]): HTMLElement {
     const el = document.createElement(tag);

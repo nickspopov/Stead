@@ -9,9 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 // Codes of Error, stable for board code.
@@ -34,7 +38,10 @@ type Error struct{ Code, Message string }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
-var errNotFound = &Error{NotFound, "there is no such file or folder"}
+var (
+	errNotFound = &Error{NotFound, "there is no such file or folder"}
+	errSymlink  = &Error{Invalid, "this is a symlink, or is inside one; a board cannot use symlinks"}
+)
 
 // boardError keeps an Error and gives any other failure a code without its
 // text, which can contain the absolute folder.
@@ -50,6 +57,9 @@ func boardError(err error) error {
 	case errors.Is(err, fs.ErrPermission):
 		return &Error{Unavailable, "the system does not permit this"}
 	}
+	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) {
+		return &Error{Unavailable, "this disk cannot make sure that a new name overwrites nothing"}
+	}
 	return &Error{Unavailable, "the file or folder cannot be used right now"}
 }
 
@@ -60,17 +70,29 @@ type Policy struct {
 	Protected []string
 }
 
-// Resolve returns the canonical path of a folder that may be granted.
-func (p Policy) Resolve(folder string) (string, error) {
+// Resolve returns the canonical path and the identity of a folder that may be granted.
+func (p Policy) Resolve(folder string) (path, identity string, err error) {
 	if !filepath.IsAbs(folder) {
-		return "", errors.New("folder must be an absolute path")
+		return "", "", errors.New("folder must be an absolute path")
 	}
-	path, err := filepath.EvalSymlinks(folder)
+	if path, err = filepath.EvalSymlinks(folder); err != nil {
+		return "", "", errors.New("folder does not exist or cannot be read")
+	}
+	info, err := p.check(path)
 	if err != nil {
-		return "", errors.New("folder does not exist or cannot be read")
+		return "", "", err
 	}
-	_, err = p.check(path)
-	return path, err
+	return path, Identity(info), nil
+}
+
+// Identity tells a folder from another one that took its path later. It leaves
+// the device out: its number can change when the computer restarts.
+func Identity(info fs.FileInfo) string {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return strconv.FormatUint(stat.Ino, 10)
 }
 
 // check returns the identity of a canonical folder that may be granted. It
@@ -89,11 +111,18 @@ func (p Policy) check(path string) (fs.FileInfo, error) {
 	if strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return nil, errors.New("the folder's path has characters that cannot be shown to the owner")
 	}
-	if p.Home == "" || filepath.Dir(path) == path || within(p.Home, info) {
+	if strings.Contains(path+"/", " /") || strings.Contains(path, "/ ") {
+		return nil, errors.New("a folder name in the path starts or ends with a space, which the owner could not see")
+	}
+	// macOS shows the disk with every home a second time under /System/Volumes.
+	if system, err := os.Stat("/System"); err == nil && within(path, system) {
+		return nil, errors.New("a system folder cannot be granted")
+	}
+	if p.Home == "" || filepath.Dir(path) == path || contains(path, info, p.Home) {
 		return nil, errors.New("the home directory, or a folder that contains it, cannot be granted")
 	}
 	for _, protected := range p.Protected {
-		if within(protected, info) {
+		if contains(path, info, protected) {
 			return nil, errors.New("a folder that contains Stead's own data cannot be granted")
 		}
 		if home, err := os.Stat(protected); err == nil && within(path, home) {
@@ -101,6 +130,24 @@ func (p Policy) check(path string) (fs.FileInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// contains reports whether the folder at path is target or holds it, also when
+// target is reached there by another way than its own path, as in a bind mount.
+func contains(path string, info fs.FileInfo, target string) bool {
+	if within(target, info) {
+		return true
+	}
+	goal, err := os.Stat(target)
+	if err != nil {
+		return false
+	}
+	for rest := strings.Trim(target, "/"); rest != ""; _, rest, _ = strings.Cut(rest, "/") {
+		if found, err := os.Stat(filepath.Join(path, rest)); err == nil && os.SameFile(found, goal) {
+			return true
+		}
+	}
+	return false
 }
 
 // within reports whether path is dir or below it.
@@ -130,40 +177,48 @@ func visible(name string) bool {
 // Folder is an open granted folder. Close it after the call it serves.
 type Folder struct {
 	root      *os.Root
+	policy    Policy
+	path      string
+	identity  string
 	protected []fs.FileInfo
 }
 
 // Open opens a folder that Resolve returned earlier, if it is still that folder.
-func (p Policy) Open(folder string) (*Folder, error) {
-	gone := &Error{Unavailable, "the granted folder is missing or can no longer be used"}
-	root, err := os.OpenRoot(folder)
+func (p Policy) Open(path, identity string) (*Folder, error) {
+	root, err := os.OpenRoot(path)
 	if err != nil {
-		return nil, gone
+		return nil, errGone
 	}
-	opened, err := root.Stat(".")
-	if err == nil {
-		var path string
-		if path, err = filepath.EvalSymlinks(folder); err == nil && path != folder {
-			err = gone
-		}
-	}
-	if err == nil {
-		var checked fs.FileInfo
-		if checked, err = p.check(folder); err == nil && !os.SameFile(opened, checked) {
-			err = gone
-		}
-	}
-	if err != nil {
+	f := &Folder{root: root, policy: p, path: path, identity: identity}
+	if err = f.verify(); err != nil {
 		root.Close()
-		return nil, gone
+		return nil, err
 	}
-	f := &Folder{root: root}
 	for _, path := range p.Protected {
 		if info, err := os.Stat(path); err == nil {
 			f.protected = append(f.protected, info)
 		}
 	}
 	return f, nil
+}
+
+var errGone = &Error{Unavailable, "the granted folder is missing, was replaced or can no longer be used; the agent can ask for access again"}
+
+// verify checks that the open folder is the granted one and still at its path.
+func (f *Folder) verify() error {
+	opened, err := f.root.Stat(".")
+	if err != nil {
+		return errGone
+	}
+	path, err := filepath.EvalSymlinks(f.path)
+	if err != nil || path != f.path {
+		return errGone
+	}
+	checked, err := f.policy.check(path)
+	if err != nil || !os.SameFile(opened, checked) || Identity(checked) != f.identity {
+		return errGone
+	}
+	return nil
 }
 
 func (f *Folder) Close() error { return f.root.Close() }
@@ -178,8 +233,11 @@ func split(path string) ([]string, error) {
 		return nil, &Error{Invalid, "the path has too many folders"}
 	}
 	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, &Error{Invalid, "use a path relative to the folder, like notes/today.md, without . or .."}
+		}
 		if !visible(part) {
-			return nil, &Error{Invalid, "use a path inside the folder, like notes/today.md; hidden names and .. are not available"}
+			return nil, &Error{Invalid, "a board cannot use hidden files and folders, whose names start with a dot, or names with control characters"}
 		}
 	}
 	return parts, nil
@@ -196,6 +254,9 @@ func (f *Folder) enter(at *os.Root, name string, create bool) (*os.Root, error) 
 	seen, err := at.Lstat(name)
 	if err != nil {
 		return nil, err
+	}
+	if seen.Mode()&fs.ModeSymlink != 0 {
+		return nil, errSymlink
 	}
 	if !f.usable(seen) || !seen.IsDir() {
 		return nil, errNotFound

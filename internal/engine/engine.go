@@ -96,6 +96,7 @@ type Engine struct {
 	boardData           boardDataRuntime
 	compactMu           sync.Mutex             // compaction request state, compaction.go
 	boardFileRates      map[string]boardRate   // file calls per board, board_files.go
+	boardFileChange     chan struct{}          // held by the one file change being made, board_files.go
 	boardActed          map[string][]time.Time // accepted board actions per board in the last minute, board.go
 	closed              bool
 	sessions            map[string]*session

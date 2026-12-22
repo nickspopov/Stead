@@ -11,17 +11,14 @@ import { answerBoardAccess, type Board, type BoardFolder } from "./api";
 const modeLabel = { read: "Read only", "read-write": "Read and write" };
 const folderName = (folder: string) => folder.slice(folder.lastIndexOf("/") + 1) || folder;
 
+/** The caveats are in the README, "Files in a board"; the dialog says the one thing that decides. */
 function Meaning({ mode }: { mode: BoardFolder["mode"] }) {
   const write = mode === "read-write";
   return (
-    <ul class="board-access-meaning">
-      <li>
-        Any code in this board can {write ? "read, change, rename and delete" : "read"} the text files in this folder and its subfolders without asking again. The access stays when the agent rewrites that code.
-      </li>
-      {write && <li>Stead keeps no backup or older version of these files.</li>}
-      <li>What the board reads can reach the agent and its model provider, and can leave in a link you open from the board.</li>
-      <li>Hidden files, such as .env and .git, and links to other places are left out. You can revoke the access here at any time.</li>
-    </ul>
+    <div class="board-access-meaning">
+      <p>Any code in this board can {write ? "read, change and delete" : "read"} text files in this folder, now and after the agent rewrites it.</p>
+      <p>{write && "Stead keeps no backups. "}You can revoke access at any time.</p>
+    </div>
   );
 }
 
@@ -40,9 +37,12 @@ function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; s
     <Sheet title={asked ? "Give this board access to a folder?" : "This board can use a folder"} onClose={onClose} class="board-access">
       <dl class="board-access-facts">
         <dt>Board</dt>
-        <dd>{board.title || board.name || "Untitled board"}</dd>
+        <dd>
+          {board.title || board.name || "Untitled board"}
+          {board.name && board.title && <span class="t3"> ({board.name})</span>}
+        </dd>
         <dt>Folder</dt>
-        <dd class="mono">{shown.folder}</dd>
+        <dd class="mono board-access-path">{shown.folder}</dd>
         <dt>Access</dt>
         <dd>{modeLabel[shown.mode]}</dd>
         {shown.reason && (
@@ -55,12 +55,12 @@ function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; s
           <>
             <dt>Replaces</dt>
             <dd>
-              <span class="mono">{before.folder}</span> ({modeLabel[before.mode].toLowerCase()})
+              <span class="mono board-access-path">{before.folder}</span> ({modeLabel[before.mode].toLowerCase()})
             </dd>
           </>
         )}
       </dl>
-      <Meaning mode={shown.mode} />
+      {asked && <Meaning mode={shown.mode} />}
       {error && (
         <p class="board-note err" role="alert">
           {error}
@@ -108,7 +108,7 @@ export function BoardAccessControl({ profileId, scope, board, onChange }: { prof
   return (
     <>
       {grant && (
-        <Button size="sm" variant="ghost" class="board-access-grant" tip={`${grant.folder} · ${modeLabel[grant.mode]}`} onClick={() => setOpen({ shown: grant, asked: false })}>
+        <Button size="sm" class="board-access-grant" tip={`${grant.folder} · ${modeLabel[grant.mode]}`} onClick={() => setOpen({ shown: grant, asked: false })}>
           <Icon name="folder" size={14} />
           <span class="t1">{folderName(grant.folder)}</span>
           <span class="t3">{grant.mode === "read" ? "read" : "read and write"}</span>

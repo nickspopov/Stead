@@ -151,9 +151,7 @@ func (e *Engine) readBoardWithSources(ctx context.Context, key string) (Board, j
 	if board.State, err = e.Store.GetState(ctx, boardKey(key)+"/state"); err != nil {
 		return board, nil, err
 	}
-	if board.Files, err = e.Store.GetState(ctx, boardKey(key)+"/files"); string(board.Files) == "null" {
-		board.Files = nil
-	}
+	board.Files, err = e.boardAccessRow(ctx, key, board.Name)
 	return board, sources, err
 }
 
@@ -311,6 +309,14 @@ func (e *Engine) BoardCall(ctx context.Context, id, method string, raw json.RawM
 	if method == "board.request_files" {
 		return e.requestBoardFiles(ctx, id, raw)
 	}
+	out, err := e.boardCall(ctx, id, method, raw)
+	if err == nil && (method == "board.write" || method == "board.clear") {
+		err = e.awaitBoardFileChange(ctx) // of the document this call replaced
+	}
+	return out, err
+}
+
+func (e *Engine) boardCall(ctx context.Context, id, method string, raw json.RawMessage) (json.RawMessage, error) {
 	var a struct {
 		Scope      string          `json:"scope"`
 		Name       string          `json:"name"`

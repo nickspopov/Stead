@@ -11,8 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/nickspopov/stead/internal/boardfiles"
 )
 
 // A named global board is the project directory boards/<slug>/ in BoardHome:
@@ -127,6 +130,19 @@ func (e *Engine) readBoardFiles(slug string) (raw []byte, file boardFile, html [
 		}
 	}
 	return raw, file, html, err
+}
+
+// boardProjectIdentity returns the identity of a named board's directory, ""
+// for any other board and for a missing one.
+func (e *Engine) boardProjectIdentity(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	info, err := os.Lstat(filepath.Join(e.Config.BoardHome, "boards", slug))
+	if err != nil {
+		return ""
+	}
+	return boardfiles.Identity(info)
 }
 
 // boardProjectGone reports whether a named board has no board.json, so that

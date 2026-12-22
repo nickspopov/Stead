@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/nickspopov/stead/internal/memory"
 )
 
@@ -97,6 +99,9 @@ func (f *Folder) load(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if seen.Mode()&fs.ModeSymlink != 0 {
+		return nil, nil, errSymlink
+	}
 	if !seen.Mode().IsRegular() {
 		return nil, nil, errNotFound
 	}
@@ -137,29 +142,22 @@ func (f *Folder) at(path string, create bool, do func(dir *os.Root, name string)
 
 // expect runs do if the file at path still has the version its caller read.
 func (f *Folder) expect(path, want string, do func(dir *os.Root, name string, info fs.FileInfo) error) error {
+	if want == "" {
+		return &Error{Invalid, "pass the version that read returned"}
+	}
 	return f.at(path, false, func(dir *os.Root, name string) error {
 		data, info, err := f.load(dir, name)
 		if err != nil {
 			return err
 		}
 		if version(data) != want {
-			return &Error{Conflict, "the file changed since it was read"}
+			return errConflict
 		}
 		return do(dir, name, info)
 	})
 }
 
-// change is expect inside commit. The first pass reads a slow file, for example
-// from a network disk, before commit makes others wait.
-func (f *Folder) change(path, want string, commit Commit, do func(dir *os.Root, name string, info fs.FileInfo) error) error {
-	if want == "" {
-		return &Error{Invalid, "pass the version that read returned"}
-	}
-	if err := f.expect(path, want, func(*os.Root, string, fs.FileInfo) error { return nil }); err != nil {
-		return err
-	}
-	return commit(func() error { return f.expect(path, want, do) })
-}
+var errConflict = &Error{Conflict, "the file changed since it was read"}
 
 func (f *Folder) Read(path string) (File, error) {
 	var out File
@@ -168,69 +166,82 @@ func (f *Folder) Read(path string) (File, error) {
 		out = File{path, string(data), version(data)}
 		return err
 	})
+	if err == nil {
+		err = f.verify()
+	}
 	if err != nil {
 		return File{}, boardError(err)
 	}
 	return out, nil
 }
 
-// Write replaces the text of an existing file and keeps its permissions.
+// A change does its slow work first, in a hidden temporary file. In commit it
+// walks the path again, checks the version again and only then renames, so
+// nothing but another program in that instant can come between.
+
+// stage writes text to a new hidden file in dir.
+func stage(dir *os.Root, text string, mode fs.FileMode) (string, error) {
+	tmp := ".stead-" + rand.Text() + ".tmp"
+	file, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return "", err
+	}
+	_, err = file.WriteString(text)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		dir.Remove(tmp)
+	}
+	return tmp, err
+}
+
+// Write replaces the text of an existing file and keeps its permission bits.
 func (f *Folder) Write(path, text, want string, commit Commit) (Saved, error) {
 	if err := checkText([]byte(text)); err != nil {
 		return Saved{}, err
 	}
-	err := f.change(path, want, commit, func(dir *os.Root, name string, info fs.FileInfo) error {
+	err := f.expect(path, want, func(dir *os.Root, name string, before fs.FileInfo) error {
 		// A rename would replace a file that its permissions protect from writing.
 		file, err := dir.OpenFile(name, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return err
 		}
 		file.Close()
-		return replace(dir, name, text, info.Mode().Perm())
+		tmp, err := stage(dir, text, 0o600)
+		if err != nil {
+			return err
+		}
+		defer dir.Remove(tmp) // gone after a rename
+		if err = dir.Chmod(tmp, before.Mode().Perm()); err != nil {
+			return err
+		}
+		return f.commit(commit, func() error {
+			return f.expect(path, want, func(now *os.Root, name string, info fs.FileInfo) error {
+				if !sameFolder(dir, now) || info.Mode() != before.Mode() {
+					return errConflict
+				}
+				return now.Rename(tmp, name)
+			})
+		})
 	})
 	return Saved{path, version([]byte(text))}, boardError(err)
 }
 
-// replace puts text at name in one step.
-func replace(dir *os.Root, name, text string, mode fs.FileMode) error {
-	tmp := ".stead-" + rand.Text() + ".tmp"
-	file, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = file.WriteString(text)
-	if err == nil {
-		err = file.Chmod(mode)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if err = errors.Join(err, file.Close()); err == nil {
-		err = dir.Rename(tmp, name)
-	}
-	if err != nil {
-		dir.Remove(tmp)
-	}
-	return err
+func sameFolder(a, b *os.Root) bool {
+	x, errX := a.Stat(".")
+	y, errY := b.Stat(".")
+	return errX == nil && errY == nil && os.SameFile(x, y)
 }
 
-// claim creates the empty file name, which must not exist, runs fill and
-// removes the file again if that fails.
-func claim(dir *os.Root, name string, fill func(info fs.FileInfo) error) error {
-	file, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-	if err != nil {
-		return err
-	}
-	info, err := file.Stat()
-	if err = errors.Join(err, file.Close()); err == nil {
-		err = fill(info)
-	}
-	if err != nil {
-		if now, statErr := dir.Lstat(name); statErr == nil && info != nil && os.SameFile(now, info) {
-			dir.Remove(name)
+// commit runs change in the caller's commit, if the granted folder is still at its path.
+func (f *Folder) commit(commit Commit, change func() error) error {
+	return commit(func() error {
+		if err := f.verify(); err != nil {
+			return err
 		}
-	}
-	return err
+		return change()
+	})
 }
 
 // Create makes a new file, and the folders above it that are missing.
@@ -238,16 +249,16 @@ func (f *Folder) Create(path, text string, commit Commit) (Saved, error) {
 	if err := checkText([]byte(text)); err != nil {
 		return Saved{}, err
 	}
-	err := commit(func() error {
-		return f.at(path, true, func(dir *os.Root, name string) error {
-			return claim(dir, name, func(info fs.FileInfo) error {
-				if text == "" {
-					return nil
-				}
-				return replace(dir, name, text, info.Mode().Perm())
-			})
+	if _, err := split(path); err != nil {
+		return Saved{}, err
+	}
+	tmp, err := stage(f.root, text, 0o666)
+	if err == nil {
+		defer f.root.Remove(tmp) // gone after a move
+		err = f.commit(commit, func() error {
+			return f.at(path, true, func(dir *os.Root, name string) error { return moveNew(f.root, tmp, dir, name) })
 		})
-	})
+	}
 	return Saved{path, version([]byte(text))}, boardError(err)
 }
 
@@ -256,22 +267,58 @@ func (f *Folder) Rename(from, to, want string, commit Commit) (Saved, error) {
 	if _, err := split(to); err != nil {
 		return Saved{}, err
 	}
-	err := f.change(from, want, commit, func(_ *os.Root, _ string, info fs.FileInfo) error {
-		return f.at(to, true, func(dir *os.Root, name string) error {
-			move := func(fs.FileInfo) error { return f.root.Rename(from, to) }
-			// A new spelling of the same name on a file system that ignores letter case.
-			if now, err := dir.Lstat(name); err == nil && os.SameFile(now, info) && strings.EqualFold(from, to) {
-				return move(nil)
-			}
-			return claim(dir, name, move)
+	// The first pass refuses, and reads a slow file, before commit makes others wait.
+	err := f.expect(from, want, func(*os.Root, string, fs.FileInfo) error { return nil })
+	if err == nil {
+		err = f.commit(commit, func() error {
+			return f.at(to, true, func(target *os.Root, name string) error {
+				return f.expect(from, want, func(dir *os.Root, old string, info fs.FileInfo) error {
+					// A new spelling of the same name on a file system that ignores letter case.
+					if now, err := target.Lstat(name); err == nil && os.SameFile(now, info) && sameFolder(dir, target) && strings.EqualFold(old, name) {
+						return dir.Rename(old, name)
+					}
+					return moveNew(dir, old, target, name)
+				})
+			})
 		})
-	})
+	}
 	return Saved{to, want}, boardError(err)
 }
 
 func (f *Folder) Remove(path, want string, commit Commit) (Saved, error) {
-	err := f.change(path, want, commit, func(dir *os.Root, name string, _ fs.FileInfo) error { return dir.Remove(name) })
+	err := f.expect(path, want, func(*os.Root, string, fs.FileInfo) error { return nil })
+	if err == nil {
+		err = f.commit(commit, func() error {
+			return f.expect(path, want, func(dir *os.Root, name string, _ fs.FileInfo) error {
+				return withFD(dir, func(fd int) error { return unix.Unlinkat(fd, name, 0) }) // never a folder
+			})
+		})
+	}
 	return Saved{Path: path}, boardError(err)
+}
+
+// moveNew renames a file in from to a name in to that must not exist, in one step.
+func moveNew(from *os.Root, old string, to *os.Root, name string) error {
+	return withFD(from, func(fromFD int) error {
+		return withFD(to, func(toFD int) error { return renameExclusive(fromFD, old, toFD, name) })
+	})
+}
+
+func withFD(dir *os.Root, do func(fd int) error) error {
+	file, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var result error
+	if err = conn.Control(func(fd uintptr) { result = do(int(fd)) }); err != nil {
+		return err
+	}
+	return result
 }
 
 var errStop = errors.New("stop")
@@ -362,6 +409,9 @@ func (f *Folder) List(ctx context.Context, path string, recursive bool) (Listing
 		out.Entries = append(out.Entries, entry)
 		return nil
 	})
+	if err == nil {
+		err = f.verify()
+	}
 	return out, boardError(err)
 }
 
@@ -374,12 +424,14 @@ func (f *Folder) Search(ctx context.Context, query string) (Matches, error) {
 	}
 	out := Matches{Matches: []Match{}}
 	var found []memory.Match
-	read, end := int64(0), time.Now().Add(maxSearchTime)
-	out.Truncated, err = f.walk(ctx, "", true, func(dir *os.Root, path string, info fs.FileInfo) error {
+	read := int64(0)
+	limited, cancel := context.WithTimeout(ctx, maxSearchTime)
+	defer cancel()
+	out.Truncated, err = f.walk(limited, "", true, func(dir *os.Root, path string, info fs.FileInfo) error {
 		if info.IsDir() || info.Size() > MaxFileBytes {
 			return nil
 		}
-		if read += info.Size(); read > maxSearchBytes || time.Now().After(end) {
+		if read += info.Size(); read > maxSearchBytes {
 			return errStop
 		}
 		data, _, err := f.load(dir, path[strings.LastIndexByte(path, '/')+1:])
@@ -391,6 +443,12 @@ func (f *Folder) Search(ctx context.Context, query string) (Matches, error) {
 		}
 		return nil
 	})
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		out.Truncated, err = true, nil
+	}
+	if err == nil {
+		err = f.verify()
+	}
 	if err != nil {
 		return Matches{}, boardError(err)
 	}

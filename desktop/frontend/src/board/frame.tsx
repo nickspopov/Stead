@@ -183,12 +183,18 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     let renderedVersion = "";
     let pending: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const closeLinkPort = () => {
-      if (linkPort) {
-        linkPort.onmessage = null;
-        linkPort.close();
-        linkPort = null;
+    // One port per document: an answer to a call of a replaced document has nowhere to go,
+    // while the frame's window would be the same for whatever it shows next.
+    let filesPort: MessagePort | null = null;
+    const closePorts = () => {
+      for (const port of [linkPort, filesPort]) {
+        if (port) {
+          port.onmessage = null;
+          port.close();
+        }
       }
+      linkPort = filesPort = null;
+      files.close();
     };
     const reply = (message: Record<string, unknown>) => frame.current?.contentWindow?.postMessage({ steadBoard: 1, ...message }, "*");
     const onLinkMessage = (e: MessageEvent) => {
@@ -206,10 +212,10 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
       void OpenBoardURL(url).catch((err: { message?: string }) => announce(err?.message ?? "The link could not be opened."));
     };
     const shownGrant = grant.current;
-    const onFiles = fileBridge((op, args) => {
+    const files = fileBridge((op, args) => {
       if (!shownGrant) return Promise.reject({ code: "no_access", message: "the owner has not given this board access to a folder" });
       return callBoardFiles(profileId, scope, revision, shownGrant, op, args);
-    }, (message) => reply({ ...message }));
+    }, (message) => filesPort?.postMessage(message));
     const save = () => {
       timer = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
@@ -228,7 +234,10 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
           const ch = new MessageChannel();
           linkPort = ch.port1;
           linkPort.onmessage = onLinkMessage;
-          frame.current.contentWindow?.postMessage({ steadBoard: 1, type: "render", doc }, "*", [ch.port2]);
+          const fileChannel = new MessageChannel();
+          filesPort = fileChannel.port1;
+          filesPort.onmessage = (m) => files.receive(m.data ?? {});
+          frame.current.contentWindow?.postMessage({ steadBoard: 1, type: "render", doc }, "*", [ch.port2, fileChannel.port2]);
         }
       } else if (e.data.type === "mounted") {
         if (rendered.current && latest.current.revision === revision && latest.current.version !== "" && latest.current.version !== renderedVersion) {
@@ -237,14 +246,12 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
         }
       } else if (e.data.type === "left") {
         // The frame navigated away from the board document: replace it with a fresh board.
-        closeLinkPort();
+        closePorts();
         setPendingLink("");
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
         pending = e.data.state;
         timer ??= setTimeout(save, stateSaveMs);
-      } else if (e.data.type === "files") {
-        onFiles(e.data);
       } else if (e.data.type === "send") {
         // Only an owner click or key inside this board counts: the page is activated and focus is in this frame.
         const refused = guard.allow(userActive() && document.activeElement === frame.current);
@@ -269,7 +276,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     let loads = 0;
     const onLoad = () => {
       if (++loads > 2) {
-        closeLinkPort();
+        closePorts();
         setPendingLink("");
         setMount((n) => n + 1);
       }
@@ -280,7 +287,7 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     return () => {
       el?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
-      closeLinkPort();
+      closePorts();
       setPendingLink("");
       if (timer) {
         clearTimeout(timer);

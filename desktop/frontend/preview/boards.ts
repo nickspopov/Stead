@@ -99,7 +99,7 @@ const ops: Board = {
 <script>SteadBoard.onData((d) => { const li = document.createElement("li"); li.textContent = "update: " + d.queue.done; document.getElementById("log").prepend(li); });</script>`,
 };
 
-const asked = { id: "r1", folder: "/Users/sam/Documents/Team handbook/Release notes", mode: "read-write" as const, reason: "Edit the release notes from this board.", at };
+const asked = { id: "r1", folder: "/home/sam/Documents/Team handbook/Release notes", mode: "read-write" as const, reason: "Edit the release notes from this board.", at };
 const notes: Board = { scope: "conversation", title: "Release notes", revision: 2, updated_at: at, html: "<h1>Release notes</h1><p id=s></p><script>SteadBoard.files.list().then((r) => (document.getElementById('s').textContent = r.entries.map((e) => e.path).join(', ')), (e) => (document.getElementById('s').textContent = 'Waiting for a folder (' + e.code + ')'))</script>" };
 
 const liveData = (scope: string) => {

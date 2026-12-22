@@ -35,6 +35,8 @@ func init() {
 	registerCapabilities(Capability{"board.request_files", "Ask the owner to let a written board use the UTF-8 text files of one folder and its subfolders. This only asks: the owner sees the folder, mode and reason above the board and allows or refuses there; board.read shows files.grant and files.request (refused: true after a refusal). A new request replaces a waiting one; another folder or a wider mode needs a new approval. The grant stays when the board is rewritten and ends with board.clear. The board reloads when a folder is granted. Board code then calls window.SteadBoard.files, every method returning a promise: list(folder=\"\", {recursive}) -> {entries:[{path,type:file|folder,size,modified}],truncated}; read(path) -> {path,text,version}; write(path,text,version), create(path,text), rename(from,to,version) -> {path,version}; remove(path,version); search(query) -> {matches:[{path,terms,lines:[{line,text}],moreLines}],moreFiles,truncated}. Paths are relative to the folder. A failure is an Error whose code is no_access, read_only, stale, invalid, not_found, exists, conflict (changed since read: read again), too_large (over 1 MiB), not_text, rate_limited (60 calls at once, then 10 a second) or unavailable. Hidden names and symlinks are not available. Show file text with textContent, never as HTML: it could carry a script that uses the same access. Root conversations only; returns {status: pending|granted}.", map[string]string{"folder": "absolute path of an existing folder; not the home directory, a hidden folder or Stead's own data", "mode": "read (default) or read-write", "reason": "one short sentence for the owner, at most 300 bytes", "scope": "optional conversation (default) or global", "name": "optional named global board; implies scope global"}})
 }
 
+var errBoardReadOnly = &boardfiles.Error{Code: boardfiles.ReadOnly, Message: "the owner gave this board read access only"}
+
 type boardFolder struct {
 	ID      string `json:"id"`
 	Folder  string `json:"folder"`
@@ -42,6 +44,10 @@ type boardFolder struct {
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
 	Refused bool   `json:"refused,omitempty"`
+	// Identity is the folder's, and Project that of a named board's directory:
+	// neither a folder nor a board that takes the other's name has its access.
+	Identity string `json:"identity"`
+	Project  string `json:"project,omitempty"`
 }
 
 // boardAccess is the state row boardKey+"/files".
@@ -75,6 +81,26 @@ func decodeBoardAccess(raw json.RawMessage) (access boardAccess, err error) {
 		err = json.Unmarshal(raw, &access)
 	}
 	return access, err
+}
+
+// boardAccessRow reads a board's request and grant, nil for none. What was
+// given to an earlier directory of the same name is not this board's.
+func (e *Engine) boardAccessRow(ctx context.Context, key, slug string) (json.RawMessage, error) {
+	raw, err := e.Store.GetState(ctx, boardKey(key)+"/files")
+	if err != nil || raw == nil || string(raw) == "null" {
+		return nil, err
+	}
+	access, err := decodeBoardAccess(raw)
+	if err != nil {
+		return nil, err
+	}
+	project := e.boardProjectIdentity(slug)
+	for _, folder := range []*boardFolder{access.Request, access.Grant} {
+		if folder != nil && folder.Project != project {
+			return nil, nil
+		}
+	}
+	return raw, nil
 }
 
 // putBoardAccess stores a board's row and tells its viewers; the caller holds boardMu.
@@ -130,7 +156,7 @@ func (e *Engine) requestBoardFiles(ctx context.Context, id string, raw json.RawM
 	if err != nil {
 		return nil, err
 	}
-	folder, err := policy.Resolve(a.Folder)
+	folder, identity, err := policy.Resolve(a.Folder)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
@@ -147,12 +173,12 @@ func (e *Engine) requestBoardFiles(ctx context.Context, id string, raw json.RawM
 	if err != nil {
 		return nil, err
 	}
-	if g := access.Grant; g != nil && g.Folder == folder && (g.Mode == a.Mode || g.Mode == boardModeReadWrite) {
+	if g := access.Grant; g != nil && g.Folder == folder && g.Identity == identity && (g.Mode == a.Mode || g.Mode == boardModeReadWrite) {
 		return json.RawMessage(`{"status":"granted"}`), nil
 	}
 	// The same question again keeps its id, so a dialog the owner has open stays valid.
-	if r := access.Request; r == nil || r.Refused || r.Folder != folder || r.Mode != a.Mode || r.Reason != a.Reason {
-		access.Request = &boardFolder{ID: rand.Text(), Folder: folder, Mode: a.Mode, Reason: a.Reason, At: time.Now().UTC().Format(time.RFC3339)}
+	if r := access.Request; r == nil || r.Refused || r.Folder != folder || r.Identity != identity || r.Mode != a.Mode || r.Reason != a.Reason {
+		access.Request = &boardFolder{ID: rand.Text(), Identity: identity, Project: e.boardProjectIdentity(board.Name), Folder: folder, Mode: a.Mode, Reason: a.Reason, At: time.Now().UTC().Format(time.RFC3339)}
 		if err = e.putBoardAccess(ctx, key, board, access); err != nil {
 			return nil, err
 		}
@@ -161,51 +187,77 @@ func (e *Engine) requestBoardFiles(ctx context.Context, id string, raw json.RawM
 }
 
 // AnswerBoardAccess applies the owner's answer. id is the request (allow,
-// refuse) or the grant (revoke) that the owner was shown.
+// refuse) or the grant (revoke) that the owner was shown. When it returns, no
+// change under a revoked grant can follow.
 func (e *Engine) AnswerBoardAccess(ctx context.Context, key, id, action string) error {
-	policy, err := e.boardPolicy()
-	if err != nil {
-		return err
-	}
-	e.boardMu.Lock()
-	defer e.boardMu.Unlock()
-	board, err := e.readBoard(ctx, key)
-	if err != nil {
-		return err
-	}
-	if !boardHasContent(board) {
-		return ErrBoardNotFound
-	}
-	access, err := decodeBoardAccess(board.Files)
-	if err != nil {
-		return err
-	}
-	shown := access.Request
-	switch action {
-	case "allow", "refuse":
-		if shown != nil && shown.Refused {
-			shown = nil
-		}
-	case "revoke":
-		shown = access.Grant
-	default:
+	if action != "allow" && action != "refuse" && action != "revoke" {
 		return fmt.Errorf("%w: action must be allow, refuse or revoke", ErrBoardInvalid)
 	}
-	if shown == nil || shown.ID != id {
-		return ErrBoardAccessChanged
+	if action == "allow" {
+		// Outside the lock: the folder can be on a slow disk.
+		_, _, shown, err := e.shownBoardFolder(ctx, key, id, action)
+		if err != nil {
+			return err
+		}
+		policy, err := e.boardPolicy()
+		if err != nil {
+			return err
+		}
+		folder, identity, err := policy.Resolve(shown.Folder)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrBoardInvalid, err)
+		}
+		if folder != shown.Folder || identity != shown.Identity {
+			return ErrBoardAccessChanged
+		}
+	}
+	if err := e.answerBoardAccess(ctx, key, id, action); err != nil {
+		return err
+	}
+	return e.awaitBoardFileChange(ctx)
+}
+
+func (e *Engine) shownBoardFolder(ctx context.Context, key, id, action string) (Board, boardAccess, *boardFolder, error) {
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	return e.readShownBoardFolder(ctx, key, id, action)
+}
+
+// readShownBoardFolder returns the request or grant that id names; the caller holds boardMu.
+func (e *Engine) readShownBoardFolder(ctx context.Context, key, id, action string) (board Board, access boardAccess, shown *boardFolder, err error) {
+	if board, err = e.readBoard(ctx, key); err != nil {
+		return board, access, nil, err
+	}
+	if !boardHasContent(board) {
+		return board, access, nil, ErrBoardNotFound
+	}
+	if access, err = decodeBoardAccess(board.Files); err != nil {
+		return board, access, nil, err
+	}
+	shown = access.Request
+	if action == "revoke" {
+		shown = access.Grant
+	}
+	if shown == nil || shown.ID != id || shown.Refused {
+		return board, access, nil, ErrBoardAccessChanged
+	}
+	return board, access, shown, nil
+}
+
+func (e *Engine) answerBoardAccess(ctx context.Context, key, id, action string) error {
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	board, access, shown, err := e.readShownBoardFolder(ctx, key, id, action)
+	if err != nil {
+		return err
 	}
 	switch action {
 	case "allow":
-		if folder, err := policy.Resolve(shown.Folder); err != nil {
-			return fmt.Errorf("%w: %v", ErrBoardInvalid, err)
-		} else if folder != shown.Folder {
-			return ErrBoardAccessChanged
-		}
 		grant := *shown
 		grant.At = time.Now().UTC().Format(time.RFC3339)
 		// The id stands for the folder: documents shown with it go on after a change of mode.
-		if access.Grant != nil && access.Grant.Folder == grant.Folder {
-			grant.ID = access.Grant.ID
+		if g := access.Grant; g != nil && g.Folder == grant.Folder && g.Identity == grant.Identity {
+			grant.ID = g.ID
 		}
 		access = boardAccess{Grant: &grant}
 	case "refuse":
@@ -214,6 +266,39 @@ func (e *Engine) AnswerBoardAccess(ctx context.Context, key, id, action string) 
 		access.Grant = nil
 	}
 	return e.putBoardAccess(ctx, key, board, access)
+}
+
+// changeBoardFiles runs the last step of a change alone among this agent's
+// boards. It holds the turn, not boardMu, while it touches the disk, so a disk
+// that hangs stops file changes but no board and no revocation.
+func (e *Engine) changeBoardFiles(ctx context.Context, admit, change func() error) error {
+	turn := e.boardFileTurn()
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-turn }()
+	if err := admit(); err != nil {
+		return err
+	}
+	return change()
+}
+
+func (e *Engine) boardFileTurn() chan struct{} {
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	if e.boardFileChange == nil {
+		e.boardFileChange = make(chan struct{}, 1)
+	}
+	return e.boardFileChange
+}
+
+// awaitBoardFileChange waits for a change that was admitted before the caller
+// ended its access or replaced its document. Later ones are refused.
+func (e *Engine) awaitBoardFileChange(ctx context.Context) error {
+	nothing := func() error { return nil }
+	return e.changeBoardFiles(ctx, nothing, nothing)
 }
 
 // boardFilesGrant returns the grant of a call from the document at revision
@@ -252,6 +337,11 @@ func (e *Engine) admitBoardFiles(key string, cost float64) error {
 	if e.boardFileRates == nil {
 		e.boardFileRates = map[string]boardRate{}
 	}
+	for other, r := range e.boardFileRates { // a full allowance needs no record
+		if r.left+now.Sub(r.at).Seconds()*boardFileRate >= boardFileBurst {
+			delete(e.boardFileRates, other)
+		}
+	}
 	e.boardFileRates[key] = rate
 	if !admitted {
 		return &boardfiles.Error{Code: boardfiles.RateLimited, Message: "too many file calls; try again in a moment"}
@@ -263,15 +353,18 @@ func (e *Engine) admitBoardFiles(key string, cost float64) error {
 // with the grant grantID. Refusals are *boardfiles.Error.
 func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, grantID, op string, raw json.RawMessage) (any, error) {
 	var a struct {
-		Path      string `json:"path"`
-		Text      string `json:"text"`
-		Version   string `json:"version"`
-		To        string `json:"to"`
-		Recursive bool   `json:"recursive"`
-		Query     string `json:"query"`
+		Path      string  `json:"path"`
+		Text      *string `json:"text"`
+		Version   string  `json:"version"`
+		To        string  `json:"to"`
+		Recursive bool    `json:"recursive"`
+		Query     string  `json:"query"`
 	}
 	if err := strictHarnessJSON(raw, &a); err != nil {
 		return nil, &boardfiles.Error{Code: boardfiles.Invalid, Message: "the arguments have a wrong type or name"}
+	}
+	if op == "write" && a.Text == nil {
+		return nil, &boardfiles.Error{Code: boardfiles.Invalid, Message: "pass the text to write"} // not an empty file
 	}
 	change, cost := false, 1.0
 	switch op {
@@ -294,31 +387,27 @@ func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, gra
 		return nil, err
 	}
 	if change && grant.Mode != boardModeReadWrite {
-		return nil, &boardfiles.Error{Code: boardfiles.ReadOnly, Message: "the owner gave this board read access only"}
+		return nil, errBoardReadOnly
 	}
 	policy, err := e.boardPolicy()
 	if err != nil {
 		return nil, err
 	}
-	folder, err := policy.Open(grant.Folder)
+	folder, err := policy.Open(grant.Folder, grant.Identity)
 	if err != nil {
 		return nil, err
 	}
 	defer folder.Close()
-	// Under boardMu, so once a revocation or a rewrite has returned, no change
-	// of an older document follows it.
-	commit := func(do func() error) error {
+	admit := func() error {
 		e.boardMu.Lock()
 		defer e.boardMu.Unlock()
 		now, err := e.boardFilesGrant(ctx, key, revision, grantID)
-		if err != nil {
-			return err
+		if err == nil && change && now.Mode != boardModeReadWrite {
+			err = errBoardReadOnly
 		}
-		if now.Mode != grant.Mode {
-			return &boardfiles.Error{Code: boardfiles.NoAccess, Message: "the owner changed this board's access"}
-		}
-		return do()
+		return err
 	}
+	commit := func(change func() error) error { return e.changeBoardFiles(ctx, admit, change) }
 	var out any
 	switch op {
 	case "list":
@@ -328,16 +417,16 @@ func (e *Engine) BoardFiles(ctx context.Context, key string, revision int64, gra
 	case "search":
 		out, err = folder.Search(ctx, a.Query)
 	case "write":
-		out, err = folder.Write(a.Path, a.Text, a.Version, commit)
+		out, err = folder.Write(a.Path, *a.Text, a.Version, commit)
 	case "create":
-		out, err = folder.Create(a.Path, a.Text, commit)
+		out, err = folder.Create(a.Path, deref(a.Text), commit)
 	case "rename":
 		out, err = folder.Rename(a.Path, a.To, a.Version, commit)
 	case "remove":
 		out, err = folder.Remove(a.Path, a.Version, commit)
 	}
 	if err == nil && !change {
-		err = commit(func() error { return nil })
+		err = admit()
 	}
 	if err != nil {
 		return nil, err
