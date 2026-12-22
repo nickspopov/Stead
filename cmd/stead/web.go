@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nickspopov/stead/internal/webgateway"
@@ -21,7 +24,7 @@ type webConfig struct {
 	Origin string `json:"origin,omitempty"`
 }
 
-const webUsage = "usage: stead web token create|list|revoke [--home PATH | --root PATH] [NAME]"
+const webUsage = "usage: stead web token create|list|revoke [--home PATH | --root PATH] [NAME]\nAn agent under a host root uses the root's tokens."
 
 func webCommand(args []string) error { return webCommandIO(args, os.Stdout) }
 
@@ -48,6 +51,8 @@ func webCommandIO(args []string, out io.Writer) error {
 	}
 	if *root != "" {
 		home = root
+	} else if hostRoot, hosted := hostedRoot(*home); hosted {
+		home = &hostRoot // the host serves one gateway, with the root's tokens
 	}
 	switch {
 	case action == "list" && len(names) == 0:
@@ -107,6 +112,70 @@ func startWeb(web webConfig, tokensHome, repository string, api http.Handler) (*
 	go server.Serve(listener)
 	fmt.Fprintf(os.Stderr, "Web gateway listening on http://%s\n", addr)
 	return server, nil
+}
+
+const webRetry = 15 * time.Second
+
+// hostWeb is the gateway of a host. A failed listen never ends the host: it is
+// logged, reported in the status and retried, because the address may be busy
+// or (a VPN address after login) not exist yet.
+type hostWeb struct {
+	retry time.Duration
+
+	mu    sync.Mutex
+	state *webStatus // nil: no gateway configured
+}
+
+// webStatus is details.web of a host's service status.
+type webStatus struct {
+	Listen string `json:"listen"`
+	Error  string `json:"error,omitempty"`
+}
+
+func (w *hostWeb) status() *webStatus {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.state
+}
+
+// serve makes the first attempt before it returns. The channel closes after
+// ctx has ended and the server is closed.
+func (w *hostWeb) serve(ctx context.Context, listen string, start func() (*http.Server, error)) <-chan struct{} {
+	last := ""
+	attempt := func() *http.Server {
+		server, err := start()
+		state := &webStatus{Listen: listen}
+		if err != nil {
+			state.Error = err.Error()
+			if errors.Is(err, syscall.EADDRINUSE) {
+				state.Error = listen + " is in use by another program"
+			}
+			if state.Error != last {
+				fmt.Fprintf(os.Stderr, "stead host: running without the web gateway, retrying every %s: %s\n", w.retry, state.Error)
+			}
+		}
+		last = state.Error
+		w.mu.Lock()
+		w.state = state
+		w.mu.Unlock()
+		return server
+	}
+	server := attempt()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for server == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(w.retry):
+				server = attempt()
+			}
+		}
+		<-ctx.Done()
+		server.Close()
+	}()
+	return stopped
 }
 
 // tailnet is Tailscale's CGNAT range of node addresses.

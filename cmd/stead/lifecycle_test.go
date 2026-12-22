@@ -51,7 +51,7 @@ func TestStartAndRestartStartADownService(t *testing.T) {
 	calls := filepath.Join(repo, "calls")
 	os.MkdirAll(filepath.Join(repo, "scripts"), 0700)
 	os.WriteFile(filepath.Join(repo, "scripts", "stead-service"), []byte("#!/bin/sh\necho \"$@\" >> '"+calls+"'\necho Start requested.\n"), 0700)
-	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"repository":"`+repo+`"}`), 0600)
+	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"python":"/bin/sh","node":"node","repository":"`+repo+`"}`), 0600)
 	for _, command := range []string{"start", "restart"} {
 		var out, diagnostic bytes.Buffer
 		if err := serviceCommand(command, home, &out, &diagnostic); err != nil || !strings.Contains(out.String(), "Start requested.") {

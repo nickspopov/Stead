@@ -199,6 +199,9 @@ func offlineModel(ctx context.Context, home, command, conversation, selector, th
 	if json.Unmarshal(data, &c) != nil {
 		return errors.New("invalid home configuration")
 	}
+	if err = applyInstallation(home, &c); err != nil {
+		return err
+	}
 	bridge, _ := providers(c, "", providerEnvironment())
 	if command == "list" {
 		models, err := bridge.Models(ctx)

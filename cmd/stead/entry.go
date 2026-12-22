@@ -33,6 +33,8 @@ Run:
   events             print or follow a conversation's progress (--after CURSOR), and its state
   daemon | slack     run the runtime in the foreground (slack adds Slack)
   host               run every agent under a root in one daemon (--root, $STEAD_ROOT)
+  host start|stop|restart|uninstall
+                     control the root's background service
   agent              create|list|switch|rename|stop|start|delete agents of the root
   agent slack ID manifest|set-tokens
                      print an agent's Slack app manifest; store its tokens in the Keychain (--root)
@@ -229,10 +231,10 @@ func desktopCommand(args []string) error {
 	return fmt.Errorf("Stead.app not found (looked in %s)", strings.Join(candidates, ", "))
 }
 
-// runningDesktop reports a running stead-desktop and the --home it was started
+// runningDesktop reports a running stead-desktop of this user and the --home it was started
 // with ("" when it was started without one).
 func runningDesktop() (bool, string) {
-	output, err := exec.Command("ps", "-axo", "args=").Output()
+	output, err := exec.Command("ps", "-x", "-U", fmt.Sprint(os.Getuid()), "-o", "args=").Output()
 	if err != nil {
 		return false, ""
 	}

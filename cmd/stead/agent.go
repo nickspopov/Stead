@@ -481,6 +481,9 @@ func rootStatus(out io.Writer, root string, asJSON bool) error {
 	if asJSON {
 		summary := map[string]any{"root": root, "host_running": client != nil, "agents": rows}
 		if statusErr == nil {
+			if web := hostWebStatus(status); web != nil {
+				summary["web"] = web
+			}
 			status.Details = nil
 			summary["service"] = status
 		}
@@ -502,11 +505,33 @@ func rootStatus(out io.Writer, root string, asJSON bool) error {
 	} else {
 		fmt.Fprintln(out, "Daemon API: not reachable")
 	}
+	if web := hostWebStatus(status); web != nil {
+		if web.Error == "" {
+			fmt.Fprintf(out, "Web: http://%s\n", web.Listen)
+		} else {
+			fmt.Fprintf(out, "Web: not available, retrying: %s\n", web.Error)
+		}
+	}
 	fmt.Fprintln(out, "Agents (stead status --agent ID for one):")
 	if err = printAgentRows(out, rows); err != nil {
 		return err
 	}
 	return printRelease(out)
+}
+
+// hostWebStatus is details.web of a live host status, or nil.
+func hostWebStatus(status service.Status) *webStatus {
+	details, _ := status.Details.(map[string]any)
+	raw, ok := details["web"]
+	if !ok {
+		return nil
+	}
+	data, _ := json.Marshal(raw)
+	var web webStatus
+	if json.Unmarshal(data, &web) != nil {
+		return nil
+	}
+	return &web
 }
 
 // hostedStatus describes one agent of a host root through the host's API,

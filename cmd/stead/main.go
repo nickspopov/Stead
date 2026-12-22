@@ -34,9 +34,9 @@ type config struct {
 	AgyCommand          string   `json:"agyCommand,omitempty"`
 	Provider            string   `json:"provider"`
 	Model               string   `json:"model"`
-	Python              string   `json:"python"`
-	Node                string   `json:"node"`
-	Repository          string   `json:"repository"`
+	Python              string   `json:"python,omitempty"`     // see bundledRuntime
+	Node                string   `json:"node,omitempty"`       // see bundledRuntime
+	Repository          string   `json:"repository,omitempty"` // empty for an agent under a host root
 	OwnerUserID         string   `json:"ownerUserId,omitempty"`
 	WorkspaceID         string   `json:"workspaceId,omitempty"`
 	SlackPeerUserIDs    []string `json:"slackPeerUserIds,omitempty"`
@@ -106,7 +106,7 @@ func run() error {
 		}
 	}
 	switch os.Args[1] {
-	case "daemon", "slack", "host":
+	case "daemon", "slack":
 		timestampStderr() // service logs
 	}
 	switch os.Args[1] {
@@ -178,8 +178,8 @@ func run() error {
 		flags.StringVar(&conversation, "conversation", "", "resume conversation ID")
 	}
 	if command == "init" {
-		flags.StringVar(&python, "python", "python3", "CPython executable")
-		flags.StringVar(&node, "node", "node", "Node executable")
+		flags.StringVar(&python, "python", "", "CPython executable (default: the one inside the release, else python3)")
+		flags.StringVar(&node, "node", "", "Node executable (default: the one inside the release, else node)")
 		flags.StringVar(&repo, "repo", ".", "Stead source checkout")
 		flags.StringVar(&model, "model", "", "model identifier")
 		flags.StringVar(&selected, "provider", "kimi-coding", "provider identifier")
@@ -210,7 +210,17 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		c := config{Provider: selected, Model: model, Python: python, Node: node, Repository: root}
+		c := config{Provider: selected, Model: model}
+		// An agent under a host root takes the installation fields from host.json.
+		if _, hosted := hostedRoot(*home); !hosted {
+			if python == "" && !executable(filepath.Join(root, bundledPython)) {
+				python = "python3"
+			}
+			if node == "" && !executable(filepath.Join(root, bundledNode)) {
+				node = "node"
+			}
+			c.Python, c.Node, c.Repository = python, node, root
+		}
 		data, _ := json.MarshalIndent(c, "", "  ")
 		if err = os.WriteFile(path, append(data, '\n'), 0600); err != nil {
 			return err
@@ -233,7 +243,15 @@ func run() error {
 	if err = json.Unmarshal(data, &c); err != nil {
 		return err
 	}
+	if err = applyInstallation(*home, &c); err != nil {
+		return err
+	}
 	return runtimeCommand(command, *home, c, conversation, text)
+}
+
+func executable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
 }
 
 // helpOK turns a requested --help into success.

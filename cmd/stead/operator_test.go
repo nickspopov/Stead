@@ -79,6 +79,11 @@ func TestOperatorAuthStatusDoesNotReadCredential(t *testing.T) {
 		if err != nil || !strings.Contains(out, tc.codex) || !strings.Contains(out, tc.anthropic) || !strings.Contains(out, "not verified") || strings.Contains(out+diagnostic, token) {
 			t.Fatalf("unsafe status: %v %s %s", err, out, diagnostic)
 		}
+		var stored map[string]bool
+		_, err, out, _ = operatorCall("auth", "status", "--home", home, "--json")
+		if err != nil || json.Unmarshal([]byte(out), &stored) != nil || stored["codex"] != strings.Contains(tc.codex, "present") || stored["anthropic"] != strings.Contains(tc.anthropic, "present") {
+			t.Fatalf("JSON status: %v %s", err, out)
+		}
 	}
 	if err = os.WriteFile(path, []byte(token), 0600); err != nil {
 		t.Fatal(err)

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -55,13 +54,10 @@ func startService(home string, out, diagnostic io.Writer) error {
 	if err = json.Unmarshal(data, &c); err != nil {
 		return fmt.Errorf("%s/config.json: %w", home, err)
 	}
-	script := filepath.Join(c.Repository, "scripts", "stead-service")
-	command := exec.CommandContext(context.Background(), script, "start", "--home", home)
-	command.Stdout, command.Stderr = out, diagnostic
-	if err = command.Run(); err != nil {
-		return fmt.Errorf("%s start --home %s: %w", script, home, err)
+	if err = applyInstallation(home, &c); err != nil {
+		return err
 	}
-	return nil
+	return runSteadService(c.Python, c.Repository, out, diagnostic, "start", "--home", home)
 }
 
 // serviceCommand is stead start|stop|restart. A hosted agent goes through its
@@ -77,7 +73,7 @@ func serviceCommand(command, home string, out, diagnostic io.Writer) error {
 	if root, hosted := hostedRoot(home); err != nil && hosted {
 		client := hostAPI(ctx, root)
 		if client == nil {
-			return fmt.Errorf("%s is an agent of the stead host at %s, which is not running", home, root)
+			return fmt.Errorf("%s is an agent of the stead host at %s, which is not running; start it with stead host start --root %s", home, root, root)
 		}
 		defer client.Close()
 		return agentLifecycle(ctx, out, client, root, filepath.Base(home), command)
