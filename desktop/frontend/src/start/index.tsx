@@ -16,7 +16,7 @@ import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
 import { Picker } from "../picker/picker";
 import { openResident } from "../resident/open";
 import { createConversation, titleOf } from "../shell/create";
-import { conversationTitle, info, previousConversation, refreshList, runningTitles, selectConversation } from "../shell/data";
+import { conversationTitle, info, listCreated, previousConversation, refreshList, runningTitles, selectConversation } from "../shell/data";
 import { focusComposer } from "../shell/keys";
 import { slots } from "../shell/slots";
 import { announce, createOpen, mutationBlock, phone, softKeys } from "../shell/state";
@@ -195,12 +195,15 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
         // Shown there until its row is in the history.
         upsert(outboxKey(store.profileId, created), { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id });
       }
-      await refreshList(store);
-      if (gone.current || activeStore.value !== store) {
+      try {
+        await listCreated(store, created);
+      } catch (err) {
+        if (bridge.isStale(err)) return;
+        updateStart(scope, { error: `The message was sent, but its conversation could not be opened: ${(err as ApiError).message ?? err} It appears on the left when the list is read again.` });
+        void refreshList(store);
         return;
       }
-      if (!store.conversations.value.some((c) => c.id === created)) {
-        updateStart(scope, { error: "The message was sent, but the list of conversations could not be read. The new one appears on the left when the connection is back." });
+      if (gone.current || activeStore.value !== store) {
         return;
       }
       selectConversation(created);

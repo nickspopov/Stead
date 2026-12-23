@@ -12,7 +12,7 @@ import { Dot } from "../ui/labels";
 import { Sheet } from "../ui/Sheet";
 import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
-import { chooseHome, info, refreshList, selectConversation } from "./data";
+import { chooseHome, info, listCreated, selectConversation } from "./data";
 import { startDraft, startScope } from "../start/draft";
 import { creator } from "./create";
 import { focusComposer } from "./keys";
@@ -193,12 +193,14 @@ export function CreateSheet() {
         id = await creation.create({ name: chosen, cwd: cwd.trim() || undefined });
         setCreated(id);
       }
-      await refreshList(store);
-      if (dismissed.current || activeStore.value !== store) return;
-      if (!store.conversations.value.some((c) => c.id === id)) {
-        setError(`Created ${chosen}, but the list could not be refreshed. Retry to open it.`);
+      try {
+        await listCreated(store, id);
+      } catch (err) {
+        if (dismissed.current || activeStore.value !== store) return;
+        setError(`Created ${chosen}, but it could not be opened: ${(err as ApiError).message ?? err}`);
         return;
       }
+      if (dismissed.current || activeStore.value !== store) return;
       close();
       selectConversation(id);
       announce(`Created ${chosen}`);

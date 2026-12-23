@@ -92,9 +92,13 @@ export async function openNotice(target: NoticeTarget, from: "notification" | "a
   const find = () => store.conversations.value.find((c) => c.id === id);
   if (running(profileId) && !find()) {
     const before = { store: activeStore.value, shown: shownConversation(activeStore.value)?.id, section: section.value };
-    await refreshList(store);
+    const complete = await refreshList(store);
     const moved = activeStore.value !== before.store || shownConversation(activeStore.value)?.id !== before.shown || section.value !== before.section;
     if (ticket !== opening || !isCurrent(store) || moved) {
+      return;
+    }
+    if (!complete && running(profileId) && !find()) {
+      notice.value = { text: "The list of conversations could not be read completely.", action: { label: "Open", run: () => void openNotice(target, from) } };
       return;
     }
   }

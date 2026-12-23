@@ -36,6 +36,7 @@ beforeEach(() => {
         Models: () => reply({ models: [{ provider: "anthropic", id: "opus", name: "Opus", context_window: 1, input: ["text"], reasoning: false }, { provider: "openai-codex", id: "astra", name: "Astra", context_window: 1, input: ["text"], reasoning: false }] }, ""),
         Conversations: () => reply({ conversations: listed }),
         CreateConversation: create,
+        Snapshot: (_p, id) => reply({ conversation: listed.find((c) => c.id === id) ?? conversation(id as string), rows: [], runs: [], queue: { pending: 0, items: [] } }),
         Submit: submit,
       },
     },
@@ -533,4 +534,22 @@ test.each([{ shiftKey: true }, { metaKey: true }])("a new line by %o changes nei
   expect(submit.mock.calls[0].slice(2, 4)).toEqual(["new", "Move files"]);
   expect(submit.mock.calls[2]).toEqual(submit.mock.calls[0]);
   expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+});
+
+test("a sent message opens its conversation although events arrive while the list of an agent with more pages is read", async () => {
+  const { onEnvelope } = await import("../src/shell/data");
+  let passes = 0;
+  window.go.main.App.Conversations = (_p, _origin, _limit, cursor) => {
+    if (cursor !== "older") return reply({ conversations: [conversation("busy")], next_cursor: "older" });
+    if (submit.mock.calls.length && ++passes < 20) {
+      onEnvelope({ generation: 1, profile_id: "default", event: { seq: 1, cursor: "1", profile_id: "default", conversation_id: "busy", kind: "run.started", payload: {} } } as never);
+    }
+    return reply({ conversations: listed });
+  };
+  const root = await mount();
+  type(root, "Hello");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  await until(() => root.querySelector(".conversation-pane"));
+  expect(root.querySelector(".composer-hint.error")).toBeNull();
 });

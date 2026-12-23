@@ -17,6 +17,12 @@
 - Local API: `/v1/signin` starts, shows and cancels the host's subscription login, one at a time, on the owner's Unix socket only; the web gateway answers 403. `provider/login.mjs --events` is the login behind it. It opens the browser itself: neither the address nor the credential reaches the host, the app, a log or the event history.
 - Local API: `details.reason` is `sign_in` when a command is refused because the model's provider has no usable sign-in.
 
+### Fixed
+
+- A new conversation opens at once. On an agent with many conversations or much activity, the form often said "Created ..., but the list could not be refreshed. Retry to open it." after it had created the conversation. The new Resident had the same fault.
+- The list of conversations no longer waits for a quiet moment: an event during a read delays only the row it concerns, not the whole list.
+- A notification no longer says that its conversation is gone when the list could not be read; it offers to try again.
+
 ## v0.2.31-alpha
 
 ### Changes by default

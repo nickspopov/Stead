@@ -7,7 +7,7 @@ import type { ApiError, CatalogModel, ModelSelection, Resident, ResidentSettings
 import * as bridge from "../bridge/wails";
 import { keepRequestID } from "../composer/receipts";
 import { commit, loadCatalog, type Attempt } from "../picker/state";
-import { refreshList, selectConversation } from "../shell/data";
+import { listCreated, selectConversation } from "../shell/data";
 import { activeStore, isCurrent, profiles, profileStore, targets } from "../state/profile";
 import { Badge, Button, Icon, Pill, Sheet } from "../ui";
 import { foldConflict, ResidentFields } from "./fields";
@@ -563,12 +563,14 @@ function CreateResident(props: {
   }, []);
 
   async function open(id: string) {
-    await refreshList(store);
-    if (dismissed.current || !isCurrent(store) || activeStore.value !== store) return;
-    if (!store.conversations.value.some((c) => c.id === id)) {
-      setError("Created the Resident, but the list could not be refreshed. Retry to open it.");
+    try {
+      await listCreated(store, id);
+    } catch (err) {
+      if (dismissed.current || !isCurrent(store) || activeStore.value !== store) return;
+      setError(`Created the Resident, but it could not be opened: ${message(err)}`);
       return;
     }
+    if (dismissed.current || !isCurrent(store) || activeStore.value !== store) return;
     selectConversation(id);
     onClose();
   }

@@ -215,6 +215,19 @@ test("a click opens the conversation in its agent at its newest rows, the Reside
   expect(shownNotice()).toBeNull();
 });
 
+test("a list that cannot be read does not claim that the conversation is gone; Open tries again", async () => {
+  const t = await load();
+  const read = window.go.main.App.Conversations;
+  window.go.main.App.Conversations = () => Promise.reject(JSON.stringify({ code: "invalid_request", message: "no", retryable: false }));
+  await t.openNotice({ generation: 1, ...at("atlas", "a9") });
+  const note = await until(shownNotice);
+  expect(note.textContent).toContain("could not be read completely");
+  window.go.main.App.Conversations = read;
+  lists.atlas = [...lists.atlas, conversation("a9")];
+  openButton(note).click();
+  await until(() => t.activeStore.value.selected.value === "a9");
+});
+
 test("stale, gone, stopped and missing targets leave the screen as it was, with a visible notice", async () => {
   const t = await load();
   t.selectConversation("a2");

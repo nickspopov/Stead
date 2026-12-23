@@ -118,6 +118,7 @@ beforeEach(() => {
     Model: vi.fn<Handler>(() => reply({ conversation_id: "res", effective: { provider: "anthropic", model: "opus" }, default: { provider: "anthropic", model: "opus" }, applies: "" })),
     Models: vi.fn<Handler>(() => reply({ models }, "")),
     Conversations: vi.fn<Handler>(() => reply({ conversations: [{ id: "res", title: "Resident", origin: "local", writable: true, active: false }] })),
+    Snapshot: vi.fn<Handler>((_p, id) => reply({ conversation: { id, title: "Resident", origin: "local", writable: true, active: false }, rows: [] })),
     ResidentCreate: vi.fn<Handler>(),
     ResidentDefaults: vi.fn<Handler>(() => reply(view({ mode: "absent", epoch: 0, revision: "" }))),
     ResidentMode: vi.fn<Handler>(),

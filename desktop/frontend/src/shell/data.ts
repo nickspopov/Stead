@@ -39,60 +39,111 @@ function report(store: ProfileStore | null, err: unknown): void {
   }
 }
 
-// A burst of run events during paging needs one more pass, not one scan per event.
-const refreshing = new WeakMap<ProfileStore, { current: Promise<void>; next?: Promise<void> }>();
-// Transient per-store epoch bumped when live run/job/background events invalidate an in-flight list read.
-const listEpochs = new WeakMap<ProfileStore, number>();
+/** What a read brought: the whole list; part of it, because the list changed while its pages were read; nothing. */
+type Outcome = "whole" | "partial" | "failed";
 
-export function invalidateList(store: ProfileStore): void {
-  listEpochs.set(store, (listEpochs.get(store) ?? 0) + 1);
-  if (refreshing.has(store)) {
+/** A read of the list on its way. A burst of events during it asks for one more, not for one per event. */
+interface Pass {
+  /** The conversations with an event since the read began; "" stands for all. What the read says of them may be older than the event. */
+  readonly touched: Set<string>;
+  outcome: Promise<Outcome>;
+  next?: Promise<Pass>;
+}
+const passes = new WeakMap<ProfileStore, Pass>();
+
+function begin(store: ProfileStore): Pass {
+  const active = passes.get(store);
+  if (active) {
+    return active;
+  }
+  const pass: Pass = { touched: new Set(), outcome: Promise.resolve("failed") };
+  passes.set(store, pass);
+  pass.outcome = readList(store, pass.touched).finally(() => passes.delete(store));
+  return pass;
+}
+
+const following = (store: ProfileStore, pass: Pass) => (pass.next ??= pass.outcome.then(() => begin(store)));
+
+/** invalidateList: a live event changed this conversation, or any when none is named; a read on its way may not know. */
+export function invalidateList(store: ProfileStore, conversationId = ""): void {
+  const pass = passes.get(store);
+  if (pass) {
+    pass.touched.add(conversationId);
+    void following(store, pass);
+  }
+}
+
+/**
+ * refreshList resolves once a list that was read after the call is in the store:
+ * true when it is complete. If events overtook that read, it waits for one more
+ * and no longer, so an agent that is never quiet keeps nobody waiting.
+ */
+export async function refreshList(store: ProfileStore): Promise<boolean> {
+  const active = passes.get(store);
+  const pass = active ? await following(store, active) : begin(store);
+  let outcome = await pass.outcome;
+  if (outcome === "partial" && pass.next) {
+    outcome = await (await pass.next).outcome;
+  }
+  return outcome === "whole";
+}
+
+/**
+ * listCreated puts a conversation that the host has just confirmed into the list,
+ * so that it can be opened now: the list itself names a conversation without a run
+ * last and can take many pages. It throws when the host cannot show it.
+ */
+export async function listCreated(store: ProfileStore, id: string): Promise<void> {
+  const listed = () => store.conversations.value.some((c) => c.id === id);
+  if (listed()) {
+    return;
+  }
+  const { conversation } = await bridge.Snapshot(store.profileId, id, 1);
+  if (isCurrent(store) && !listed()) {
+    store.conversations.value = [conversation, ...store.conversations.value];
+    invalidateList(store, id); // a read that began before the creation must not take it out again
     void refreshList(store);
   }
 }
 
-export function refreshList(store: ProfileStore): Promise<void> {
-  const active = refreshing.get(store);
-  if (active) {
-    return (active.next ??= active.current.then(() => refreshList(store)));
-  }
-  const current = readList(store).finally(() => refreshing.delete(store));
-  refreshing.set(store, { current });
-  return current;
-}
-
-async function readList(store: ProfileStore): Promise<void> {
-  const epoch = listEpochs.get(store) ?? 0;
+async function readList(store: ProfileStore, touched: ReadonlySet<string>): Promise<Outcome> {
   try {
-    // Publish only a complete list. A run can change the order between pages.
     const rows = new Map<string, Conversation>();
     let overlap = false;
     let cursor = "";
     do {
       const page = await bridge.Conversations(store.profileId, "", 0, cursor);
-      if (!isCurrent(store)) return;
+      if (!isCurrent(store)) return "failed";
       for (const c of page.conversations) {
         if (rows.has(c.id)) overlap = true;
         rows.set(c.id, c);
       }
       cursor = page.next_cursor ?? "";
     } while (cursor);
-    // Discard a list read superseded by a live run/job/background event so a stale
-    // snapshot cannot overwrite newer attention; the queued pass publishes fresh state.
-    if ((listEpochs.get(store) ?? 0) !== epoch) return;
-    // A row that moved to the front can leave another page one short.
-    // Keep the open pane mounted while the queued pass gets a fresh order.
-    if (overlap && refreshing.get(store)?.next) return;
-    const conversations = [...rows.values()];
+    // A row with an event during the read stays as it is, so that a stale one cannot overwrite newer
+    // attention; the pass that the event asked for brings it. A run can also move a row between the
+    // pages, past the read: a listed one that is missing then stays, with its open pane.
+    const partial = overlap || touched.size > 0;
+    const before = store.conversations.value;
+    const live = (id: string) => touched.has("") || touched.has(id);
+    const known = new Map(before.map((c) => [c.id, c]));
+    const missing = partial ? before.filter((c) => !rows.has(c.id)) : [];
+    const conversations = [...missing, ...[...rows.values()].map((c) => (live(c.id) && known.get(c.id)) || c)];
     store.conversations.value = conversations;
     store.error.value = "";
-    seedRunning(store.profileId, conversations);
+    seedRunning(store.profileId, conversations, live);
+    if (missing.length && !passes.get(store)?.next) {
+      retryLater(listRetries, store, (s) => void refreshList(s));
+    }
     // Another agent's list is read for its attention only; the selection is restored once the agent is on screen.
     if (store === activeStore.value && !restored.has(listKey(store))) {
-      restored.add(listKey(store));
       const last = lastSelected[homeScope(store.profileId)];
+      const found = conversations.some((c) => c.id === last);
+      if (found || !partial) {
+        restored.add(listKey(store));
+      }
       // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
-      if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !unseen(store.profileId, last)) {
+      if (!store.selected.value && !startOpen.value && !phone.value && found && !unseen(store.profileId, last)) {
         store.selected.value = last;
       }
       // An empty list has nothing to choose from.
@@ -104,12 +155,14 @@ async function readList(store: ProfileStore): Promise<void> {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
     handOverKept(store);
+    return partial ? "partial" : "whole";
   } catch (err) {
     report(store, err);
     // An event asked for this read and may be the last one for long: what another device changed would stay unknown.
     if (transient.has((err as ApiError).code)) {
       retryLater(listRetries, store, (s) => void refreshList(s));
     }
+    return "failed";
   }
 }
 

@@ -115,8 +115,10 @@ export function announce(text: string): void {
 /** The conversation whose page is mounted, a subagent's included; the selection alone may not be on screen. */
 export const onScreen = signal<{ profileId: string; conversationId: string } | null>(null);
 
-export function seedRunning(profileId: string, conversations: Conversation[]): void {
-  running.value = { ...running.value, [profileId]: conversations.filter((c) => c.active).map((c) => c.id) };
+/** seedRunning takes what runs from a list; for a live conversation the events since are newer. */
+export function seedRunning(profileId: string, conversations: Conversation[], live: (id: string) => boolean = () => false): void {
+  const now = running.value[profileId] ?? [];
+  running.value = { ...running.value, [profileId]: conversations.filter((c) => (live(c.id) ? now.includes(c.id) : c.active)).map((c) => c.id) };
 }
 
 function setRunning(profileId: string, conversationId: string, on: boolean): void {
@@ -149,7 +151,7 @@ export function handleEnvelope(envelope: Envelope): void {
     event.kind === "job.occurred" ||
     (inv && (inv.reason === "background_enabled" || !inv.sections?.length || inv.sections.includes("conversations")))
   ) {
-    invalidateList(profileStore(profileId));
+    invalidateList(profileStore(profileId), event.conversation_id);
   }
   if (!event.conversation_id) {
     return;
