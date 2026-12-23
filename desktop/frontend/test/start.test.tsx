@@ -306,6 +306,20 @@ const reload = async (ready?: string) => {
   return mount(ready);
 };
 
+test("the record of a first message is kept also when the storage has room only without its draft", async () => {
+  const root = await mount();
+  const real = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+    if (key.startsWith("stead.composer") && Object.keys(localStorage).some((k) => k.startsWith("stead.start") && localStorage.getItem(k)!.includes("a long one"))) throw new DOMException("full", "QuotaExceededError");
+    real.call(this, key, value);
+  });
+  type(root, "a long one");
+  await send(root);
+  await until(() => root.querySelector(".conversation-pane"));
+  full.mockRestore();
+  expect(JSON.parse(localStorage.getItem("stead.composer.v1/default/new")!).sent).toMatchObject([{ text: "a long one", state: "accepted" }]);
+});
+
 test("a retry after a lost answer and a reload is the same creation; the same words later are another one", async () => {
   listed = [conversation("c1", { cwd: "/home/owner/shop" })];
   let root = await mount(".conv-row");

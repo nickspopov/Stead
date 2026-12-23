@@ -102,9 +102,9 @@ test("a pending receipt persists across a reload and a retry reuses the request 
   // A new page load: fresh ids, same storage.
   const after = receipts.create(() => "req-new", noSleep, { storage: localStorage, profileId: "default" });
   expect(receipts.pendingFor(after, "c1")).toEqual({ requestID: "req-1", text: "deploy", mode: "follow_up", attachments: [] });
-  expect(receipts.draft(after, "c1")).toBe("deploy");
+  expect(receipts.draft(after, "c1")).toBe("");
   const seen: string[] = [];
-  const r = await receipts.retry(after, "c1", receipts.pendingFor(after, "c1")!.requestID, (id) => (seen.push(id), Promise.resolve(accepted(id))));
+  const r = await receipts.retry(after, "c1", receipts.pendingFor(after, "c1")!.requestID, 0, (id) => (seen.push(id), Promise.resolve(accepted(id))));
   expect(r).toMatchObject({ receipt: { status: "accepted" } });
   expect(seen).toEqual(["req-1"]);
   expect(receipts.pendingFor(after, "c1")).toBe(undefined);
@@ -118,6 +118,7 @@ test("an unknown transport outcome persists and Enter on the same text reuses th
   expect(r1).toMatchObject({ keep: true });
   const after = receipts.create(() => "req-new", noSleep, { storage: localStorage, profileId: "default" });
   const seen: string[] = [];
+  receipts.setDraft(after, "c1", "hello");
   await receipts.send(after, "c1", "steer", (id) => (seen.push(id), Promise.resolve(accepted(id))));
   expect(seen).toEqual(["req-1"]);
   expect(receipts.draft(after, "c1")).toBe("");
@@ -148,7 +149,7 @@ test("a newer draft survives an old receipt", async () => {
   await receipts.send(c, "c1", "follow_up", (id) => Promise.resolve(pendingReceipt(id)));
   receipts.setDraft(c, "c1", "hello, edited");
   const posted: string[] = [];
-  await receipts.retry(c, "c1", receipts.pendingFor(c, "c1")!.requestID, (id, _conv, text) => (posted.push(`${id}:${text}`), Promise.resolve(accepted(id))));
+  await receipts.retry(c, "c1", receipts.pendingFor(c, "c1")!.requestID, 0, (id, _conv, text) => (posted.push(`${id}:${text}`), Promise.resolve(accepted(id))));
   expect(posted).toEqual(["req-2:hello"]);
   expect(receipts.draft(c, "c1")).toBe("hello, edited");
 });
@@ -230,11 +231,13 @@ test("each record keeps its whole snapshot and its outcome; the storage refusing
   expect(failed).toEqual({ requestID: "req-1", text: "ship it", mode: "follow_up", attachments: ["f1"], epoch: 3, replyTo: quote, goal: { replaces: "g1" }, state: "failed", error: "no" });
   full = true;
   const seen: string[] = [];
-  expect(receipts.resend(c, "c1", failed, 4, (id) => (seen.push(id), lost()))).toBe("unsaved");
+  expect(receipts.retry(c, "c1", "req-1", 4, (id) => (seen.push(id), lost()))).toBe("unsaved");
   expect(receipts.messages(c, "c1")).toEqual([failed]);
   full = false;
-  await receipts.resend(c, "c1", failed, 4, (id) => (seen.push(id), lost()));
-  expect(seen).toEqual(["req-3"]);
+  // In its own epoch it keeps its request; in a later one, where the old request can never run, it gets a new one.
+  await receipts.retry(c, "c1", "req-1", 3, (id) => (seen.push(id), refuse()));
+  await receipts.retry(c, "c1", "req-1", 4, (id) => (seen.push(id), lost()));
+  expect(seen).toEqual(["req-1", "req-3"]);
   expect(receipts.messages(c, "c1")).toEqual([{ requestID: "req-3", text: "ship it", mode: "follow_up", attachments: ["f1"], epoch: 4, replyTo: quote, goal: { replaces: "g1" } }]);
 });
 
@@ -244,7 +247,8 @@ test("a page of an earlier release finds the newest message not accepted, and wh
   await post(c, "B", refuse);
   await post(c, "C", (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w3" } as Receipt));
   expect(list(c)).toEqual(["n-1:A:unknown", "n-2:B:failed", "n-3:C:accepted"]);
-  expect(JSON.parse(localStorage.getItem(key)!).pending).toMatchObject({ requestID: "n-2", text: "B" });
+  // Only what it knows itself: a refusal carried through it could be out of date when it comes back.
+  expect(JSON.parse(localStorage.getItem(key)!).pending).toEqual({ requestID: "n-2", text: "B", mode: "follow_up", attachments: [] });
   // It writes these three fields only.
   localStorage.setItem(key, JSON.stringify({ draft: "typed there", pending: { requestID: "old-1", text: "D", mode: "steer", attachments: [] } }));
   const back = tab("m");
@@ -263,28 +267,53 @@ test("two tabs never overwrite each other's messages, and one that was dealt wit
   receipts.setDraft(a, "c1", "typing");
   receipts.setDraft(b, "c1", "typing too");
   expect(list(a)).toEqual(["a-1:A:unknown", "b-1:B:failed"]);
-  const failed = receipts.messages(b, "c1")[1];
   const seen: string[] = [];
   const submit: receipts.SubmitFn = (id) => (seen.push(id), lost());
-  // b's refused message, retried in a: neither Retry nor Send again in b posts it once more.
-  await receipts.resend(a, "c1", failed, 0, submit);
-  expect(receipts.resend(b, "c1", failed, 0, submit)).toBe("gone");
-  expect(receipts.retry(b, "c1", failed.requestID, submit)).toBe("gone");
   receipts.dismiss(a, "c1", "a-1");
-  expect(receipts.retry(b, "c1", "a-1", submit)).toBe("gone");
-  expect(seen).toEqual(["a-2"]);
-  expect(list(b)).toEqual(["a-2:B:unknown"]);
+  expect(receipts.retry(b, "c1", "a-1", 0, submit)).toBe("gone");
+  // Retried in both tabs, a message is still one request.
+  await receipts.retry(a, "c1", "b-1", 0, submit);
+  await receipts.retry(b, "c1", "b-1", 0, submit);
+  expect(seen).toEqual(["b-1", "b-1"]);
+  expect(list(b)).toEqual(["b-1:B:unknown"]);
+});
+
+test("a refusal that comes after the acceptance in another tab does not take it back", async () => {
+  const a = tab("a");
+  const b = tab("b");
+  for (const late of [refuse, (id: string) => Promise.resolve({ request_id: id, status: "rejected" } as Receipt)]) {
+    localStorage.clear();
+    let answer!: () => void;
+    const first = post(a, "A", (id) => new Promise((ok) => (answer = () => ok(late(id)))));
+    const id = receipts.messages(b, "c1")[0].requestID;
+    await receipts.retry(b, "c1", id, 0, () => Promise.resolve({ request_id: id, status: "accepted", work_id: "w" } as Receipt));
+    answer();
+    await first;
+    expect(list(a)).toEqual([`${id}:A:accepted`]);
+  }
+});
+
+test("a message takes its draft with it in one write, and its later answer never touches what is typed since, not even the same words", async () => {
+  const c = tab("a");
+  receipts.setDraft(c, "c1", "yes");
+  let fail!: (e: unknown) => void;
+  const first = receipts.send(c, "c1", "follow_up", () => (expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ draft: "", sent: [{ text: "yes" }] }), new Promise<Receipt>((_, no) => (fail = no))));
+  receipts.setDraft(c, "c1", "yes");
+  fail({ code: "unavailable", message: "offline", retryable: true });
+  await first;
+  await receipts.check(c, "c1", receipts.messages(c, "c1")[0], (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w", work_status: "completed" } as Receipt));
+  expect(receipts.draft(tab("n"), "c1")).toBe("yes");
+  expect(list(c)).toEqual([]);
 });
 
 test("a tab that settles a message leaves the draft that another tab is writing", async () => {
   const a = tab("a");
   const b = tab("b");
   await post(a, "A", lost);
-  expect(receipts.draft(b, "c1")).toBe("");
+  await post(b, "B", refuse);
   receipts.setDraft(a, "c1", "the next thought");
   receipts.dismiss(b, "c1", "a-1");
   expect(receipts.draft(tab("n"), "c1")).toBe("the next thought");
-  await post(b, "B", refuse);
   await receipts.check(b, "c1", receipts.messages(b, "c1")[0], (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w", work_status: "completed" } as Receipt));
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ draft: "the next thought" });
 });

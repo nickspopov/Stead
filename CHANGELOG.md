@@ -5,14 +5,17 @@
 ### Changes by default
 
 - Input that a worker had taken from the queue, but the host had not yet stored in the history when it stopped or crashed, goes back to its place in the queue and runs after the next start. This holds for messages, scheduled runs and notices; an overdue Resident heartbeat is still skipped. After a crash it happens once per input. Input that is already in the history is still never repeated.
+- Retry of a refused message repeats the same request, so it can never arrive twice; until now it was a new one.
+- A refused goal with files stays in the conversation as "Not sent" instead of going back to the message field, where a reload would lose the files.
+- After a rollback to an earlier release its page shows only the newest unconfirmed message of a conversation; older ones are lost when it writes there. Close pages of an earlier release that are still open: they can overwrite unconfirmed messages.
 
 ### Fixed
 
 - A message sent just before the host stopped or crashed could be lost: it was marked as interrupted and never appeared in the conversation.
 - A message without a known outcome ("Not confirmed") was forgotten when you sent another one: it lost Check status and Send again, and after a reload of the page its text was gone. Every sent message now stays, with its text, quote and files, until it is in the history, its work is settled, or you dismiss or edit it.
 - A refused message ("Not sent") disappeared with a reload of the page. It now stays with its reason, Retry and Edit.
-- Two windows on one conversation no longer overwrite each other's unconfirmed messages. A message that was dealt with in one window is not sent again from the other. The draft is still the one written last.
-- After a rollback to an earlier release the page shows only the newest unconfirmed message; older ones are lost once that page writes there.
+- Check status or Send again could delete a draft with the same words.
+- Typing in one window no longer overwrites the unconfirmed messages of another window on the same conversation. The draft is still the one written last.
 
 ## v0.2.35-alpha
 

@@ -166,7 +166,7 @@ test("a rejected message stays as a failed bubble with Retry, Edit and Remove", 
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w9" } as Receipt);
   await act(() => (root.querySelectorAll(".pending-msgs button")[0] as HTMLButtonElement).click());
   await flush();
-  expect(posted.map((p) => `${p.id}:${p.text}`)).toEqual(["req-1:try this", "req-2:try this"]);
+  expect(posted.map((p) => `${p.id}:${p.text}`)).toEqual(["req-1:try this", "req-1:try this"]);
   expect(shown()).toEqual(["sending:try this"]);
   // Edit moves a failed message back into the composer.
   answer = () => Promise.reject({ code: "invalid_request", message: "too long", retryable: false });
@@ -216,7 +216,7 @@ test("a pending request from a previous session shows as an unknown bubble on mo
   expect(shown()).toEqual(["unknown:left over"]);
 });
 
-test("Retry resends the failed snapshot with its attachments under a new id and leaves the draft alone", async () => {
+test("Retry posts the refused request again with its attachments and leaves the draft alone", async () => {
   answer = (id) => Promise.resolve({ request_id: id, status: "rejected", detail: "busy" } as Receipt);
   ready = ["img-1"];
   await mount();
@@ -233,13 +233,13 @@ test("Retry resends the failed snapshot with its attachments under a new id and 
   await flush();
   expect(posted).toEqual([
     { id: "req-1", text: "A", attachments: ["img-1"] },
-    { id: "req-2", text: "A", attachments: ["img-1"] },
+    { id: "req-1", text: "A", attachments: ["img-1"] },
   ]);
   expect(area().value).toBe("unsent B");
   expect(receipts.draft(c, "c1")).toBe("unsent B");
   expect(shown()).toEqual(["sending:A"]);
   // The row of the resent request confirms it before its receipt arrives.
-  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "A", { request_id: "req-2", work_id: "w-req-2" })]));
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, "A", { request_id: "req-1", work_id: "w-req-1" })]));
   await flush();
   expect(shown()).toEqual([]);
 });
@@ -254,6 +254,7 @@ test("Retry while another send is in flight keeps the failed bubble and posts no
   await act(() => (root.querySelectorAll(".pending-msgs button")[0] as HTMLButtonElement).click());
   await flush();
   expect(posted.map((p) => p.text)).toEqual(["A", "B"]);
+  expect(root.querySelector(".composer-hint.error")!.textContent).toBe(receipts.busyText);
   expect(shown()).toEqual(["failed:A", "sending:B"]);
 });
 
@@ -405,7 +406,7 @@ test("an unconfirmed message survives a later one and a reload; each keeps its o
   expect(localStorage.getItem("stead.composer.v1/default/c1")).toBeNull();
 });
 
-test("a refused message survives a reload with its reason; Retry replaces it, Edit and Remove end it", async () => {
+test("a refused message survives a reload with its reason; Retry repeats its request, Edit and Remove end it", async () => {
   await reload();
   answer = refusal;
   await send("one");
@@ -419,19 +420,24 @@ test("a refused message survives a reload with its reason; Retry replaces it, Ed
   answer = offline;
   await press("Retry");
   expect(posted.slice(before).map((p) => p.text)).toEqual(["one"]);
-  expect(posted[before].id).not.toBe(posted[0].id);
+  expect(posted[before]).toEqual(posted[0]);
   await reload();
-  expect(shown()).toEqual(["failed:two", "unknown:one"]);
+  expect(shown()).toEqual(["unknown:one", "failed:two"]);
   await press("Edit");
   expect(area().value).toBe("two");
   await reload();
   expect(area().value).toBe("two");
   expect(shown()).toEqual(["unknown:one"]);
+  answer = refusal;
+  await press("Send again");
+  await press("Remove");
+  await reload();
+  expect(shown()).toEqual([]);
 });
 
-test("an accepted message keeps its whole text after a reload until its work is settled or its row is there", async () => {
+test("an accepted message keeps its whole text after a reload until its row is there or its work has started", async () => {
   const text = "a long text ".repeat(60).trim();
-  let status = "running";
+  let status = "pending";
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: status } as Receipt);
   await reload();
   await send(text);
@@ -446,7 +452,8 @@ test("an accepted message keeps its whole text after a reload until its work is 
   await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, text, { request_id: first.id })]));
   await flush();
   expect(receipts.messages(c, "c1").map((m) => m.requestID)).toEqual([second.id]);
-  status = "cancelled";
+  // In a long run its row may be older than all that the new page reads.
+  status = "running";
   await reload();
   await flush();
   expect(shown()).toEqual([]);
@@ -481,5 +488,29 @@ test("an accepted message the host no longer knows can be sent again; an answer 
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w2" } as Receipt);
   await press("Send again");
   expect(posted.map((p) => p.id)).toEqual([posted[0].id, posted[0].id]);
+  expect(shown()).toEqual(["sending:A"]);
+});
+
+test("a conversation opened again offers the actions of its messages at once", async () => {
+  await reload();
+  answer = offline;
+  await send("A");
+  await flush();
+  await act(() => render(null, root));
+  await mount(c);
+  expect(buttons()).toEqual(["Check status", "Send again", "Dismiss — the message may still run"]);
+  await press("Send again");
+  expect(posted).toHaveLength(2);
+});
+
+test("a message refused here but admitted from another tab is not shown as refused", async () => {
+  await reload();
+  let fail!: (e: unknown) => void;
+  answer = () => new Promise((_, no) => (fail = no));
+  await send("A");
+  const other = receipts.create(() => "other", () => Promise.resolve(), { storage: localStorage, profileId: "default" });
+  await receipts.retry(other, "c1", posted[0].id, 0, (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1" } as Receipt));
+  fail({ code: "invalid_request", message: "no", retryable: false });
+  await flush();
   expect(shown()).toEqual(["sending:A"]);
 });

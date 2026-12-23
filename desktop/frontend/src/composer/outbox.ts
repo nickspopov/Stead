@@ -25,6 +25,8 @@ export interface Sent {
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;
+  /** An accepted message of before a reload: it leaves when its work starts, also if its row is not among those read. */
+  readonly restored?: boolean;
   /** The work was seen in the daemon queue. */
   readonly queued?: boolean;
   /** The admitted work is neither queued nor in history, and its status was asked for (Actions.verify) in this state: `queued|running`. */

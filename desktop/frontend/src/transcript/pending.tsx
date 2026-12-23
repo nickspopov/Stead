@@ -49,7 +49,8 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
   if (!shown.length) {
     return null;
   }
-  const act = actions.get(key);
+  // Asked at the click: the composer binds them after this view is drawn, and again when the Resident's epoch changes.
+  const act = () => actions.get(key);
   return (
     <div class="pending-msgs" data-probe="pending-messages">
       {shown.map((b) => (
@@ -63,26 +64,26 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
             {b.state === "queued" && b.item && (
               <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, conversation.id, conversationTitle(conversation, profileId), [b.item!])} />
             )}
-            {b.state === "unknown" && b.sent && act && (
+            {b.state === "unknown" && b.sent && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => act.check(b.sent!)}>
+                <Button variant="ghost" size="sm" onClick={() => act()?.check(b.sent!)}>
                   Check status
                 </Button>
-                <Button variant="ghost" size="sm" tip="The same request id will not run twice" onClick={() => act.retry(b.sent!)}>
+                <Button variant="ghost" size="sm" tip="The same request id will not run twice" onClick={() => act()?.retry(b.sent!)}>
                   Send again
                 </Button>
-                <IconButton icon="x" dense label="Dismiss — the message may still run" onClick={() => act.dismiss(b.sent!)} />
+                <IconButton icon="x" dense label="Dismiss — the message may still run" onClick={() => act()?.dismiss(b.sent!)} />
               </>
             )}
-            {b.state === "failed" && b.sent && act && (
+            {b.state === "failed" && b.sent && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => act.retry(b.sent!)}>
+                <Button variant="ghost" size="sm" onClick={() => act()?.retry(b.sent!)}>
                   Retry
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => act.edit(b.sent!)}>
+                <Button variant="ghost" size="sm" onClick={() => act()?.edit(b.sent!)}>
                   Edit
                 </Button>
-                <IconButton icon="x" dense label="Remove" onClick={() => act.dismiss(b.sent!)} />
+                <IconButton icon="x" dense label="Remove" onClick={() => act()?.dismiss(b.sent!)} />
               </>
             )}
           </span>

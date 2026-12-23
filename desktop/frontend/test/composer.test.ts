@@ -44,8 +44,9 @@ test("retry after unknown outcome reuses the request id", async () => {
   setDraft(c, "a", "hello");
   const r1 = await send(c, "a", "follow_up", submit);
   expect(r1.keep).toBe(true);
-  expect(draft(c, "a")).toBe("hello");
+  expect(draft(c, "a")).toBe(""); // the message has the text now
   fail = false;
+  setDraft(c, "a", "hello");
   await send(c, "a", "follow_up", submit);
   expect(seen).toEqual(["req-1", "req-1"]);
 });
@@ -68,6 +69,7 @@ test("changed text or a definitive rejection gets a new request id", async () =>
   setDraft(c, "a", "x");
   const r = await send(c, "a", "follow_up", submit);
   expect(r.keep).toBe(false);
+  setDraft(c, "a", "x");
   await send(c, "a", "follow_up", submit);
   setDraft(c, "a", "y");
   await send(c, "a", "follow_up", submit);
@@ -121,11 +123,11 @@ test("re-posting stops on a rejection and frees the id", async () => {
   setDraft(c, "a", "hello");
   const r = await send(c, "a", "follow_up", submit);
   expect(r.keep).toBe(false);
-  expect(draft(c, "a")).toBe("hello");
+  expect(C.messages(c, "a")).toMatchObject([{ text: "hello", state: "failed" }]);
   expect(seen).toEqual(["req-1", "req-1"]);
 });
 
-test("a receipt still pending after the attempts keeps the draft and the id", async () => {
+test("a receipt still pending after the attempts keeps the message and the id", async () => {
   const c = create(ids(), noSleep);
   const seen: any[] = [];
   let status = "pending";
@@ -135,8 +137,8 @@ test("a receipt still pending after the attempts keeps the draft and the id", as
   expect(r.pending).toBe(true);
   expect(seen.length).toBe(6); // first POST + 5 re-POSTs
   expect(seen.every((id: string) => id === "req-1")).toBe(true);
-  expect(draft(c, "a")).toBe("hello");
   status = "accepted";
+  setDraft(c, "a", "hello");
   await send(c, "a", "follow_up", submit);
   expect(seen[seen.length - 1]).toBe("req-1");
   expect(draft(c, "a")).toBe("");
@@ -157,6 +159,7 @@ test("a rejected receipt frees the request id even when retryable", async () => 
   setDraft(c, "a", "hello");
   const r = await send(c, "a", "follow_up", submit);
   expect(r.keep).toBe(false);
+  setDraft(c, "a", "hello");
   await send(c, "a", "follow_up", submit);
   expect(seen).toEqual(["req-1", "req-2"]);
 });

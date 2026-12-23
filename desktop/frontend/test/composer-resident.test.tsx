@@ -128,10 +128,9 @@ test("a pending message keeps its epoch across Off and On; only an explicit rese
 
 test("the same text in a new epoch is a new request", async () => {
   const submit: receipts.SubmitFn = (id) => (posted.push(id), Promise.reject({ code: "unavailable", message: "offline", retryable: true }));
-  receipts.setDraft(c, "r1", "hi");
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 2);
+  await receipts.send(c, "r1", "follow_up", submit, "hi", false, 1);
+  await receipts.send(c, "r1", "follow_up", submit, "hi", false, 1);
+  await receipts.send(c, "r1", "follow_up", submit, "hi", false, 2);
   expect(posted).toEqual(["req-1", "req-1", "req-2"]);
   expect(receipts.pendingFor(c, "r1")).toEqual({ requestID: "req-2", text: "hi", mode: "follow_up", attachments: [], epoch: 2 });
 });
@@ -176,7 +175,7 @@ test("a reply is sent with its link, shows on the pending message, and Retry and
   expect(bubble.querySelector(".chat-quote")!.textContent).toBe("Two open questions are at the top.");
   await click("Retry");
   await flush();
-  expect(posted.at(-1)).toBe("req-2:Go with the second option.:follow_up:1");
+  expect(posted.at(-1)).toBe("req-1:Go with the second option.:follow_up:1");
   expect(links).toEqual(["a:7", "a:7"]);
   await click("Edit");
   expect(area()!.value).toBe("Go with the second option.");
@@ -192,13 +191,13 @@ test("a reply is sent with its link, shows on the pending message, and Retry and
 
 test("a retried snapshot keeps its reply link; another quote is a new request", async () => {
   const submit: receipts.SubmitFn = (id, _c, _t, _m, _a, _e, replyTo) => (posted.push(`${id}:${replyTo}`), Promise.reject({ code: "unavailable", message: "offline", retryable: true }));
-  receipts.setDraft(c, "r1", "ok");
-  receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
-  await receipts.retry(c, "r1", receipts.pendingFor(c, "r1")!.requestID, submit);
+  for (let i = 0; i < 2; i++) {
+    receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
+    await receipts.send(c, "r1", "follow_up", submit, "ok", false, 1);
+  }
+  await receipts.retry(c, "r1", receipts.pendingFor(c, "r1")!.requestID, 0, submit);
   receipts.setReply(c, "r1", { key: "a:3", text: "Later.", audience: "local" });
-  await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
+  await receipts.send(c, "r1", "follow_up", submit, "ok", false, 1);
   expect(posted).toEqual(["req-1:f:9", "req-1:f:9", "req-1:f:9", "req-2:a:3"]);
   expect(receipts.pendingFor(c, "r1")!.replyTo).toEqual({ key: "a:3", text: "Later.", audience: "local" });
 });
@@ -254,4 +253,22 @@ test("an ordinary conversation whose daemon has input.reply_to sends its quote w
   expect(receipts.pendingFor(c, "r1")!.replyTo).toEqual({ key: "m:12", text: "Plan B is cheaper.", audience: "local" });
   expect(root.querySelector(".pending-msgs .chat-quote")!.textContent).toBe("Plan B is cheaper.");
   expect(chip()).toBeNull();
+});
+
+test("Retry of a message refused in an earlier epoch is a new request in the current one", async () => {
+  running.value = {};
+  answer = (id) => Promise.resolve({ request_id: id, status: "rejected", detail: "resident is off" } as Receipt);
+  await show(resident("on", 1));
+  await send("A");
+  await flush();
+  await click("Retry");
+  await flush();
+  await show(resident("off", 1));
+  await click("Edit"); // no field: the message stays
+  expect(shown()).toEqual(["failed:A"]);
+  await show(resident("on", 2));
+  await click("Retry");
+  await flush();
+  expect(posted).toEqual(["req-1:A:follow_up:1", "req-1:A:follow_up:1", "req-2:A:follow_up:2"]);
+  expect(shown()).toEqual(["failed:A"]);
 });

@@ -204,12 +204,18 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       if (receipt.status !== "accepted" && receipt.status !== "settled") {
         throw new Error("Stead has not confirmed the message.");
       }
-      clearStart(scope);
-      if (!settled(receipt.work_status)) {
+      if (settled(receipt.work_status)) {
+        clearStart(scope);
+      } else {
         // Shown there until its row is in the history, also after a reload.
         const message = { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id, ...(input.goal ? { goal: {} } : {}) } satisfies Message;
         upsert(outboxKey(store.profileId, created), message);
-        keepMessage({ storage: strictLocal, profileId: store.profileId }, created, message);
+        const place = { storage: strictLocal, profileId: store.profileId };
+        const kept = keepMessage(place, created, message);
+        clearStart(scope);
+        if (!kept) {
+          keepMessage(place, created, message); // the draft has made room
+        }
       }
       try {
         await listCreated(store, created);

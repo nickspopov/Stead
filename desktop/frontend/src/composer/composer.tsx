@@ -168,7 +168,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     for (const m of receipts.messages(c, id)) {
       if (!sentFor(key).some((s) => s.requestID === m.requestID)) {
-        upsert(key, m.state ? { ...m, state: m.state } : { ...m, state: "unknown", error: "a message from before may not have been admitted" });
+        upsert(key, m.state ? { ...m, state: m.state, restored: true } : { ...m, state: "unknown", error: "a message from before may not have been admitted" });
       }
     }
   }, []);
@@ -194,10 +194,16 @@ export function Composer(props: ComposerProps) {
       return;
     }
     if (!p) {
+      if (sent) {
+        show({ tone: "error", text: receipts.busyText });
+      }
       return;
     }
     const snapshot = c.inFlight[id]!;
     const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
+    if (sent && sent.requestID !== base.requestID) {
+      drop(key, sent.requestID);
+    }
     upsert(key, base);
     if (!sent) {
       setText("");
@@ -210,8 +216,13 @@ export function Composer(props: ComposerProps) {
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
       const goal = "error" in result && result.error.details?.reason === "goal_active" ? result.error.details.goal_id : "";
       const refused = "error" in result ? !result.keep && result.error.message : result.receipt.status === "rejected" && (result.receipt.detail || "rejected");
-      if (current && base.goal && refused && !receipts.draft(c, id).trim() && !receipts.replyFor(c, id)) {
-        // Nothing was sent: the goal is the saved draft again, also when the page has left the conversation or come back to it since.
+      const record = receipts.messages(c, id).find((m) => m.requestID === base.requestID);
+      if (current && refused && record?.state === "accepted") {
+        upsert(key, { ...current, state: "accepted", workID: record.workID, error: undefined }); // admitted from another tab meanwhile
+        return;
+      }
+      if (current && base.goal && refused && !base.attachments.length && receipts.vacant(c, id)) {
+        // Nothing was sent, and a draft holds all of it (files would not survive a reload there): the goal is the saved draft again, also when the page has left the conversation or come back to it since.
         drop(key, base.requestID);
         receipts.takeBack(c, id, base.requestID, receipts.typedText(base), base.replyTo);
         actions.get(key)?.refused(base, goal, refused);
@@ -246,15 +257,7 @@ export function Composer(props: ComposerProps) {
         return;
       }
       follow();
-      if (s.state === "failed") {
-        const p = receipts.resend(c, id, s, epoch, submit);
-        if (p && typeof p !== "string") {
-          drop(key, s.requestID);
-        }
-        track(p, s);
-      } else {
-        track(receipts.retry(c, id, s.requestID, submit), s);
-      }
+      track(receipts.retry(c, id, s.requestID, epoch, submit), s);
     },
     dismiss: (s) => {
       receipts.dismiss(c, id, s.requestID);
@@ -264,6 +267,10 @@ export function Composer(props: ComposerProps) {
       const el = area.current;
       if (!el) {
         return; // a Resident that is Off has no field; the message stays
+      }
+      if (receipts.messages(c, id).some((m) => m.requestID === s.requestID && m.state === "accepted")) {
+        show({ tone: "error", text: "This message was sent from another window." });
+        return;
       }
       const quoted = quotes ? receipts.replyFor(c, id) : undefined;
       // A draft is merged with the failed message only when both reply to the same message (or neither does).
@@ -286,7 +293,8 @@ export function Composer(props: ComposerProps) {
     verify: (s) =>
       void lookup(s.requestID).then(
         (r) => {
-          if (settled(r.work_status)) {
+          // A page read again after a reload may not reach back to the row of work that has started.
+          if (settled(r.work_status) || (s.restored && r.work_status && r.work_status !== "pending")) {
             receipts.dismiss(c, id, s.requestID);
             drop(key, s.requestID);
           }
