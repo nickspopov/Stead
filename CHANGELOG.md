@@ -2,18 +2,20 @@
 
 ## v0.2.33-alpha
 
+### Changes by default
+
+- With a ChatGPT sign-in, each agent asks the ChatGPT service for its model list at start and once a day. This is no model request, and a failure changes no run.
+- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
+- The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
+- Local API: `GET /v1/models` has the standard context sizes, no longer those of the default agent.
+
 ### Added
 
 - Model picker: a model with more than one context size has a **Context** row under **Effort**, on the desktop and on the web page. It offers the standard size and the provider's maximum, 272k and 872k for GPT-6.3 Astra. The choice is for all conversations of the agent with this model, from their next run, without a restart. Nothing changes until you choose: the default stays the standard size. While the chosen size reaches a higher API price, a line under it says so; its tooltip or a press shows the factors.
 - The maximum comes from the provider, not from a list in Stead: with a ChatGPT sign-in, each agent asks the service for its model list at start, once a day, and when the picker opens and the last answer is older than an hour. This is no model request, and a run never waits for it. A chosen maximum follows the provider when it changes; an answer without a usable size changes nothing.
 - `stead model context MODEL [standard|maximum]` shows or changes the same choice for a running agent.
 - `contextWindows` in `config.json` works as before and is shown in the picker as it is. Choosing a size in the picker replaces it.
-- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`, with the sizes of one agent. `GET /v1/models` now has the standard sizes, no longer those of the default agent.
-
-### Changed
-
-- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
-- The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
+- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`, with the sizes of one agent.
 
 ### Fixed
 
