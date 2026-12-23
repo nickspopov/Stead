@@ -23,6 +23,7 @@
 - A refused subagent start, for example at the depth or count limit, left an empty conversation in the list of conversations.
 - A reflection subagent whose record could not be written, or was lost in a crash right after its start, ran as an ordinary subagent: its memory changes were not limited and its report woke the conversation. It is now recorded before it starts.
 - Deleting a subagent with an active goal while a finished reflection was being cleaned up could block both for good, and then no conversation of the agent could finish a turn.
+- After 1000 subagents in its lifetime (`maxAgents`), reflections included, an agent could start no more: "maximum agent count reached". The limit now counts only subagents that are working or waiting for their own work; finished, stopped and deleted ones no longer count.
 
 ## v0.2.32-alpha
 

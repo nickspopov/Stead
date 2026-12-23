@@ -39,7 +39,7 @@ func openAgentFake(t *testing.T, change func(*Config)) (*Service, *agentFake) {
 
 func TestRefusedSpawnCreatesNoConversation(t *testing.T) {
 	ctx := context.Background()
-	s, f := openAgentFake(t, func(c *Config) { c.MaxDepth = 1; c.MaxAgents = 2 })
+	s, f := openAgentFake(t, func(c *Config) { c.MaxDepth = 1; c.MaxAgents = 1 })
 	child, err := s.Spawn(ctx, "root", "child", "synthetic")
 	if err != nil {
 		t.Fatal(err)

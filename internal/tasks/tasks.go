@@ -550,7 +550,9 @@ func (s *Service) checkSpawn(ctx context.Context, q interface {
 	if depth >= s.cfg.MaxDepth {
 		return errors.New("tasks: maximum subagent depth reached")
 	}
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
+	// Only agents that work count. A stop of a conversation cancels its work but
+	// leaves its status, so an active status alone proves nothing.
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents a WHERE a.deferred_work<>'' OR (a.status IN ('pending','running') AND `+ownActiveWork+`)`).Scan(&count); err != nil {
 		return err
 	}
 	if count >= s.cfg.MaxAgents {
