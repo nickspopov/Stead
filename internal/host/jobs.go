@@ -75,6 +75,7 @@ func (h *Host) ControlJob(ctx context.Context, req JobRequest) (Receipt, error) 
 		return Receipt{}, err
 	}
 	h.emitJob(job.ConversationID, job.ID, "", "")
+	h.emit(job.ConversationID, "conversations") // what an idle goal waits for
 	return receipt, nil
 }
 

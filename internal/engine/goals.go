@@ -138,9 +138,13 @@ func (e *Engine) createGoal(ctx context.Context, id, objective string, budget in
 	} else if queued {
 		return nil, errors.New("harness: the owner has just set a goal here; it starts with the owner's message that waits")
 	}
-	return e.startGoal(ctx, id, harness.GoalSpec{Objective: objective, TokenBudget: budget}, GoalSetByAgent, func(states map[string]json.RawMessage) error {
+	g, err := e.startGoal(ctx, id, harness.GoalSpec{Objective: objective, TokenBudget: budget}, GoalSetByAgent, func(states map[string]json.RawMessage) error {
 		return e.Store.PutStates(ctx, states)
 	})
+	if err == nil {
+		e.sawGoal(ctx, g)
+	}
+	return g, err
 }
 
 // openInputs lists the admitted inputs of a conversation that no run has
@@ -237,7 +241,7 @@ var errResumeObsolete = errors.New("engine: the goal no longer waits for this re
 // only while that goal can go on (errResumeObsolete). An input key that is
 // stored already changes nothing, as without a goal.
 func (e *Engine) storeInput(ctx context.Context, id, key string, message store.Message, put func(store.Message) error) error {
-	resumes := ""
+	resumes := "" // the resume request
 	if message.Source.Event == eventGoalResume {
 		resumes = message.Source.ID // "" in a message of an earlier release
 	}
@@ -255,7 +259,14 @@ func (e *Engine) storeInput(ctx context.Context, id, key string, message store.M
 	if resumes != "" {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		_, state, err := e.requireGoal(ctx, id, resumes)
+		var wake goalWake
+		if err := e.readContinual(ctx, continualKey("goal-wake", id), &wake); err != nil {
+			return err
+		}
+		if wake.ID != resumes {
+			return errResumeObsolete // paused and resumed again since
+		}
+		_, state, err := e.requireGoal(ctx, id, wake.GoalID)
 		if errors.Is(err, ErrGoalChanged) || err == nil && state.Suspended != "" {
 			return errResumeObsolete
 		} else if err != nil {
@@ -586,8 +597,31 @@ func (e *Engine) CloseOwnerGoal(ctx context.Context, id, goalID string, receipt 
 	})
 }
 
-// goalSeenKey carries the goal that a model step was shown (*harness.Goal).
+// goalSeenKey carries the goal that a model step has seen (*goalSeen): in its
+// prompt, or since then by setting or reading it in the step's cell.
 type goalSeenKey struct{}
+type goalSeen struct{ goal *harness.Goal }
+
+func (e *Engine) sawGoal(ctx context.Context, g *harness.Goal) {
+	if seen, _ := ctx.Value(goalSeenKey{}).(*goalSeen); seen != nil {
+		e.mu.Lock()
+		seen.goal = g
+		e.mu.Unlock()
+	}
+}
+
+// getGoal is the agent's goals.get.
+func (e *Engine) getGoal(ctx context.Context, id string) (*harness.Goal, error) {
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		return nil, err
+	}
+	g, err := view.GoalGet(ctx)
+	if err == nil {
+		e.sawGoal(ctx, g)
+	}
+	return g, err
+}
 
 // completeGoal is the agent's goals.complete. A step that was shown another
 // text of this goal cannot say that the goal is reached.
@@ -598,7 +632,7 @@ func (e *Engine) completeGoal(ctx context.Context, id string, achieved bool) (*h
 	if err != nil {
 		return nil, err
 	}
-	if seen, _ := ctx.Value(goalSeenKey{}).(*harness.Goal); seen != nil && g != nil && seen.ID == g.ID && seen.Objective != g.Objective {
+	if seen, _ := ctx.Value(goalSeenKey{}).(*goalSeen); seen != nil && seen.goal != nil && g != nil && seen.goal.ID == g.ID && seen.goal.Objective != g.Objective {
 		return nil, errors.New("harness: the owner changed the text of the goal after this step began; you see it at your next step, so judge the new text there")
 	}
 	return view.GoalComplete(ctx, achieved)

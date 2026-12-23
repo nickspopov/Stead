@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -120,16 +121,37 @@ func (m *Model) reject(p *pending, why string) {
 	if p.goal {
 		text = "/goal " + text
 	}
-	if current := m.composer.Value(); current != "" && p.goal {
-		m.composer.SetValue(current + "\n\n" + text)
-		m.status += " The goal is back below your draft; send the two apart."
+	current := m.composer.Value()
+	if (p.goal || strings.HasPrefix(strings.TrimSpace(current), "/")) && (current != "" || m.open != p.conversation) {
+		// Together the two would be one goal, or no goal.
+		m.held = append(m.held, heldText{p.conversation, text})
+		m.status += " Its text comes back when the input of its conversation is empty."
 		return
-	} else if current != "" {
+	}
+	if current != "" {
 		m.composer.SetValue(text + "\n" + current)
 	} else {
 		m.composer.SetValue(text)
 	}
 	m.status += " Text restored to the input."
+}
+
+// heldText is refused text that could not go back to the input yet.
+type heldText struct{ conversation, text string }
+
+// restoreHeld gives the oldest held text of the open conversation back to an
+// empty input.
+func (m *Model) restoreHeld() {
+	if m.composer.Value() != "" {
+		return
+	}
+	for i, held := range m.held {
+		if held.conversation == m.open {
+			m.composer.SetValue(held.text)
+			m.held = slices.Delete(m.held, i, i+1)
+			return
+		}
+	}
 }
 
 func (m *Model) afterAccepted(p *pending) tea.Cmd {

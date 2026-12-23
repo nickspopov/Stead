@@ -119,7 +119,9 @@ function explain(goal: Goal, running: boolean): string {
 function Card({ store, conversation, goal, anchor, now, onClose }: { store: ProfileStore; conversation: Conversation; goal: Goal; anchor: HTMLElement | null; now: number; onClose: () => void }) {
   const key = editKey(store, conversation.id);
   /** The goal as it was when the edit began; the edit is made from its text. */
-  const { from, text } = goalEdits.value[key] ?? { from: null, text: "" };
+  const kept = goalEdits.value[key];
+  const lost = kept && kept.from.id !== goal.id;
+  const { from, text } = kept && !lost ? kept : { from: null, text: "" };
   const edit = (from: Goal | null, text = "") => setGoalEdit(key, from && { from, text });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -149,7 +151,10 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
       edit(null);
       return;
     }
-    void run(() => editGoal(store, conversation.id, from, text), () => edit(null));
+    void run(() => editGoal(store, conversation.id, from, text), () => {
+      // The card may have been opened again and the text changed since.
+      if (goalEdits.value[key] === kept) edit(null);
+    });
   };
   const off = busy || !!block;
   return (
@@ -188,7 +193,7 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
           <Button disabled={off} tip={block || undefined} onClick={() => act("close", onClose)}>Close</Button>
         ) : (
           <>
-            <Button disabled={off} tip={block || undefined} onClick={() => (edit(goal, goal.text), setError(""))}>Edit</Button>
+            <Button disabled={off || lost} tip={block || (lost ? "Copy or discard the unsaved text first" : undefined)} onClick={() => (edit(goal, goal.text), setError(""))}>Edit</Button>
             {resumable(goal) && <Button disabled={off} tip={block || undefined} onClick={() => act("resume")}>Resume</Button>}
             {goal.state === "active" && <Button disabled={off} tip={block || undefined} onClick={() => act("pause")}>Pause</Button>}
             <Button disabled={off} tip={block || (conversation.active ? "The running turn goes on; Stop ends it" : undefined)} onClick={() => act("clear", onClose)}>Clear</Button>

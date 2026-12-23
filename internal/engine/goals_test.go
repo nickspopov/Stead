@@ -336,7 +336,7 @@ func TestCompleteIsForTheTextTheStepSaw(t *testing.T) {
 		t.Fatal(err)
 	}
 	complete := func(seen *harness.Goal) error {
-		_, err := e.harnessCapability(context.WithValue(ctx, goalSeenKey{}, seen), id, "goals.complete", json.RawMessage(`{"achieved":true}`))
+		_, err := e.harnessCapability(context.WithValue(ctx, goalSeenKey{}, &goalSeen{seen}), id, "goals.complete", json.RawMessage(`{"achieved":true}`))
 		return err
 	}
 	_, seen, err := e.goalPrompt(ctx, id)
@@ -355,12 +355,114 @@ func TestCompleteIsForTheTextTheStepSaw(t *testing.T) {
 	if err = complete(seen); err != nil {
 		t.Fatal(err)
 	}
-	// A goal set and reached within one step.
-	if _, err = e.createGoal(ctx, id, "a small thing", 0, true); err != nil {
+	// A goal set and reached within one step, with an edit of the owner between.
+	step := context.WithValue(ctx, goalSeenKey{}, &goalSeen{seen})
+	if goal, err = e.createGoal(step, id, "a small thing", 0, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = complete(seen); err != nil {
+	if err = e.EditOwnerGoal(ctx, id, goal.ID, GoalRevision("a small thing"), "a larger thing", nil); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = e.completeGoal(step, id, true); err == nil {
+		t.Fatal("reached with a text that the step has not seen")
+	}
+	if _, err = e.harnessCapability(step, id, "goals.get", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.completeGoal(step, id, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A claimed wake does not come back to life with the next Resume: one of the
+// two messages starts a run.
+func TestOnlyTheLatestResumeRuns(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, harnessTestProvider(func(context.Context, provider.Request) (provider.Result, error) { return goalText("a question"), nil }))
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	queue, err := tasks.Open(tasks.Config{Path: path, Engine: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { queue.Close() })
+	e.Tasks = queue
+	goal, err := e.createGoal(ctx, id, "a goal", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	first, err := queue.QueueItems(ctx, id)
+	if err != nil || len(first) != 1 {
+		t.Fatal(first, err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`UPDATE work SET status='running' WHERE id=?`, first[0].ID); err != nil { // claimed
+		t.Fatal(err)
+	}
+	if err = e.PauseOwnerGoal(ctx, id, goal.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	second, err := queue.QueueItems(ctx, id)
+	if err != nil || len(second) != 1 || second[0].ID == first[0].ID {
+		t.Fatal(second, err)
+	}
+	for i, item := range []tasks.QueuedWork{first[0], second[0]} {
+		if _, _, err = e.TryRespondInput(ctx, id, "task:"+item.ID, item.Prompt); err != nil {
+			t.Fatal(err)
+		}
+		if runs, err := e.Store.RecentRuns(ctx, id, 10); err != nil || len(runs) != i {
+			t.Fatal(i, runs, err)
+		}
+	}
+}
+
+// The request of a live run on its way is no unknown use: a pause can be taken
+// back. Once the run ends without an answer it is, and the clock stops.
+func TestBudgetWhileARequestIsOnItsWay(t *testing.T) {
+	ctx := context.Background()
+	var e *Engine
+	var id, goal string
+	e, id, _ = harnessTestEngine(t, harnessTestProvider(func(context.Context, provider.Request) (provider.Result, error) {
+		if err := e.PauseOwnerGoal(ctx, id, goal, nil); err != nil {
+			t.Error(err)
+		}
+		if view, err := e.GoalView(ctx, id); err != nil || view.Reason != GoalReasonOwner {
+			t.Errorf("%+v %v", view, err)
+		}
+		if err := e.ResumeOwnerGoal(ctx, id, goal, nil); err != nil {
+			t.Error("resume during a request:", err)
+		}
+		return provider.Result{}, errors.New("provider down")
+	}))
+	created, err := e.createGoal(ctx, id, "a goal", 100, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := tasks.Open(tasks.Config{Path: filepath.Join(t.TempDir(), "tasks.db"), Engine: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { queue.Close() })
+	e.Tasks, goal = queue, created.ID
+	if _, err = e.Respond(ctx, id, "go"); err == nil {
+		t.Fatal("the provider failed")
+	}
+	first, err := e.GoalView(ctx, id)
+	if err != nil || first.Reason != GoalReasonBudget {
+		t.Fatalf("%+v %v", first, err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if again, err := e.GoalView(ctx, id); err != nil || again.Elapsed != first.Elapsed {
+		t.Fatal(first.Elapsed, again.Elapsed, err)
 	}
 }
 

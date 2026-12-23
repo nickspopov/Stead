@@ -384,6 +384,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	failure := ""
 	defer func() {
 		if !finished {
+			if settleErr := e.settleGoalUsage(context.WithoutCancel(ctx), id); settleErr != nil {
+				err = errors.Join(err, settleErr)
+			}
 			status := "failed"
 			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, ErrResidentOff) {
 				status = "cancelled"
@@ -586,7 +589,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
 		}
-		goal, goalSeen, goalErr := e.goalPrompt(ctx, id)
+		goal, promptGoal, goalErr := e.goalPrompt(ctx, id)
+		seenGoal := &goalSeen{promptGoal}
 		if goalErr != nil {
 			return "", started, goalErr
 		}
@@ -874,7 +878,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
 				callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
 				callCtx = carryProjectInstructions(callCtx, ctx)
-				callCtx = context.WithValue(callCtx, goalSeenKey{}, goalSeen)
+				callCtx = context.WithValue(callCtx, goalSeenKey{}, seenGoal)
 				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
 				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
 				if slices.Contains(reflectionSignalMethods, method) {

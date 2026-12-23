@@ -209,6 +209,13 @@ export function Composer(props: ComposerProps) {
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
       const goal = "error" in result && result.error.details?.reason === "goal_active" ? result.error.details.goal_id : "";
       const refused = "error" in result ? !result.keep && result.error.message : result.receipt.status === "rejected" && (result.receipt.detail || "rejected");
+      if (current && base.goal && refused && !actions.has(key) && !receipts.draft(c, id).trim() && !receipts.replyFor(c, id)) {
+        // The conversation is not on screen: the goal waits there as its draft.
+        drop(key, base.requestID);
+        receipts.setDraft(c, id, receipts.typedText(base));
+        receipts.setReply(c, id, base.replyTo ?? null);
+        return;
+      }
       if (current && base.goal && refused && area.current && !area.current.value.trim() && !receipts.replyFor(c, id)) {
         // Nothing was sent: the goal is the saved draft again, with the question when another one is there.
         drop(key, base.requestID);

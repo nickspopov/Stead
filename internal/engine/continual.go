@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/nickspopov/stead/internal/harness"
@@ -29,6 +30,13 @@ type goalRuntime struct {
 
 // eventGoalResume is the source event of the message that resumes a goal.
 const eventGoalResume = "goal-resume"
+
+// goalWake is the latest resume request of a goal. It outlives the intent:
+// only its message, named by Source.ID, still starts a run.
+type goalWake struct {
+	GoalID string `json:"goalID"`
+	ID     string `json:"id"`
+}
 
 type goalResumeIntent struct {
 	ID         string `json:"id"`
@@ -123,7 +131,7 @@ func (e *Engine) requestGoalResume(ctx context.Context, id, goalID string, more 
 	if err != nil {
 		return err
 	}
-	if g.TokenBudget > 0 && (state.UsageUnknown || state.InFlight || g.TokensUsed >= g.TokenBudget) {
+	if e.goalOutOfBudget(id, g, state) {
 		return ErrGoalBudget
 	}
 	generation, err := e.ProcessGeneration(ctx, id)
@@ -136,7 +144,13 @@ func (e *Engine) requestGoalResume(ctx context.Context, id, goalID string, more 
 	}
 	state.Suspended = ""
 	state.ResumeIntent = &goalResumeIntent{ID: hex.EncodeToString(random[:]), Generation: generation}
-	return e.putGoalRuntime(ctx, id, g, state, more)
+	wake, err := json.Marshal(goalWake{GoalID: g.ID, ID: state.ResumeIntent.ID})
+	if err != nil {
+		return err
+	}
+	states := map[string]json.RawMessage{continualKey("goal-wake", id): wake}
+	maps.Copy(states, more)
+	return e.putGoalRuntime(ctx, id, g, state, states)
 }
 
 func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
@@ -158,6 +172,35 @@ func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
 	if state.Suspended == "" {
 		state.Suspended = "stopped"
 	}
+	return e.putGoalRuntime(ctx, id, g, state, nil)
+}
+
+// goalOutOfBudget reports a budget that forbids more work. The reservation of a
+// live run is a request on its way; any other one is unknown use. The caller
+// holds e.mu.
+func (e *Engine) goalOutOfBudget(id string, g *harness.Goal, state goalRuntime) bool {
+	s := e.sessions[id]
+	live := s != nil && s.cancel != nil
+	return g.TokenBudget > 0 && (state.UsageUnknown || state.InFlight && !live || g.TokensUsed >= g.TokenBudget)
+}
+
+// settleGoalUsage turns the reservation that an ended run left into unknown
+// use, as the next reservation would, so that a goal with a budget pauses now.
+func (e *Engine) settleGoalUsage(ctx context.Context, id string) error {
+	if e.Store == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, g, err := e.activeGoal(ctx, id)
+	if err != nil || g == nil || g.Status != "active" || g.TokenBudget == 0 {
+		return err
+	}
+	state, err := e.goalRuntime(ctx, id, g)
+	if err != nil || !state.InFlight || state.UsageUnknown {
+		return err
+	}
+	state.UsageUnknown = true
 	return e.putGoalRuntime(ctx, id, g, state, nil)
 }
 
@@ -448,6 +491,9 @@ func (e *Engine) RecoverContinual(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
+		if err = e.settleGoalUsage(ctx, id); err != nil {
+			return fmt.Errorf("continual: settle goal usage for %s: %w", id, err)
+		}
 		if err = e.recoverGoalResume(ctx, id); err != nil {
 			return fmt.Errorf("continual: recover explicit goal resume for %s: %w", id, err)
 		}
@@ -474,8 +520,8 @@ func (e *Engine) recoverGoalResume(ctx context.Context, id string) error {
 		key := "goal-resume:" + goal + ":" + intent.ID
 		// Only the owner's own action records a resume request; its turn answers
 		// locally like other local input. A run that stores the message checks
-		// that the goal named by Source.ID still waits for it.
-		_, err := e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: eventGoalResume, ID: goal})
+		// that this is still the latest request (goalWake).
+		_, err := e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: eventGoalResume, ID: intent.ID})
 		if err != nil && !errors.Is(err, tasks.ErrRecipientCancelled) {
 			return err
 		}
@@ -508,8 +554,6 @@ func (e *Engine) goalResumeRequest(ctx context.Context, id string) (goal string,
 		return "", nil, false, err
 	}
 	allowed = g != nil && g.ID == state.GoalID && g.Status == "active" && state.Suspended == "" && state.ResumeIntent.Generation == generation
-	if allowed && g.TokenBudget > 0 && (state.UsageUnknown || state.InFlight || g.TokensUsed >= g.TokenBudget) {
-		allowed = false
-	}
+	allowed = allowed && !e.goalOutOfBudget(id, g, state)
 	return state.GoalID, state.ResumeIntent, allowed, nil
 }

@@ -914,3 +914,35 @@ func TestGoalCommand(t *testing.T) {
 		t.Fatalf("a refused goal comes back as it was typed: %q", m.composer.Value())
 	}
 }
+
+// Refused text is never joined with another draft when one of them is a goal.
+func TestRefusedGoalIsKeptApart(t *testing.T) {
+	m, _ := newTestModel(t)
+	openLocalComposer(t, m)
+	for _, c := range []struct {
+		refused pending
+		draft   string
+		back    string
+	}{
+		{pending{text: "ship it", goal: true}, "an ordinary draft", "/goal ship it"},
+		{pending{text: "an ordinary message"}, "/goal ship it", "an ordinary message"},
+	} {
+		p := c.refused
+		p.requestID, p.kind, p.conversation = "r", localapi.CommandInputSubmit, localID
+		m.composer.SetValue(c.draft)
+		m.reject(&p, "Not accepted.")
+		if m.composer.Value() != c.draft {
+			t.Fatalf("mixed: %q", m.composer.Value())
+		}
+		m.composer.SetValue("x")
+		press(m, "backspace")
+		if m.composer.Value() != c.back || len(m.held) != 0 {
+			t.Fatalf("composer %q held %v", m.composer.Value(), m.held)
+		}
+	}
+	m.composer.Reset()
+	m.reject(&pending{requestID: "r", kind: localapi.CommandInputSubmit, conversation: slackID, text: "ship it", goal: true}, "Not accepted.")
+	if m.composer.Value() != "" || len(m.held) != 1 {
+		t.Fatalf("a goal came back in another conversation: %q", m.composer.Value())
+	}
+}

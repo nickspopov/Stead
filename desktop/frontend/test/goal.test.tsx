@@ -32,7 +32,7 @@ const { Composer } = await import("../src/composer/composer");
 const receipts = await import("../src/composer/receipts");
 const { parseGoal, goalWord } = await import("../src/composer/slash");
 const { sentFor, outbox } = await import("../src/composer/outbox");
-const { goalCard, goalTime, measures } = await import("../src/goal/state");
+const { goalCard, goalEdits, goalTime, measures } = await import("../src/goal/state");
 const { notice } = await import("../src/shell/notice");
 const { configureTranscriptAPI } = await import("../src/state/transcript");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
@@ -90,6 +90,7 @@ beforeEach(() => {
   answer = async (id) => ({ request_id: id, status: "accepted", work_id: `w-${id}` }) as Receipt;
   outbox.value = {};
   goalCard.value = null;
+  goalEdits.value = {};
   notice.value = null;
   activeProfileId.value = "default";
   home.value = { home: "/h", generation: 0 } as never;
@@ -334,4 +335,39 @@ test("an unsaved edit survives a closed card and a goal that is gone, and is fix
   expect(root.textContent).toContain("Newer");
   await press("Discard the text");
   expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
+});
+
+test("a save that ends after the card was opened again leaves the newer text", async () => {
+  await show(goal());
+  const open = () => act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());
+  const write = (text: string) => act(() => ((card()!.querySelector("textarea")!.value = text), void card()!.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }))));
+  await open();
+  await press("Edit", card()!);
+  await write("Ship it twice");
+  await act(() => button("Save", card()!)!.click());
+  await open();
+  await open();
+  await write("Ship it thrice");
+  await flush();
+  await flush();
+  expect(card()!.querySelector("textarea")!.value).toBe("Ship it thrice");
+  // The text belongs to its goal: a replacement does not offer it as its own.
+  await show(goal({ id: "g2", text: "Newer" }));
+  if (!card()) await open();
+  expect(card()!.querySelector("textarea")).toBeNull();
+  expect(button("Edit", card()!)!.disabled).toBe(true);
+  expect(root.querySelector("[data-probe=goal-lost-edit]")!.textContent).toContain("Ship it thrice");
+  await press("Discard the text");
+});
+
+test("a goal refused after its conversation left the screen is its saved draft", async () => {
+  await show();
+  let fail = () => {};
+  answer = () => new Promise((_, reject) => (fail = () => reject({ code: "conflict", message: "no", retryable: false })));
+  await say("/goal ship it");
+  await act(() => render(null, root));
+  fail();
+  await flush();
+  expect(receipts.draft(c, "c")).toBe("/goal ship it");
+  expect(sentFor("default/c")).toEqual([]);
 });

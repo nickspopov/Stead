@@ -176,6 +176,7 @@ type Model struct {
 	mem       memoryState
 
 	pending map[string]*pending
+	held    []heldText
 	order   []string
 	recent  []recentEvent
 }
@@ -231,7 +232,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case tea.KeyMsg:
-		return m, m.key(msg)
+		cmd := m.key(msg)
+		m.restoreHeld()
+		return m, cmd
 	case tickMsg:
 		return m, m.onTick()
 	case updateMsg:

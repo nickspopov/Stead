@@ -118,7 +118,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 	case "goals.create":
 		value, err = e.createGoal(ctx, id, a.Objective, a.TokenBudget, a.UserRequested)
 	case "goals.get":
-		value, err = view.GoalGet(ctx)
+		value, err = e.getGoal(ctx, id)
 	case "goals.complete":
 		value, err = e.completeGoal(ctx, id, a.Achieved)
 	case "goals.pause", "goals.resume":
