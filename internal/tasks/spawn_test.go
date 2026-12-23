@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -139,5 +140,30 @@ func TestSpawnNeverDiscardsAConversationWithWork(t *testing.T) {
 	}
 	if len(f.discarded) != 0 {
 		t.Fatalf("discarded %v", f.discarded)
+	}
+}
+
+// A worker can fail to read its receipt after its conversation was deleted.
+func TestLateReceiptFailureKeepsTheTombstone(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openAgentFake(t, func(c *Config) {
+		c.DeleteConversation = func(context.Context, string) error { return nil }
+	})
+	child, err := s.Spawn(ctx, "root", "child", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.claimLane(ctx, false)
+	if err != nil || w.conv != child.ID {
+		t.Fatalf("claimed %+v %v", w, err)
+	}
+	if err = s.Delete(ctx, "root", child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.deferReceipt(ctx, w, errors.New("synthetic")); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RequireActive(ctx, child.ID); !errors.Is(err, ErrRecipientCancelled) {
+		t.Fatalf("deleted child is active again: %v", err)
 	}
 }

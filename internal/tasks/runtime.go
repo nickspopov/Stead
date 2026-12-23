@@ -948,7 +948,7 @@ func (s *Service) deferReceipt(ctx context.Context, w work, cause error) error {
 	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='cancelling' THEN ? ELSE finished_ns END,status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'receipt_unknown' END,error=? WHERE id=? AND status IN ('running','cancelling')`, time.Now().UnixNano(), "engine receipt lookup failed: "+cause.Error(), w.id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='interrupted',error=? WHERE id=? AND status<>'cancelled'`, "engine receipt lookup failed: "+cause.Error(), w.conv); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='interrupted',error=? WHERE id=? AND status NOT IN ('cancelled','deleted')`, "engine receipt lookup failed: "+cause.Error(), w.conv); err != nil {
 		return err
 	}
 	return tx.Commit()
