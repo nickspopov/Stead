@@ -39,10 +39,14 @@ func TestAgentCountLimitIgnoresAgentsWithoutWork(t *testing.T) {
 		{"running", "running", "running", "", true},
 		{"answer awaited", "running", "awaiting_response", "", true},
 		{"waiting for its own work", "completed", "completed", "work", true},
+		{"running after an earlier input was settled", "completed", "running", "", true},
+		{"queued before a restart", "interrupted", "pending", "", true},
+		{"job due after it finished", "completed", "pending", "", true},
 		{"completed", "completed", "completed", "", false},
 		{"failed", "failed", "failed", "", false},
 		{"interrupted", "interrupted", "interrupted", "", false},
 		{"cancelled", "cancelled", "cancelled", "", false},
+		{"cancelled, turn ending", "cancelled", "cancelling", "", false},
 		{"deleted", "deleted", "", "", false},
 		{"queue stopped", "pending", "cancelled", "", false},
 		{"turn stopped", "running", "cancelled", "", false},
@@ -86,7 +90,7 @@ func TestFollowUpToAFinishedChildCountsAgain(t *testing.T) {
 		t.Fatalf("follow-up at the limit: %v", err)
 	}
 	s.cfg.MaxAgents = 2
-	if _, err = s.Spawn(ctx, "root", "third", "synthetic"); err == nil {
-		t.Fatal("the resumed child does not count")
+	if _, err = s.Spawn(ctx, "root", "third", "synthetic"); err == nil || err.Error() != "tasks: maximum agent count reached" {
+		t.Fatalf("the resumed child does not count: %v", err)
 	}
 }
