@@ -26,8 +26,8 @@ func validConversationState(id, key string, value json.RawMessage) error {
 }
 
 // CreateConversationWithState publishes a caller-supplied conversation ID and
-// its catalog entry atomically. The catalog remains the managed root's authority;
-// this method deliberately creates no model/kernel sidecar state.
+// its first state atomically: the catalog entry of a managed root, which stays
+// its authority, or the model settings of a subagent. It writes no other state.
 func (s *Store) CreateConversationWithState(ctx context.Context, id, key string, value json.RawMessage, background bool) error {
 	if err := validConversationState(id, key, value); err != nil {
 		return err

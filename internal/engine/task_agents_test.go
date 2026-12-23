@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -229,5 +231,78 @@ func TestObservedAgentActivityCountsPersistedToolResultsWithoutHistoryBody(t *te
 	}
 	if strings.Contains(string(raw), "private") {
 		t.Fatal("activity snapshot leaked history body")
+	}
+}
+
+// A refused or failed spawn leaves no conversation and no settings of one.
+func TestRefusedSpawnLeavesNothingInTheStore(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	e.Store = db
+	root, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(why string, spawn func() error) {
+		t.Helper()
+		before, err := e.Store.ListConversations(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = spawn(); err == nil {
+			t.Fatalf("%s: admitted", why)
+		}
+		after, err := e.Store.ListConversations(ctx)
+		if err != nil || !slices.Equal(before, after) {
+			t.Fatalf("%s: conversations %v -> %v %v", why, before, after, err)
+		}
+	}
+	parent := root
+	for _, name := range []string{"a", "b", "c", "d"} { // the default depth
+		child, err := e.Tasks.Spawn(ctx, parent, name, "synthetic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent = child.ID
+	}
+	unchanged("depth", func() error { _, err := e.Tasks.Spawn(ctx, parent, "deep", "no"); return err })
+
+	child, err := e.Tasks.Spawn(ctx, root, "parent", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate := e.ValidateModel
+	e.ValidateModel = func(context.Context, string, string, string) error {
+		return e.Tasks.Cancel(ctx, root, child.ID) // after the first check of the limits
+	}
+	unchanged("parent cancelled meanwhile", func() error { _, err := e.Tasks.Spawn(ctx, child.ID, "late", "no"); return err })
+	e.ValidateModel = validate
+
+	refuseState(t, path, "model/%")
+	unchanged("settings not written", func() error { _, err := e.Tasks.Spawn(ctx, root, "unset", "no"); return err })
+}
+
+// refuseState makes every write of a new state key matching like fail.
+func refuseState(t *testing.T, path, like string) (allow func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err = db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON state WHEN NEW.key LIKE '` + like + `' BEGIN SELECT RAISE(ABORT,'refused by the test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := db.Exec(`DROP TRIGGER refuse`); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -211,16 +213,29 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 		return "", tasks.AgentOptions{}, err
 	}
 	resolved := tasks.AgentOptions{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, WorkingDirectory: config.WorkingDirectory, Memory: options.Memory, CacheRetention: config.CacheRetention}
-	conversation, err := e.StartConversation(ctx)
-	if err != nil {
-		return "", tasks.AgentOptions{}, err
-	}
 	data, err := json.Marshal(resolved)
 	if err != nil {
 		return "", tasks.AgentOptions{}, err
 	}
-	if err = e.Store.PutState(ctx, "model/"+conversation, data); err != nil {
+	conversation, err := newConversationID()
+	if err != nil {
+		return "", tasks.AgentOptions{}, err
+	}
+	if err = e.Store.CreateConversationWithState(ctx, conversation, "model/"+conversation, data, false); err != nil {
 		return "", tasks.AgentOptions{}, err
 	}
 	return conversation, resolved, nil
+}
+
+// DiscardAgentConversation is tasks.AgentEngine: the conversation never ran.
+func (e *Engine) DiscardAgentConversation(ctx context.Context, id string) error {
+	return e.Store.PurgeConversation(ctx, id)
+}
+
+func newConversationID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
 }

@@ -176,6 +176,9 @@ const agentStatus = `CASE WHEN status='completed' AND deferred_work<>'' THEN 'wa
 // AgentEngine resolves and validates per-conversation model settings before work admission.
 type AgentEngine interface {
 	StartAgentConversation(context.Context, string, AgentOptions) (string, AgentOptions, error)
+	// DiscardAgentConversation removes a conversation it started whose child
+	// was not admitted.
+	DiscardAgentConversation(context.Context, string) error
 }
 type Admission struct {
 	ID          string `json:"id"`
@@ -474,12 +477,10 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if err != nil {
 		return Agent{}, err
 	}
-	var parentStatus string
-	if readErr := s.db.QueryRowContext(ctx, `SELECT status FROM agents WHERE id=?`, parentID).Scan(&parentStatus); readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
-		return Agent{}, readErr
-	}
-	if parentStatus == "cancelled" || parentStatus == "deleted" {
-		return Agent{}, errors.New("tasks: parent cancelled")
+	// Refuse before a conversation exists; the check that decides is the one
+	// in the transaction below.
+	if err = s.checkSpawn(ctx, s.db, parentID); err != nil {
+		return Agent{}, err
 	}
 	parentEpoch, err := s.epoch(ctx, parentID, 0)
 	if err != nil {
@@ -505,31 +506,21 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if options.Provider != "" {
 		model = options.Provider + "/" + options.Model
 	}
+	// Deferred before the rollback, so it runs once the transaction is over.
+	admitted := false
+	defer func() {
+		if !admitted {
+			s.discardUnadmitted(ctx, conv)
+		}
+	}()
 	a := Agent{ID: conv, ParentID: parentID, Name: name, Status: "pending", Model: model, Thinking: options.Thinking, Memory: options.Memory}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Agent{}, err
 	}
 	defer tx.Rollback()
-	var depth, count int
-	if err = tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent_id) AS (SELECT id,parent_id FROM agents WHERE id=? UNION ALL SELECT a.id,a.parent_id FROM agents a JOIN ancestors p ON a.id=p.parent_id) SELECT COUNT(*) FROM ancestors`, parentID).Scan(&depth); err != nil {
+	if err = s.checkSpawn(ctx, tx, parentID); err != nil {
 		return Agent{}, err
-	}
-	if depth >= s.cfg.MaxDepth {
-		return Agent{}, errors.New("tasks: maximum subagent depth reached")
-	}
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
-		return Agent{}, err
-	}
-	if count >= s.cfg.MaxAgents {
-		return Agent{}, errors.New("tasks: maximum agent count reached")
-	}
-	var parentCancelled int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id=? AND status IN ('cancelled','deleted')`, parentID).Scan(&parentCancelled); err != nil {
-		return Agent{}, err
-	}
-	if parentCancelled != 0 {
-		return Agent{}, errors.New("tasks: parent cancelled")
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO agents(id,parent_id,name,status,parent_destination,model,thinking,memory,parent_epoch) VALUES(?,?,?,'pending',?,?,?,?,?)`, conv, parentID, name, destination, model, options.Thinking, options.Memory, parentEpoch); err != nil {
 		return Agent{}, err
@@ -537,7 +528,52 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	if _, err = tx.ExecContext(ctx, `INSERT INTO work(id,sender_id,conversation_id,prompt,status,scheduled_ns,created_ns,notify_parent,source) VALUES(?,?,?,?,'pending',?,?,1,?)`, id(), parentID, conv, prompt, time.Now().UnixNano(), time.Now().UnixNano(), encodeSource(source)); err != nil {
 		return Agent{}, err
 	}
-	return a, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return Agent{}, err
+	}
+	admitted = true
+	return a, nil
+}
+
+// checkSpawn refuses a new child of parentID beyond the limits or under a
+// cancelled parent.
+func (s *Service) checkSpawn(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, parentID string) error {
+	var depth, count, parentCancelled int
+	if err := q.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent_id) AS (SELECT id,parent_id FROM agents WHERE id=? UNION ALL SELECT a.id,a.parent_id FROM agents a JOIN ancestors p ON a.id=p.parent_id) SELECT COUNT(*) FROM ancestors`, parentID).Scan(&depth); err != nil {
+		return err
+	}
+	if depth >= s.cfg.MaxDepth {
+		return errors.New("tasks: maximum subagent depth reached")
+	}
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
+		return err
+	}
+	if count >= s.cfg.MaxAgents {
+		return errors.New("tasks: maximum agent count reached")
+	}
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE id=? AND status IN ('cancelled','deleted')`, parentID).Scan(&parentCancelled); err != nil {
+		return err
+	}
+	if parentCancelled != 0 {
+		return errors.New("tasks: parent cancelled")
+	}
+	return nil
+}
+
+// discardUnadmitted removes the conversation of a spawn that failed. A failed
+// commit can still have admitted the child, so it stays unless the child is
+// known not to exist.
+func (s *Service) discardUnadmitted(ctx context.Context, conversation string) {
+	ctx = context.WithoutCancel(ctx)
+	_, child, err := s.Parent(ctx, conversation)
+	if engine, ok := s.cfg.Engine.(AgentEngine); ok && err == nil && !child {
+		err = engine.DiscardAgentConversation(ctx, conversation)
+	}
+	if err != nil {
+		s.report(fmt.Errorf("tasks: conversation %s of a refused subagent remains: %w", conversation, err))
+	}
 }
 
 func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, text string) (Admission, error) {
