@@ -374,7 +374,8 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func newID() (string, error) {
+// NewID returns a new random ID, the form of every conversation ID.
+func NewID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -383,7 +384,7 @@ func newID() (string, error) {
 }
 
 func (s *Store) CreateConversation(ctx context.Context) (string, error) {
-	id, err := newID()
+	id, err := NewID()
 	if err != nil {
 		return "", fmt.Errorf("conversation ID: %w", err)
 	}
@@ -566,7 +567,7 @@ func (s *Store) startRun(ctx context.Context, conversationID string, message Mes
 	if err := validMessage(message); err != nil {
 		return "", 0, err
 	}
-	id, err := newID()
+	id, err := NewID()
 	if err != nil {
 		return "", 0, fmt.Errorf("run ID: %w", err)
 	}

@@ -234,7 +234,7 @@ func TestObservedAgentActivityCountsPersistedToolResultsWithoutHistoryBody(t *te
 	}
 }
 
-// A refused or failed spawn leaves no conversation and no settings of one.
+// A refused or failed spawn leaves no conversation.
 func TestRefusedSpawnLeavesNothingInTheStore(t *testing.T) {
 	ctx := context.Background()
 	e := taskEngine(t)
@@ -286,6 +286,25 @@ func TestRefusedSpawnLeavesNothingInTheStore(t *testing.T) {
 
 	refuseState(t, path, "model/%")
 	unchanged("settings not written", func() error { _, err := e.Tasks.Spawn(ctx, root, "unset", "no"); return err })
+}
+
+// A provisional conversation someone wrote to is not discarded.
+func TestDiscardKeepsAUsedConversation(t *testing.T) {
+	ctx := context.Background()
+	e := taskEngine(t)
+	id, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.Append(ctx, id, store.Message{Role: "user", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.DiscardAgentConversation(ctx, id); !errors.Is(err, store.ErrInvalidState) {
+		t.Fatalf("discard %v", err)
+	}
+	if rows, err := e.Store.Messages(ctx, id); err != nil || len(rows) != 1 {
+		t.Fatalf("messages %+v %v", rows, err)
+	}
 }
 
 // refuseState makes every write of a new state key matching like fail.

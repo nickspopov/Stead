@@ -941,7 +941,7 @@ func TestRefusedReflectorLeavesNoRecord(t *testing.T) {
 func TestReflectionRecordedWithoutChildIsSettled(t *testing.T) {
 	f := newReflectionFixture(t)
 	f.turn("first")
-	if err := f.e.writeContinual(context.Background(), reflectionRunKey, reflectionRun{ID: "crashed", Conversation: f.root, Child: "never-admitted", Status: "running"}); err != nil {
+	if err := f.e.recordReflector(context.Background(), reflectionRun{ID: "crashed", Conversation: f.root, Child: "never-admitted", Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.call(f.root, "reflection.settings", map[string]any{}); err != nil {
@@ -1018,7 +1018,7 @@ func TestReflectionCleanupDuringDeleteOfGoalChild(t *testing.T) {
 	defer stop()
 	deleted := make(chan error, 1)
 	go func() { deleted <- f.e.Tasks.Delete(deleteCtx, f.root, busy.ID) }()
-	reviewWait(t, func() bool { return f.e.Tasks.RequireActive(ctx, busy.ID) != nil })
+	reviewWait(t, func() bool { return errors.Is(f.e.Tasks.RequireActive(ctx, busy.ID), tasks.ErrRecipientCancelled) })
 	if err = f.e.writeContinual(ctx, reflectionCleanupKey, []reflectionCleanup{{Conversation: f.root, Child: finished.ID}}); err != nil {
 		t.Fatal(err)
 	}

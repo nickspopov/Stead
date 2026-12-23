@@ -566,12 +566,13 @@ func (s *Service) checkSpawn(ctx context.Context, q interface {
 }
 
 // discardUnadmitted removes the conversation of a spawn that failed. A failed
-// commit can still have admitted the child, so it stays unless the child is
-// known not to exist.
+// commit can still have admitted the child, and until then anyone could write
+// to the conversation, so it stays unless neither a child nor work exists.
 func (s *Service) discardUnadmitted(ctx context.Context, conversation string) {
 	ctx = context.WithoutCancel(ctx)
-	_, child, err := s.Parent(ctx, conversation)
-	if engine, ok := s.cfg.Engine.(AgentEngine); ok && err == nil && !child {
+	var used bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id=?) OR EXISTS(SELECT 1 FROM work WHERE conversation_id=?)`, conversation, conversation).Scan(&used)
+	if engine, ok := s.cfg.Engine.(AgentEngine); ok && err == nil && !used {
 		err = engine.DiscardAgentConversation(ctx, conversation)
 	}
 	if err != nil {

@@ -3,7 +3,10 @@ package tasks
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 // agentFake is a fake engine whose conversations can be discarded. created
@@ -43,19 +46,20 @@ func TestRefusedSpawnCreatesNoConversation(t *testing.T) {
 	refused := func(parent, why string) {
 		t.Helper()
 		before := f.seq
-		if _, err := s.Spawn(ctx, parent, "refused", "no"); err == nil || f.seq != before {
+		if _, err := s.Spawn(ctx, parent, "refused", "no"); err == nil || !strings.Contains(err.Error(), why) || f.seq != before {
 			t.Fatalf("%s: error %v, conversations created %d", why, err, f.seq-before)
 		}
 	}
-	refused(child.ID, "depth")
+	refused(child.ID, "maximum subagent depth")
+	s.cfg.MaxDepth = 2
 	if err = s.Cancel(ctx, "root", child.ID); err != nil {
 		t.Fatal(err)
 	}
-	refused(child.ID, "cancelled parent")
+	refused(child.ID, "parent cancelled")
 	if _, err = s.Spawn(ctx, "root", "second", "synthetic"); err != nil {
 		t.Fatal(err)
 	}
-	refused("root", "count")
+	refused("root", "maximum agent count")
 	if len(f.discarded) != 0 {
 		t.Fatalf("discarded %v", f.discarded)
 	}
@@ -113,6 +117,26 @@ func TestSpawnNeverDiscardsAnAdmittedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.discardUnadmitted(context.Background(), child.ID)
+	if len(f.discarded) != 0 {
+		t.Fatalf("discarded %v", f.discarded)
+	}
+}
+
+// Until its child is admitted a conversation is listed like any other. Input
+// that reached it meanwhile keeps it.
+func TestSpawnNeverDiscardsAConversationWithWork(t *testing.T) {
+	s, f := openAgentFake(t, func(*Config) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.created = func(id string) {
+		if _, err := s.Enqueue(ctx, id, "owner", "hello", store.Source{}); err != nil {
+			t.Error(err)
+		}
+		cancel()
+	}
+	if _, err := s.Spawn(ctx, "root", "late", "synthetic"); err == nil {
+		t.Fatal("admitted")
+	}
 	if len(f.discarded) != 0 {
 		t.Fatalf("discarded %v", f.discarded)
 	}

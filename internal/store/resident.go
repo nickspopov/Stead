@@ -184,7 +184,7 @@ func (s *Store) CreateResidentWithState(ctx context.Context, id, key string, val
 
 // CreateResident creates a Resident with default settings and no catalog entry.
 func (s *Store) CreateResident(ctx context.Context) (string, error) {
-	id, err := newID()
+	id, err := NewID()
 	if err != nil {
 		return "", fmt.Errorf("resident ID: %w", err)
 	}

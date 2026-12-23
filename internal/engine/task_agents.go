@@ -2,12 +2,11 @@ package engine
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -219,7 +218,7 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	}
 	conversation := options.ID
 	if conversation == "" {
-		if conversation, err = newConversationID(); err != nil {
+		if conversation, err = store.NewID(); err != nil {
 			return "", tasks.AgentOptions{}, err
 		}
 	}
@@ -229,15 +228,8 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	return conversation, resolved, nil
 }
 
-// DiscardAgentConversation is tasks.AgentEngine: the conversation never ran.
+// DiscardAgentConversation is tasks.AgentEngine. The conversation was listed
+// as a root until its child was refused; if it was written to, it stays.
 func (e *Engine) DiscardAgentConversation(ctx context.Context, id string) error {
-	return e.Store.PurgeConversation(ctx, id)
-}
-
-func newConversationID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
+	return e.Store.DiscardConversation(ctx, id)
 }

@@ -204,6 +204,32 @@ func (s *Store) PurgeConversation(ctx context.Context, id string) error {
 	return nil
 }
 
+// DiscardConversation purges a conversation nobody has used yet. One with a
+// message or a run stays, with ErrInvalidState.
+func (s *Store) DiscardConversation(ctx context.Context, id string) error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("discard conversation: %w", err)
+	}
+	defer tx.Rollback()
+	var used bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id=?) OR EXISTS(SELECT 1 FROM runs WHERE conversation_id=?)", id, id).Scan(&used); err != nil {
+		return fmt.Errorf("discard conversation: %w", err)
+	}
+	if used {
+		return fmt.Errorf("conversation %q is in use: %w", id, ErrInvalidState)
+	}
+	if err = purgeConversation(ctx, tx, id, ""); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("discard conversation: %w", err)
+	}
+	return nil
+}
+
 func purgeConversation(ctx context.Context, tx *sql.Tx, id, protectedKey string) error {
 	var err error
 	if err = conversationExists(ctx, tx, id); err != nil {

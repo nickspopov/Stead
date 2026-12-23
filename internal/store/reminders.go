@@ -102,7 +102,7 @@ func (s *Store) FindReminder(ctx context.Context, conversation, text string, at 
 // CreateReminder adds a waiting reminder due at at, or answers the one it
 // repeats (created false).
 func (s *Store) CreateReminder(ctx context.Context, conversation, text string, at time.Time) (r Reminder, created bool, err error) {
-	id, err := newID()
+	id, err := NewID()
 	if err != nil {
 		return Reminder{}, false, err
 	}

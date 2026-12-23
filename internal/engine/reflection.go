@@ -336,7 +336,7 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 	}
 	brief := fmt.Sprintf(reflectionBrief, id, shortID(id))
 	brief += "\n\n" + strings.Join(header, "\n") + "\n\nTranscript (JSON lines {id, role, text}):\n" + strings.Join(slices[0].Lines, "\n")
-	if run.Child, err = newConversationID(); err != nil {
+	if run.Child, err = store.NewID(); err != nil {
 		return reflectionRun{}, err
 	}
 	if err = e.recordReflector(ctx, run); err != nil {
