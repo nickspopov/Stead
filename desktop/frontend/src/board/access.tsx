@@ -12,7 +12,7 @@ const modeLabel = { read: "Read only", "read-write": "Read and write" };
 const accessLabel = (f: BoardFolder) => `${modeLabel[f.mode]}: ${f.media ? "text, pictures, video and audio" : "text files only"}`;
 const folderName = (folder: string) => folder.slice(folder.lastIndexOf("/") + 1) || folder;
 
-/** The caveats are in the README, "Files in a board"; the dialog says the one thing that decides. */
+/** The caveats are in docs/boards.md, "Files in a board"; the dialog says the one thing that decides. */
 function Meaning({ shown, before }: { shown: BoardFolder; before?: BoardFolder }) {
   const write = shown.mode === "read-write";
   const same = before?.folder === shown.folder ? before : undefined;

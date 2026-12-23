@@ -292,7 +292,7 @@ async function run() {
     await openPanel(panel);
     await quiet();
   }
-  const file = params.get("memory");
+  const file = params.get("memory") ?? scenario.memoryFile;
   if (file) {
     setSection("memory");
     await openMemoryFile(profileStore(profileId), file);

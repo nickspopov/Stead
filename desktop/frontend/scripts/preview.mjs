@@ -102,7 +102,7 @@ function serve(out) {
 }
 
 function launch(profile) {
-  const chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "about:blank"], {
+  const chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", "--hide-scrollbars", "--disable-features=IsolateSandboxedIframes", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "about:blank"], {
     stdio: ["ignore", "ignore", "pipe"],
   });
   const ws = new Promise((ok, fail) => {

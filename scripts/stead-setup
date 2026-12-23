@@ -112,7 +112,7 @@ def read_host(root):
     if not os.path.lexists(path):
         if profiles(root) or (root / "config.json").exists():
             raise Stop(f"{root} holds an agent that no installer made (it has no host.json). Your agents and settings were not changed. "
-                       "See \"Several agents\" in README.md to put it under a host, then run the installer again.")
+                       "See \"Several agents\" in docs/configuration.md to put it under a host, then run the installer again.")
         return None
     try:
         config = json.loads(path.read_text())

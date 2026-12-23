@@ -27,7 +27,7 @@ fail() {
 }
 
 check_system() {
-  [ "$(uname -s)" = Darwin ] || fail "this installer is for macOS. For Linux see \"Headless Linux\" in README.md."
+  [ "$(uname -s)" = Darwin ] || fail "this installer is for macOS. For Linux see docs/linux.md in the repository."
   # uname reports x86_64 on Apple silicon in a Rosetta terminal; this does not.
   [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] || fail "Stead needs a Mac with Apple silicon; this one has an Intel processor."
   local major
