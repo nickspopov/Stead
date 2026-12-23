@@ -323,6 +323,7 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	if cfg.NoCompaction {
 		return 0, errors.New("the Resident needs a context that Stead folds; this model's provider keeps its own")
 	}
+	settings = fitTail(settings, cfg)
 	unlock := m.lock(id)
 	p, err := m.loadProjection(ctx, id)
 	if err == nil {
@@ -384,6 +385,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if cfg.NoCompaction {
 		return Assembly{}, errors.New("the Resident needs a context that Stead folds; this model's provider keeps its own")
 	}
+	settings = fitTail(settings, cfg)
 	head, err := m.memory.Revision(ctx)
 	if err != nil {
 		return Assembly{}, fmt.Errorf("committed memory: %w", err)
