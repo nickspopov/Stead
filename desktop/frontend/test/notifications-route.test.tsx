@@ -375,3 +375,76 @@ test("on a phone the start screen of an empty agent does not cover the list of t
   t.switchProfile("juniper");
   expect(t.startOpen.value).toBe(false);
 });
+
+const failing = () => (lists.atlas = lists.atlas.map((c) => (c.id === "a2" ? { ...c, attention: { failed_run: "r9" } } : c)));
+const envelopes = {
+  connected: { generation: 1, state: "connected" },
+  resync: { generation: 1, event: { seq: 1, cursor: "1", kind: "resync", payload: {} } },
+};
+
+test.each([
+  ["connected", "quiet"],
+  ["resync", "quiet"],
+  ["connected", "failed"],
+  ["resync", "failed"],
+  ["connected", "unreadable"],
+] as const)("%s during the first read: the read after it decides about the last conversation (%s)", async (kind, then) => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify(last("atlas", "a2")));
+  const seen = vi.fn(() => Promise.resolve({ generation: 1, profile_id: "atlas", data: {} }));
+  window.go.main.App.Seen = seen;
+  const read = window.go.main.App.Conversations;
+  let first!: () => void;
+  let atlas = 0;
+  window.go.main.App.Conversations = (p, ...rest) => {
+    if (p !== "atlas") return read(p, ...rest);
+    const old = structuredClone(lists.atlas);
+    if (++atlas === 1) return new Promise((r) => (first = () => r({ generation: 1, profile_id: "atlas", data: { conversations: old } })));
+    return then === "unreadable" ? Promise.reject(JSON.stringify({ code: "invalid_request", message: "no", retryable: false })) : read(p, ...rest);
+  };
+  const mounting = load();
+  await until(() => first);
+  const { onEnvelope } = await import("../src/shell/data");
+  onEnvelope(envelopes[kind] as never);
+  if (then === "failed") failing();
+  first();
+  const t = await mounting;
+  await until(() => t.listsLoaded.value.includes("1/atlas"));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(t.activeStore.value.selected.value).toBe(then === "quiet" ? "a2" : null);
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test("switching to an agent whose last conversation the read after its run missed shows the start screen", async () => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify(last("juniper", "j2")));
+  const seen = vi.fn(() => Promise.resolve({ generation: 1, profile_id: "juniper", data: {} }));
+  const t = await load();
+  window.go.main.App.Seen = seen;
+  await until(() => t.profileStore("juniper").conversations.value.length);
+  let release!: () => void;
+  let pass = 0;
+  const answer = (conversations: Conversation[], next_cursor?: string) => ({ generation: 1, profile_id: "juniper", data: { conversations, next_cursor } });
+  const [j1, j2] = lists.juniper;
+  window.go.main.App.Conversations = async (_p, _o, _l, cursor) => {
+    if (cursor) return answer([]);
+    if (++pass === 1) return answer([j1], "p2");
+    await new Promise<void>((r) => (release = r));
+    return answer([{ ...j2, attention: { failed_run: "r9" } }, j1]);
+  };
+  finished(t, "j2");
+  await until(() => release);
+  t.switchProfile("juniper");
+  release();
+  await until(() => t.activeStore.value.conversations.value[0].attention?.failed_run);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(t.activeStore.value.selected.value).toBeNull();
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test("a job that went well does not cost an agent its last conversation", async () => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify(last("juniper", "j2")));
+  const t = await load();
+  await until(() => t.profileStore("juniper").conversations.value.length);
+  t.onEnvelope({ generation: 1, profile_id: "juniper", event: { seq: 1, cursor: "1", profile_id: "juniper", conversation_id: "j2", kind: "job.occurred", payload: { status: "completed" } } } as never);
+  t.switchProfile("juniper");
+  expect(t.activeStore.value.selected.value).toBe("j2");
+});

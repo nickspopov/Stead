@@ -8,7 +8,7 @@ import { panelStack } from "../panel/state";
 import { prefs } from "../state/prefs";
 import { activeProfileId, connection, home, profileStore } from "../state/profile";
 import type { IconName } from "../ui/icons";
-import { conversationTitle, invalidateList } from "./data";
+import { conversationTitle, invalidateList, listChanged } from "./data";
 
 /** The destinations under the agent tile (spec §2), in ⌘1–⌘4 order. */
 export const sections = [
@@ -142,14 +142,7 @@ export function handleEnvelope(envelope: Envelope): void {
     return;
   }
   const profileId = event.profile_id;
-  const inv = event.kind === "snapshot.invalidate" ? (event.payload as { reason?: string; sections?: string[] } | undefined) : undefined;
-  if (
-    event.kind === "run.started" ||
-    event.kind === "run.finished" ||
-    event.kind === "resident.reply" ||
-    event.kind === "job.occurred" ||
-    (inv && (inv.reason === "background_enabled" || !inv.sections?.length || inv.sections.includes("conversations")))
-  ) {
+  if (listChanged(envelope)) {
     invalidateList(profileStore(profileId), event.conversation_id, event.kind === "run.started" ? true : event.kind === "run.finished" ? false : undefined);
   }
   if (!event.conversation_id) {

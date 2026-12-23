@@ -53,18 +53,13 @@ interface Pass {
   next?: Promise<Pass>;
 }
 const passes = new WeakMap<ProfileStore, Pass>();
-/**
- * The conversations whose row may be older than what has happened to them, "" for all: an event stays here
- * until a read that began after it has succeeded.
- */
-const outdated = new WeakMap<ProfileStore, Set<string>>();
-
-function markOutdated(store: ProfileStore, conversationId = ""): void {
-  outdated.set(store, new Set(outdated.get(store)).add(conversationId));
-}
+/** The conversations whose row a read brought and no event has overtaken since that read began. Any other row may be old. */
+const fresh = new WeakMap<ProfileStore, Set<string>>();
 
 /** Listed conversations that the last read did not bring. */
 const missed = new WeakMap<ProfileStore, ReadonlySet<string>>();
+/** Stores whose first list waited for one more read before it was shown as loaded. */
+const waited = new WeakSet<ProfileStore>();
 
 function begin(store: ProfileStore): Pass {
   const active = passes.get(store);
@@ -81,7 +76,11 @@ const following = (store: ProfileStore, pass: Pass) => (pass.next ??= pass.outco
 
 /** invalidateList: a live event changed this conversation (runs: its run started or ended), or any when none is named; a read on its way may not know. */
 export function invalidateList(store: ProfileStore, conversationId = "", runs?: boolean): void {
-  markOutdated(store, conversationId);
+  if (conversationId) {
+    fresh.get(store)?.delete(conversationId);
+  } else {
+    fresh.delete(store);
+  }
   const pass = passes.get(store);
   if (pass) {
     pass.touched.set(conversationId, runs ?? pass.touched.get(conversationId));
@@ -148,7 +147,7 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     const earlier = missed.get(store);
     const missing = pages > 1 || touched.size ? before.filter((c) => !rows.has(c.id) && (touched.has(c.id) || !earlier?.has(c.id))) : [];
     missed.set(store, new Set(missing.map((c) => c.id)));
-    outdated.set(store, new Set(touched.keys()));
+    fresh.set(store, new Set([...rows.keys()].filter((id) => !live(id))));
     const partial = overlap || touched.size > 0 || missing.length > 0;
     // What the events said of runs is newer than a row that stays, and than the read of a live one.
     const runs = running.value[store.profileId] ?? [];
@@ -168,6 +167,12 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     } else if (overlap && !pass?.next) {
       retryLater(listRetries, store, (s) => void refreshList(s));
     }
+    if (touched.has("") && store === activeStore.value && !restored.has(listKey(store)) && !waited.has(store)) {
+      // The stream often connects during the first read, which makes every row uncertain. The page stays as
+      // empty as before the read for the one that follows, rather than forget the last conversation.
+      waited.add(store);
+      return "partial";
+    }
     restoreSelection(store);
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
@@ -176,6 +181,10 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     return partial ? "partial" : "whole";
   } catch (err) {
     report(store, err);
+    if (waited.has(store) && isCurrent(store) && !listsLoaded.value.includes(listKey(store))) {
+      restoreSelection(store);
+      listsLoaded.value = [...listsLoaded.value, listKey(store)];
+    }
     // An event asked for this read and may be the last one for long: what another device changed would stay unknown.
     if (transient.has((err as ApiError).code)) {
       retryLater(listRetries, store, (s) => void refreshList(s));
@@ -188,8 +197,8 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
  * restoreSelection selects the conversation the owner had last, once per agent and
  * connection: when its list is first there while the agent is on screen. After that the
  * start screen is his, and nothing takes him away from it. Another agent's list is read
- * for its attention only. A row that an event has overtaken is not restored: it may need
- * the owner, and selecting it would count as seen.
+ * for its attention only. Only a fresh row is restored: another one may need the owner by
+ * now, and selecting it would count as seen.
  */
 function restoreSelection(store: ProfileStore): void {
   if (store !== activeStore.value || restored.has(listKey(store))) {
@@ -198,9 +207,8 @@ function restoreSelection(store: ProfileStore): void {
   restored.add(listKey(store));
   const conversations = store.conversations.value;
   const last = lastSelected[homeScope(store.profileId)];
-  const old = outdated.get(store);
   // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
-  if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !old?.has("") && !old?.has(last) && !unseen(store.profileId, last)) {
+  if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && fresh.get(store)?.has(last) && !unseen(store.profileId, last)) {
     store.selected.value = last;
   }
   // An empty list has nothing to choose from.
@@ -580,7 +588,8 @@ export function switchProfile(id: string): void {
   void refreshList(activeStore.value);
 }
 
-function listChanged(envelope: Envelope): boolean {
+/** listChanged: the event changes a row of the list, which is then read again. */
+export function listChanged(envelope: Envelope): boolean {
   const event = envelope.event;
   switch (event?.kind) {
     case "run.started":
@@ -623,8 +632,8 @@ export function onEnvelope(envelope: Envelope): void {
     return;
   }
   if (envelope.state === "connected" || envelope.event?.kind === "resync") {
-    // Events were missed; what was read before may be old for every agent.
-    profiles.value.forEach((p) => markOutdated(profileStore(p.id)));
+    // Events were missed; what was read before, or is being read, may be old for every agent.
+    profiles.value.forEach((p) => invalidateList(profileStore(p.id)));
   }
   if (envelope.state === "connected") {
     void loadHome();
