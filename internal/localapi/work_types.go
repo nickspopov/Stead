@@ -46,6 +46,8 @@ type QueueItem struct {
 	Mode      string      `json:"mode"`
 	Preview   BoundedText `json:"preview"`
 	CreatedAt time.Time   `json:"created_at"`
+	// Goal: the input sets the conversation's goal once it starts.
+	Goal bool `json:"goal,omitempty"`
 }
 
 // ProfileWork is GET /work: the subagents of the Now view, grouped by root.

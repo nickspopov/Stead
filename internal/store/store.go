@@ -51,6 +51,9 @@ type Message struct {
 	// Reply is Source.ReplyTo resolved when the row is read for a model
 	// request; nil without one or when it no longer resolves.
 	Reply *ReplyTarget `json:"-"`
+	// States are state values written in the transaction that stores the row,
+	// for a record that must not exist without it; never read back.
+	States map[string]json.RawMessage `json:"-"`
 }
 
 // Source records who or what produced a history row (kinds in
@@ -93,6 +96,11 @@ type Source struct {
 	// before this owner message, set when the row is stored. Like
 	// VoiceContext, only model requests show it.
 	ReminderNote string `json:"reminder_note,omitempty"`
+	// Goal marks an owner input whose text is the conversation's new goal;
+	// GoalReplaces is the unfinished goal it takes the place of, if any. The
+	// goal is created when the row is stored (Message.States).
+	Goal         bool   `json:"goal,omitempty"`
+	GoalReplaces string `json:"goal_replaces,omitempty"`
 }
 
 type Store struct {
@@ -441,6 +449,9 @@ func insertMessage(ctx context.Context, tx *sql.Tx, conversationID string, m Mes
 	}
 	if m.RunID != "" {
 		runID = m.RunID
+	}
+	if err := putStatesTx(ctx, tx, m.States); err != nil {
+		return 0, err
 	}
 	if m.Role == "user" && m.Source.Kind == "owner" && m.Source.Event == "" {
 		note, err := takeReminderNote(ctx, tx, conversationID, m.Source.ReminderID)

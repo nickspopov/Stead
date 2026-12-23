@@ -186,6 +186,8 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 		receipt, err = s.pin(ctx, command, payload)
 	case localapi.CommandReminderDone, localapi.CommandReminderSnooze:
 		receipt, err = s.answerReminder(ctx, command, payload)
+	case localapi.CommandGoalEdit, localapi.CommandGoalPause, localapi.CommandGoalResume, localapi.CommandGoalClear, localapi.CommandGoalClose:
+		receipt, err = s.goalCommand(ctx, command, payload)
 	case localapi.CommandReminderKickOff:
 		receipt, err = s.kickOffReminder(ctx, command, payload)
 	default:

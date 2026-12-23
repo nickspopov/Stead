@@ -121,7 +121,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
 			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
-			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders"},
+			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders", "goal"},
 	}
 	if s.State != nil {
 		info.State = s.State()
@@ -375,6 +375,9 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 	if err = s.withReminders(ctx, "", listed...); err != nil {
 		return err
 	}
+	if err = s.withGoals(ctx, listed...); err != nil {
+		return err
+	}
 	if err = s.withAttention(ctx, "", listed...); err != nil {
 		return err
 	}
@@ -591,7 +594,7 @@ func row(m store.MessageView, kind string, text *localapi.BoundedText, step *loc
 	r := localapi.Row{ID: m.ID, Kind: kind, Text: text, Step: step, CreatedAt: nsTime(m.CreatedNS), RunID: m.RunID}
 	if m.Source != nil {
 		s := m.Source
-		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID, OriginRequestID: s.OriginRequestID, ReplyTo: s.ReplyTo}
+		r.Source = &localapi.Source{Kind: s.Kind, Via: s.Via, ID: s.ID, Name: s.Name, Relation: s.Relation, Event: s.Event, JobKind: s.JobKind, Status: s.Status, Update: s.Update, WorkID: s.WorkID, RequestID: s.RequestID, OriginRequestID: s.OriginRequestID, ReplyTo: s.ReplyTo, Goal: s.Goal}
 	}
 	return r
 }
@@ -669,6 +672,9 @@ func (s *server) snapshot(w http.ResponseWriter, r *http.Request) error {
 	}
 	snapshot := localapi.Snapshot{Version: version, Conversation: s.project(ctx, view, origin, catalog)}
 	if err = s.withReminders(ctx, id, &snapshot.Conversation); err != nil {
+		return err
+	}
+	if err = s.withGoals(ctx, &snapshot.Conversation); err != nil {
 		return err
 	}
 	if err = s.withAttention(ctx, id, &snapshot.Conversation); err != nil {

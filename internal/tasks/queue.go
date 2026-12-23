@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/nickspopov/stead/internal/store"
 )
 
 // QueueCounts reports admitted work for a conversation that has not started,
@@ -19,11 +21,12 @@ type QueuedWork struct {
 	Mode      string
 	Prompt    string
 	CreatedNS int64
+	Source    store.Source
 }
 
 // QueueItems lists the rows QueueCounts counts, oldest first.
 func (s *Service) QueueItems(ctx context.Context, conversation string) ([]QueuedWork, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,delivery_mode,prompt,created_ns FROM work WHERE conversation_id=? AND status IN ('pending','receipt_unknown') ORDER BY created_ns,id`, conversation)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,delivery_mode,prompt,created_ns,source FROM work WHERE conversation_id=? AND status IN ('pending','receipt_unknown') ORDER BY created_ns,id`, conversation)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +34,11 @@ func (s *Service) QueueItems(ctx context.Context, conversation string) ([]Queued
 	items := []QueuedWork{}
 	for rows.Next() {
 		var item QueuedWork
-		if err = rows.Scan(&item.ID, &item.Mode, &item.Prompt, &item.CreatedNS); err != nil {
+		var raw string
+		if err = rows.Scan(&item.ID, &item.Mode, &item.Prompt, &item.CreatedNS, &raw); err != nil {
+			return nil, err
+		}
+		if item.Source, err = rowSource(item.ID, raw); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

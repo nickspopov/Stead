@@ -27,7 +27,11 @@ func (e *Engine) taskSteering(ctx context.Context, conversation, run, primaryInp
 		if err != nil {
 			return err
 		}
-		appended, err := e.Store.AppendRunMessage(ctx, run, key, store.Message{Role: "user", Text: text, Source: source})
+		var appended int64
+		err = e.storeInput(ctx, conversation, key, store.Message{Role: "user", Text: text, Source: source}, func(m store.Message) (err error) {
+			appended, err = e.Store.AppendRunMessage(ctx, run, key, m)
+			return err
+		})
 		if appended > 0 {
 			e.observeMessages(conversation, run, []store.Message{{ID: appended, Role: "user"}})
 		}

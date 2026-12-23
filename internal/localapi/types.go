@@ -261,6 +261,8 @@ type Conversation struct {
 	// Reminders are the due reminders that wait for the owner, oldest
 	// showing first. Reading the conversation does not clear them.
 	Reminders []Reminder `json:"reminders,omitempty"`
+	// Goal is the unfinished goal, or the reached one until it is closed.
+	Goal *Goal `json:"goal,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.
@@ -343,6 +345,8 @@ type Source struct {
 	// ReplyTo is the key of the agent message an owner input replies to
 	// (InputPayload.ReplyTo).
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Goal: this owner input set the conversation's goal (InputPayload.Goal).
+	Goal bool `json:"goal,omitempty"`
 }
 
 // Step is one python_repl cell. Code comes from the call Arguments {"code"};
@@ -467,6 +471,9 @@ type InputPayload struct {
 	// Not with Voice; refused with details.reason invalid_reply_to when the
 	// key names no such message of this conversation.
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Goal, when set, makes Text the goal of the conversation (capability
+	// "goal"): text required, at most MaxGoalChars characters, not with Voice.
+	Goal *InputGoal `json:"goal,omitempty"`
 }
 
 // VoiceInput is InputPayload.Voice. Context is the earlier voice dialogue, at

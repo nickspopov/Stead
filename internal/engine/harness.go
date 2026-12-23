@@ -116,7 +116,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 		}
 		value, err = view.Overview(ctx, a.Limit)
 	case "goals.create":
-		value, err = view.GoalCreate(ctx, a.Objective, a.TokenBudget, a.UserRequested)
+		value, err = e.createGoal(ctx, id, a.Objective, a.TokenBudget, a.UserRequested)
 	case "goals.get":
 		value, err = view.GoalGet(ctx)
 	case "goals.complete":
@@ -136,7 +136,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 			return nil, harness.ErrConflict
 		}
 		if method == "goals.pause" {
-			err = e.SuspendGoal(ctx, id, "paused by owner")
+			err = e.SuspendGoal(ctx, id, suspendedByOwner)
 		} else {
 			err = e.ResumeGoal(ctx, id)
 		}
@@ -150,6 +150,9 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(method, "goals.") && method != "goals.get" {
+		e.goalsChanged(id)
 	}
 	return json.Marshal(value)
 }

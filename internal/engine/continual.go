@@ -26,6 +26,10 @@ type goalRuntime struct {
 	InFlight     bool              `json:"inFlight,omitempty"`
 	ResumeIntent *goalResumeIntent `json:"resumeIntent,omitempty"`
 }
+
+// eventGoalResume is the source event of the message that resumes a goal.
+const eventGoalResume = "goal-resume"
+
 type goalResumeIntent struct {
 	ID         string `json:"id"`
 	Generation int64  `json:"generation"`
@@ -83,7 +87,7 @@ func (e *Engine) ResumeGoal(ctx context.Context, id string) error {
 		return err
 	}
 	state.Suspended = ""
-	return e.writeContinual(ctx, continualKey("goal", id), state)
+	return e.putGoalRuntime(ctx, id, g, state)
 }
 
 // ResumeGoalWork is the provider-free operator action for an idle daemon home.
@@ -122,7 +126,7 @@ func (e *Engine) ResumeGoalWork(ctx context.Context, id string) error {
 	}
 	state.Suspended = ""
 	state.ResumeIntent = &goalResumeIntent{ID: hex.EncodeToString(random[:]), Generation: generation}
-	return e.writeContinual(ctx, continualKey("goal", id), state)
+	return e.putGoalRuntime(ctx, id, g, state)
 }
 
 func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
@@ -144,7 +148,7 @@ func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
 	if state.Suspended == "" {
 		state.Suspended = "stopped"
 	}
-	return e.writeContinual(ctx, continualKey("goal", id), state)
+	return e.putGoalRuntime(ctx, id, g, state)
 }
 
 // ErrGoalBudget stops further provider calls without completing the goal.
@@ -196,6 +200,11 @@ func (e *Engine) AccountGoalUsage(ctx context.Context, id, goalID string, usage 
 	view, g, err := e.activeGoal(ctx, id)
 	if err != nil {
 		return err
+	}
+	// The owner cleared the goal while the model worked. The run goes on
+	// without it, and this request counts for no goal.
+	if g != nil && g.ID == goalID && g.Status == "cancelled" {
+		return nil
 	}
 	if g == nil || g.ID != goalID || g.Status != "active" {
 		return errors.New("continual: accounting goal changed during inference")
@@ -308,10 +317,17 @@ func (e *Engine) goalAwaitsChild(ctx context.Context, id string) (bool, error) {
 // do host children such as the reflector, which never wake their parent.
 func (e *Engine) goalAwaitsWork(ctx context.Context, id string) (bool, error) {
 	if e.Tasks != nil {
-		if busy, err := e.goalAwaitsChild(ctx, id); err != nil || busy {
+		if busy, err := e.Tasks.HasPendingInput(ctx, id); err != nil || busy {
 			return busy, err
 		}
-		if busy, err := e.Tasks.HasPendingInput(ctx, id); err != nil || busy {
+	}
+	return e.goalAwaitsWake(ctx, id)
+}
+
+// goalAwaitsWake is goalAwaitsWork without the queued input.
+func (e *Engine) goalAwaitsWake(ctx context.Context, id string) (bool, error) {
+	if e.Tasks != nil {
+		if busy, err := e.goalAwaitsChild(ctx, id); err != nil || busy {
 			return busy, err
 		}
 	}
@@ -352,7 +368,7 @@ func (e *Engine) suspendGoalAtStepLimit(ctx context.Context, id string, steps in
 	e.mu.Lock()
 	_, g, err := e.activeGoal(ctx, id)
 	e.mu.Unlock()
-	if err != nil || g == nil || g.Status != "active" || e.SuspendGoal(ctx, id, "model step limit reached") != nil {
+	if err != nil || g == nil || g.Status != "active" || e.SuspendGoal(ctx, id, suspendedAtStepLimit) != nil {
 		return note
 	}
 	return note + " The active goal's autonomous continuation is suspended until the owner asks to resume."
@@ -441,7 +457,7 @@ func (e *Engine) recoverGoalResume(ctx context.Context, id string) error {
 		key := "goal-resume:" + state.GoalID + ":" + state.ResumeIntent.ID
 		// Only `stead goals resume` (ResumeGoalWork), a local owner action, records
 		// a resume intent; its turn answers locally like other local input.
-		_, err = e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: "goal-resume"})
+		_, err = e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: eventGoalResume})
 		if err != nil && !errors.Is(err, tasks.ErrRecipientCancelled) {
 			return err
 		}

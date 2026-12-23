@@ -121,7 +121,7 @@ func (s *server) queueItems(ctx context.Context, conversation string) ([]localap
 	items := make([]localapi.QueueItem, 0, len(work))
 	for _, item := range work {
 		items = append(items, localapi.QueueItem{WorkID: item.ID, Mode: item.Mode, Preview: bounded(item.Prompt, len(item.Prompt), localapi.MaxQueuePreviewBytes),
-			CreatedAt: time.Unix(0, item.CreatedNS).UTC()})
+			CreatedAt: time.Unix(0, item.CreatedNS).UTC(), Goal: item.Source.Goal})
 	}
 	return items, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/nickspopov/stead/internal/engine"
+	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/sessions"
 	"github.com/nickspopov/stead/internal/store"
@@ -17,6 +18,7 @@ import (
 func hostError(err error) error {
 	var stale *host.StaleRunError
 	var exists *host.ResidentExistsError
+	var goal *engine.ErrGoalActive
 	switch {
 	case err == nil:
 		return nil
@@ -28,6 +30,16 @@ func hostError(err error) error {
 		e := apiError(http.StatusConflict, localapi.CodeConflict, err.Error())
 		e.Body.Details = map[string]string{"reason": localapi.ReasonResidentExists, "resident_id": exists.ID}
 		return e
+	case errors.As(err, &goal):
+		return goalError(err, localapi.ReasonGoalActive, goal.GoalID)
+	case errors.Is(err, engine.ErrGoalQueued):
+		return goalError(err, localapi.ReasonGoalQueued, "")
+	case errors.Is(err, engine.ErrGoalChanged):
+		return goalError(err, localapi.ReasonGoalChanged, "")
+	case errors.Is(err, engine.ErrGoalBudget):
+		return goalError(errors.New("the token budget of this goal is used up, or its use is unknown"), localapi.ReasonGoalBudget, "")
+	case errors.Is(err, harness.ErrObjective):
+		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 	case errors.Is(err, host.ErrInvalidReplyTo):
 		e := apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 		e.Body.Details = map[string]string{"reason": localapi.ReasonInvalidReplyTo}
@@ -95,6 +107,9 @@ func (s *server) submit(ctx context.Context, requestID, conversation string, p l
 	req := host.InputRequest{RequestID: requestID, ConversationID: conversation, Text: p.Text, Mode: p.Mode, AttachmentIDs: p.AttachmentIDs, ResidentEpoch: p.ResidentEpoch, ReplyTo: p.ReplyTo}
 	if p.Voice != nil {
 		req.Voice, req.VoiceContext = true, p.Voice.Context
+	}
+	if p.Goal != nil {
+		req.Goal, req.GoalReplaces = true, p.Goal.Replaces
 	}
 	return receipt(s.Host.SendInput(ctx, req))
 }

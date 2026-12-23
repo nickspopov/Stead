@@ -1,0 +1,538 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nickspopov/stead/internal/harness"
+	"github.com/nickspopov/stead/internal/input"
+	"github.com/nickspopov/stead/internal/store"
+)
+
+// The owner's side of goals. How a goal continues is in continual.go; nothing
+// here starts or prolongs a run, except through an admitted input.
+
+var (
+	// ErrGoalQueued refuses a goal while the message that sets another one waits.
+	ErrGoalQueued = errors.New("another goal is already waiting to start here")
+	// ErrGoalChanged: the goal an action names is no longer the unfinished one,
+	// or its text is not the one that was edited.
+	ErrGoalChanged = errors.New("the goal has changed meanwhile")
+)
+
+// ErrGoalActive refuses a goal that does not say it replaces the unfinished one.
+type ErrGoalActive struct{ GoalID string }
+
+func (e *ErrGoalActive) Error() string {
+	return "this conversation already has a goal that is not reached"
+}
+
+// goalRecord is what clients show of a goal and the engine does not need. It
+// is separate from the goal and its runtime, which older releases read
+// strictly. A goal from before this record has none: its time and turns are
+// unknown, not zero.
+type goalRecord struct {
+	GoalID string `json:"goalID"`
+	SetBy  string `json:"setBy"`
+	// Turns counts runs that worked on the goal; harness.Goal.Turns counts
+	// model requests.
+	Turns int64 `json:"turns"`
+	// PausedAt is the start of the current pause, PausedNS the length of
+	// earlier ones.
+	PausedAt int64 `json:"pausedAt,omitempty"`
+	PausedNS int64 `json:"pausedNS,omitempty"`
+	Closed   bool  `json:"closed,omitempty"`
+}
+
+const (
+	GoalSetByOwner = "owner"
+	GoalSetByAgent = "agent"
+)
+
+// GoalRevision names the text of a goal, so an edit can say what it was made from.
+func GoalRevision(objective string) string {
+	sum := sha256.Sum256([]byte(objective))
+	return hex.EncodeToString(sum[:8])
+}
+
+// record returns the record of g, nil when it has none.
+func (e *Engine) goalRecord(ctx context.Context, id string, g *harness.Goal) (*goalRecord, error) {
+	var record goalRecord
+	if err := e.readContinual(ctx, continualKey("goal-view", id), &record); err != nil || record.GoalID != g.ID {
+		return nil, err
+	}
+	return &record, nil
+}
+
+// goalStates are the state values of a goal runtime and, if the goal has one,
+// its record with the pause that begins or ends with that runtime.
+func (e *Engine) goalStates(ctx context.Context, id string, g *harness.Goal, state goalRuntime) (map[string]json.RawMessage, error) {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]json.RawMessage{continualKey("goal", id): raw}
+	record, err := e.goalRecord(ctx, id, g)
+	if err != nil || record == nil {
+		return states, err
+	}
+	now := time.Now().UnixNano()
+	switch paused := state.Suspended != ""; {
+	case paused && record.PausedAt == 0:
+		record.PausedAt = now
+	case !paused && record.PausedAt != 0:
+		record.PausedAt, record.PausedNS = 0, record.PausedNS+max(0, now-record.PausedAt)
+	default:
+		return states, nil
+	}
+	if raw, err = json.Marshal(record); err != nil {
+		return nil, err
+	}
+	states[continualKey("goal-view", id)] = raw
+	return states, nil
+}
+
+func (e *Engine) goalsChanged(id string) {
+	e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
+}
+
+// startGoal sets a goal with its record; more is stored in the same transaction.
+func (e *Engine) startGoal(ctx context.Context, id string, spec harness.GoalSpec, setBy string, commit func(states map[string]json.RawMessage) error) (*harness.Goal, error) {
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		return nil, err
+	}
+	return view.GoalStart(ctx, spec, func(goal *harness.Goal, key string, document json.RawMessage) error {
+		record, err := json.Marshal(goalRecord{GoalID: goal.ID, SetBy: setBy})
+		if err != nil {
+			return err
+		}
+		return commit(map[string]json.RawMessage{key: document, continualKey("goal-view", id): record})
+	})
+}
+
+// createGoal is the agent's goals.create. While a goal of the owner waits to
+// start, the agent sets none: the owner's would find it in its place.
+func (e *Engine) createGoal(ctx context.Context, id, objective string, budget int64, userRequested bool) (*harness.Goal, error) {
+	if !userRequested {
+		return nil, errors.New("harness: goals require an explicit owner request")
+	}
+	e.goalMu.Lock()
+	defer e.goalMu.Unlock()
+	if queued, err := e.goalQueued(ctx, id); err != nil {
+		return nil, err
+	} else if queued {
+		return nil, errors.New("harness: the owner has just set a goal here; it starts with the owner's message that waits")
+	}
+	return e.startGoal(ctx, id, harness.GoalSpec{Objective: objective, TokenBudget: budget}, GoalSetByAgent, func(states map[string]json.RawMessage) error {
+		return e.Store.PutStates(ctx, states)
+	})
+}
+
+// openInputs lists the admitted inputs of a conversation that no run has
+// stored yet, and reports whether a stored one is still being answered.
+func (e *Engine) openInputs(ctx context.Context, id string) (waiting []store.Source, answering bool, err error) {
+	if e.Tasks == nil {
+		return nil, false, nil
+	}
+	open, err := e.Tasks.OpenInputs(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, item := range open {
+		status, _, err := e.Store.InputReceipt(ctx, "task:"+item.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		switch status {
+		case "unknown":
+			waiting = append(waiting, item.Source)
+		case "running":
+			answering = true
+		}
+	}
+	return waiting, answering, nil
+}
+
+func (e *Engine) goalQueued(ctx context.Context, id string) (bool, error) {
+	waiting, _, err := e.openInputs(ctx, id)
+	for _, source := range waiting {
+		if source.Goal {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// ReserveGoal checks that an owner message may set text as the goal of a
+// conversation, and keeps it so until release is called: the caller admits the
+// message before that. The goal itself is created when a run stores the message
+// (storeInput), so the one never exists without the other.
+func (e *Engine) ReserveGoal(ctx context.Context, id, text, replaces string) (release func(), err error) {
+	if e.Harness == nil {
+		return nil, errors.New("harness unavailable")
+	}
+	spec := harness.GoalSpec{Objective: goalObjective(input.Neutralize(text), 0), Replaces: replaces}
+	if err = harness.ValidObjective(spec.Objective); err != nil {
+		return nil, err
+	}
+	e.goalMu.Lock()
+	defer func() {
+		if err != nil {
+			e.goalMu.Unlock()
+		}
+	}()
+	// In this order: a goal that leaves the queue meanwhile is the active one next.
+	if queued, err := e.goalQueued(ctx, id); err != nil {
+		return nil, err
+	} else if queued {
+		return nil, ErrGoalQueued
+	}
+	// All of the setting but the commit.
+	fits := errors.New("fits")
+	if _, err = e.startGoal(ctx, id, spec, GoalSetByOwner, func(map[string]json.RawMessage) error { return fits }); errors.Is(err, harness.ErrConflict) {
+		_, g, readErr := e.activeGoal(ctx, id)
+		if readErr != nil {
+			return nil, readErr
+		}
+		active := &ErrGoalActive{}
+		if g != nil {
+			active.GoalID = g.ID
+		}
+		return nil, active
+	} else if !errors.Is(err, fits) {
+		return nil, err
+	}
+	return e.goalMu.Unlock, nil
+}
+
+// goalObjective is the owner's text of a message without the lines the host
+// appended from hostAt on.
+func goalObjective(text string, hostAt int) string {
+	if hostAt > 0 && hostAt <= len(text) {
+		text = text[:hostAt]
+	}
+	return strings.TrimSpace(text)
+}
+
+// storeInput stores an input row through put; a message that sets a goal
+// creates it in the same transaction. An input key that is stored already
+// changes nothing, as without a goal.
+func (e *Engine) storeInput(ctx context.Context, id, key string, message store.Message, put func(store.Message) error) error {
+	if !message.Source.Goal {
+		return put(message)
+	}
+	if e.Harness == nil {
+		return errors.New("harness unavailable")
+	}
+	if status, _, err := e.Store.InputReceipt(ctx, key); err != nil {
+		return err
+	} else if status != "unknown" {
+		return put(message)
+	}
+	spec := harness.GoalSpec{Objective: goalObjective(message.Text, message.Source.HostTextAt), Replaces: message.Source.GoalReplaces}
+	_, err := e.startGoal(ctx, id, spec, GoalSetByOwner, func(states map[string]json.RawMessage) error {
+		message.States = states
+		return put(message)
+	})
+	if err != nil {
+		return fmt.Errorf("set the goal of this message: %w", err)
+	}
+	return nil
+}
+
+// countGoalTurn records that one more run worked on goalID.
+func (e *Engine) countGoalTurn(ctx context.Context, id, goalID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	record, err := e.goalRecord(ctx, id, &harness.Goal{ID: goalID})
+	if err != nil || record == nil {
+		return err
+	}
+	record.Turns++
+	return e.writeContinual(ctx, continualKey("goal-view", id), record)
+}
+
+// States of a goal for the owner.
+const (
+	GoalActive = "active"
+	GoalPaused = "paused"
+	// GoalIdle: the goal is active for the engine, but nothing works on it and
+	// nothing that would wake the conversation is under way.
+	GoalIdle    = "idle"
+	GoalReached = "reached"
+)
+
+// Reasons of a paused or idle goal.
+const (
+	GoalReasonOwner       = "owner"       // paused by the owner
+	GoalReasonStopped     = "stopped"     // the owner stopped the conversation
+	GoalReasonStepLimit   = "step_limit"  // the run reached its limit of model steps
+	GoalReasonBudget      = "budget"      // the token budget is used up, or its use is unknown
+	GoalReasonWaiting     = "waiting"     // the agent ended its turn without reaching the goal
+	GoalReasonFailed      = "failed"      // the last run failed
+	GoalReasonInterrupted = "interrupted" // the last run was cut off, for example by a restart
+	suspendedByOwner      = "paused by owner"
+	suspendedByStop       = "stopped by owner"
+	suspendedAtStepLimit  = "model step limit reached"
+)
+
+// GoalView is the goal of a conversation as the owner sees it.
+type GoalView struct {
+	Goal          harness.Goal
+	SetBy         string // "" when unknown
+	State, Reason string
+	// Known is false for a goal older than its record; Elapsed and Turns are
+	// then not known. Elapsed is the time since the goal was set, until it was
+	// reached and without its pauses.
+	Known   bool
+	Elapsed time.Duration
+	Turns   int64
+	// TokensPartial: some requests did not report their use.
+	TokensPartial bool
+}
+
+// GoalView returns the unfinished goal of a conversation, or the reached one
+// until the owner closes it; nil without either.
+func (e *Engine) GoalView(ctx context.Context, id string) (*GoalView, error) {
+	e.mu.Lock()
+	_, g, err := e.activeGoal(ctx, id)
+	if err != nil || g == nil || g.Status == "cancelled" {
+		e.mu.Unlock()
+		return nil, err
+	}
+	state, err := e.goalRuntime(ctx, id, g)
+	var record *goalRecord
+	if err == nil {
+		record, err = e.goalRecord(ctx, id, g)
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	view := &GoalView{Goal: *g, State: GoalActive, TokensPartial: state.UsageUnknown}
+	if record != nil {
+		end := time.Now()
+		if g.CompletedAt != nil {
+			end = *g.CompletedAt
+		}
+		if record.PausedAt != 0 {
+			end = time.Unix(0, record.PausedAt)
+		}
+		view.SetBy, view.Known, view.Turns = record.SetBy, true, record.Turns
+		view.Elapsed = max(0, end.Sub(g.CreatedAt)-time.Duration(record.PausedNS))
+	}
+	if g.Status == "completed" {
+		if record == nil || record.Closed {
+			return nil, nil
+		}
+		view.State = GoalReached
+		return view, nil
+	}
+	// What is still to come is read before the latest run, so that work which
+	// starts in between is seen as one or the other.
+	waiting, answering, err := e.openInputs(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	_, run, err := e.Store.LatestRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	running := run == "running"
+	view.TokensPartial = state.UsageUnknown || state.InFlight && !running
+	if g.TokenBudget > 0 && (view.TokensPartial || g.TokensUsed >= g.TokenBudget) {
+		view.State, view.Reason = GoalPaused, GoalReasonBudget
+		return view, nil
+	}
+	if state.Suspended != "" {
+		view.State = GoalPaused
+		switch state.Suspended {
+		case suspendedByOwner:
+			view.Reason = GoalReasonOwner
+		case suspendedAtStepLimit:
+			view.Reason = GoalReasonStepLimit
+		default:
+			view.Reason = GoalReasonStopped
+		}
+		return view, nil
+	}
+	busy := running || answering || len(waiting) > 0
+	if !busy {
+		if busy, err = e.goalAwaitsWake(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	if !busy {
+		view.State = GoalIdle
+		switch run {
+		case "completed":
+			view.Reason = GoalReasonWaiting
+		case "failed":
+			view.Reason = GoalReasonFailed
+		default:
+			view.Reason = GoalReasonInterrupted
+		}
+	}
+	return view, nil
+}
+
+// requireGoal returns the runtime of the unfinished goal goalID. The caller holds e.mu.
+func (e *Engine) requireGoal(ctx context.Context, id, goalID string) (*harness.Goal, goalRuntime, error) {
+	_, g, err := e.activeGoal(ctx, id)
+	if err != nil {
+		return nil, goalRuntime{}, err
+	}
+	if g == nil || g.ID != goalID || g.Status != "active" {
+		return nil, goalRuntime{}, ErrGoalChanged
+	}
+	state, err := e.goalRuntime(ctx, id, g)
+	return g, state, err
+}
+
+// PauseOwnerGoal suspends the goal goalID, as goals.pause does. A run that is
+// working finishes its turn. A paused goal stays as it is.
+func (e *Engine) PauseOwnerGoal(ctx context.Context, id, goalID string) error {
+	s := e.get(id)
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	e.mu.Lock()
+	g, state, err := e.requireGoal(ctx, id, goalID)
+	if err == nil && state.Suspended == "" {
+		state.Suspended, state.ResumeIntent = suspendedByOwner, nil
+		err = e.putGoalRuntime(ctx, id, g, state)
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return e.dropGoalResume(ctx, id)
+}
+
+func (e *Engine) putGoalRuntime(ctx context.Context, id string, g *harness.Goal, state goalRuntime) error {
+	states, err := e.goalStates(ctx, id, g, state)
+	if err != nil {
+		return err
+	}
+	return e.Store.PutStates(ctx, states)
+}
+
+// ResumeOwnerGoal lets the goal goalID go on now. An active run takes it up by
+// itself; otherwise the resume request that `stead goals resume` leaves for the
+// next start is recorded and carried out here, so a crash between the two ends
+// the same way. A goal that is worked on stays as it is.
+func (e *Engine) ResumeOwnerGoal(ctx context.Context, id, goalID string) error {
+	// A request that an earlier attempt recorded and did not carry out.
+	if err := e.recoverGoalResume(ctx, id); err != nil {
+		return err
+	}
+	view, err := e.GoalView(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case view == nil || view.Goal.ID != goalID || view.State == GoalReached:
+		return ErrGoalChanged
+	case view.Reason == GoalReasonBudget:
+		return ErrGoalBudget
+	case view.State == GoalActive:
+		return nil
+	}
+	if _, run, err := e.Store.LatestRun(ctx, id); err != nil {
+		return err
+	} else if run == "running" {
+		return e.ResumeGoal(ctx, id)
+	}
+	if err = e.ResumeGoalWork(ctx, id); err != nil {
+		return err
+	}
+	return e.recoverGoalResume(ctx, id)
+}
+
+// EditOwnerGoal changes the text of the goal goalID, made from the text named
+// by revision. Counters, budget and a pause stay.
+func (e *Engine) EditOwnerGoal(ctx context.Context, id, goalID, revision, text string) error {
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		return err
+	}
+	_, err = view.GoalEdit(ctx, goalID, func(objective string) bool { return GoalRevision(objective) == revision }, strings.TrimSpace(text))
+	if errors.Is(err, harness.ErrConflict) {
+		return ErrGoalChanged
+	}
+	return err
+}
+
+// ClearOwnerGoal cancels the goal goalID. A run that is working goes on without it.
+func (e *Engine) ClearOwnerGoal(ctx context.Context, id, goalID string) error {
+	s := e.get(id)
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		return err
+	}
+	g, err := view.GoalGet(ctx)
+	if err != nil {
+		return err
+	}
+	if g == nil || g.ID != goalID {
+		return ErrGoalChanged
+	}
+	if g.Status != "cancelled" {
+		if _, err = view.GoalCancel(ctx, goalID); errors.Is(err, harness.ErrConflict) {
+			return ErrGoalChanged
+		} else if err != nil {
+			return err
+		}
+	}
+	return e.dropGoalResume(ctx, id)
+}
+
+// CloseOwnerGoal puts a reached goal away.
+func (e *Engine) CloseOwnerGoal(ctx context.Context, id, goalID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, g, err := e.activeGoal(ctx, id)
+	if err != nil {
+		return err
+	}
+	if g == nil || g.ID != goalID || g.Status != "completed" {
+		return ErrGoalChanged
+	}
+	record, err := e.goalRecord(ctx, id, g)
+	if err != nil || record == nil || record.Closed {
+		return err
+	}
+	record.Closed = true
+	return e.writeContinual(ctx, continualKey("goal-view", id), record)
+}
+
+// dropGoalResume takes back resume messages that no run has read. The caller
+// holds the conversation's eventMu.
+func (e *Engine) dropGoalResume(ctx context.Context, id string) error {
+	if e.Tasks == nil {
+		return nil
+	}
+	open, err := e.Tasks.OpenInputs(ctx, id)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, item := range open {
+		if item.Status == "pending" && item.Source.Event == eventGoalResume {
+			ids = append(ids, item.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err = e.Tasks.CancelPending(ctx, id, ids)
+	return err
+}

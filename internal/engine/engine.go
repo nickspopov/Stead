@@ -119,6 +119,9 @@ type Engine struct {
 	// residentVoice holds the cancel funcs of in-flight Resident voice session
 	// requests by conversation; guarded by residentStopMu.
 	residentVoice map[string]map[*int]context.CancelFunc
+	// goalMu keeps the check whether a goal may be set together with setting
+	// it, or with admitting the message that will (goals.go).
+	goalMu sync.Mutex
 	// stopping fences new run admission during StopConversation; see local_input.go.
 	stopping map[string]int
 }
@@ -180,7 +183,7 @@ func (e *Engine) Cancel(id string) error {
 	if e.Tasks != nil {
 		cancelErr = errors.Join(cancelErr, e.Tasks.CancelConversation(context.Background(), id))
 	}
-	cancelErr = errors.Join(cancelErr, e.SuspendGoal(context.Background(), id, "stopped by owner"))
+	cancelErr = errors.Join(cancelErr, e.SuspendGoal(context.Background(), id, suspendedByStop))
 	if e.Processes != nil {
 		cancelErr = errors.Join(cancelErr, e.Processes.CancelOwner(context.Background(), id))
 	}
@@ -343,16 +346,21 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	message := store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}
 	var run string
 	var inputID int64
+	err = e.storeInput(ctx, id, inputKey, message, func(m store.Message) (err error) {
+		if resident != nil {
+			run, inputID, err = e.Store.StartResidentRunMessage(ctx, id, m, inputKey, resident.Epoch, resident.Settings.AutoReply)
+		} else {
+			run, inputID, err = e.Store.StartRunMessage(ctx, id, m, inputKey)
+		}
+		return err
+	})
 	if resident != nil {
-		run, inputID, err = e.Store.StartResidentRunMessage(ctx, id, message, inputKey, resident.Epoch, resident.Settings.AutoReply)
 		if errors.Is(err, store.ErrResidentNotOn) {
 			if incomingEpoch != 0 {
 				return "", started, input.ErrResidentFenced
 			}
 			return "", started, ErrResidentOff
 		}
-	} else {
-		run, inputID, err = e.Store.StartRunMessage(ctx, id, message, inputKey)
 	}
 	if err != nil {
 		return "", started, err
@@ -401,6 +409,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		steps = 200
 	}
 	textContinuations := 0
+	countedGoal := "" // the goal this run is counted as a turn of
 	lastText := ""
 	var toolStarted time.Time
 	toolDetail := ""
@@ -644,6 +653,12 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
 			return "", started, accountErr
+		}
+		if goalID != "" && goalID != countedGoal {
+			countedGoal = goalID
+			if err = e.countGoalTurn(context.WithoutCancel(ctx), id, goalID); err != nil {
+				return "", started, err
+			}
 		}
 		if e.Context != nil && resident == nil {
 			if err = e.Context.Delivered(context.WithoutCancel(ctx), id, notice); err != nil {

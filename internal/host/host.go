@@ -569,6 +569,11 @@ type InputRequest struct {
 	// (store.Source.ReplyTo): a Chat key f:/a: in the Resident, m:<message
 	// id> of agent prose in an ordinary conversation; not with Voice.
 	ReplyTo string
+	// Goal makes Text the goal of the conversation. GoalReplaces is the
+	// unfinished goal it takes the place of; without it such a goal refuses
+	// the input (engine.ErrGoalActive).
+	Goal         bool
+	GoalReplaces string
 }
 
 func inputKey(requestID string) string { return "local:" + requestID }
@@ -640,6 +645,15 @@ func (h *Host) SendInput(ctx context.Context, req InputRequest) (Receipt, error)
 		}
 		parts = append(parts, "reply_to", req.ReplyTo)
 		source.ReplyTo = req.ReplyTo
+	}
+	if req.Goal {
+		if req.Voice {
+			return Receipt{}, fmt.Errorf("%w: voice input sets no goal", ErrInvalid)
+		}
+		parts = append(parts, "goal:"+req.GoalReplaces)
+		source.Goal, source.GoalReplaces = true, req.GoalReplaces
+	} else if req.GoalReplaces != "" {
+		return Receipt{}, fmt.Errorf("%w: only a goal replaces a goal", ErrInvalid)
 	}
 	r := Receipt{RequestID: req.RequestID, Type: CommandInput, ConversationID: req.ConversationID, Mode: req.Mode, Digest: digest(parts...)}
 	return h.admit(ctx, r, req.Text, req.AttachmentIDs, source, req.ResidentEpoch)
@@ -713,6 +727,14 @@ func (h *Host) admit(ctx context.Context, first Receipt, text string, attachment
 	if err == nil && residentEpoch != 0 {
 		if epoch, epochErr := h.Engine.ResidentEpoch(ctx, first.ConversationID); epochErr != nil || epoch != residentEpoch {
 			err = engine.ErrResidentOff
+		}
+	}
+	// Before the attachments are bound to this request, which a refused goal
+	// leaves for the next one; held until the message is admitted.
+	if err == nil && source.Goal {
+		var release func()
+		if release, err = h.Engine.ReserveGoal(durable, first.ConversationID, text, source.GoalReplaces); err == nil {
+			defer release()
 		}
 	}
 	if err != nil {

@@ -158,23 +158,32 @@ func (v *View) readEntries(ctx context.Context) (document, string, error) {
 }
 
 func (v *View) writeEntries(ctx context.Context, d document, revision string) error {
+	data, err := v.encodeEntries(ctx, d, revision)
+	if err != nil {
+		return err
+	}
+	return v.service.store.PutState(ctx, v.key, data)
+}
+
+// encodeEntries checks d against its bounds and revision and returns what to store.
+func (v *View) encodeEntries(ctx context.Context, d document, revision string) (json.RawMessage, error) {
 	// One daemon-owned Service serializes all mutations. Recheck the content hash
 	// to detect unsupported out-of-band writes instead of knowingly overwriting them.
 	_, current, err := v.readEntries(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current != revision {
-		return ErrConflict
+		return nil, ErrConflict
 	}
 	data, err := json.Marshal(d)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > MaxDocumentBytes {
-		return errors.New("harness: state document exceeds byte limit")
+		return nil, errors.New("harness: state document exceeds byte limit")
 	}
-	return v.service.store.PutState(ctx, v.key, data)
+	return data, nil
 }
 
 func (v *View) List(ctx context.Context) ([]Entry, error) {
