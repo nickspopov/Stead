@@ -18,6 +18,10 @@
 - `stead ask "/goal ..."` sets a goal; with `--name` or `--conversation`, `/goal`, `/goal pause`, `/goal resume` and `/goal clear` show it or act on it. The same words work in the TUI.
 - Local API (capability `goal`): `input.submit` takes `goal`, new commands `goal.edit`, `goal.pause`, `goal.resume`, `goal.clear` and `goal.close`, and `goal` on conversations. After a rollback to an earlier release goals stay; a goal message still in the queue then arrives as an ordinary message.
 
+### Changed
+
+- In Python cells, `stead.memory.write(path, content)`, `memory.append(path, text)`, `memory.edit(path, old_str, new_str)` and `jobs.cancel(job_id)` also take these arguments without names, like `memory.read(path)`. The error for arguments that need a name now lists the names.
+
 ### Fixed
 
 - An agent that had created 1000 conversations in its lifetime could create no more, even after deleting some: "catalog entry limit reached".

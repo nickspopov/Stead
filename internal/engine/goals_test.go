@@ -139,3 +139,53 @@ func TestAccountingFailsForAnyOtherGoalChange(t *testing.T) {
 		}
 	}
 }
+
+// The request to resume is stored before its message. A restart between the
+// two sends one message; Pause and Clear take back one that no run has read.
+func TestResumeMessageAfterARestartAndTakenBack(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, nil)
+	queue, err := tasks.Open(tasks.Config{Path: filepath.Join(t.TempDir(), "tasks.db"), Engine: e}) // never started: work stays queued
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { queue.Close() })
+	e.Tasks = queue
+	goal, err := e.createGoal(ctx, id, "a goal", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := func(want int) {
+		t.Helper()
+		items, err := queue.QueueItems(ctx, id)
+		if err != nil || len(items) != want {
+			t.Fatalf("%d queued, want %d: %+v %v", len(items), want, items, err)
+		}
+	}
+	if err = e.ResumeGoalWork(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	pending(0)
+	for range 2 {
+		if err = e.RecoverContinual(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending(1)
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending(1)
+	if err = e.PauseOwnerGoal(ctx, id, goal.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending(0)
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending(1)
+	if err = e.ClearOwnerGoal(ctx, id, goal.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending(0)
+}
