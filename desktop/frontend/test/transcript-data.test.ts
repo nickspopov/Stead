@@ -365,6 +365,15 @@ describe("transcript completeness", () => {
     expect(store.runs.value.get("r1")?.status).toBe("completed");
   });
 
+  test("run.finished of a failed run brings its reason, which no page repeats when the run added no message", async () => {
+    daemon.chat(3);
+    const store = await opened();
+    send(daemon.event("run.started", { run_id: "r9", status: "running" }));
+    send(daemon.event("run.finished", { run_id: "r9", status: "failed", failure: "model/sign-in", failed_model: "p/m" }));
+    await idle(store);
+    expect(store.runs.value.get("r9")).toMatchObject({ status: "failed", failure: "model/sign-in", failed_model: "p/m" });
+  });
+
   test("events of another generation, profile or conversation do nothing", async () => {
     daemon.chat(3);
     const store = await opened();

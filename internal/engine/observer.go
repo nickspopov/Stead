@@ -30,6 +30,9 @@ type Event struct {
 	// Notice is set on run.finished when the run concerns the owner in the
 	// local chat: NoticeReply or NoticeFailed.
 	Notice string
+	// Failure and FailedModel are store.RunSummary Failure and Model, on
+	// run.finished of a failed run.
+	Failure, FailedModel string
 	// Background is true when the conversation is opted into Background.
 	Background bool
 	// Sections names the client views to refetch for snapshot.invalidate.
@@ -156,7 +159,14 @@ func (e *Engine) observeRun(ctx context.Context, kind, id, run, status, notice s
 	if bg || !known {
 		notice = ""
 	}
-	e.observe(Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice, Background: bg || !known})
+	event := Event{Kind: kind, ConversationID: id, RunID: run, Status: status, Notice: notice, Background: bg || !known}
+	if status == "failed" {
+		// Best effort: a transcript page names the same failure.
+		if runs, err := e.Store.RunSummaries(context.WithoutCancel(ctx), id, []string{run}); err == nil && len(runs) == 1 {
+			event.Failure, event.FailedModel = runs[0].Failure, runs[0].Model
+		}
+	}
+	e.observe(event)
 	if kind == EventRunFinished && status == "completed" {
 		e.observeResidentFinal(context.WithoutCancel(ctx), id, run)
 	}

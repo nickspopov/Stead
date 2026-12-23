@@ -11,14 +11,14 @@
 
 ### Added
 
-- Local API: `failure` and `failed_model` in the run summaries of a transcript, for failed runs.
+- Local API: `failure` and `failed_model` in the run summaries of a transcript and in `run.finished`, for failed runs.
 - README: first steps, what the agent may do on your Mac, how to pause Stead, and that the macOS service does not see API keys from your terminal.
 
 ### Fixed
 
 - New conversation: after a refused attempt, changing the name or directory and trying again failed with "request_id already used for a different command" until the sheet was reopened. An edited form is now a new request; an unchanged one is still the same, so it cannot create twice.
 - Esc did not close a sheet after its focused button had been disabled, for example after a refused creation.
-- New conversation: the directory field fills its row, and the rows no longer touch.
+- New conversation: the directory field fills its row, the rows no longer touch, and an empty directory reads "Your home folder" instead of "Agent default".
 - The run details counted a failed model call as a failed tool call.
 - The agent tile kept an old number of subagents after a failed read or for a stopped agent.
 - `stead ask`, `stead tui` and the other commands that need a running Stead say that it is not running and how to start it, instead of naming a missing socket file. `stead chat` says that Stead already runs instead of "agent home already has an owner".

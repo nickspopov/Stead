@@ -232,7 +232,7 @@ export function CreateSheet() {
             Working directory
           </label>
           <div class="form-row">
-            <input disabled={busy || !!created} id="create-cwd" class="mono" value={cwd} placeholder="Agent default" onInput={(e) => setCwd((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
+            <input disabled={busy || !!created} id="create-cwd" class="mono" value={cwd} placeholder="Your home folder" onInput={(e) => setCwd((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
             {!phone.value && (
               <Button disabled={busy || !!created} class="choose-dir" onClick={() => void choose()}>
                 Choose…

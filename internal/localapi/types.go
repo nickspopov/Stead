@@ -213,7 +213,7 @@ type RunState struct {
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 	// Failure is a store Failure label ("model/sign-in") and FailedModel the
 	// provider/model of the last model call; only in transcript run summaries of
-	// failed runs, when recorded.
+	// failed runs, when recorded. run.finished carries them too.
 	Failure     string `json:"failure,omitempty"`
 	FailedModel string `json:"failed_model,omitempty"`
 }
@@ -851,6 +851,9 @@ type RunPayload struct {
 	Status     string `json:"status,omitempty"`
 	Notice     string `json:"notice,omitempty"`
 	Background bool   `json:"background,omitempty"`
+	// Failure and FailedModel are those of RunState, for a failed run.
+	Failure     string `json:"failure,omitempty"`
+	FailedModel string `json:"failed_model,omitempty"`
 }
 
 // MessagePayload is message.appended: a committed store.Message. ID is its

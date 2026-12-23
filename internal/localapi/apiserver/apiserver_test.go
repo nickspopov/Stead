@@ -250,6 +250,9 @@ func TestDelayedModelCanBeSeenOnReconnectAndReleasesQueue(t *testing.T) {
 			t.Fatalf("expected %s and no delay, got %+v: %v", status, end, err)
 		}
 		if status == "failed" {
+			if end.Failure != store.FailureModelTimeout || !strings.Contains(end.FailedModel, "/") {
+				t.Fatalf("the event does not name the failure: %+v", end)
+			}
 			details, err := c.RunEvents(ctx, id, end.RunID)
 			if err != nil || !slices.ContainsFunc(details.Events, func(event localapi.RunEvent) bool {
 				return event.Kind == "host" && event.Detail == store.FailurePrefix+store.FailureModelTimeout

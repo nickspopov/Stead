@@ -377,9 +377,9 @@ export function transcriptEnvelope(envelope: Envelope): void {
     }
     case "run.started":
     case "run.finished": {
-      const p = event.payload as { run_id: string; status?: RunState["status"] };
+      const p = event.payload as { run_id: string; status?: RunState["status"]; failure?: string; failed_model?: string };
       const next = new Map(s.runs.value);
-      next.set(p.run_id, { ...next.get(p.run_id), id: p.run_id, status: p.status ?? "running" });
+      next.set(p.run_id, { ...next.get(p.run_id), id: p.run_id, status: p.status ?? "running", failure: p.failure, failed_model: p.failed_model });
       s.runs.value = next;
       if (event.kind === "run.finished") {
         s.finishedRuns.add(p.run_id);
