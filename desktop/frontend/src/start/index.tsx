@@ -34,7 +34,7 @@ export const phrases = [
   "Remind me tomorrow at 9 to call the dentist.",
 ];
 
-/** The answers with which the host says that it did not take a message. After any other failure it may have. */
+/** The answers with which the host says that it did not take a message. After any other failure it may have; on a repeat they tell nothing about the first post. */
 const refusals = new Set(["invalid_request", "read_only", "too_large", "unsupported"]);
 
 const recentCount = 3;
@@ -54,7 +54,7 @@ function Folder({ store, scope, disabled }: { store: ProfileStore; scope: string
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
   const cwd = startDraft(scope).folder;
-  const setFolder = (folder: string) => updateStart(scope, { folder });
+  const setFolder = (folder: string) => editStart(scope, { folder });
   const name = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const lately = [...store.conversations.value].sort((a, b) => activity(b).localeCompare(activity(a))).map((c) => c.cwd ?? "");
   const folders = [...new Set([cwd, ...lately])].filter((f) => f && f !== homeOf(f)).slice(0, folderCount);
@@ -96,7 +96,13 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
   const [provider = "", id = ""] = profile?.model?.split(/\/(.*)/s) ?? [];
   const byDefault: ModelSelection = { provider, model: id };
 
-  const setText = (text: string) => editStart(scope, { text });
+  const setText = (text: string) => {
+    editStart(scope, { text });
+    const kept = startDraft(scope).text;
+    if (area.current!.value !== kept) {
+      area.current!.value = kept; // locked
+    }
+  };
   useLayoutEffect(() => {
     const el = area.current!;
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
@@ -209,7 +215,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       if (now?.created && e.code === "not_found") {
         release(scope, null);
         text = "The conversation of this message was deleted. Send it again to start a new one.";
-      } else if (now?.input && refusals.has(e.code)) {
+      } else if (now?.input && !posted && refusals.has(e.code)) {
         release(scope, now);
         text = `The message was not sent: ${text}`;
       }
@@ -237,8 +243,8 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       return;
     }
     e.preventDefault();
-    if ("newline" in action) insertNewline(area.current!);
-    else void send();
+    if (!("newline" in action)) void send();
+    else if (!fixed) insertNewline(area.current!);
   };
   /** offer puts a ready phrase into the field; the owner sends it, changed or not. */
   const offer = (phrase: string) => {
@@ -279,7 +285,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
           </Tooltip>
         </div>
         {picking && (
-          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (updateStart(scope, { model: m }), setRefused(null))} onClose={(refocus) => {
+          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (editStart(scope, { model: m }), setRefused(null))} onClose={(refocus) => {
             setPicking(false);
             if (refocus) area.current?.focus();
           }} />

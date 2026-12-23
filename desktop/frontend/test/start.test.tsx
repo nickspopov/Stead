@@ -500,3 +500,37 @@ test("an answer that comes after another home was attached changes only the draf
   expect(startDraft(second)).toMatchObject({ text: "other", busy: true });
   expect(submit).not.toHaveBeenCalled();
 });
+
+test.each([{ shiftKey: true }, { metaKey: true }])("a new line by %o changes neither a message on its way nor one without a known outcome", async (keys) => {
+  let release!: () => void;
+  create.mockImplementationOnce((_p, rid, payload) => new Promise((r) => (release = () => {
+    listed.push(conversation("new", { name: payload.name, title: payload.name }));
+    r(reply({ request_id: rid, conversation_id: "new", status: "settled" }));
+  })));
+  submit.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true })).mockImplementationOnce(() => refuse({ code: "invalid_request", message: "bad JSON" }));
+  const root = await mount();
+  const newline = () => {
+    field(root).select();
+    press(field(root), { key: "Enter", ...keys });
+    // A field that takes the text all the same.
+    field(root).value = "\n";
+    field(root).dispatchEvent(new Event("input", { bubbles: true }));
+    expect(field(root).value).toBe("Move files");
+  };
+  type(root, "Move files");
+  await send(root);
+  await until(() => release);
+  newline();
+  release();
+  await failure(root);
+  newline();
+  // A refusal of the repeat says nothing about the first post: the id stays.
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error")?.textContent === "bad JSON");
+  expect(field(root).readOnly).toBe(true);
+  await send(root);
+  await until(() => submit.mock.calls.length === 3);
+  expect(submit.mock.calls[0].slice(2, 4)).toEqual(["new", "Move files"]);
+  expect(submit.mock.calls[2]).toEqual(submit.mock.calls[0]);
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+});

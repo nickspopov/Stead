@@ -89,8 +89,11 @@ export function updateStart(scope: string, change: Partial<Draft>): boolean {
   return writeLocal(storageKey(scope), JSON.stringify({ text, folder, model, attempt, lost } satisfies Saved));
 }
 
-/** editStart is a change by the owner's hand: without text and files he has given the message up, and its attempt with it. */
+/** editStart is a change by the owner's hand; a locked message takes none, whichever way it comes. Without text and files he has given the message up, and its attempt with it. */
 export function editStart(scope: string, change: Partial<Draft>): void {
+  if (locked(startDraft(scope))) {
+    return;
+  }
   const { text, files } = { ...startDraft(scope), ...change };
   updateStart(scope, text.trim() || files.length ? change : { ...change, attempt: null, lost: false, error: "" });
 }
