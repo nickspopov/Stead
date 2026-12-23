@@ -30,21 +30,28 @@ export function loadCatalog(): Promise<CatalogModel[]> {
   return catalog.models;
 }
 
-/** SizeChange is a context size the picker sent for a model: on its way, or failed and not yet seen. */
+/**
+ * SizeChange is a context size the picker sent for a model: on its way, of
+ * unknown result until the sizes can be read, or failed and not yet seen.
+ */
 export interface SizeChange {
   size: "standard" | "maximum";
-  status: "sending" | "failed";
+  status: "sending" | "unknown" | "failed";
   message: string;
 }
 
-/** Sizes is what the page knows of one profile's context sizes. It outlives the picker, so closing it loses no result. */
+/**
+ * Sizes is what the page knows of one profile's context sizes. It outlives the
+ * picker, so closing it loses no result. Requests that answer with sizes run
+ * one after the other, so each answer is newer than the one before it.
+ */
 interface Sizes {
-  /** As last read; null before the first answer. */
+  /** As last read; null while they are not known. */
   models: Signal<ContextSize[] | null>;
   /** By sizeKey. */
   changes: Signal<Record<string, SizeChange>>;
-  /** Counts the starts and ends of changes: a read that overlaps one may hold the state before it. */
-  version: number;
+  /** The end of the last request. */
+  queue: Promise<unknown>;
 }
 
 const sizes = new Map<ProfileStore, Sizes>();
@@ -58,33 +65,17 @@ export function contextSizes(store: ProfileStore): Sizes {
   }
   let value = sizes.get(store);
   if (!value) {
-    value = { models: signal(null), changes: signal({}), version: 0 };
+    value = { models: signal(null), changes: signal({}), queue: Promise.resolve() };
     sizes.set(store, value);
   }
   return value;
 }
 
-/** readSizes reads until no change overlapped the read; false when the daemon gave no answer. */
-async function readSizes(store: ProfileStore, refresh: boolean): Promise<boolean> {
-  const known = contextSizes(store);
-  for (;;) {
-    const version = known.version;
-    const result = await bridge.ContextSizes(store.profileId, refresh).catch(() => null);
-    if (!result || !isCurrent(store)) {
-      return false;
-    }
-    if (version === known.version) {
-      known.models.value = result.models;
-      return true;
-    }
-  }
-}
-
-/** loadContextSizes shows the known sizes at once and then the provider's; a failure keeps the last ones. */
-export async function loadContextSizes(store: ProfileStore): Promise<void> {
-  if (await readSizes(store, false)) {
-    await readSizes(store, true);
-  }
+/** inTurn runs request after the profile's earlier ones; request must not fail. */
+function inTurn(known: Sizes, request: () => Promise<void>): Promise<void> {
+  const done = known.queue.then(request);
+  known.queue = done;
+  return done;
 }
 
 function setChange(known: Sizes, key: string, change: SizeChange | null): void {
@@ -92,7 +83,39 @@ function setChange(known: Sizes, key: string, change: SizeChange | null): void {
   known.changes.value = change ? { ...others, [key]: change } : others;
 }
 
-/** seenSizeFailure forgets a failure the owner has seen. */
+/** publish shows sizes just read and settles the changes whose result was unknown. */
+function publish(known: Sizes, models: ContextSize[]): void {
+  known.models.value = models;
+  for (const [key, change] of Object.entries(known.changes.peek())) {
+    if (change.status === "unknown") {
+      const now = models.find((s) => sizeKey(s.provider, s.model) === key);
+      const done = now && now.current === (change.size === "maximum" ? now.maximum : now.standard);
+      setChange(known, key, done ? null : { ...change, status: "failed" });
+    }
+  }
+}
+
+const readSizes = async (store: ProfileStore, known: Sizes) => {
+  const result = await bridge.ContextSizes(store.profileId, false).catch(() => null);
+  if (result) {
+    publish(known, result.models);
+  }
+};
+
+/**
+ * loadContextSizes shows the known sizes at once and reads them again when the
+ * daemon has asked the provider. That can take seconds, so it is outside the
+ * queue and its own answer is not used. A failure keeps what is shown.
+ */
+export async function loadContextSizes(store: ProfileStore): Promise<void> {
+  const known = contextSizes(store);
+  await inTurn(known, () => readSizes(store, known));
+  if (await bridge.ContextSizes(store.profileId, true).catch(() => null)) {
+    await inTurn(known, () => readSizes(store, known));
+  }
+}
+
+/** seenSizeFailure forgets a failure the owner has seen; an unknown result stays until it is known. */
 export function seenSizeFailure(store: ProfileStore, key: string): void {
   const known = contextSizes(store);
   if (known.changes.peek()[key]?.status === "failed") {
@@ -102,8 +125,8 @@ export function seenSizeFailure(store: ProfileStore, key: string): void {
 
 /**
  * chooseContextSize sets a model's size for the whole agent, one change of a
- * model at a time. After an error it reads the sizes: when they have the new
- * size only the answer was lost, otherwise the change is shown as failed.
+ * model at a time. After an error the sizes are read: they tell whether only
+ * the answer was lost. Until they can be read none is shown as chosen.
  */
 export async function chooseContextSize(store: ProfileStore, provider: string, model: string, size: "standard" | "maximum"): Promise<void> {
   const known = contextSizes(store);
@@ -111,32 +134,18 @@ export async function chooseContextSize(store: ProfileStore, provider: string, m
   if (known.changes.peek()[key]?.status === "sending") {
     return;
   }
-  const own = (list: ContextSize[] | null) => list?.find((s) => sizeKey(s.provider, s.model) === key);
   setChange(known, key, { size, status: "sending", message: "" });
-  known.version++;
-  let message = "";
-  try {
-    const answer = own((await bridge.SetContextSize(store.profileId, provider, model, size)).models);
-    // The answer may be older than another model's change, so only this model is taken from it.
-    known.models.value = known.models.peek()?.map((s) => (answer && sizeKey(s.provider, s.model) === key ? answer : s)) ?? null;
-  } catch (err) {
-    message = (err as ApiError).message || "The context size was not changed.";
-  }
-  known.version++;
-  if (!isCurrent(store)) {
-    return;
-  }
-  if (message) {
-    if (await readSizes(store, false)) {
-      const now = own(known.models.peek());
-      if (now && now.current === (size === "maximum" ? now.maximum : now.standard)) {
-        message = "";
-      }
-    } else {
-      message = `It is not known whether the size changed: ${message}`;
+  await inTurn(known, async () => {
+    try {
+      const result = await bridge.SetContextSize(store.profileId, provider, model, size);
+      setChange(known, key, null);
+      publish(known, result.models);
+    } catch (err) {
+      known.models.value = null;
+      setChange(known, key, { size, status: "unknown", message: (err as ApiError).message || "The context size was not changed." });
+      await readSizes(store, known);
     }
-  }
-  setChange(known, key, message ? { size, status: "failed", message } : null);
+  });
 }
 
 type ByConversation<T> = Map<ProfileStore, Map<string, T>>;

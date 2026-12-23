@@ -31,7 +31,6 @@
 .picker-price button{padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left}
 .picker-price button:hover{color:var(--text-2)}
 .picker-price p{margin:0}
-.picker-price.err{color:var(--err)}
 @container (max-width: 500px){
   .picker-set{grid-template-columns:minmax(0,1fr) auto;row-gap:var(--s1-5)}
   .picker-control{grid-row:2;grid-column:1/-1}
@@ -43,6 +42,7 @@
 .picker-empty,.picker-note,.picker-error{flex:none;margin:0;padding:var(--s2) var(--s3);font:var(--t-small)}
 .picker-empty,.picker-note{color:var(--text-2)}
 .picker-error{padding-top:0;color:var(--err)}
+.picker-note.err{padding-top:0;color:var(--err)}
 .picker-footer{flex:none;margin:0;padding:0 var(--s3) var(--s2);font:var(--t-caption);font-weight:400;color:var(--text-3)}
 .chip.pending .t1{text-decoration:underline dotted}
 .chip.applying .t1{color:var(--text-3)}

@@ -129,7 +129,7 @@ function sizeLabel(tokens: number, all: number[]): string {
 /**
  * ContextRow chooses the context size of one model. Unlike the effort it
  * belongs to the agent, not to the conversation, so it applies at once and
- * leaves the picker open; its change and result live in state.ts. The price
+ * leaves the picker open; its change and result live in state.ts, a failure in SizeFailure. The price
  * line shows while the chosen size reaches a higher price; a press on it shows
  * the factors, which a phone has no tooltip for.
  */
@@ -140,8 +140,6 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
   const busy = change?.status === "sending";
   const [exact, setExact] = useState(false);
   const sizes = sizesOf(size);
-  // A failure shown here has been seen once the row goes.
-  useEffect(() => () => seenSizeFailure(store, key), []);
 
   function choose(tokens: number) {
     if (tokens !== size.current) {
@@ -197,13 +195,25 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
           Changing to {contextLabel(change.size === "maximum" ? size.maximum! : size.standard)}…
         </p>
       )}
-      {change?.status === "failed" && (
-        <p class="picker-price err" role="alert">
-          {change.message}
-        </p>
-      )}
     </div>
   );
+}
+
+/**
+ * SizeFailure says why a size was not changed, or that this is not known. It
+ * stands outside the Context row, which goes when the sizes are not known. A
+ * failure has been seen once this goes.
+ */
+function SizeFailure({ store, model }: { store: ProfileStore; model: CatalogModel }) {
+  const key = sizeKey(model.provider, model.id);
+  const change = contextSizes(store).changes.value[key];
+  const shown = change && change.status !== "sending" ? change : null;
+  useEffect(() => () => seenSizeFailure(store, key), []);
+  return shown ? (
+    <p class="picker-note err" role="alert">
+      {shown.status === "unknown" ? `It is not known whether the context size changed: ${shown.message}` : `Context size not changed: ${shown.message}`}
+    </p>
+  ) : null;
 }
 
 /** Scope names whom a row's setting is for; the tooltip says it in full. */
@@ -590,6 +600,7 @@ export function Picker(props: PickerProps) {
         {chosen && kind.kind !== "none" && <Scope text={props.onChoose ? newScope : effortScope}>{props.onChoose ? "new conversation" : "this conversation"}</Scope>}
       </div>
       {size?.maximum && <ContextRow key={`${size.provider}/${size.model}`} store={store} size={size} row={context} />}
+      {chosen && <SizeFailure key={`size:${chosen.provider}/${chosen.id}`} store={store} model={chosen} />}
       {busy && (
         <p class="picker-note" role="status">
           {`Changing to ${live!.selection.model}${live!.selection.thinking ? ` · ${live!.selection.thinking}` : ""}…`}

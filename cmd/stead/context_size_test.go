@@ -55,18 +55,29 @@ func TestSaveContextSizeChangesOnlyItsModel(t *testing.T) {
 	}
 }
 
-// The loading decoder accepts null and any case of a key, so saving does too.
+// Saving reads the sizes as a start does: null, any case of a key, and of two
+// spellings the later one. So saving one model cannot bring back another's size.
 func TestSaveContextSizeReadsWhatLoadingAccepts(t *testing.T) {
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"contextMax":null,"ContextWindows":{"p/a":600000,"p/b":5000}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := saveContextSize(home, "p/a", 872000); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{"contextWindows": map[string]any{"p/b": 5000.0}, "contextMax": map[string]any{"p/a": 872000.0}}
-	if got := savedConfig(t, home); !reflect.DeepEqual(got, want) {
-		t.Fatalf("%v", got)
+	for stored, want := range map[string]string{
+		`{"contextMax":null,"ContextWindows":{"p/a":600000,"p/b":5000}}`:   `{"contextWindows":{"p/b":5000},"contextMax":{"p/a":872000}}`,
+		`{"contextWindows":{"p/b":5000},"ContextWindows":null}`:            `{"contextMax":{"p/a":872000}}`,
+		`{"contextWindows":{"p/b":5000},"ContextWindows":{"p/b":6000}}`:    `{"contextWindows":{"p/b":6000},"contextMax":{"p/a":872000}}`,
+		`{"ContextMax":{"p/a":400000,"p/b":500000},"contextWindows":null}`: `{"contextMax":{"p/a":872000,"p/b":500000}}`,
+	} {
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(stored), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveContextSize(home, "p/a", 872000); err != nil {
+			t.Fatal(err)
+		}
+		var expected map[string]any
+		if err := json.Unmarshal([]byte(want), &expected); err != nil {
+			t.Fatal(err)
+		}
+		if got := savedConfig(t, home); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("%s: %v", stored, got)
+		}
 	}
 }
 

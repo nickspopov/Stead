@@ -87,7 +87,10 @@ func (s *ContextSizes) Window(provider, model string) int {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	key := provider + "/" + model
+	return s.window(provider + "/" + model)
+}
+
+func (s *ContextSizes) window(key string) int {
 	if manual := s.manual[key]; manual > 0 {
 		return manual
 	}
@@ -189,16 +192,15 @@ func (s *ContextSizes) Choices() []ContextChoice {
 	if s == nil {
 		return choices
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for i := range s.catalog {
 		m := &s.catalog[i]
 		c := ContextChoice{Provider: m.Provider, Model: m.ID, Current: m.ContextWindow, Standard: m.ContextWindow}
-		if window := s.Window(m.Provider, m.ID); window > 0 {
+		if window := s.window(m.Provider + "/" + m.ID); window > 0 {
 			c.Current = window
 		}
-		s.mu.RLock()
-		c.Maximum = s.maximum(m)
-		s.mu.RUnlock()
-		if c.Maximum > 0 {
+		if c.Maximum = s.maximum(m); c.Maximum > 0 {
 			c.PriceAbove, c.PriceNote = priceNote(m.PriceTiers, c.Maximum)
 		}
 		choices = append(choices, c)

@@ -622,7 +622,7 @@ test("a model with two context sizes has a Context row; each row names its scope
   expect(scopes()).toEqual(["this conversation", "all conversations"]);
   expect(sizeRow()!.querySelector("[role=radiogroup]")!.getAttribute("aria-description")).toBe(`${contextScope} Twice the price above 400k.`);
   expect(root.querySelector(".picker-footer")).toBeNull();
-  expect(getSizes.mock.calls).toEqual([["default", false], ["default", true]]);
+  expect(getSizes.mock.calls).toEqual([["default", false], ["default", true], ["default", false]]);
 });
 
 test("a click sets the size for the agent, leaves the picker open and the conversation's model alone", async () => {
@@ -736,18 +736,20 @@ test("a refused size keeps the old one and says why, also in a picker opened aga
   await act(() => refuse(JSON.stringify({ code: "internal", message: "disk full", retryable: false })));
   await flush();
   await open("model");
-  expect(alert()).toBe("disk full");
+  expect(alert()).toBe("Context size not changed: disk full");
   expect(labels()).toEqual(["400k*", "872k"]);
   await key(search(), "Escape");
   await open("model");
   expect(alert()).toBeUndefined();
 });
 
-test("a lost answer: the sizes are read again and decide; without them the result is called unknown", async () => {
+const lost = () => Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true }));
+
+test("a lost answer: the sizes are read again and decide", async () => {
   getSizes.mockImplementation(() => sizes(astra()));
   setSize.mockImplementation(() => {
     getSizes.mockImplementation(() => sizes(astra({ current: 872_000 })));
-    return Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true }));
+    return lost();
   });
   await mount(onAstra);
   await open("model");
@@ -755,38 +757,73 @@ test("a lost answer: the sizes are read again and decide; without them the resul
   await flush();
   expect(alert()).toBeUndefined();
   expect(labels()).toEqual(["400k", "872k*"]);
-  setSize.mockImplementation(() => {
-    getSizes.mockImplementation(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true })));
-    return Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true }));
-  });
-  await act(() => segments()[0].click());
-  await flush();
-  expect(alert()).toBe("It is not known whether the size changed: connection lost");
 });
 
-test("a read that overlaps a change never brings the old size back", async () => {
+test("while the result of a change is unknown no size is shown as chosen, also after reopening; the next read settles it", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(lost);
+    return lost();
+  });
+  await mount(onAstra);
+  await open("model");
+  await act(() => segments()[1].click());
+  await flush();
+  for (let i = 0; i < 2; i++) {
+    expect(alert()).toBe("It is not known whether the context size changed: connection lost");
+    expect(sizeRow()).toBeNull();
+    expect(root.querySelector(".picker-context")).toBeNull();
+    await key(search(), "Escape");
+    await open("model");
+  }
+  await key(search(), "Escape");
+  getSizes.mockImplementation(() => sizes(astra({ current: 872_000 })));
+  await open("model");
+  expect(alert()).toBeUndefined();
+  expect(labels()).toEqual(["400k", "872k*"]);
+});
+
+test("a failure stays readable when the model has no choice any more", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(() => sizes(astra({ maximum: undefined })));
+    return Promise.reject(JSON.stringify({ code: "invalid_request", message: "no larger size is known", retryable: false }));
+  });
+  await mount(onAstra);
+  await open("model");
+  await act(() => segments()[1].click());
+  await flush();
+  expect(sizeRow()).toBeNull();
+  expect(alert()).toBe("Context size not changed: no larger size is known");
+});
+
+test("answers never go back in time: a slow refresh is not shown itself, and reads wait for a change", async () => {
   let current = 400_000;
-  const answers: (() => void)[] = [];
+  const refreshes: (() => void)[] = [];
   getSizes.mockImplementation((_p, refresh: boolean) => {
     const seen = sizes(astra({ current }));
-    return refresh ? new Promise((resolve) => answers.push(() => resolve(seen))) : seen;
+    return refresh ? new Promise((resolve) => refreshes.push(() => resolve(seen))) : seen;
   });
-  let commit: () => void = () => {};
-  setSize.mockImplementation(() => new Promise((resolve) => (commit = () => ((current = 872_000), resolve(sizes(astra({ current })))))));
   await mount(onAstra);
-  await open("model"); // its refresh is on the way with the old size
-  await act(() => segments()[1].click());
+  await open("model");
   await key(search(), "Escape");
-  await open("model"); // reads the old size once more
+  current = 872_000; // by another window
+  await open("model");
+  expect(labels()).toEqual(["400k", "872k*"]);
+  await act(() => refreshes.splice(0).forEach((answer) => answer())); // they hold 400k
+  await flush();
+  expect(labels()).toEqual(["400k", "872k*"]);
+
+  // The answer to a change is older than what is read after it.
+  let commit: () => void = () => {};
+  setSize.mockImplementation(() => new Promise((resolve) => (commit = () => resolve(sizes(astra({ current: 400_000 }))))));
+  await act(() => segments()[0].click());
+  await key(search(), "Escape");
+  await open("model");
+  current = 600_000;
   await act(() => commit());
   await flush();
-  expect(labels()).toEqual(["400k", "872k*"]);
-  await act(() => answers.splice(0).forEach((answer) => answer()));
-  await flush();
-  expect(labels()).toEqual(["400k", "872k*"]);
-  await act(() => answers.splice(0).forEach((answer) => answer()));
-  await flush();
-  expect(labels()).toEqual(["400k", "872k*"]);
+  expect(labels()).toEqual(["400k", "600k*", "872k"]);
 });
 
 test("known sizes show before the provider answers; without this agent's sizes no size is shown", async () => {

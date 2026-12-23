@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -391,24 +390,29 @@ func saveContextSize(home, key string, maximum int) error {
 	if err != nil {
 		return err
 	}
-	for name, tokens := range map[string]int{"contextWindows": 0, "contextMax": maximum} {
-		sizes := map[string]int{}
-		// The decoder that loads the config ignores the case of its keys.
-		for field, value := range raw {
-			if !strings.EqualFold(field, name) {
-				continue
-			}
-			var stored map[string]int
-			if err = json.Unmarshal(value, &stored); err != nil {
-				return errors.New("invalid home configuration")
-			}
-			maps.Copy(sizes, stored)
+	// Read as at start: that ignores the case of a key and lets a later spelling win.
+	var c config
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &c); err != nil {
+		return errors.New("invalid home configuration")
+	}
+	for field := range raw {
+		if strings.EqualFold(field, "contextWindows") || strings.EqualFold(field, "contextMax") {
 			delete(raw, field)
 		}
-		delete(sizes, key)
-		if tokens > 0 {
-			sizes[key] = tokens
+	}
+	delete(c.ContextWindows, key)
+	delete(c.ContextMax, key)
+	if maximum > 0 {
+		if c.ContextMax == nil {
+			c.ContextMax = map[string]int{}
 		}
+		c.ContextMax[key] = maximum
+	}
+	for name, sizes := range map[string]map[string]int{"contextWindows": c.ContextWindows, "contextMax": c.ContextMax} {
 		if len(sizes) == 0 {
 			continue
 		}
