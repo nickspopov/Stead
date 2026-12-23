@@ -4,7 +4,7 @@
 
 ### Changes by default
 
-- Input that a worker had taken from the queue, but the host had not yet stored in the history when it stopped or crashed, goes back to its place in the queue and runs after the next start. This holds for messages, scheduled runs and notices. It happens once per input; input that is already in the history is still never repeated.
+- Input that a worker had taken from the queue, but the host had not yet stored in the history when it stopped or crashed, goes back to its place in the queue and runs after the next start. This holds for messages, scheduled runs and notices; an overdue Resident heartbeat is still skipped. After a crash it happens once per input. Input that is already in the history is still never repeated.
 
 ### Fixed
 

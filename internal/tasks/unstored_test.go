@@ -2,16 +2,30 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"testing"
-	"time"
 
 	"github.com/nickspopov/stead/internal/store"
 )
 
-// storingEngine also answers whether an input was stored.
 type storingEngine struct {
 	*receiptEngine
 	stored map[string]bool
+	abort  context.CancelFunc // ends the host while the engine prepares the run
+}
+
+func (e *storingEngine) RespondInput(ctx context.Context, conv, key, text string) (string, error) {
+	if e.abort != nil {
+		e.abort()
+		return "", context.Canceled
+	}
+	return e.receiptEngine.RespondInput(ctx, conv, key, text)
+}
+
+func (e *storingEngine) failLookups(fail bool) {
+	e.receiptEngine.mu.Lock()
+	defer e.receiptEngine.mu.Unlock()
+	e.lookupFailure = fail
 }
 
 func (e *storingEngine) InputReceipt(ctx context.Context, key string) (string, string, error) {
@@ -27,7 +41,7 @@ func (e *storingEngine) InputReceipt(ctx context.Context, key string) (string, s
 
 func openStoring(t *testing.T) (*Service, *storingEngine) {
 	t.Helper()
-	e := &storingEngine{newReceiptEngine(t), map[string]bool{}}
+	e := &storingEngine{receiptEngine: newReceiptEngine(t), stored: map[string]bool{}}
 	s := openReceiptTasks(t, e.receiptEngine, nil)
 	s.cfg.Engine = e
 	return s, e
@@ -90,7 +104,6 @@ func TestStoredInputIsNotRepeatedAfterRestart(t *testing.T) {
 	e.stored["task:"+w.id] = true
 	s = reopen(t, s)
 	start(t, s)
-	time.Sleep(50 * time.Millisecond)
 	if status, _ := unstoredRow(t, s, w.id); status != "interrupted" || e.count() != 0 {
 		t.Fatalf("status %s, runs %d", status, e.count())
 	}
@@ -118,7 +131,6 @@ func TestUnstoredInputIsRequeuedOnlyOnce(t *testing.T) {
 		t.Fatalf("second requeue: %s", status)
 	}
 	start(t, s)
-	time.Sleep(50 * time.Millisecond)
 	if status, _ := unstoredRow(t, s, id); status != "interrupted" || e.count() != 0 {
 		t.Fatalf("status %s, runs %d", status, e.count())
 	}
@@ -139,29 +151,105 @@ func TestStoppedInputIsNotRequeuedAfterRestart(t *testing.T) {
 	}
 	s = reopen(t, s)
 	start(t, s)
-	time.Sleep(50 * time.Millisecond)
 	if status, _ := unstoredRow(t, s, w.id); status != "cancelled" || e.count() != 0 {
 		t.Fatalf("status %s, runs %d", status, e.count())
 	}
 }
 
-// A clean shutdown can also fall between the claim and the stored input.
+func claimOne(t *testing.T, s *Service) work {
+	t.Helper()
+	w, err := s.claim(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// Clean shutdowns before the input is stored keep it, however many there are,
+// also when the receipt cannot be read or the queue cannot be written.
 func TestShutdownBeforeTheInputIsStoredKeepsIt(t *testing.T) {
-	ctx, stop := context.WithCancel(context.Background())
+	for _, test := range []struct {
+		name                       string
+		early, unreadable, blocked bool
+		status                     string
+	}{
+		{name: "engine", status: "pending"},
+		{name: "before the engine", early: true, status: "pending"},
+		{name: "engine, receipt unreadable", unreadable: true, status: "running"},
+		{name: "before the engine, receipt unreadable", early: true, unreadable: true, status: "running"},
+		{name: "queue not writable", blocked: true, status: "running"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, e := openStoring(t)
+			if _, err := s.Enqueue(context.Background(), "root", "k", "kept", store.Source{Kind: "owner", Via: "local"}); err != nil {
+				t.Fatal(err)
+			}
+			rounds := 2
+			if test.status == "running" {
+				rounds = 1 // the start after it spends the one retry
+			}
+			for range rounds {
+				w := claimOne(t, s)
+				ctx, stop := context.WithCancel(context.Background())
+				e.abort = stop
+				if test.early {
+					stop()
+				}
+				e.failLookups(test.unreadable)
+				if test.blocked {
+					if _, err := s.db.Exec(`CREATE TRIGGER block BEFORE UPDATE ON work WHEN NEW.status='pending' BEGIN SELECT RAISE(ABORT,'blocked'); END`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.execute(ctx, w)
+				stop()
+				if status, text := unstoredRow(t, s, w.id); status != test.status || text != "" {
+					t.Fatalf("status %s, error %q", status, text)
+				}
+				if test.blocked {
+					if _, err := s.db.Exec(`DROP TRIGGER block`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s = reopen(t, s)
+			}
+			e.abort = nil
+			e.failLookups(false)
+			start(t, s)
+			eventually(t, func() bool { return e.count() == 1 })
+		})
+	}
+}
+
+// A receipt that could not be read while the host ran is read at the start.
+func TestUnknownReceiptIsRequeuedWhenTheInputWasNeverStored(t *testing.T) {
+	ctx := context.Background()
 	s, e := openStoring(t)
 	if _, err := s.Enqueue(ctx, "root", "k", "kept", store.Source{Kind: "owner", Via: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := s.claim(ctx)
-	if err != nil {
+	w := claimOne(t, s)
+	if err := s.deferReceipt(ctx, w, errors.New("unreadable")); err != nil {
 		t.Fatal(err)
-	}
-	stop()
-	s.execute(ctx, w)
-	if status, _ := unstoredRow(t, s, w.id); status != "pending" {
-		t.Fatalf("status %s", status)
 	}
 	s = reopen(t, s)
 	start(t, s)
 	eventually(t, func() bool { return e.count() == 1 })
+}
+
+func TestInterruptedWorkOfAnEarlierReleaseStaysInterrupted(t *testing.T) {
+	ctx := context.Background()
+	s, e := openStoring(t)
+	if _, err := s.Enqueue(ctx, "root", "k", "old", store.Source{Kind: "owner", Via: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	w := claimOne(t, s)
+	if _, err := s.db.Exec(`UPDATE work SET status='interrupted' WHERE id=?`, w.id); err != nil {
+		t.Fatal(err)
+	}
+	s = reopen(t, s)
+	start(t, s)
+	if status, _ := unstoredRow(t, s, w.id); status != "interrupted" || e.count() != 0 {
+		t.Fatalf("status %s, runs %d", status, e.count())
+	}
 }

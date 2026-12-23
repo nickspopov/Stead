@@ -367,6 +367,9 @@ func (s *Service) execute(ctx context.Context, w work) {
 			known, completed, lookupErr := recoverable.CompletedResponse(context.WithoutCancel(ctx), "task:"+w.id)
 			if lookupErr != nil {
 				s.report(fmt.Errorf("tasks engine receipt %s: %w", w.id, lookupErr))
+				if ctx.Err() != nil {
+					return // the next start decides
+				}
 				// Preserve an unresolved interruption for startup receipt reconciliation,
 				// rather than finalizing failure and losing a potentially committed answer.
 				s.report(s.deferReceipt(context.WithoutCancel(ctx), w, lookupErr))
@@ -379,13 +382,11 @@ func (s *Service) execute(ctx context.Context, w work) {
 	s.finish(context.WithoutCancel(ctx), w, result, err, ctx.Err() != nil)
 }
 
-const requeuedNote = "requeued: the host ended before the input was stored"
-
 // requeueUnstored puts claimed work back in its place in the queue when the
 // host ended before the engine stored its input: without a receipt no model
-// ran, so nothing can happen twice. It does so once per work, so that an input
-// that ends the host itself is not tried at every start.
-func (s *Service) requeueUnstored(ctx context.Context, w work) (bool, error) {
+// ran, so nothing can happen twice. A start does so once per work, so that an
+// input that ends the host itself is not tried at every start.
+func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bool, error) {
 	engine, ok := s.cfg.Engine.(InputReceipts)
 	if !ok || w.kind != "engine" && w.kind != "a2a" {
 		return false, nil
@@ -398,14 +399,14 @@ func (s *Service) requeueUnstored(ctx context.Context, w work) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	updated, err := tx.ExecContext(ctx, `UPDATE work SET status='pending',started_ns=0,error=? WHERE id=? AND status='running' AND error<>?`, requeuedNote, w.id, requeuedNote)
+	updated, err := tx.ExecContext(ctx, `UPDATE work SET status='pending',started_ns=0,error='',requeued=MAX(requeued,?) WHERE id=? AND status IN ('running','receipt_unknown') AND NOT (? AND requeued)`, startup, w.id, startup)
 	if err != nil {
 		return false, err
 	}
 	if n, err := updated.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status IN ('running','interrupted')`, w.conv); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -431,10 +432,10 @@ func (s *Service) requeueBusy(ctx context.Context, w work) error {
 
 func (s *Service) finish(ctx context.Context, w work, result string, runErr error, shutdown bool) {
 	if shutdown && runErr != nil {
-		requeued, err := s.requeueUnstored(ctx, w)
+		requeued, err := s.requeueUnstored(ctx, w, false)
 		s.report(err)
-		if requeued {
-			return
+		if requeued || err != nil {
+			return // undecided work stays running; the next start decides
 		}
 	}
 	err := s.finishState(ctx, w, result, runErr, shutdown, false)
@@ -944,14 +945,18 @@ func (s *Service) recoverExecutions(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec FROM work WHERE status IN ('running','interrupted','receipt_unknown') AND kind<>'watch' ORDER BY created_ns`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec,status FROM work WHERE status IN ('running','interrupted','receipt_unknown') AND kind<>'watch' ORDER BY created_ns`)
 	if err != nil {
 		return err
 	}
-	candidates := []work{}
+	type candidate struct {
+		work
+		status string
+	}
+	candidates := []candidate{}
 	for rows.Next() {
-		var w work
-		if err = rows.Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec); err != nil {
+		var w candidate
+		if err = rows.Scan(&w.id, &w.conv, &w.prompt, &w.jobID, &w.kind, &w.watchSpec, &w.status); err != nil {
 			rows.Close()
 			return err
 		}
@@ -968,11 +973,13 @@ func (s *Service) recoverExecutions(ctx context.Context) error {
 			return fmt.Errorf("tasks recover engine receipt %s: %w", w.id, lookupErr)
 		}
 		if known {
-			if err = s.finishState(ctx, w, result, nil, false, true); err != nil {
+			if err = s.finishState(ctx, w.work, result, nil, false, true); err != nil {
 				return fmt.Errorf("tasks recover work %s: %w", w.id, err)
 			}
-		} else if _, err = s.requeueUnstored(ctx, w); err != nil {
-			return fmt.Errorf("tasks requeue work %s: %w", w.id, err)
+		} else if w.status != "interrupted" {
+			if _, err = s.requeueUnstored(ctx, w.work, true); err != nil {
+				return fmt.Errorf("tasks requeue work %s: %w", w.id, err)
+			}
 		}
 	}
 	return nil

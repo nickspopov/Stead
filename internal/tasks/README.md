@@ -158,7 +158,10 @@ parent/delivery failures; they do not finalize a potentially committed answer as
 
 This is a recoverable bridge across separate engine/tasks databases, **not an atomic
 cross-database transaction**. Unknown executions become visible `interrupted`
-failures and are never replayed. An interrupted initial child can notify its parent.
+failures and are never replayed. The exception is engine and a2a work whose input
+the engine provably never stored (`InputReceipts` answers `unknown`): it returns to
+the queue with its priority, expiry and cancellation, once per work at startup.
+A shutdown that cannot read the receipt leaves the work for the next start. An interrupted initial child can notify its parent.
 Pending work survives restart. Cancelled/cancelling work never restores a committed
 answer for delivery. Without RecoverableEngine, unknown work stays interrupted;
 there is no claimed cross-database final-answer recovery.

@@ -336,7 +336,8 @@ func Open(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// Start recovers unknown running executions visibly. It never retries them.
+// Start recovers unknown running executions visibly. It retries only input the
+// engine never stored.
 func (s *Service) Start(parent context.Context) error {
 	s.life.Lock()
 	defer s.life.Unlock()
