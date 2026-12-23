@@ -4,8 +4,19 @@
 
 ### Changes by default
 
+- A message that starts with `/goal` sets a goal, in the desktop app, on the web page, in the TUI and in `stead ask`. Until now it was sent as ordinary text. The text of the goal can have many lines, also when pasted.
+- While a conversation has a goal, a line above the composer shows it, also for a goal that the agent set on your word. Goals reached before this release are not shown.
+- Clearing a goal while the model works no longer fails the running turn.
 - The limit of 1000 conversations per agent counts only conversations that exist, no longer deleted ones. As before, subagents and conversations started from Slack do not count.
 - When the catalog of conversations is full, the entries deleted longest ago leave it. They still answer as deleted, and `sessions.get` finds them, but `sessions.list` with `include_deleted` no longer shows them. An earlier release opens the catalog after a rollback, but does not know these entries as deleted; input for one of them fails there because the conversation is missing.
+
+### Added
+
+- Goals, on the desktop and on the web page: `/goal` and what must be true sets one, in a conversation and as the first message on the start screen. The agent starts at once and keeps working until it marks the goal as reached. The line shows the text, time and turns, and why a goal is paused or waits, with Pause and Resume. A press on it opens the whole text with Edit, Pause or Resume, and Clear; an edit keeps time, turns and tokens. `/goal` alone opens the same card, `/goal pause`, `/goal resume` and `/goal clear` act on the goal. A goal that is not reached is replaced only after a question. A reached goal stays until you close it.
+- The goal exists from the moment its message is in the history. A message that is cancelled in the queue sets none.
+- Time runs from setting the goal until it is reached, without its pauses. Turns are the turns that worked on it. For a goal set by an earlier release both are unknown and left out.
+- `stead ask "/goal ..."` sets a goal; with `--name` or `--conversation`, `/goal`, `/goal pause`, `/goal resume` and `/goal clear` show it or act on it. The same words work in the TUI.
+- Local API (capability `goal`): `input.submit` takes `goal`, new commands `goal.edit`, `goal.pause`, `goal.resume`, `goal.clear` and `goal.close`, and `goal` on conversations. After a rollback to an earlier release goals stay; a goal message still in the queue then arrives as an ordinary message.
 
 ### Fixed
 
