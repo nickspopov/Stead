@@ -563,3 +563,48 @@ test("a refusal that comes after another tab has settled or admitted the message
   expect(area().value).toBe("");
   expect(receipts.messages(other, "c1")).toMatchObject([{ text: "B", state: "accepted" }]);
 });
+
+test("a hidden message shows again as soon as the host is not sure of its work or does not know it", async () => {
+  let status = "pending";
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: status } as Receipt);
+  await reload();
+  await send("A");
+  await flush();
+  await reload();
+  await act(() => void (transcript("default", "c1").olderMore.value = true));
+  // Each change of the run asks the host again.
+  const turn = async (on: boolean) => (await act(() => void (running.value = { default: on ? ["c1"] : [] })), await flush());
+  status = "running";
+  await turn(false);
+  expect(shown()).toEqual([]);
+  status = "receipt_unknown";
+  await turn(true);
+  expect(shown()).toEqual(["sending:A"]);
+  status = "running";
+  await turn(false);
+  expect(shown()).toEqual([]);
+  // An answer that is overtaken by a later one does not hide it again.
+  let late!: (r: Receipt) => void;
+  answer = () => new Promise((ok) => (late = ok));
+  await turn(true);
+  answer = () => Promise.reject({ code: "not_found", message: "no receipt for request", retryable: false });
+  await turn(false);
+  expect(shown()).toEqual(["unknown:A"]);
+  late({ request_id: posted[0].id, status: "accepted", work_id: "w", work_status: "running" } as Receipt);
+  await flush();
+  expect(shown()).toEqual(["unknown:A"]);
+  expect(buttons()).toHaveLength(3);
+});
+
+test("a duplicate acceptance tells of an old admission, whose row may be older than those read", async () => {
+  await reload();
+  await act(() => void (transcript("default", "c1").olderMore.value = true));
+  answer = offline;
+  await send("A");
+  await flush();
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", duplicate: true, work_id: "w1", work_status: "running" } as Receipt);
+  await press("Send again");
+  await flush();
+  expect(shown()).toEqual([]);
+  expect(receipts.messages(c, "c1")).toMatchObject([{ text: "A", state: "accepted" }]);
+});

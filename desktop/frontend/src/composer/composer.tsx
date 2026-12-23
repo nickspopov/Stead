@@ -188,7 +188,7 @@ export function Composer(props: ComposerProps) {
   useEffect(() => () => clearTimeout(fade.current), []);
 
   // track shows the request as a pending message at once; a message from the textarea (no `sent`) also leaves it.
-  const track = (p: Promise<receipts.SendResult> | receipts.NotPosted, sent?: Sent, checked = false) => {
+  const track = (p: Promise<receipts.SendResult> | receipts.NotPosted, sent?: Sent, asked?: "check" | "renew") => {
     if (p === "unsaved" || p === "gone") {
       show({ tone: "error", text: p === "gone" ? receipts.goneText : receipts.unsavedText });
       return;
@@ -223,7 +223,7 @@ export function Composer(props: ComposerProps) {
         upsert(key, record ? { ...current, state: "accepted", workID: record.workID } : { ...current, state: "unknown", error: "another window has dealt with it" });
         return;
       }
-      if (current && base.goal && refused && record?.state === "failed" && !base.attachments.length && receipts.vacant(c, id)) {
+      if (current && base.goal && refused && asked !== "renew" && record?.state === "failed" && !base.attachments.length && receipts.vacant(c, id)) {
         // Nothing was sent, and a draft holds all of it (files would not survive a reload there): the goal is the saved draft again, also when the page has left the conversation or come back to it since.
         drop(key, base.requestID);
         receipts.takeBack(c, id, base.requestID, receipts.typedText(base), base.replyTo);
@@ -234,7 +234,7 @@ export function Composer(props: ComposerProps) {
       if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
         drop(key, base.requestID);
       } else if (current) {
-        upsert(key, delivered(current, result, checked));
+        upsert(key, delivered(current, result, !!asked));
       }
     });
   };
@@ -253,7 +253,7 @@ export function Composer(props: ComposerProps) {
         show({ tone: "error", text: `The goal was not set: ${error}` });
       }
     },
-    check: (s) => track(receipts.check(c, id, s, lookup), s, true),
+    check: (s) => track(receipts.check(c, id, s, lookup), s, "check"),
     retry: (s) => {
       if (paused()) {
         return;
@@ -266,9 +266,9 @@ export function Composer(props: ComposerProps) {
       }
       // Refused in an earlier Resident epoch: a new request in this one, once the host says that the old one was not admitted there after all.
       const asked = receipts.check(c, id, s, lookup);
-      track(asked, s, true);
+      track(asked, s, "renew");
       void asked?.then((result) => {
-        if (failed() && ("error" in result ? result.error.code === "not_found" : result.receipt.status === "rejected")) {
+        if (failed() && !paused() && ("error" in result ? result.error.code === "not_found" : result.receipt.status === "rejected")) {
           track(receipts.retry(c, id, s.requestID, submit, epoch), s);
         }
       });
@@ -311,8 +311,8 @@ export function Composer(props: ComposerProps) {
           if (settled(r.work_status)) {
             receipts.dismiss(c, id, s.requestID);
             drop(key, s.requestID);
-          } else if (current?.past && r.work_status === "running") {
-            upsert(key, { ...current, begun: true });
+          } else if (current?.past && current.verified === s.verified) { // else a later question is open
+            upsert(key, { ...current, begun: r.work_status === "running" });
           }
         },
         (err: ApiError) => {

@@ -47,7 +47,7 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
     next.verify.forEach((s) => act?.verify(s));
   });
   // The row of a message admitted earlier, whose work runs, is most likely among the older rows; its record stays until the row or the end of the work.
-  const shown = bubbles(pending, queue, history).filter((b) => b.state === "queued" || !(b.sent?.begun && olderMore.value));
+  const shown = bubbles(pending, queue, history).filter((b) => !(olderMore.value && b.state === "sending" && b.sent?.state === "accepted" && b.sent.begun));
   if (!shown.length) {
     return null;
   }

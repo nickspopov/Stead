@@ -300,3 +300,39 @@ test("a message of an earlier epoch moves to the current one only after its refu
   expect(shown()).toEqual([]);
   expect(receipts.messages(c, "r1")).toEqual([]);
 });
+
+test("Retry in a later epoch also sends a goal whose refusal the host repeats, and nothing while commands are paused", async () => {
+  running.value = {};
+  let refuse!: () => void;
+  answer = (id) => new Promise((ok) => (refuse = () => ok({ request_id: id, status: "rejected", detail: "no" } as Receipt)));
+  await show(resident("on", 1), ["goal"]);
+  await send("/goal A");
+  await act(() => {
+    area()!.value = "a draft";
+    area()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  refuse();
+  await flush();
+  // Refused next to a draft it stays a message.
+  expect(shown()).toEqual(["failed:A"]);
+  await act(() => {
+    area()!.value = "";
+    area()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await show(resident("on", 2), ["goal"]);
+  let tell!: () => void;
+  lookup = (id) => new Promise((ok) => (tell = () => ok({ request_id: id, status: "rejected", detail: "no" } as Receipt)));
+  await click("Retry");
+  connection.value = "reconnecting";
+  tell();
+  await flush();
+  connection.value = "connected";
+  expect(posted).toEqual(["req-1:A:follow_up:1"]);
+  expect(shown()).toEqual(["failed:A"]);
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w2" } as Receipt);
+  await click("Retry");
+  tell();
+  await flush();
+  expect(posted).toEqual(["req-1:A:follow_up:1", "req-2:A:follow_up:2"]);
+  expect(area()!.value).toBe("");
+});
