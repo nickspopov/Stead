@@ -40,7 +40,7 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 
 ### First steps
 
-1. Open Stead from `~/Applications` (the installer does it the first time), choose **New conversation**, leave both fields empty and choose **Create**. The working directory is where the agent starts; empty means your home folder.
+1. Open Stead from `~/Applications` (the installer does it the first time), choose **New conversation**, leave both fields empty and choose **Create**. The working directory is where the agent starts.
 2. Write what you want in your own words. Some first messages:
    - *What can you do for me, and what should I try first?*
    - *Remember that I like short answers.*
