@@ -47,13 +47,11 @@ export interface Bubble {
 export interface Actions {
   /** The goal was refused and is the saved draft again; goal names the one that stands in its way, "" for none. */
   refused(sent: Sent, goal: string, error: string): void;
-  /** The message is the composer's unresolved request, so Check status and Send again apply. */
-  resolvable(sent: Sent): boolean;
   check(sent: Sent): void;
   retry(sent: Sent): void;
   dismiss(sent: Sent): void;
   edit(sent: Sent): void;
-  /** The message's row is in history: its request is settled and must not be re-posted. */
+  /** The message's row is in history: its record goes and it is never posted again. */
   confirmed(sent: Sent): void;
   /** Asks the daemon for the work status; the message is dropped only when its work is settled (`settled`). */
   verify(sent: Sent): void;

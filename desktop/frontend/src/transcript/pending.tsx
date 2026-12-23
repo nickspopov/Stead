@@ -65,16 +65,12 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
             )}
             {b.state === "unknown" && b.sent && act && (
               <>
-                {act.resolvable(b.sent) && (
-                  <>
-                    <Button variant="ghost" size="sm" onClick={() => act.check(b.sent!)}>
-                      Check status
-                    </Button>
-                    <Button variant="ghost" size="sm" tip="The same request id will not run twice" onClick={() => act.retry(b.sent!)}>
-                      Send again
-                    </Button>
-                  </>
-                )}
+                <Button variant="ghost" size="sm" onClick={() => act.check(b.sent!)}>
+                  Check status
+                </Button>
+                <Button variant="ghost" size="sm" tip="The same request id will not run twice" onClick={() => act.retry(b.sent!)}>
+                  Send again
+                </Button>
                 <IconButton icon="x" dense label="Dismiss — the message may still run" onClick={() => act.dismiss(b.sent!)} />
               </>
             )}

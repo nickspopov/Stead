@@ -28,7 +28,7 @@ import { installWork } from "./work";
 import { WorkSheets } from "./work/sheets";
 import { runningSubagents, workingRootsOf } from "./work/state";
 import { activeStore } from "./state/profile";
-import { readLocal } from "./state/storage";
+import { strictLocal } from "./state/storage";
 import { configureTranscriptAPI, transcriptEnvelope } from "./state/transcript";
 import type { TranscriptPage, TranscriptSnapshot } from "./transcript/completeness";
 
@@ -36,7 +36,7 @@ const composers = new Map<string, receipts.Composer>();
 function composerFor(profileId: string): receipts.Composer {
   let c = composers.get(profileId);
   if (!c) {
-    c = receipts.create(bridge.requestID, undefined, { storage: { getItem: readLocal, setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) }, profileId, attachments: (conversationID) => readyIDs(profileId, conversationID) });
+    c = receipts.create(bridge.requestID, undefined, { storage: strictLocal, profileId, attachments: (conversationID) => readyIDs(profileId, conversationID) });
     composers.set(profileId, c);
   }
   return c;

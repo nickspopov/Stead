@@ -97,6 +97,8 @@ test("a phrase fills the field and sends nothing; Enter creates one conversation
   expect(submit).toHaveBeenCalledTimes(1);
   expect(submit.mock.calls[0].slice(2, 5)).toEqual(["new", "/tidy my desk. Then rest.", "follow_up"]);
   expect(root.querySelector(".conversation-pane")).not.toBeNull();
+  // Its record waits for its row there.
+  expect(JSON.parse(localStorage.getItem("stead.composer.v1/default/new")!).sent).toMatchObject([{ requestID: submit.mock.calls[0][1], text: "/tidy my desk. Then rest.", state: "accepted", workID: "w" }]);
   // The next start screen is empty.
   press(window, { code: "KeyN", metaKey: true });
   await until(() => field(root));

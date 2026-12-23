@@ -360,3 +360,126 @@ test("a request confirmed by its row is settled: the same text sent again gets a
   expect([...new Set(posted.map((p) => p.id))]).toEqual(["req-1", "req-2"]);
   expect(shown()).toEqual(["sending:same"]);
 });
+
+/** reload is a new page on the same storage: nothing in memory is left. */
+let page = 0;
+async function reload() {
+  await act(() => render(null, root));
+  outbox.value = {};
+  let n = 0;
+  const p = ++page;
+  await mount(receipts.create(() => `p${p}-${++n}`, () => Promise.resolve(), { storage: localStorage, profileId: "default", attachments: () => ready }));
+}
+const press = async (label: string, nth = 0) => {
+  await act(() => Array.from(root.querySelectorAll<HTMLButtonElement>(".pending-msgs button")).filter((b) => (b.getAttribute("aria-label") ?? b.textContent) === label)[nth].click());
+  await flush();
+};
+const offline = () => Promise.reject({ code: "unavailable", message: "offline", retryable: true });
+const refusal = () => Promise.reject({ code: "invalid_request", message: "too long", retryable: false });
+
+test("an unconfirmed message survives a later one and a reload; each keeps its own request", async () => {
+  await reload();
+  answer = offline;
+  ready = ["img-1"];
+  await send("A");
+  await flush();
+  ready = [];
+  await send("B");
+  await flush();
+  expect(shown()).toEqual(["unknown:A", "unknown:B"]);
+  expect(buttons().filter((b) => b === "Send again")).toHaveLength(2);
+  const [a, b] = posted;
+  await reload();
+  expect(shown()).toEqual(["unknown:A", "unknown:B"]);
+  expect(posted).toEqual([a, b]); // a reload posts nothing
+  await press("Send again");
+  expect(posted.slice(2)).toEqual([a]);
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: "completed" } as Receipt);
+  await press("Check status", 1);
+  expect(shown()).toEqual(["unknown:A"]);
+  await reload();
+  expect(shown()).toEqual(["unknown:A"]);
+  await press("Dismiss — the message may still run");
+  await reload();
+  expect(shown()).toEqual([]);
+  expect(localStorage.getItem("stead.composer.v1/default/c1")).toBeNull();
+});
+
+test("a refused message survives a reload with its reason; Retry replaces it, Edit and Remove end it", async () => {
+  await reload();
+  answer = refusal;
+  await send("one");
+  await flush();
+  await send("two");
+  await flush();
+  await reload();
+  expect(shown()).toEqual(["failed:one", "failed:two"]);
+  expect(root.querySelector(".pending-cap")!.textContent).toContain("Not sent: too long");
+  const before = posted.length;
+  answer = offline;
+  await press("Retry");
+  expect(posted.slice(before).map((p) => p.text)).toEqual(["one"]);
+  expect(posted[before].id).not.toBe(posted[0].id);
+  await reload();
+  expect(shown()).toEqual(["failed:two", "unknown:one"]);
+  await press("Edit");
+  expect(area().value).toBe("two");
+  await reload();
+  expect(area().value).toBe("two");
+  expect(shown()).toEqual(["unknown:one"]);
+});
+
+test("an accepted message keeps its whole text after a reload until its work is settled or its row is there", async () => {
+  const text = "a long text ".repeat(60).trim();
+  let status = "running";
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: status } as Receipt);
+  await reload();
+  await send(text);
+  await flush();
+  await send("second");
+  await flush();
+  await reload();
+  await flush();
+  expect(shown()).toEqual([`sending:${text}`, "sending:second"]);
+  const [first, second] = posted;
+  expect(posted).toHaveLength(2);
+  await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, text, { request_id: first.id })]));
+  await flush();
+  expect(receipts.messages(c, "c1").map((m) => m.requestID)).toEqual([second.id]);
+  status = "cancelled";
+  await reload();
+  await flush();
+  expect(shown()).toEqual([]);
+  expect(localStorage.getItem("stead.composer.v1/default/c1")).toBeNull();
+});
+
+test("a message removed in another tab is not sent again here, and its text stays on the page", async () => {
+  await reload();
+  answer = offline;
+  await send("A");
+  await flush();
+  const other = receipts.create(() => "other", () => Promise.resolve(), { storage: localStorage, profileId: "default" });
+  receipts.dismiss(other, "c1", posted[0].id);
+  await press("Send again");
+  expect(posted).toHaveLength(1);
+  expect(root.querySelector(".composer-hint.error")!.textContent).toBe(receipts.goneText);
+  expect(shown()).toEqual(["unknown:A"]);
+});
+
+test("an accepted message the host no longer knows can be sent again; an answer that is only late changes nothing", async () => {
+  await reload();
+  await send("A");
+  await flush();
+  answer = offline;
+  await reload();
+  await flush();
+  expect(shown()).toEqual(["sending:A"]);
+  answer = () => Promise.reject({ code: "not_found", message: "no receipt for request", retryable: false });
+  await reload();
+  await flush();
+  expect(shown()).toEqual(["unknown:A"]);
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w2" } as Receipt);
+  await press("Send again");
+  expect(posted.map((p) => p.id)).toEqual([posted[0].id, posted[0].id]);
+  expect(shown()).toEqual(["sending:A"]);
+});

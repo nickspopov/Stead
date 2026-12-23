@@ -275,7 +275,7 @@ test("send snapshots the ready ids as follow_up, retries them unchanged and clea
   expect(await receipts.send(c, conv, "steer", submit, "", true)).toMatchObject({ keep: true });
   expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"], "");
   expect(root.querySelectorAll(".attach-chip").length).toBe(1);
-  await act(async () => void (await receipts.retry(c, conv, submit)));
+  await act(async () => void (await receipts.retry(c, conv, receipts.pendingFor(c, conv)!.requestID, submit)));
   expect(app.Submit).toHaveBeenLastCalledWith("default", "req-1", conv, "", "follow_up", ["s-a"], "");
   expect(root.querySelectorAll(".attach-chip").length).toBe(0);
   const plain = withTray(() => "req-2");
@@ -293,7 +293,7 @@ test("review B1: retry after reload re-sends the persisted attachment ids", asyn
   receipts.setDraft(c, conv, "look at this");
   await receipts.send(c, conv, "follow_up", submitWithAttachments("default"));
   const first = app.Submit.mock.calls.at(-1)!;
-  await receipts.retry(reload(), conv, submitWithAttachments("default"));
+  await receipts.retry(reload(), conv, receipts.pendingFor(reload(), conv)!.requestID, submitWithAttachments("default"));
   const second = app.Submit.mock.calls.at(-1)!;
   expect(first[5]).toEqual(["s-a"]);
   expect(second).toEqual(first);
@@ -309,7 +309,7 @@ test("review B1: an attachment-only input sent as steer during a run survives a 
   await receipts.send(c, conv, "steer", submitWithAttachments("default"), undefined, true);
   const restored = reload();
   expect(receipts.pendingFor(restored, conv)).toEqual({ requestID: "req-only", text: "", mode: "follow_up", attachments: ["s-a"] });
-  await receipts.retry(restored, conv, submitWithAttachments("default"));
+  await receipts.retry(restored, conv, receipts.pendingFor(restored, conv)!.requestID, submitWithAttachments("default"));
   expect(app.Submit.mock.calls.map((call) => call.slice(1))).toEqual([
     ["req-only", conv, "", "follow_up", ["s-a"], ""],
     ["req-only", conv, "", "follow_up", ["s-a"], ""],
@@ -325,7 +325,7 @@ test("a Resident input with attachments goes to SubmitResident as follow_up with
   await flush();
   const c = withTray(() => "req-r");
   await receipts.send(c, conv, "steer", submitWithAttachments("default"), "see", false, 3);
-  await receipts.retry(reload(), conv, submitWithAttachments("default"));
+  await receipts.retry(reload(), conv, receipts.pendingFor(reload(), conv)!.requestID, submitWithAttachments("default"));
   expect(app.SubmitResident.mock.calls).toEqual([
     ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3, ""],
     ["default", "req-r", conv, "see", "follow_up", ["s-a"], 3, ""],

@@ -1,11 +1,15 @@
-// Composer admission logic, free of DOM. One pending record per conversation
-// holds the immutable snapshot {requestID, text, mode, attachments, replyTo} that was
-// sent. It is written before posting, so a double click or a retry after an
-// unknown outcome (also after a reload) re-posts the same payload under the
-// same id and the daemon deduplicates it. With a storage, drafts, their reply
-// quotes and pending records persist per (profile, conversation) across reloads.
+// Composer admission logic, free of DOM. Every message the owner sent has a
+// record: the immutable snapshot {requestID, text, mode, attachments, replyTo}
+// and its outcome. It is written before posting, so a double click or a retry
+// after an unknown outcome (also after a reload) re-posts the same payload under
+// the same id and the daemon deduplicates it. It leaves when the message's row is
+// in the history, when the daemon says its work is settled, or when the owner
+// dismisses or edits it. Drafts, their reply quotes and the records persist per
+// (profile, conversation) across reloads. The records are read from the storage
+// at each change, never from memory: another tab may have changed them.
 
 import type { ApiError, InputMode, Receipt } from "../bridge/types";
+import { settled } from "./outbox";
 import type { ReplyTo } from "./reply";
 
 // A "pending" receipt is bound but not yet admitted. The client re-posts the
@@ -40,6 +44,23 @@ export interface Pending {
   readonly goal?: GoalInput;
 }
 
+/** Message is a sent message and what is known of it; without a state its outcome is unknown, or it is on its way. */
+export interface Message extends Pending {
+  readonly state?: "accepted" | "failed";
+  /** The admitted work of an accepted message. */
+  readonly workID?: string;
+  /** Why a failed one was refused. */
+  readonly error?: string;
+}
+
+/** Saved is the storage entry. pending is the newest message that the daemon has not accepted: all that a page of a release before sent reads and writes. */
+interface Saved {
+  draft?: string;
+  reply?: ReplyTo;
+  pending?: Pending;
+  sent?: readonly Message[];
+}
+
 /** snapshot is what one request posts; the caller passes a quote only where the conversation carries one. */
 function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: ReplyTo | undefined, goal: GoalInput | undefined): Pending {
   return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(replyTo ? { replyTo } : {}), ...(goal ? { goal } : {}) });
@@ -50,22 +71,25 @@ export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export interface Composer {
   newID: () => string;
   sleep: Sleep;
-  storage: DraftStorage | null;
+  storage: DraftStorage;
   profileId: string;
   attachments: AttachmentsFn;
   drafts: Record<string, string>;
   /** The quote of the draft: the agent message it replies to. */
   replies: Record<string, ReplyTo>;
-  pending: Record<string, Pending>;
-  inFlight: Record<string, boolean>;
+  /** The message being posted or looked up. */
+  inFlight: Record<string, Pending | undefined>;
   lastSent: Record<string, string>;
   loaded: Record<string, boolean>;
 }
 
 export type SendResult = { receipt: Receipt; pending?: true } | { error: ApiError; keep: boolean };
 
+/** Why nothing was posted: "unsaved", the storage refused the record; "gone", the message has no open record any more, another tab has dealt with it; null, there is no text or another request is in flight. */
+export type NotPosted = "unsaved" | "gone" | null;
+
 export interface Options {
-  storage?: DraftStorage | null;
+  storage?: DraftStorage;
   profileId?: string;
   attachments?: AttachmentsFn;
 }
@@ -81,60 +105,51 @@ export async function settle(call: () => Promise<Receipt>, sleep: Sleep = delay)
   }
 }
 
+function memoryStorage(): DraftStorage {
+  const entries = new Map<string, string>();
+  return { getItem: (key) => entries.get(key) ?? null, setItem: (key, value) => void entries.set(key, value), removeItem: (key) => void entries.delete(key) };
+}
+
 export function create(newID: () => string, sleep: Sleep = delay, options: Options = {}): Composer {
   return {
     newID,
     sleep,
-    storage: options.storage ?? null,
+    storage: options.storage ?? memoryStorage(),
     profileId: options.profileId ?? "",
     attachments: options.attachments ?? (() => []),
     drafts: {},
     replies: {},
-    pending: {},
     inFlight: {},
     lastSent: {},
     loaded: {},
   };
 }
 
-function storageKey(c: Composer, conversationID: string): string {
+type Place = Pick<Composer, "storage" | "profileId">;
+type Change = (sent: readonly Message[]) => readonly Message[];
+
+function storageKey(c: Place, conversationID: string): string {
   return `${STORAGE_PREFIX}/${c.profileId}/${conversationID}`;
 }
 
-function load(c: Composer, conversationID: string): void {
-  if (c.loaded[conversationID]) {
-    return;
-  }
-  c.loaded[conversationID] = true;
-  const raw = c.storage?.getItem(storageKey(c, conversationID));
-  if (!raw) {
-    return;
-  }
-  const saved = JSON.parse(raw) as { draft?: string; reply?: ReplyTo; pending?: Pending };
-  if (saved.draft) {
-    c.drafts[conversationID] = saved.draft;
-  }
-  if (saved.reply) {
-    c.replies[conversationID] = saved.reply;
-  }
-  if (saved.pending) {
-    c.pending[conversationID] = Object.freeze(saved.pending);
-  }
+function read(c: Place, conversationID: string): Saved {
+  const raw = c.storage.getItem(storageKey(c, conversationID));
+  return raw ? (JSON.parse(raw) as Saved) : {};
 }
 
-/** save persists the draft and pending snapshot; false when the storage refused the write. */
-function save(c: Composer, conversationID: string): boolean {
-  if (!c.storage) {
-    return true;
-  }
-  const draft = c.drafts[conversationID] || "";
-  const reply = c.replies[conversationID];
-  const pending = c.pending[conversationID];
+/** listed is every message of the entry, oldest first; a page of an earlier release leaves only pending. */
+function listed({ pending, sent = [] }: Saved): readonly Message[] {
+  return pending && !sent.some((m) => m.requestID === pending.requestID) ? [...sent, pending] : sent;
+}
+
+/** write returns false when the storage refused the entry; the old one is then still there. */
+function write(c: Place, conversationID: string, draft: string, reply: ReplyTo | undefined, sent: readonly Message[]): boolean {
   try {
-    if (!draft && !reply && !pending) {
+    if (!draft && !reply && !sent.length) {
       c.storage.removeItem(storageKey(c, conversationID));
     } else {
-      c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, reply, pending }));
+      const pending = sent.filter((m) => m.state !== "accepted").at(-1);
+      c.storage.setItem(storageKey(c, conversationID), JSON.stringify({ draft, reply, pending, sent: sent.length ? sent : undefined } satisfies Saved));
     }
     return true;
   } catch {
@@ -142,22 +157,36 @@ function save(c: Composer, conversationID: string): boolean {
   }
 }
 
-/** A request id that could not be saved cannot be retried after a reload, so send and resend never post it and answer "unsaved". */
-/** replace makes p the pending snapshot only if it is saved; otherwise before stays pending. */
-function replace(c: Composer, conversationID: string, p: Pending, before: Pending | undefined): boolean {
-  c.pending[conversationID] = p;
-  if (save(c, conversationID)) {
-    return true;
+function load(c: Composer, conversationID: string): void {
+  if (c.loaded[conversationID]) {
+    return;
   }
-  if (before) {
-    c.pending[conversationID] = before;
-  } else {
-    delete c.pending[conversationID];
+  c.loaded[conversationID] = true;
+  const saved = read(c, conversationID);
+  if (saved.draft) {
+    c.drafts[conversationID] = saved.draft;
   }
-  return false;
+  if (saved.reply) {
+    c.replies[conversationID] = saved.reply;
+  }
 }
 
+/** record changes the messages and leaves the stored draft alone: it may be one that another tab is writing. */
+function record(c: Place, conversationID: string, change: Change): boolean {
+  const saved = read(c, conversationID);
+  return write(c, conversationID, saved.draft || "", saved.reply, change(listed(saved)));
+}
+
+/** save persists the draft and quote of this tab, in one write with a change of the messages; false when the storage refused it. */
+function save(c: Composer, conversationID: string, change: Change = (sent) => sent): boolean {
+  load(c, conversationID);
+  return write(c, conversationID, c.drafts[conversationID] || "", c.replies[conversationID], change(listed(read(c, conversationID))));
+}
+
+const without = (requestID: string) => (sent: readonly Message[]) => sent.filter((m) => m.requestID !== requestID);
+
 export const unsavedText = "Could not save the message before sending. Free up local storage and try again.";
+export const goneText = "This message was already dealt with in another window. Nothing was sent.";
 
 export function setDraft(c: Composer, conversationID: string, text: string): void {
   load(c, conversationID);
@@ -190,30 +219,48 @@ export function busy(c: Composer, conversationID: string): boolean {
   return !!c.inFlight[conversationID];
 }
 
-/** pendingFor returns the snapshot whose outcome is not yet known, if any. */
+/** messages returns the sent messages that are not settled, oldest first. */
+export function messages(c: Composer, conversationID: string): readonly Message[] {
+  return listed(read(c, conversationID));
+}
+
+/** pendingFor returns the newest message if its outcome is not yet known. */
 export function pendingFor(c: Composer, conversationID: string): Pending | undefined {
-  load(c, conversationID);
-  return c.pending[conversationID];
+  const newest = messages(c, conversationID).at(-1);
+  return newest?.state ? undefined : newest;
 }
 
 export function lastSent(c: Composer, conversationID: string): string {
   return c.lastSent[conversationID] || "";
 }
 
-/** dismiss forgets the pending snapshot; the draft stays. */
-export function dismiss(c: Composer, conversationID: string): void {
-  load(c, conversationID);
-  delete c.pending[conversationID];
-  save(c, conversationID);
+/** dismiss forgets a message; the draft stays. */
+export function dismiss(c: Composer, conversationID: string, requestID: string): void {
+  if (messages(c, conversationID).some((m) => m.requestID === requestID)) {
+    record(c, conversationID, without(requestID));
+  }
 }
 
-/** confirmed forgets the pending snapshot of a request whose history row exists, so the next send gets a fresh id. */
-export function confirmed(c: Composer, conversationID: string, requestID: string): void {
+/** takeBack makes a message the draft again, in one write; while the storage refuses it, the message keeps its record. */
+export function takeBack(c: Composer, conversationID: string, requestID: string, text: string, reply: ReplyTo | undefined): void {
   load(c, conversationID);
-  if (c.pending[conversationID]?.requestID === requestID) {
-    delete c.pending[conversationID];
-    save(c, conversationID);
+  c.drafts[conversationID] = text;
+  if (reply) {
+    c.replies[conversationID] = reply;
+  } else {
+    delete c.replies[conversationID];
   }
+  save(c, conversationID, without(requestID));
+}
+
+/** forgotten makes an accepted message one of unknown outcome again: the daemon does not know it any more, for example after a restored backup. */
+export function forgotten(c: Composer, conversationID: string, requestID: string): void {
+  record(c, conversationID, (sent) => sent.map((m) => (m.requestID === requestID ? { ...m, state: undefined, workID: undefined } : m)));
+}
+
+/** keep records a message that was sent without a Composer, by the start screen. */
+export function keep(c: Place, conversationID: string, message: Message): void {
+  record(c, conversationID, (sent) => [...without(message.requestID)(sent), message]);
 }
 
 /**
@@ -228,26 +275,35 @@ export function keepRequestID(err: ApiError | undefined): boolean {
 /** typedText is the message as the owner writes it. */
 export const typedText = (sent: Pick<Pending, "text" | "goal">) => (sent.goal ? `/goal ${sent.text}` : sent.text);
 
-// finish applies a definitive receipt: the snapshot is resolved, and the draft
-// is cleared only when it still holds what was typed at send time.
-function finish(c: Composer, conversationID: string, sent: Pending, typed: string | null, receipt: Receipt): void {
-  if (c.pending[conversationID] === sent) {
-    delete c.pending[conversationID];
+// after is what a definitive receipt leaves of a record: nothing when the work
+// is settled, or when there is no work whose end could be followed.
+function after(m: Message, receipt: Receipt): Message[] {
+  if (receipt?.status === "rejected") {
+    return [{ ...m, state: "failed", error: receipt.detail || "rejected" }];
   }
+  return receipt?.status === "accepted" && receipt.work_id && !settled(receipt.work_status) ? [{ ...m, state: "accepted", workID: receipt.work_id, error: undefined }] : [];
+}
+
+// finish applies a definitive receipt. A record that is gone meanwhile stays
+// gone. The draft is cleared only when it still holds what was typed at send time.
+function finish(c: Composer, conversationID: string, sent: Pending, typed: string | null, receipt: Receipt): void {
+  load(c, conversationID);
+  let persist: (c: Composer, conversationID: string, change: Change) => boolean = record;
   if (receipt?.status !== "rejected") {
     c.lastSent[conversationID] = typedText(sent);
-    if (typed !== null && c.drafts[conversationID] === typed) {
+    if (typed && c.drafts[conversationID] === typed) {
       c.drafts[conversationID] = "";
+      persist = save;
     }
   }
-  save(c, conversationID);
+  persist(c, conversationID, (list) => list.flatMap((m) => (m.requestID === sent.requestID ? after(m, receipt) : [m])));
 }
 
 function post(c: Composer, conversationID: string, sent: Pending, typed: string | null, submit: SubmitFn): Promise<SendResult> {
-  c.inFlight[conversationID] = true;
+  c.inFlight[conversationID] = sent;
   return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0, sent.replyTo?.key ?? "", ...(sent.goal ? [sent.goal] : [])), c.sleep).then(
     (receipt): SendResult => {
-      c.inFlight[conversationID] = false;
+      c.inFlight[conversationID] = undefined;
       if (receipt?.status === "pending") {
         // Still pending after the re-posts: keep the draft and the id.
         return { receipt, pending: true };
@@ -256,11 +312,10 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
       return { receipt };
     },
     (error: ApiError): SendResult => {
-      c.inFlight[conversationID] = false;
+      c.inFlight[conversationID] = undefined;
       const keep = keepRequestID(error);
-      if (!keep && c.pending[conversationID] === sent) {
-        delete c.pending[conversationID];
-        save(c, conversationID);
+      if (!keep) {
+        record(c, conversationID, (list) => list.map((m) => (m.requestID === sent.requestID ? { ...m, state: "failed", error: error.message } : m)));
       }
       return { error, keep };
     },
@@ -269,8 +324,7 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
 
 /**
  * send admits text (default: the current draft) with the ready attachments and the draft's quote.
- * It returns null when nothing was sent (empty text or a request already in
- * flight), else a promise of {receipt}, {receipt, pending: true} or
+ * It returns why nothing was sent, else a promise of {receipt}, {receipt, pending: true} or
  * {error, keep}. pending and keep=true mean the outcome is unknown; the id
  * stays for a retry of the same snapshot. An input with attachments is always
  * a follow_up (the daemon refuses steering images). On admission the draft is
@@ -280,7 +334,7 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * the Resident (epoch) or an ordinary conversation whose daemon has input.reply_to.
  * goal makes the text the goal of the conversation.
  */
-export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0, quotes = epoch !== 0, goal?: GoalInput): Promise<SendResult> | "unsaved" | null {
+export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0, quotes = epoch !== 0, goal?: GoalInput): Promise<SendResult> | NotPosted {
   const typed = draft(c, conversationID);
   const body = text ?? typed;
   if ((!allowEmpty && !body.trim()) || c.inFlight[conversationID]) {
@@ -289,49 +343,56 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
   const attachments = c.attachments(conversationID);
   const effective: InputMode = attachments.length ? "follow_up" : mode;
   const reply = quotes ? c.replies[conversationID] : undefined;
-  const before = c.pending[conversationID];
-  let p = before;
+  let p = pendingFor(c, conversationID);
   if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch || p.replyTo?.key !== reply?.key || !p.goal !== !goal || p.goal?.replaces !== goal?.replaces) {
-    p = snapshot(c.newID(), body, effective, attachments, epoch, reply, goal);
-    if (!replace(c, conversationID, p, before)) {
+    const fresh = snapshot(c.newID(), body, effective, attachments, epoch, reply, goal);
+    if (!record(c, conversationID, (sent) => [...sent, fresh])) {
       return "unsaved";
     }
+    p = fresh;
   }
   return post(c, conversationID, p, typed, submit);
 }
 
-/** retry re-posts the pending snapshot unchanged, whatever the draft holds now. */
-export function retry(c: Composer, conversationID: string, submit: SubmitFn): Promise<SendResult> | null {
-  const p = pendingFor(c, conversationID);
-  if (!p || c.inFlight[conversationID]) {
+/** retry re-posts a message of unknown outcome unchanged, whatever the draft holds now. */
+export function retry(c: Composer, conversationID: string, requestID: string, submit: SubmitFn): Promise<SendResult> | NotPosted {
+  if (c.inFlight[conversationID]) {
     return null;
+  }
+  const p = messages(c, conversationID).find((m) => m.requestID === requestID);
+  // The daemon may admit a refused request that is posted again, so one refused in another tab is left to its Retry there.
+  if (!p || p.state) {
+    return "gone";
   }
   return post(c, conversationID, p, typedText(p), submit);
 }
 
-/** resend posts a copy of a failed snapshot under a fresh request id, in failed.epoch (the current one); the draft is never touched. */
-export function resend(c: Composer, conversationID: string, failed: Omit<Pending, "requestID">, submit: SubmitFn): Promise<SendResult> | "unsaved" | null {
+/** resend posts a refused message again under a fresh request id, in epoch (the current one), and its new record takes the place of the old one; the draft is never touched. */
+export function resend(c: Composer, conversationID: string, failed: Pending, epoch: number, submit: SubmitFn): Promise<SendResult> | NotPosted {
   if (c.inFlight[conversationID]) {
     return null;
   }
-  load(c, conversationID);
-  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0, failed.replyTo, failed.goal);
-  if (!replace(c, conversationID, p, c.pending[conversationID])) {
+  // The record says unknown if the refusal could not be saved.
+  const known = messages(c, conversationID).find((m) => m.requestID === failed.requestID);
+  if (!known || known.state === "accepted") {
+    return "gone";
+  }
+  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, epoch, failed.replyTo, failed.goal);
+  if (!record(c, conversationID, (sent) => [...without(failed.requestID)(sent), p])) {
     return "unsaved";
   }
   return post(c, conversationID, p, null, submit);
 }
 
-/** check asks the daemon for the receipt of the pending snapshot. */
-export function check(c: Composer, conversationID: string, lookup: LookupFn): Promise<SendResult> | null {
-  const p = pendingFor(c, conversationID);
-  if (!p || c.inFlight[conversationID]) {
+/** check asks the daemon for the receipt of a message. */
+export function check(c: Composer, conversationID: string, p: Pending, lookup: LookupFn): Promise<SendResult> | null {
+  if (c.inFlight[conversationID]) {
     return null;
   }
-  c.inFlight[conversationID] = true;
+  c.inFlight[conversationID] = p;
   return lookup(p.requestID).then(
     (receipt): SendResult => {
-      c.inFlight[conversationID] = false;
+      c.inFlight[conversationID] = undefined;
       if (receipt?.status === "pending") {
         return { receipt, pending: true };
       }
@@ -339,7 +400,7 @@ export function check(c: Composer, conversationID: string, lookup: LookupFn): Pr
       return { receipt };
     },
     (error: ApiError): SendResult => {
-      c.inFlight[conversationID] = false;
+      c.inFlight[conversationID] = undefined;
       return { error, keep: true };
     },
   );

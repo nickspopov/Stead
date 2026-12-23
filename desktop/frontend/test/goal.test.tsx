@@ -191,6 +191,7 @@ test("a refused goal is the saved draft again; next to another draft it is never
   expect(receipts.draft(c, "c")).toBe("/goal ship it");
   expect(root.textContent).toContain("The goal was not set: another goal is already waiting");
   expect(sentFor("default/c")).toEqual([]);
+  expect(receipts.messages(c, "c")).toEqual([]);
   // The owner types on before the refusal comes.
   let fail = () => {};
   answer = () => new Promise((_, reject) => (fail = () => reject({ code: "conflict", message: "no", retryable: false })));
@@ -202,6 +203,7 @@ test("a refused goal is the saved draft again; next to another draft it is never
   await act(() => actions.get("default/c")!.edit(sentFor("default/c")[0]));
   expect(area().value).toBe("an ordinary draft");
   expect(sentFor("default/c")).toHaveLength(1);
+  expect(receipts.messages(c, "c")).toMatchObject([{ text: "ship it", goal: {}, state: "failed" }]);
   await type("");
   await act(() => actions.get("default/c")!.edit(sentFor("default/c")[0]));
   expect(area().value).toBe("/goal ship it");
@@ -223,7 +225,7 @@ test("an unknown outcome repeats the same request as a goal, also after a reload
   expect(sentFor("default/c")[0].state).toBe("unknown");
   const reloaded = receipts.create(() => "other", () => Promise.resolve(), { storage, profileId: "default" });
   const again: unknown[] = [];
-  await receipts.retry(reloaded, "c", async (...args) => (again.push(args[0], args[2], args[7]), { status: "accepted" }) as unknown as Receipt);
+  await receipts.retry(reloaded, "c", receipts.pendingFor(reloaded, "c")!.requestID, async (...args) => (again.push(args[0], args[2], args[7]), { status: "accepted" }) as unknown as Receipt);
   expect(again).toEqual(["req-1", "ship it", {}]);
 });
 

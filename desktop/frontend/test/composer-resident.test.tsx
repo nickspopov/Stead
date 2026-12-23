@@ -196,7 +196,7 @@ test("a retried snapshot keeps its reply link; another quote is a new request", 
   receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
   await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
   await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
-  await receipts.retry(c, "r1", submit);
+  await receipts.retry(c, "r1", receipts.pendingFor(c, "r1")!.requestID, submit);
   receipts.setReply(c, "r1", { key: "a:3", text: "Later.", audience: "local" });
   await receipts.send(c, "r1", "follow_up", submit, undefined, false, 1);
   expect(posted).toEqual(["req-1:f:9", "req-1:f:9", "req-1:f:9", "req-2:a:3"]);

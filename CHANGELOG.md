@@ -9,6 +9,10 @@
 ### Fixed
 
 - A message sent just before the host stopped or crashed could be lost: it was marked as interrupted and never appeared in the conversation.
+- A message without a known outcome ("Not confirmed") was forgotten when you sent another one: it lost Check status and Send again, and after a reload of the page its text was gone. Every sent message now stays, with its text, quote and files, until it is in the history, its work is settled, or you dismiss or edit it.
+- A refused message ("Not sent") disappeared with a reload of the page. It now stays with its reason, Retry and Edit.
+- Two windows on one conversation no longer overwrite each other's unconfirmed messages. A message that was dealt with in one window is not sent again from the other. The draft is still the one written last.
+- After a rollback to an earlier release the page shows only the newest unconfirmed message; older ones are lost once that page writes there.
 
 ## v0.2.35-alpha
 

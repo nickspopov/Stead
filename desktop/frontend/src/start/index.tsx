@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ApiError, Conversation, ModelSelection } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { outboxKey, settled, upsert } from "../composer/outbox";
-import { settle, unsavedText } from "../composer/receipts";
+import { keep as keepMessage, settle, unsavedText, type Message } from "../composer/receipts";
 import { insertNewline, keyAction, textAttributes } from "../composer/keys";
 import { goalWord, parseGoal } from "../composer/slash";
 import { goalHint, goalsOff, goalsOn } from "../goal/state";
@@ -27,6 +27,7 @@ import { hhmm, relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeStore, connection, profiles, requireCurrent, type ProfileStore } from "../state/profile";
+import { strictLocal } from "../state/storage";
 import { Chip, Icon, Mark, Menu, Tooltip, type MenuItem } from "../ui";
 import { canSend, clearStart, editStart, locked, release, startDraft, startScope, updateStart, type Attempt } from "./draft";
 
@@ -205,8 +206,10 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       }
       clearStart(scope);
       if (!settled(receipt.work_status)) {
-        // Shown there until its row is in the history.
-        upsert(outboxKey(store.profileId, created), { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id, ...(input.goal ? { goal: {} } : {}) });
+        // Shown there until its row is in the history, also after a reload.
+        const message = { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id, ...(input.goal ? { goal: {} } : {}) } satisfies Message;
+        upsert(outboxKey(store.profileId, created), message);
+        keepMessage({ storage: strictLocal, profileId: store.profileId }, created, message);
       }
       try {
         await listCreated(store, created);

@@ -9,7 +9,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as bridge from "../bridge/wails";
-import type { Conversation, InputMode, ModelSelection } from "../bridge/types";
+import type { ApiError, Conversation, InputMode, ModelSelection } from "../bridge/types";
 import { compactBlock } from "../conversation/compact";
 import { available, register } from "../commands/dispatcher";
 import { pickerRequest } from "../commands/registry";
@@ -166,9 +166,10 @@ export function Composer(props: ComposerProps) {
   // A Resident that is not On shows a read-only line; the textarea comes back when it is On again.
   const closed = !!resident && resident.mode !== "on";
   useLayoutEffect(() => {
-    const left = receipts.pendingFor(c, id);
-    if (left && !sentFor(key).some((s) => s.requestID === left.requestID)) {
-      upsert(key, { ...left, state: "unknown", error: "a message from before may not have been admitted" });
+    for (const m of receipts.messages(c, id)) {
+      if (!sentFor(key).some((s) => s.requestID === m.requestID)) {
+        upsert(key, m.state ? { ...m, state: m.state } : { ...m, state: "unknown", error: "a message from before may not have been admitted" });
+      }
     }
   }, []);
   useLayoutEffect(() => {
@@ -187,15 +188,15 @@ export function Composer(props: ComposerProps) {
   useEffect(() => () => clearTimeout(fade.current), []);
 
   // track shows the request as a pending message at once; a message from the textarea (no `sent`) also leaves it.
-  const track = (p: Promise<receipts.SendResult> | "unsaved" | null, sent?: Sent) => {
-    if (p === "unsaved") {
-      show({ tone: "error", text: receipts.unsavedText });
+  const track = (p: Promise<receipts.SendResult> | receipts.NotPosted, sent?: Sent) => {
+    if (p === "unsaved" || p === "gone") {
+      show({ tone: "error", text: p === "gone" ? receipts.goneText : receipts.unsavedText });
       return;
     }
     if (!p) {
       return;
     }
-    const snapshot = receipts.pendingFor(c, id)!;
+    const snapshot = c.inFlight[id]!;
     const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
     upsert(key, base);
     if (!sent) {
@@ -212,8 +213,7 @@ export function Composer(props: ComposerProps) {
       if (current && base.goal && refused && !receipts.draft(c, id).trim() && !receipts.replyFor(c, id)) {
         // Nothing was sent: the goal is the saved draft again, also when the page has left the conversation or come back to it since.
         drop(key, base.requestID);
-        receipts.setDraft(c, id, receipts.typedText(base));
-        receipts.setReply(c, id, base.replyTo ?? null);
+        receipts.takeBack(c, id, base.requestID, receipts.typedText(base), base.replyTo);
         actions.get(key)?.refused(base, goal, refused);
         return;
       }
@@ -240,31 +240,31 @@ export function Composer(props: ComposerProps) {
         show({ tone: "error", text: `The goal was not set: ${error}` });
       }
     },
-    resolvable: (s) => receipts.pendingFor(c, id)?.requestID === s.requestID,
-    check: (s) => track(receipts.check(c, id, lookup), s),
+    check: (s) => track(receipts.check(c, id, s, lookup), s),
     retry: (s) => {
       if (paused()) {
         return;
       }
       follow();
       if (s.state === "failed") {
-        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch, replyTo: s.replyTo, goal: s.goal }, submit);
-        if (p && p !== "unsaved") {
+        const p = receipts.resend(c, id, s, epoch, submit);
+        if (p && typeof p !== "string") {
           drop(key, s.requestID);
         }
         track(p, s);
       } else {
-        track(receipts.retry(c, id, submit), s);
+        track(receipts.retry(c, id, s.requestID, submit), s);
       }
     },
     dismiss: (s) => {
-      if (receipts.pendingFor(c, id)?.requestID === s.requestID) {
-        receipts.dismiss(c, id);
-      }
+      receipts.dismiss(c, id, s.requestID);
       drop(key, s.requestID);
     },
     edit: (s) => {
-      const el = area.current!;
+      const el = area.current;
+      if (!el) {
+        return; // a Resident that is Off has no field; the message stays
+      }
       const quoted = quotes ? receipts.replyFor(c, id) : undefined;
       // A draft is merged with the failed message only when both reply to the same message (or neither does).
       if ((el.value || quoted || c.attachments(id).length > 0) && quoted?.key !== s.replyTo?.key) {
@@ -277,21 +277,27 @@ export function Composer(props: ComposerProps) {
         return;
       }
       drop(key, s.requestID);
-      setText(el.value.trim() ? `${el.value}\n${s.text}` : receipts.typedText(s));
-      if (s.replyTo) {
-        setReply(s.replyTo);
-      }
+      receipts.takeBack(c, id, s.requestID, el.value.trim() ? `${el.value}\n${s.text}` : receipts.typedText(s), s.replyTo ?? receipts.replyFor(c, id));
+      setText(receipts.draft(c, id));
+      setQuoted((n) => n + 1);
       el.focus();
     },
-    confirmed: (s) => receipts.confirmed(c, id, s.requestID),
+    confirmed: (s) => receipts.dismiss(c, id, s.requestID),
     verify: (s) =>
       void lookup(s.requestID).then(
         (r) => {
           if (settled(r.work_status)) {
+            receipts.dismiss(c, id, s.requestID);
             drop(key, s.requestID);
           }
         },
-        () => {},
+        (err: ApiError) => {
+          const current = sentFor(key).find((m) => m.requestID === s.requestID);
+          if (err.code === "not_found" && current?.state === "accepted") {
+            receipts.forgotten(c, id, s.requestID);
+            upsert(key, { ...current, state: "unknown", workID: undefined, error: "the host does not know this message" });
+          }
+        },
       ),
   });
   useEffect(() => () => void actions.delete(key), [key]);

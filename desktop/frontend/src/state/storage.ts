@@ -27,3 +27,10 @@ export function removeLocal(key: string): void {
     // Storage unavailable.
   }
 }
+
+/** strictLocal is the storage for what must not be lost: its writes throw when they are refused. */
+export const strictLocal: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+  getItem: readLocal,
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: (key) => localStorage.removeItem(key),
+};
