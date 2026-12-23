@@ -4,7 +4,8 @@ import { mkdtemp, rm, chmod, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { withAuthFile } from "../auth.mjs";
@@ -113,10 +114,16 @@ test("the end of the input, a cancel, the time limit, a missing browser and bad 
 
 test("the program prints only events and ends with its outcome", async (t) => {
   const path = await fixture(t, older);
-  // A stored login ends it before any browser or network.
-  const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../login.mjs", import.meta.url)),
-    "--provider", "anthropic", "--auth-file", path, "--events"], { encoding: "utf8", timeout: 20_000 });
-  assert.deepEqual([status, stdout, stderr], [1, '{"event":"failed","reason":"exists"}\n', ""]);
+  // A stored login ends it before any browser or network; so does a host that is gone (the end of the input).
+  for (const [hostGone, reason] of [[false, "exists"], [true, "cancelled"]]) {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("../login.mjs", import.meta.url)),
+      "--provider", "anthropic", "--auth-file", path, "--events"], { stdio: ["pipe", "pipe", "pipe"], timeout: 20_000 });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { output += chunk; });
+    if (hostGone) child.stdin.end();
+    const [status] = await once(child, "close");
+    assert.deepEqual([status, output], [1, `{"event":"failed","reason":"${reason}"}\n`]);
+  }
 });
 
 test("--replace belongs to --events", () => {
