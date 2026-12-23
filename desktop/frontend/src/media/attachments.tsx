@@ -7,7 +7,7 @@ import { signal } from "@preact/signals";
 import * as bridge from "../bridge/wails";
 import type { ApiError } from "../bridge/types";
 import type { SubmitFn } from "../composer/receipts";
-import { editStart, startDraft, startScope, updateStart, type HeldFile } from "../start/draft";
+import { editStart, locked, startDraft, startScope, updateStart, type HeldFile } from "../start/draft";
 import { activeStore, isCurrent, requireCurrent, type ProfileStore } from "../state/profile";
 import { size } from "../transcript/step";
 import { Icon, IconButton, Tooltip } from "../ui";
@@ -166,8 +166,9 @@ export function onPaste(e: ClipboardEvent): void {
 
 /** hold keeps files on the start screen (its scope) until its message creates the conversation they are staged in. */
 export function hold(scope: string, sources: readonly (File | string)[]): void {
-  const { files: held, busy } = startDraft(scope);
-  if (busy) {
+  const draft = startDraft(scope);
+  const held = draft.files;
+  if (locked(draft)) {
     return; // the message leaves without it
   }
   const fresh = sources.filter((s) => typeof s !== "string" || !held.some((h) => h.source === s));
@@ -277,7 +278,7 @@ export function HoldButton({ scope, disabled }: { scope: string; disabled: boole
 
 export function HeldTray({ scope, disabled }: { scope: string; disabled: boolean }) {
   const { files, fileError: refused, lost, attempt } = startDraft(scope);
-  const fileError = refused || (lost && !attempt?.input ? "The attached files did not survive the reload. Attach them again." : "");
+  const fileError = refused || (lost && !attempt?.input ? "Attached files are no longer here. Attach them again." : "");
   if (!files.length && !fileError) {
     return null;
   }

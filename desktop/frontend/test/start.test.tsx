@@ -361,8 +361,9 @@ test("after a lost answer the same message is posted again as it was, with its f
   const { onDrop } = await import("../src/media/attachments");
   onDrop(["/tmp/a.txt"]);
   await send(root);
-  expect(await failure(root)).toContain("it cannot arrive twice");
+  expect(await failure(root)).toBe("Connection lost.");
   root = await reload();
+  expect(root.textContent).toContain("It is not known whether this message arrived in “a.txt”");
   expect(root.querySelector(".attach-error")).toBeNull();
   await send(root);
   await until(() => submit.mock.calls.length === 2);
@@ -371,21 +372,50 @@ test("after a lost answer the same message is posted again as it was, with its f
   expect(create).toHaveBeenCalledTimes(1);
 });
 
-test("a message changed after a lost answer goes only when the owner knows what became of the earlier one", async () => {
-  submit.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
-  Object.assign(window.go.main.App, { Receipt: (_p: string, rid: string) => reply({ request_id: rid, conversation_id: "new", status: "accepted", work_id: "w" }) });
+test("a message without a known outcome is fixed; changed, it is a new one whose files are taken again", async () => {
+  const lost = () => Promise.reject(new Error("the body of the answer did not come"));
+  const pathStage = vi.fn<Bound>(() => staged("s-path", "b.txt"));
+  let n = 0;
+  const pasteStage = vi.fn<Bound>(() => reply({ id: `s-paste-${++n}`, name: "shot.png", mime: "image/png", bytes: 3, inline: true }));
+  Object.assign(window.go.main.App, { StageDropped: pathStage, StageClipboardFile: pasteStage });
+  submit.mockImplementationOnce(lost).mockImplementationOnce(lost);
   const root = await mount();
-  type(root, "First");
+  const { onDrop } = await import("../src/media/attachments");
+  paste(root, "shot.png");
+  onDrop(["/tmp/b.txt"]);
+  type(root, "Move files");
   await send(root);
   await failure(root);
-  type(root, "Second");
-  await send(root);
-  await until(() => root.querySelector(".composer-hint.error")?.textContent?.includes("before the change"));
-  expect(submit).toHaveBeenCalledTimes(1);
+  expect(field(root).readOnly).toBe(true);
+  onDrop(["/tmp/c.txt"]);
+  expect(names(root)).toHaveLength(2);
+  expect(root.querySelector<HTMLButtonElement>("[aria-label='Remove b.txt']")!.disabled).toBe(true);
   await send(root);
   await until(() => submit.mock.calls.length === 2);
-  expect(submit.mock.calls[1].slice(2, 4)).toEqual(["new", "Second"]);
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+
+  await until(() => root.textContent!.includes("Change it"));
+  click(root, "Change it");
+  await until(() => !field(root).readOnly);
+  expect(names(root)).toEqual(["shot.png"]);
+  expect(root.querySelector(".attach-error")!.textContent).toContain("Attach them again");
+  type(root, "Do not move files");
+  await send(root);
+  await until(() => submit.mock.calls.length === 3);
+  expect(submit.mock.calls[2].slice(2, 6)).toEqual(["new", "Do not move files", "follow_up", ["s-paste-2"]]);
+  expect(submit.mock.calls[2][1]).not.toBe(submit.mock.calls[0][1]);
   expect(create).toHaveBeenCalledTimes(1);
+});
+
+test.each(["internal", "unauthorized", "unavailable", "stale_generation"])("%s does not say that the message was refused", async (code) => {
+  submit.mockImplementationOnce(() => refuse({ code, message: "x" }));
+  const root = await mount();
+  type(root, "Hello");
+  await send(root);
+  await failure(root);
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
 });
 
 test("a conversation deleted before its message came: the message stays and the next Send starts another one", async () => {

@@ -1,7 +1,9 @@
-// What the start screen holds until the host has taken its message: the text, the folder, the model, the files, and the creation it
-// has asked for. It is kept by home and agent, not in the component, so neither
-// a look elsewhere nor a late answer can lose or misplace it. Everything but
-// the files survives a reload.
+// What the start screen holds until the host has taken its message: the text,
+// the folder, the model, the files, and the creation it has asked for. It is
+// kept by home and agent, not in the component, so neither a look elsewhere nor
+// a late answer can lose or misplace it. Everything but the files survives a
+// reload. A message that was posted without a known outcome cannot be changed:
+// the owner sends it again as it is, or gives it up and has a new one.
 
 import { signal } from "@preact/signals";
 import type { CreateConversationPayload, ModelSelection } from "../bridge/types";
@@ -30,7 +32,7 @@ export interface Attempt {
   readonly payload: CreateConversationPayload;
   /** The conversation, once the host has confirmed it. */
   readonly created?: string;
-  /** The message as it was posted there, until its outcome is known: a retry posts the same one again, so it cannot arrive twice. */
+  /** The message as it was posted there, until its outcome is known: Send posts the same one again, so it cannot arrive twice. */
   readonly input?: { readonly request: string; readonly text: string; readonly attachments: readonly string[] };
 }
 
@@ -93,8 +95,21 @@ export function editStart(scope: string, change: Partial<Draft>): void {
   updateStart(scope, text.trim() || files.length ? change : { ...change, attempt: null, lost: false, error: "" });
 }
 
-/** canSend: there is a message, or one whose files are with the host already. */
-export const canSend = ({ text, files, lost, attempt }: Draft) => !!text.trim() || files.length > 0 || (lost && !!attempt?.input);
+/** locked: the message is on its way, or it is not known whether it arrived. */
+export const locked = ({ busy, attempt }: Draft) => busy || !!attempt?.input;
+
+export const canSend = ({ text, files, attempt }: Draft) => !!text.trim() || files.length > 0 || !!attempt?.input;
+
+/**
+ * release ends the posted message: what is on the screen can be changed and is
+ * sent as a new one. The host may have used up its copies of the files, so they
+ * are staged again; a path was good for one copy and has to be attached again.
+ */
+export function release(scope: string, attempt: Attempt | null): void {
+  const { files, lost } = startDraft(scope);
+  const kept = files.filter((f) => !f.staged || typeof f.source !== "string").map((f) => ({ ...f, staged: undefined }));
+  updateStart(scope, { attempt: attempt && { ...attempt, input: undefined }, files: kept, lost: lost || kept.length < files.length });
+}
 
 /** clearStart empties the draft; busy stays with the send that set it. */
 export const clearStart = (scope: string) => updateStart(scope, blank);

@@ -116,7 +116,10 @@ export function createWebHost(deps: WebDeps) {
   /** upload stages one file; the name travels in the query because a header cannot carry UTF-8. */
   const upload = async (p: string, c: string, file: Blob, name: string) => {
     attachmentLimit ??= get("/v1/info").then((info) => info.limits.max_attachment_bytes as number);
-    const limit = await attachmentLimit;
+    const limit = await attachmentLimit.catch((err) => {
+      attachmentLimit = undefined;
+      throw err;
+    });
     if (file.size > limit) {
       throw failure({ code: "too_large", message: `${name} is larger than the ${Math.floor(limit / (1 << 20))} MiB upload limit.`, retryable: false });
     }
