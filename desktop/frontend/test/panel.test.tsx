@@ -174,7 +174,7 @@ test("run: a first-output timeout is explained without displaying upstream text"
 test("run: a failed model call counts as one, not as a failed tool", async () => {
   const runId = "a11ce000000000000000000000000010";
   const timings = (await app.Timings("default", id, 50)) as { data: { runs: { run_id: string; model_calls: number; tool_calls: number; failed_calls: number }[] } };
-  app.Timings.mockImplementationOnce(() => reply({ runs: [{ ...timings.data.runs.find((r) => r.run_id === runId)!, model_calls: 1, tool_calls: 0, failed_calls: 1 }] }));
+  app.Timings.mockImplementationOnce(() => reply({ runs: [{ ...timings.data.runs.find((r) => r.run_id === runId)!, model_calls: 1, tool_calls: 0, failed_calls: 2 }] }));
   app.RunEvents.mockImplementationOnce(() => reply({ events: [
     { kind: "model", detail: "anthropic/m error: private error", status: "error", started_ns: 0, finished_ns: 1 },
     { kind: "host", detail: "context-build", status: "error" },

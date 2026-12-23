@@ -309,6 +309,7 @@ export async function prewarm(request, adapter) {
 // Upstream error text may echo credentials, so only a status code and known class names leave the
 // bridge, apart from the reason of a rejected request (rejectionReason).
 const FAILURE_CLASS = /\b(rate_limit_error|overloaded_error|request_too_large|invalid_request_error|api_error|authentication_error|permission_error|not_found_error|billing_error|timeout_error|usage_limit_reached|usage limit|Connection error|Request timed out|timed out|fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|terminated)\b/;
+const USAGE_CLASS = new Set(["usage limit", "usage_limit_reached"]);
 // Requests over the model's context window, named so the host can compact and retry.
 const CONTEXT_OVERFLOW = /prompt is too long|context_length_exceeded|maximum context length|request_too_large|input is too long/i;
 export function providerFailure(event) {
@@ -319,7 +320,13 @@ export function providerFailure(event) {
   // text that contradicts the response is not a status.
   const real = event.httpStatus === undefined ? named : String(event.httpStatus);
   const status = real === "401" || real === named ? real : undefined;
-  const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1],
+  // An unnamed 429 becomes the class "usage limit", not "HTTP 429", which the host would retry. Text names a
+  // limit only when the response status is unknown.
+  const word = raw.match(FAILURE_CLASS)?.[1];
+  const limit = USAGE_CLASS.has(word);
+  const unnamed429 = !status && real === "429";
+  const kind = limit && !status && real !== undefined && !unnamed429 ? "" : word;
+  const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", kind, unnamed429 && !limit ? "usage limit" : "",
     CONTEXT_OVERFLOW.test(raw) ? "context_overflow" : ""].filter(Boolean).join(", ");
   return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""),
     status === "400" ? rejectionReason(raw) : "");

@@ -71,6 +71,7 @@ func TestSignInAndLimitFailures(t *testing.T) {
 		{errors.New("provider failed (claude_cli_logged_out): run claude auth login"), true, false, ""},
 		{failed("HTTP 429, rate_limit_error"), false, true, ""},
 		{failed("usage limit"), false, true, ""},
+		{failed("rate_limit_error, usage limit"), false, true, ""},
 		{failed("HTTP 500, api_error"), false, false, ""},
 		{failed("HTTP 400, usage_limit_reached"), false, false, ""},
 		{errors.Join(failed("HTTP 400, invalid_request_error, context_overflow"), failed("HTTP 401")), true, false, ""},

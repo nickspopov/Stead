@@ -286,7 +286,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       const send = async (url, init) => {
         if (declined) throw declined;
         const response = await (transport ?? globalThis.fetch)(url, init);
-        if (!response.ok) httpStatus = response.status;
+        httpStatus = response.ok ? undefined : response.status;
         if (response.ok) return observeErrors(response, model.provider, error => { declined = error; });
         declined = await httpRefusal(response);
         return response;

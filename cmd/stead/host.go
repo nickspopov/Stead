@@ -118,7 +118,6 @@ func hostCommand(args []string) error {
 	return h.run(ctx, stop)
 }
 
-// hostedRoot is service.HostedRoot.
 func hostedRoot(home string) (string, bool) { return service.HostedRoot(home) }
 
 // steadHost is one process serving every profile under a root.

@@ -193,8 +193,12 @@ test("Codex: no login yet asks for the sign-in; a refused one and a usage limit 
     [401, { code: "token_expired", message: "Signed out" }, "Provider request failed or was cancelled (HTTP 401)"],
     [429, { type: "usage_limit_reached", message: "Limit" }, "Provider request failed or was cancelled (usage limit)"],
     [400, { type: "other", message: "401 is not the status" }, "Provider request failed or was cancelled"],
+    [400, { type: "other", message: "the usage limit is not the reason" }, "Provider request failed or was cancelled"],
+    [429, "slow down, private", "Provider request failed or was cancelled (usage limit)"],
+    [429, "rate_limit_error, private", "Provider request failed or was cancelled (rate_limit_error, usage limit)"],
   ]) {
-    const adapter = createAdapter({ authFile: path, env: {}, fetch: async () => Response.json({ error }, { status }) });
+    const respond = () => typeof error === "string" ? new Response(error, { status }) : Response.json({ error }, { status });
+    const adapter = createAdapter({ authFile: path, env: {}, fetch: async () => respond() });
     await assert.rejects(complete(req, adapter), { code: "provider_failed", message: want });
   }
 });

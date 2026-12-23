@@ -60,6 +60,13 @@ test("provider failures name status and class but never echo upstream text", () 
   assert.equal(providerFailure({ type: "error", reason: "error", error: { errorMessage: '400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}' } }).message,
     "Provider request failed or was cancelled (HTTP 400, invalid_request_error, context_overflow)");
 });
+test("a limit named only by text counts when the response status is unknown", () => {
+  const detail = (httpStatus, errorMessage) => providerFailure({ type: "error", reason: "error", httpStatus, error: { errorMessage } }).message.slice("Provider request failed or was cancelled".length);
+  assert.equal(detail(undefined, "You have hit your ChatGPT usage limit."), " (usage limit)");
+  assert.equal(detail(400, "You have hit your ChatGPT usage limit."), "");
+  assert.equal(detail(429, ""), " (usage limit)");
+  assert.equal(detail(429, '429 {"error":{"type":"rate_limit_error"}}'), " (HTTP 429, rate_limit_error)");
+});
 test("only a rejected request passes its bounded upstream reason", () => {
   const reason = "messages.40.content.1.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels";
   const rejected = providerFailure({ type: "error", reason: "error",
