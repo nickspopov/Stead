@@ -5,16 +5,27 @@ Stead is a personal, stateful agent that lives on your machine. It keeps one lon
 > **Status: alpha.** Stead is developed and used daily on macOS. Expect breaking changes to configuration and storage between versions. On Linux the daemon, `stead host`, the TUI and the background service run headless (tested on arm64 Debian 12 in containers, see [Headless Linux](#headless-linux-raspberry-pi)); the desktop app is macOS-only. Windows is not supported.
 
 <p align="center">
-  <img src="docs/screenshots/conversation.png" alt="A conversation: the agent ran tests, searched memory, edited a file, spawned a reviewer subagent and reported the fix" width="900">
+  <img src="docs/screenshots/goal.png" alt="A conversation with a goal: checkout must answer in under 200 ms. The agent has reported two fixed causes and is working on the third; the goal with its time and turns stands above the composer" width="900">
 </p>
+<p align="center"><em>Give it a goal, and it keeps working until the goal is reached. You can steer it while it works.</em></p>
 
-| Now: running work and schedules | Memory: committed Markdown in Git |
+| | |
 |---|---|
-| ![Now view with running conversations, subagents, shells and scheduled jobs](docs/screenshots/now.png) | ![Memory view with a project file open](docs/screenshots/memory.png) |
-| **Board: the agent's side panel for tables, charts and questions** | **Phone layout (web gateway)** |
-| ![Board panel with a comparison table and a chart](docs/screenshots/board.png) | <img src="docs/screenshots/phone.png" alt="The same conversation on a phone-sized screen" width="260"> |
+| ![The Resident's chat: a morning overview, a question from Slack with its answer, and a reminder card with Kick off, Mark as done and Snooze](docs/screenshots/resident.png) | ![A live dashboard: checkout latency, orders, charts and a question with two buttons](docs/screenshots/board.png) |
+| **Resident.** One long conversation for everything, also from Slack. It reminds you when something is due. | **Boards.** The agent builds live dashboards. What you click goes back to it. |
+| ![A finished task: the steps the agent ran, the report of a reviewer subagent and a table with the result](docs/screenshots/conversation.png) | ![A memory file about a project: decisions, lessons and people](docs/screenshots/memory.png) |
+| **Real work.** It runs code, edits files, has a subagent review the change and reports the evidence. | **Memory.** Decisions and lessons in Markdown, with every change in Git. |
+| ![The Now page: what waits for you, running conversations with their subagents and shells, and scheduled jobs](docs/screenshots/now.png) | ![The start screen: a composer and the last conversations](docs/screenshots/start.png) |
+| **Now.** What waits for you, what runs and what is scheduled. | **Start.** Write what you want; that starts a conversation. |
 
-The screenshots are rendered from fixture data (`desktop/frontend/preview/readme.ts`), not from a live account.
+<p align="center">
+  <img src="docs/screenshots/phone-goal.png" alt="The conversation with the goal on a phone" width="260">
+  <img src="docs/screenshots/phone-resident.png" alt="The Resident's chat on a phone" width="260">
+  <img src="docs/screenshots/phone-board.png" alt="The dashboard on a phone" width="260">
+</p>
+<p align="center"><em>The same agent on a phone, through the <a href="#web-gateway">web gateway</a>.</em></p>
+
+The screenshots show the real interface with invented data (`desktop/frontend/preview/readme.ts`), not a live account.
 
 ## Install
 
@@ -86,14 +97,17 @@ Your agents with their memory, history and logins stay in `~/.stead`, and a late
 ## Features
 
 - **One tool, a real environment.** The model has a single tool, `python_repl`: a persistent CPython kernel per conversation. Inside it, `import stead` exposes the host: memory, history search, subagents, schedules, boards, files, skills, MCP servers and Slack. Shell commands run as tracked background processes whose completion wakes the conversation.
-- **Memory you can read and diff.** Memory is a Git repository of Markdown files in the agent home. Root files go into every prompt; nested files are listed with a one-line description and loaded on demand. Every change is a commit with a message. After a context compaction, a reflection subagent reviews the conversation and updates memory.
+- **Memory you can read and diff.** Memory is a Git repository of Markdown files in the agent home. Root files go into every prompt; nested files are listed with a one-line description and loaded on demand. Every change is a commit with a message, and the Memory page compares the versions of a file and shows which files the agent reads. Every 25 completed turns of an ordinary conversation, a reflection subagent reviews it in the background and updates memory; ask the agent to change the interval or turn this off.
 - **Recall.** Every conversation is stored in SQLite and searchable across conversations, so the agent can find what it did and promised last week.
 - **Subagents.** The agent spawns named child agents in parallel, each with its own model, reasoning level, working directory and memory access. Reusable roles preset those choices. Results arrive as messages; children can report progress and ask questions.
-- **Work that outlives a turn.** Cron jobs, interval heartbeats, watches and goals with budgets run inside the daemon. Type `/goal` and what must be true, and the agent keeps working until it is reached. Missed runs coalesce; nothing runs while the machine sleeps.
+- **Resident.** An optional single conversation that you come back to for everything, instead of one per task. Older history is folded into summaries and the originals stay searchable. **Chat** shows only what was said, **Activity** everything the agent did. You can route your Slack messages to it. Create it with **Resident…** in the agent menu; it runs on Anthropic and OpenAI Codex models.
+- **Goals.** Type `/goal` and what must be true, and the agent keeps working until it is reached. A line above the composer shows the time and turns, and why a goal waits or is paused. You can edit, pause or clear it at any time.
+- **Work that outlives a turn.** Cron jobs, interval heartbeats and watches on a file, a URL or a command run inside the daemon. Missed runs coalesce; nothing runs while the machine sleeps.
 - **Reminders.** Ask the agent to remind you later. It writes the note now, and at that time no model runs: the conversation moves to **Needs you** with the note, and a desktop notification if you enabled them, with a card in the feed: Kick off, Mark as done or Snooze.
-- **Providers.** Anthropic (API key or Claude Pro/Max login), OpenAI Codex (subscription login), Kimi (API key), and the official `claude` CLI as a backend. Switch the default model or one conversation's model while the daemon runs.
-- **Interfaces.** A macOS desktop app, a web gateway with the same interface for other devices (including a phone layout), a terminal UI, a console chat, a CLI for administration, and Slack (DMs, threads, channels, a slash command, canvases and Lists).
-- **Boards.** Show an interactive view beside the chat or keep named dashboards on the agent’s Board page. Views can share live JSON feeds without waking the model. Your clicks and answers come back to the agent as input.
+- **Providers.** Anthropic (API key or Claude Pro/Max login), OpenAI Codex (subscription login), Kimi (API key), and the official `claude` CLI or Google's Antigravity CLI as a backend. Switch the default model or one conversation's model while the daemon runs, and choose the larger [context size](#configuration) where a model has one.
+- **Interfaces.** A macOS desktop app, a web gateway with the same interface for other devices (including a phone layout), a terminal UI, a console chat, a CLI for administration, and Slack (DMs, threads, channels, a slash command, canvases and Lists). What you have read and pinned is the same on the Mac and on the phone. Desktop notifications for replies and failed runs are optional.
+- **Voice.** Talk to a conversation or to the Resident in a live [voice call](#voice-calls); the agent does the work and the voice tells you the result. It needs an OpenAI API key.
+- **Boards.** Show an interactive view beside the chat or keep named dashboards on the agent’s Board page. Views can share live JSON feeds without waking the model. Your clicks and answers come back to the agent as input. A board can also work with the [files of one folder](#files-in-a-board) that you allow.
 - **Several agents, one host.** `stead host` runs multiple agent profiles under one root. Each has its own home, memory, default model and Slack app.
 - **Skills and project instructions.** Skills are folders with a `SKILL.md` (optionally Python modules). `AGENTS.md` / `CLAUDE.md` files from the working directory up to the repository root are read as project instructions.
 
@@ -363,7 +377,7 @@ The background service on a Mac does not see the variables of your terminal, so 
 **Several agents.** The installer sets up a host root. From source, create `~/.stead/host.json` with `python`, `node` and `repository` (the same values as in `config.json`). `python` and `node` are optional when the release named by `repository` has its own in `runtime/`; leave them out and an update moves them too. `stead host` takes these fields only from `host.json`. Then:
 
 ```sh
-./bin/stead agent create Research --model openai-codex/gpt-6-astra
+./bin/stead agent create Research --model openai-codex/gpt-6.3-astra
 ./bin/stead agent list
 ./bin/stead host                     # runs every agent under the root
 ```
@@ -402,7 +416,7 @@ Stead connects to Slack in Socket Mode, one Slack app per agent. Under a host ro
 3. Set `ownerUserId` and `workspaceId` (your Slack user and team IDs) in the agent's `config.json`.
 4. Run `./bin/stead host`.
 
-The agent answers the owner's DMs and mentions, follows threads, and accepts `/stead help | status | stop | new | model`. A single home without a host can run `stead slack` with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the environment. `scripts/stead-service` installs that as a launchd agent or, on Linux, a systemd user unit (`install --home … --binary …`, then `stead start`).
+The agent answers the owner's DMs and mentions, follows threads, and accepts `/stead help | status | stop | new | model | resident`. A single home without a host can run `stead slack` with `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` in the environment. `scripts/stead-service` installs that as a launchd agent or, on Linux, a systemd user unit (`install --home … --binary …`, then `stead start`).
 
 ## Known limitations
 
