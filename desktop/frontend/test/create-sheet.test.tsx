@@ -70,7 +70,7 @@ test.each(["", "   "])("a blank name %j creates the conversation under the place
 });
 
 test("creating the 51st conversation opens it even before its first run", async () => {
-  const first = Array.from({ length: 50 }, (_, i) => ({ ...conv, id: `old-${i}` }));
+  const first = [conv, ...Array.from({ length: 49 }, (_, i) => ({ ...conv, id: `old-${i}` }))];
   list.mockImplementation((_p, _origin, _limit, cursor) =>
     reply(cursor === "next" ? { conversations: [{ ...conv, id: "c2", title: "New project" }] } : { conversations: first, next_cursor: "next" }),
   );
@@ -287,4 +287,53 @@ test("a refresh ends on an agent that is never quiet, and tells an incomplete or
   await act(() => new Promise((r) => setTimeout(r, 20)));
   list.mockReset().mockRejectedValue(JSON.stringify({ code: "invalid_request", message: "no", retryable: false }));
   expect(await refreshList(store)).toBe(false);
+});
+
+const row = (id: string, over: Partial<Conversation> = {}): Conversation => ({ ...conv, id, title: id, ...over });
+/** reads answers each read with its pages; a function among them runs before the page after it is answered. */
+const reads = (...passes: (Conversation[] | (() => void))[][]) => {
+  let pages = passes[0];
+  let last = 0;
+  list.mockImplementation(async (_p, _origin, _limit, cursor) => {
+    if (!cursor) pages = passes[Math.min(last++, passes.length - 1)];
+    let at = cursor ? Number(cursor) : 0;
+    await Promise.resolve();
+    while (typeof pages[at] === "function") (pages[at++] as () => void)();
+    return reply({ conversations: pages[at], ...(at + 1 < pages.length ? { next_cursor: String(at + 1) } : {}) });
+  });
+};
+const settle = () => act(() => new Promise((r) => setTimeout(r, 10)));
+
+test("events of a run during a read win over the read, for listed, moved and new rows", async () => {
+  const store = profileStore("default");
+  store.conversations.value = [row("a"), row("b", { active: true })];
+  running.value = { default: ["b"] };
+  const seen: unknown[] = [];
+  reads(
+    [[row("a")], () => (event("run.started", "moved"), event("run.finished", "new"), event("run.finished", "b")), [row("b", { active: true }), row("new", { active: true })]],
+    [() => void seen.push([...running.value.default], store.conversations.value.filter((c) => c.active).map((c) => c.id)), [row("moved", { active: true }), row("a"), row("b"), row("new")]],
+  );
+  await refreshList(store);
+  expect(seen).toEqual([["moved"], []]);
+  expect(running.value.default).toEqual(["moved"]);
+});
+
+test("a listed row that a paged read missed stays for one more read; a deleted one goes also on a busy agent", async () => {
+  const store = profileStore("default");
+  store.conversations.value = [row("a"), row("open"), row("z")];
+  const during: string[][] = [];
+  // The deletion of a moves open onto the page that has been read already.
+  reads([[row("a")], [row("z")]], [() => void during.push(ids()), [row("open")], [row("z")]]);
+  await refreshList(store);
+  await settle();
+  expect(during[0]).toContain("open");
+  expect(ids()).toEqual(["open", "z"]);
+
+  store.conversations.value = [row("deleted"), row("a"), row("z")];
+  let left = 6;
+  reads([[row("a")], () => void (left-- > 0 && event("run.started", "z")), [row("z")]]);
+  await refreshList(store);
+  expect(left).toBeGreaterThan(0);
+  expect(ids()).toEqual(["a", "z"]);
+  await settle();
 });

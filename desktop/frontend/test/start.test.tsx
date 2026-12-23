@@ -553,3 +553,37 @@ test("a sent message opens its conversation although events arrive while the lis
   await until(() => root.querySelector(".conversation-pane"));
   expect(root.querySelector(".composer-hint.error")).toBeNull();
 });
+
+test.each(["missing", "overtaken"])("the last conversation is restored with the first list or not at all: %s", async (how) => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify({ [JSON.stringify(["/tmp/home", "default"])]: "last" }));
+  const seen = vi.fn<Bound>(() => reply({}));
+  let second!: () => void;
+  let pass = 0;
+  const failed = conversation("last", { attention: { failed_run: "r2" }, last_run: { id: "r2", status: "failed" } });
+  Object.assign(window.go.main.App, {
+    Seen: seen,
+    Conversations: async (_p: unknown, _o: unknown, _l: unknown, cursor: string) => {
+      const { onEnvelope } = await import("../src/shell/data");
+      if (!cursor && ++pass === 2) await new Promise<void>((r) => (second = r));
+      if (pass > 1) return reply({ conversations: [failed, conversation("a")] });
+      if (!cursor) return reply({ conversations: [conversation("a"), ...(how === "overtaken" ? [conversation("last")] : [])], next_cursor: "p2" });
+      onEnvelope({ generation: 1, profile_id: "default", event: { seq: 1, cursor: "1", profile_id: "default", conversation_id: "last", kind: "run.finished", payload: { status: "failed" } } } as never);
+      return reply({ conversations: [conversation("b")] });
+    },
+  });
+  const root = await mount();
+  type(root, "do not move me");
+  await until(() => second);
+  second();
+  await until(() => root.textContent!.includes("My last"));
+  await pause();
+  expect(field(root)?.value).toBe("do not move me");
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test("the last conversation is restored from a quiet first list", async () => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify({ [JSON.stringify(["/tmp/home", "default"])]: "last" }));
+  listed = [conversation("a"), conversation("last")];
+  const root = await mount(".conversation-pane");
+  expect(root.querySelector(".conversation-pane")!.textContent).toContain("My last");
+});

@@ -3,7 +3,7 @@
 
 import { computed, signal } from "@preact/signals";
 import { generation } from "../bridge/events";
-import type { Conversation, Envelope } from "../bridge/types";
+import type { Envelope } from "../bridge/types";
 import { panelStack } from "../panel/state";
 import { prefs } from "../state/prefs";
 import { activeProfileId, connection, home, profileStore } from "../state/profile";
@@ -115,10 +115,9 @@ export function announce(text: string): void {
 /** The conversation whose page is mounted, a subagent's included; the selection alone may not be on screen. */
 export const onScreen = signal<{ profileId: string; conversationId: string } | null>(null);
 
-/** seedRunning takes what runs from a list; for a live conversation the events since are newer. */
-export function seedRunning(profileId: string, conversations: Conversation[], live: (id: string) => boolean = () => false): void {
-  const now = running.value[profileId] ?? [];
-  running.value = { ...running.value, [profileId]: conversations.filter((c) => (live(c.id) ? now.includes(c.id) : c.active)).map((c) => c.id) };
+/** setRunningList replaces what runs with what a read of the list and the events since say. */
+export function setRunningList(profileId: string, ids: string[]): void {
+  running.value = { ...running.value, [profileId]: ids };
 }
 
 function setRunning(profileId: string, conversationId: string, on: boolean): void {
@@ -151,7 +150,7 @@ export function handleEnvelope(envelope: Envelope): void {
     event.kind === "job.occurred" ||
     (inv && (inv.reason === "background_enabled" || !inv.sections?.length || inv.sections.includes("conversations")))
   ) {
-    invalidateList(profileStore(profileId), event.conversation_id);
+    invalidateList(profileStore(profileId), event.conversation_id, event.kind === "run.started" ? true : event.kind === "run.finished" ? false : undefined);
   }
   if (!event.conversation_id) {
     return;
