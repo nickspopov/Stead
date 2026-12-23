@@ -294,7 +294,7 @@ func TestStageDroppedAcceptsOnlyDroppedPathsOnce(t *testing.T) {
 		t.Fatal("a path that was never dropped was staged")
 	}
 	dropped.Lock()
-	dropped.paths[path] = true
+	dropped.paths[path]++
 	dropped.Unlock()
 	reply, err := app.StageDropped(localapi.DefaultProfile, mediaConv, []string{path})
 	if err != nil || len(reply.Data) != 1 || reply.Data[0].Name != "shot.png" || reply.Data[0].MIME != "image/png" || reply.Data[0].Bytes != 12 {
@@ -327,6 +327,14 @@ func TestChooseAttachmentsAndClipboardStaging(t *testing.T) {
 	}
 	if _, err := app.StageDropped(localapi.DefaultProfile, mediaConv, paths[2:3]); err == nil {
 		t.Fatal("a file that was not chosen was staged")
+	}
+	// Chosen for two drafts, the file can be staged for both.
+	app.ChooseFiles()
+	app.ChooseFiles()
+	for range 2 {
+		if _, err := app.StageDropped(localapi.DefaultProfile, mediaConv, paths[:1]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	chooseFiles = func(context.Context, runtime.OpenDialogOptions) ([]string, error) { return paths, nil }
 	if _, err := app.ChooseAttachments(localapi.DefaultProfile, mediaConv); err == nil {

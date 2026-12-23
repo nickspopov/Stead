@@ -265,6 +265,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if d.root == "" {
 		d.signIn = newSignIn(c.Node, c.Python, c.Repository, authFile)
 		d.defer_("sign-in", d.signIn.Close)
+		context.AfterFunc(ctx, d.signIn.cancel) // the other parts close first and can take long
 	}
 	d.agy = bridge.Agy
 	d.defer_("agy provider", bridge.Agy.Close)

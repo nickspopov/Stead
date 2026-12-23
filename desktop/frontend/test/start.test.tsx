@@ -177,6 +177,7 @@ test("titleOf: the first sentence, cut at a word, unlike the taken names", () =>
   const long = titleOf("one two three four five six seven eight nine ten eleven twelve thirteen", new Set());
   expect(long).toBe("one two three four five six seven eight nine ten eleven…");
   expect(titleOf("Hello", new Set(["Hello", "Hello 2"]))).toBe("Hello 3");
+  expect(titleOf("Bonjour ! Ça va ?", new Set())).toBe("Bonjour");
   expect(titleOf("...", new Set())).toBe("New conversation");
 });
 
@@ -257,12 +258,125 @@ test("a look at another conversation keeps the text, the files and the folder; a
   await until(() => root.querySelector(".conversation-pane"));
   press(window, { code: "KeyN", metaKey: true });
   await until(() => field(root));
-  expect([field(root).value, field(root).readOnly]).toEqual(["", true]);
+  expect([field(root).value, field(root).readOnly]).toEqual(["half a thought", true]);
   release();
   await until(() => submit.mock.calls.length);
   await until(() => !field(root).readOnly);
   expect(create).toHaveBeenCalledTimes(1);
   expect(submit.mock.calls.map((c) => c.slice(2, 6))).toEqual([["new", "half a thought", "follow_up", ["s1"]]]);
   // The owner stays where he went.
-  expect(field(root)).not.toBeNull();
+  expect(field(root).value).toBe("");
+});
+
+const reload = async (ready?: string) => {
+  dispose!();
+  document.body.innerHTML = "";
+  vi.resetModules();
+  return mount(ready);
+};
+
+test("a retry after a lost answer and a reload is the same creation; the same words later are another one", async () => {
+  listed = [conversation("c1", { cwd: "/home/owner/shop" })];
+  let root = await mount(".conv-row");
+  root.querySelector<HTMLButtonElement>(".conv-row")!.click();
+  await until(() => root.querySelector(".conversation-pane"));
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  create.mockImplementationOnce((_p, _rid, payload) => {
+    listed.push(conversation("lost", { name: payload.name, title: payload.name }));
+    return refuse({ code: "unavailable", message: "Connection lost.", retryable: true });
+  });
+  type(root, "Hello. First");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  root = await reload(".conv-row");
+  if (!field(root)) press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  expect(field(root).value).toBe("Hello. First");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  await pause();
+  expect(create.mock.calls[1]).toEqual(create.mock.calls[0]);
+  expect(create.mock.calls[0][2]).toEqual({ name: "Hello", cwd: "/home/owner/shop" });
+
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  type(root, "Hello. Second");
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(create.mock.calls[2][1]).not.toBe(create.mock.calls[0][1]);
+});
+
+test("the new conversation opened early keeps what the owner types there; the message goes with its own files", async () => {
+  let release!: () => void;
+  Object.assign(window.go.main.App, { StageDropped: () => new Promise((r) => (release = () => r(staged("s1", "a.txt")))) });
+  const root = await mount();
+  const { onDrop } = await import("../src/media/attachments");
+  onDrop(["/tmp/a.txt"]);
+  type(root, "Hello");
+  await send(root);
+  await until(() => release);
+  const { refreshList, selectConversation } = await import("../src/shell/data");
+  const { activeStore } = await import("../src/state/profile");
+  await refreshList(activeStore.value);
+  selectConversation("new");
+  const area = await until(() => root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea"));
+  area.value = "a new draft";
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+  release();
+  await until(() => submit.mock.calls.length);
+  await pause();
+  expect(submit.mock.calls.map((c) => c.slice(2, 6))).toEqual([["new", "Hello", "follow_up", ["s1"]]]);
+  expect(root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea")!.value).toBe("a new draft");
+});
+
+test("a refused message is the draft of its conversation, with the reason, also after a reload", async () => {
+  submit.mockImplementation(() => refuse({ code: "invalid_request", message: "too long" }));
+  let root = await mount();
+  type(root, "Hello. The second sentence.");
+  await send(root);
+  const area = () => root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea");
+  await until(() => area()?.value);
+  expect(area()!.value).toBe("Hello. The second sentence.");
+  expect(root.querySelector(".attach-error")!.textContent).toBe("The message was not sent: too long");
+  root = await reload(".conversation-pane");
+  await until(() => area()?.value);
+  expect(area()!.value).toBe("Hello. The second sentence.");
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("without storage the text stays on the screen and nothing is sent", async () => {
+  const root = await mount();
+  const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("quota");
+  });
+  type(root, "Long text");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  full.mockRestore();
+  expect(root.querySelector(".composer-hint.error")!.textContent).toContain("Free up local storage");
+  expect(field(root).value).toBe("Long text");
+  expect(create).not.toHaveBeenCalled();
+});
+
+test("an answer that comes after another home was attached changes only the draft it belongs to", async () => {
+  let release!: () => void;
+  create.mockImplementationOnce((_p, rid) => new Promise((r) => (release = () => r(reply({ request_id: rid, conversation_id: "new", status: "settled" })))));
+  const root = await mount();
+  const { startDraft, startScope, updateStart } = await import("../src/start/draft");
+  const { home, activeStore } = await import("../src/state/profile");
+  const { adopt } = await import("../src/bridge/events");
+  const first = startScope(activeStore.value);
+  type(root, "Hello");
+  await send(root);
+  await until(() => release);
+  adopt(2);
+  home.value = { home: "/tmp/other", generation: 2, connection: "connected" };
+  const second = startScope(activeStore.value);
+  updateStart(second, { text: "other", busy: true });
+  release();
+  await until(() => !startDraft(first).busy);
+  expect(startDraft(first)).toMatchObject({ text: "Hello" });
+  expect(startDraft(second)).toMatchObject({ text: "other", busy: true });
+  expect(submit).not.toHaveBeenCalled();
 });

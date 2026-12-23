@@ -7,8 +7,8 @@ import { signal } from "@preact/signals";
 import * as bridge from "../bridge/wails";
 import type { ApiError } from "../bridge/types";
 import type { SubmitFn } from "../composer/receipts";
-import { startDraft, updateStart, type HeldFile } from "../start/draft";
-import { activeStore, type ProfileStore } from "../state/profile";
+import { startDraft, startScope, updateStart, type HeldFile } from "../start/draft";
+import { activeStore, isCurrent, type ProfileStore } from "../state/profile";
 import { size } from "../transcript/step";
 import { Icon, IconButton, Tooltip } from "../ui";
 import { ChooseAttachments, ChooseFiles, RemoveAttachment, StageClipboardFile, StageDropped, type StagedAttachment } from "./bridge";
@@ -153,7 +153,7 @@ export function onPaste(e: ClipboardEvent): void {
     return;
   }
   if (start || !at) {
-    hold(activeStore.value, [file]);
+    hold(startScope(activeStore.value), [file]);
     return;
   }
   // Pasted bytes cross the bridge as base64: refuse a large file before reading it.
@@ -161,53 +161,83 @@ export function onPaste(e: ClipboardEvent): void {
     update(at.p, at.c, (t) => ({ ...t, error: tooLargePaste }));
     return;
   }
-  void stage(at.p, at.c, 1, () => stagePasted(at.p, at.c, file));
+  void stage(at.p, at.c, 1, async () => [await StageClipboardFile(at.p, at.c, file.name, file.type, base64(await file.arrayBuffer()))]);
 }
 
-const stagePasted = async (p: string, c: string, file: File) => [await StageClipboardFile(p, c, file.name, file.type, base64(await file.arrayBuffer()))];
-
-/** hold keeps files on the start screen until its message creates the conversation they are staged in. */
-export function hold(store: ProfileStore, sources: readonly (File | string)[]): void {
-  const { files: held, busy } = startDraft(store);
+/** hold keeps files on the start screen (its scope) until its message creates the conversation they are staged in. */
+export function hold(scope: string, sources: readonly (File | string)[]): void {
+  const { files: held, busy } = startDraft(scope);
   if (busy) {
     return; // the message leaves without it
   }
   const fresh = sources.filter((s) => typeof s !== "string" || !held.some((h) => h.source === s));
   if (held.length + fresh.length > maxAttachments) {
-    updateStart(store, { fileError: tooMany });
+    updateStart(scope, { fileError: tooMany });
     return;
   }
   if (fresh.some((s) => typeof s !== "string" && s.size > maxPasteBytes)) {
-    updateStart(store, { fileError: tooLargePaste });
+    updateStart(scope, { fileError: tooLargePaste });
     return;
   }
   const files = fresh.map((source): HeldFile => ({ key: nextKey++, source, name: (typeof source === "string" ? source.split("/").pop() : source.name) || "Pasted file" }));
-  updateStart(store, { files: [...held, ...files], fileError: "" });
+  updateStart(scope, { files: [...held, ...files], fileError: "" });
   for (const { key, source } of files) {
     if (typeof source !== "string" && fileKind(source.name, source.type) === "image") {
       // The page's policy shows data: images only.
-      void source.arrayBuffer().then((data) => {
-        const preview = `data:${source.type};base64,${base64(data)}`;
-        updateStart(store, { files: startDraft(store).files.map((f) => (f.key === key ? { ...f, preview } : f)) });
-      });
+      void source.arrayBuffer().then((data) => change(scope, key, { preview: `data:${source.type};base64,${base64(data)}` }));
     }
   }
 }
 
-/** stageHeld stages held files for a new conversation, one by one, so that a file which fails is named and the others stay. */
-export async function stageHeld(p: string, c: string, files: readonly HeldFile[]): Promise<boolean> {
-  const errors: string[] = [];
-  for (const { name, source } of files) {
-    await stage(p, c, 1, () => (typeof source === "string" ? StageDropped(p, c, [source]) : stagePasted(p, c, source)));
-    const { error } = tray(p, c);
-    if (error) {
-      errors.push(`${name}: ${error}`);
+const change = (scope: string, key: number, to: Partial<HeldFile>) => updateStart(scope, { files: startDraft(scope).files.map((f) => (f.key === key ? { ...f, ...to } : f)) });
+
+/**
+ * stageHeld stages the held files of scope in a new conversation, outside its
+ * tray, which the owner may already use. problem names the files that could not
+ * be attached. It throws when the home is no longer attached.
+ */
+export async function stageHeld(store: ProfileStore, scope: string, c: string): Promise<{ staged: StagedAttachment[]; problem: string }> {
+  const p = store.profileId;
+  const staged: StagedAttachment[] = [];
+  const problems: string[] = [];
+  let bytes = 0;
+  for (const { key, name, source, staged: before } of startDraft(scope).files) {
+    let file = before?.conversation === c ? before.file : undefined;
+    if (!file) {
+      try {
+        const data = typeof source === "string" ? null : base64(await source.arrayBuffer());
+        if (!isCurrent(store)) {
+          throw new Error("The connection changed before the files were attached. Send the message again.");
+        }
+        file = data === null ? (await StageDropped(p, c, [source as string]))[0] : await StageClipboardFile(p, c, name, (source as File).type, data);
+      } catch (err) {
+        if (!isCurrent(store)) {
+          throw err;
+        }
+        problems.push(`${name}: ${(err as ApiError).message ?? err}`);
+        continue;
+      }
+      if (!file) {
+        problems.push(`${name} could not be attached.`);
+        continue;
+      }
+      change(scope, key, { staged: { conversation: c, file } });
     }
+    bytes += file.inline ? file.bytes : 0;
+    if (file.inline && bytes > maxAttachmentBytes) {
+      bytes -= file.bytes;
+      problems.push(`${name}: ${tooLarge}`);
+      void RemoveAttachment(p, c, file.id).catch(() => undefined);
+      continue;
+    }
+    staged.push(file);
   }
-  if (errors.length) {
-    update(p, c, (t) => ({ ...t, error: errors.join(" ") }));
-  }
-  return !errors.length;
+  return { staged, problem: problems.join(" ") };
+}
+
+/** addStaged puts staged files into the tray of a conversation, with the reason they wait there. */
+export function addStaged(p: string, c: string, files: readonly StagedAttachment[], error: string): void {
+  update(p, c, (t) => ({ chips: [...t.chips, ...files.map((staged): Chip => ({ key: nextKey++, state: "ready", staged }))], error }));
 }
 
 /** onDrop stages the paths Go reported for a native drop on the window. */
@@ -216,7 +246,7 @@ export function onDrop(paths: string[]): void {
   if (at && paths?.length) {
     void stage(at.p, at.c, paths.length, () => StageDropped(at.p, at.c, paths));
   } else if (paths?.length && document.querySelector(".start-composer")) {
-    hold(activeStore.value, paths);
+    hold(startScope(activeStore.value), paths);
   }
 }
 
@@ -242,25 +272,25 @@ export function submitWithAttachments(p: string): SubmitFn {
 const attachLabel = (full: boolean) => (full ? tooMany.slice(0, -1) : `Attach files (any type · ${maxAttachments} per message · images up to 5 MB)`);
 
 /** HoldButton and HeldTray are the paperclip and the files of the start screen, which has no conversation to stage them in yet. */
-export function HoldButton({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
-  const full = startDraft(store).files.length >= maxAttachments;
+export function HoldButton({ scope, disabled }: { scope: string; disabled: boolean }) {
+  const full = startDraft(scope).files.length >= maxAttachments;
   const choose = () =>
     ChooseFiles().then(
-      (paths) => paths.length && hold(store, paths),
-      (err: ApiError) => updateStart(store, { fileError: err.message ?? String(err) }),
+      (paths) => paths.length && hold(scope, paths),
+      (err: ApiError) => updateStart(scope, { fileError: err.message ?? String(err) }),
     );
   return <IconButton icon="paperclip" class="attach-button" label={attachLabel(full)} disabled={full || disabled} onClick={() => void choose()} />;
 }
 
-export function HeldTray({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
-  const { files, fileError } = startDraft(store);
+export function HeldTray({ scope, disabled }: { scope: string; disabled: boolean }) {
+  const { files, fileError } = startDraft(scope);
   if (!files.length && !fileError) {
     return null;
   }
   return (
     <div class="attach-tray">
       {files.map((f) => {
-        const remover = <IconButton icon="x" dense class="attach-remove" label={`Remove ${f.name}`} disabled={disabled} onClick={() => updateStart(store, { files: startDraft(store).files.filter((h) => h.key !== f.key), fileError: "" })} />;
+        const remover = <IconButton icon="x" dense class="attach-remove" label={`Remove ${f.name}`} disabled={disabled} onClick={() => updateStart(scope, { files: startDraft(scope).files.filter((h) => h.key !== f.key), fileError: "" })} />;
         return f.preview ? (
           <span key={f.key} class="attach-chip ready">
             <img src={f.preview} alt={f.name} />

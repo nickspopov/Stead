@@ -39,13 +39,14 @@ function codexInteraction(visit) {
     },
   };
 }
-function anthropicInteraction(notify, visit, readLine) {
+function anthropicInteraction(notify, visit, readLine, signal) {
   return {
     async prompt(prompt) {
       if (prompt.type === "select" && prompt.options.some((o) => o.id === "browser")) return "browser";
       if (prompt.type === "manual_code") {
         notify("Waiting for the browser sign-in. If the browser cannot reach this machine, paste the final redirect URL or code here and press Enter.");
-        return readLine(prompt.signal);
+        // Pi ends the prompt only for the callback; without a callback server the login's own end must reach it.
+        return readLine(AbortSignal.any([prompt.signal, signal]));
       }
       throw unexpected();
     },
@@ -75,7 +76,7 @@ export async function login(authFile, oauth, { provider = "codex", notify = writ
   let credential;
   try {
     credential = await oauth.login({ signal: loginSignal, ...(provider === "anthropic"
-      ? anthropicInteraction(notify, visit, readLine) : codexInteraction(visit)) }, { agentName: "stead" });
+      ? anthropicInteraction(notify, visit, readLine, loginSignal) : codexInteraction(visit)) }, { agentName: "stead" });
   } catch (error) {
     if (signal.aborted) throw new BridgeError("auth_cancelled", "Auth operation cancelled");
     if (timeout?.aborted) throw new BridgeError("login_timeout", `${label} login timed out; no credential was saved`);
@@ -113,7 +114,10 @@ export async function loginEvents(authFile, oauth, { provider, replace = false, 
     await login(authFile, oauth, {
       provider, replace, timeoutMs, signal: AbortSignal.any([signal, ended.signal]), notify: () => {},
       // The browser is on this computer, so its callback arrives and nobody pastes a code.
-      readLine: (abandoned) => new Promise((_, reject) => abandoned.addEventListener("abort", () => reject(unexpected()), { once: true })),
+      readLine: (abandoned) => new Promise((_, reject) => {
+        const stop = () => reject(unexpected());
+        if (abandoned.aborted) stop(); else abandoned.addEventListener("abort", stop, { once: true });
+      }),
       visit: (uri, code) => { address = uri.href; emit({ event: "waiting", ...(code === undefined ? {} : { code }) }); visitAddress(); },
       saving: () => emit({ event: "saving" }),
     });

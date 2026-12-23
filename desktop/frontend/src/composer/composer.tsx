@@ -6,6 +6,7 @@
 // The textarea is uncontrolled so live re-renders never touch its value,
 // caret or IME composition.
 
+import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as bridge from "../bridge/wails";
@@ -86,18 +87,35 @@ function showSent(c: receipts.Composer, profileId: string, id: string, p: Promis
 }
 
 /**
- * sendFirst sends the draft of a new conversation, whose composer is not open,
- * with the files staged for it. A draft that no longer is text stays one.
+ * sendFirst posts the first message of a new conversation from its own
+ * snapshot: what the owner may already have typed or attached there stays his
+ * draft. It returns null when nothing was posted, else a promise of why the
+ * message was refused, "" when it was admitted or is pending there.
  */
-export function sendFirst(c: receipts.Composer, profileId: string, id: string, text: string, submit: receipts.SubmitFn): void {
-  if (receipts.draft(c, id) !== text) {
-    return;
+export function sendFirst(c: receipts.Composer, profileId: string, id: string, text: string, attachments: readonly string[], submit: receipts.SubmitFn): Promise<string> | null {
+  const p = receipts.pendingFor(c, id) ? null : receipts.resend(c, id, { text, mode: "follow_up", attachments }, submit);
+  if (!p || p === "unsaved") {
+    return null;
   }
-  const p = receipts.send(c, id, "follow_up", submit, text, c.attachments(id).length > 0);
-  if (p && p !== "unsaved") {
-    void showSent(c, profileId, id, p);
-    receipts.setDraft(c, id, "");
-  }
+  const { requestID } = receipts.pendingFor(c, id)!;
+  const key = outboxKey(profileId, id);
+  return showSent(c, profileId, id, p).then(() => {
+    const failed = sentFor(key).find((s) => s.requestID === requestID && s.state === "failed");
+    if (!failed) {
+      return "";
+    }
+    drop(key, requestID);
+    return failed.error || "rejected";
+  });
+}
+
+/** Counts the drafts changed from outside, for a composer that is open. */
+const draftAdded = signal(0);
+
+/** addDraft adds text to the draft of a conversation, whether or not its composer is open. */
+export function addDraft(c: receipts.Composer, id: string, text: string): void {
+  receipts.setDraft(c, id, [receipts.draft(c, id), text].filter(Boolean).join("\n"));
+  draftAdded.value++;
 }
 
 export function Composer(props: ComposerProps) {
@@ -194,8 +212,11 @@ export function Composer(props: ComposerProps) {
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
       el.setAttribute(name, value);
     }
-    el.value = receipts.draft(c, id);
-  }, [closed]);
+    const saved = receipts.draft(c, id);
+    if (el.value !== saved) {
+      el.value = saved;
+    }
+  }, [closed, draftAdded.value]);
 
   useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
   useEffect(() => () => clearTimeout(fade.current), []);

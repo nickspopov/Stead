@@ -132,18 +132,19 @@ var (
 const dropEvent = "stead:drop"
 
 // dropped holds the paths runtime.OnFileDrop or ChooseFiles delivered and StageDropped has
-// not consumed yet; StageDropped accepts no other path.
+// not consumed yet, and how often: two drafts can hold the same file.
+// StageDropped accepts no other path.
 var dropped = struct {
 	sync.Mutex
-	paths map[string]bool
-}{paths: map[string]bool{}}
+	paths map[string]int
+}{paths: map[string]int{}}
 
 // watchDrops records native file drops; main.go calls it at startup.
 func watchDrops(ctx context.Context) {
 	runtime.OnFileDrop(ctx, func(_, _ int, paths []string) {
 		dropped.Lock()
 		for _, p := range paths {
-			dropped.paths[p] = true
+			dropped.paths[p]++
 		}
 		dropped.Unlock()
 		emitDrop(ctx, paths)
@@ -170,23 +171,25 @@ func (a *App) ChooseFiles() ([]string, error) {
 	dropped.Lock()
 	defer dropped.Unlock()
 	for _, p := range paths {
-		dropped.paths[p] = true
+		dropped.paths[p]++
 	}
 	return paths, nil
 }
 
 // StageDropped stages files that were dropped on the window or chosen with
-// ChooseFiles. Any other path is refused, and each is accepted once.
+// ChooseFiles. Any other path is refused, and each choice is accepted once.
 func (a *App) StageDropped(profile, conversationID string, paths []string) (Reply[[]localapi.StagedAttachment], error) {
 	dropped.Lock()
 	for _, p := range paths {
-		if !dropped.paths[p] {
+		if dropped.paths[p] == 0 {
 			dropped.Unlock()
 			return Reply[[]localapi.StagedAttachment]{}, invalidRequest("only files that you dropped or chose can be attached")
 		}
 	}
 	for _, p := range paths {
-		delete(dropped.paths, p)
+		if dropped.paths[p]--; dropped.paths[p] <= 0 {
+			delete(dropped.paths, p)
+		}
 	}
 	dropped.Unlock()
 	return a.stageFiles(profile, conversationID, paths)

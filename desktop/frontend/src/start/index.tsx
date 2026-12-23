@@ -8,12 +8,13 @@ import "../ui/composer.css";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ApiError, Conversation, ModelSelection } from "../bridge/types";
 import * as bridge from "../bridge/wails";
+import { unsavedText } from "../composer/receipts";
 import { insertNewline, keyAction, textAttributes } from "../composer/keys";
 import { homeOf } from "../conversation/pane";
-import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
+import { addStaged, HeldTray, HoldButton, stageHeld } from "../media/attachments";
 import { Picker } from "../picker/picker";
 import { openResident } from "../resident/open";
-import { creator, titleOf } from "../shell/create";
+import { createConversation, titleOf } from "../shell/create";
 import { conversationTitle, info, previousConversation, refreshList, runningTitles, selectConversation } from "../shell/data";
 import { focusComposer } from "../shell/keys";
 import { slots } from "../shell/slots";
@@ -24,7 +25,7 @@ import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
 import { activeStore, connection, profiles, type ProfileStore } from "../state/profile";
 import { Chip, Icon, Mark, Menu, Tooltip, type MenuItem } from "../ui";
-import { clearStart, setStartText, startDraft, startText, updateStart } from "./draft";
+import { clearStart, startDraft, startScope, updateStart, type Attempt } from "./draft";
 
 export const phrases = [
   "What can you do for me, and what should I try first?",
@@ -45,11 +46,11 @@ export function recentConversations(list: Conversation[]): Conversation[] {
 }
 
 /** Folder is the working directory of the conversation: the home folder, one used lately or a chosen one. */
-function Folder({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
+function Folder({ store, scope, disabled }: { store: ProfileStore; scope: string; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
-  const cwd = startDraft(store).folder;
-  const setFolder = (folder: string) => updateStart(store, { folder });
+  const cwd = startDraft(scope).folder;
+  const setFolder = (folder: string) => updateStart(scope, { folder });
   const name = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const lately = [...store.conversations.value].sort((a, b) => activity(b).localeCompare(activity(a))).map((c) => c.cwd ?? "");
   const folders = [...new Set([cwd, ...lately])].filter((f) => f && f !== homeOf(f)).slice(0, folderCount);
@@ -76,15 +77,10 @@ function Folder({ store, disabled }: { store: ProfileStore; disabled: boolean })
   );
 }
 
-function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }) {
+function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: string; newcomer: boolean }) {
   const area = useRef<HTMLTextAreaElement>(null);
-  const [creation] = useState(() => creator(store));
-  // A retry keeps the name of its text: with another one it would be another conversation.
-  const names = useRef(new Map<string, string>());
-  const { folder, model, files, busy } = startDraft(store);
+  const { text, model, files, busy, error } = startDraft(scope);
   const [picking, setPicking] = useState(false);
-  const [empty, setEmpty] = useState(true);
-  const [error, setError] = useState("");
   /** The provider that refused the creation for its sign-in, and when. */
   const [refused, setRefused] = useState<{ provider: string; since: string } | null>(null);
   const gone = useRef(false);
@@ -93,72 +89,88 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
   const [provider = "", id = ""] = profile?.model?.split(/\/(.*)/s) ?? [];
   const byDefault: ModelSelection = { provider, model: id };
 
-  const setText = (text: string) => {
-    area.current!.value = text;
-    setEmpty(!text.trim());
-    setStartText(store, text);
-  };
+  const setText = (text: string) => void updateStart(scope, { text });
   useLayoutEffect(() => {
     const el = area.current!;
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
       el.setAttribute(name, value);
     }
-    setText(startText(store));
     return () => void (gone.current = true);
   }, []);
-  // The text can have left with a screen that was open before this one.
-  useEffect(() => {
-    if (!busy) setText(startText(store));
-  }, [busy]);
+  // What the owner types is there already; a phrase, a saved draft and a message that has left are not.
+  useLayoutEffect(() => {
+    if (area.current!.value !== text) {
+      area.current!.value = text;
+    }
+  }, [text]);
   useEffect(() => {
     if (!phone.value && !softKeys.value && document.activeElement === document.body) {
       area.current?.focus();
     }
   }, []);
 
+  /** create resolves with the conversation of the attempt, which it asks for under a saved request id. */
+  const create = async (attempt: Attempt): Promise<string> => {
+    try {
+      return attempt.created ?? (await createConversation(store, attempt.request, attempt.payload));
+    } catch (err) {
+      // A name that this list does not show, for example of a conversation created a moment ago elsewhere.
+      if ((err as ApiError).code !== "conflict") throw err;
+      const request = bridge.requestID();
+      const other = { ...attempt, request, payload: { ...attempt.payload, name: `${titleOf(attempt.about, new Set())} ${request.slice(-4)}` } };
+      if (!updateStart(scope, { attempt: other })) throw new Error(unsavedText);
+      return createConversation(store, other.request, other.payload);
+    }
+  };
+
   const send = async () => {
-    const text = area.current!.value.trim();
-    if ((!text && !files.length) || startDraft(store).busy) {
+    const draft = startDraft(scope);
+    const text = draft.text.trim();
+    if ((!text && !draft.files.length) || draft.busy) {
       return;
     }
     if (block) {
-      setError(block);
+      updateStart(scope, { error: block });
       return;
     }
-    updateStart(store, { busy: true });
-    setError("");
     setRefused(null);
-    const about = text || files[0].name;
-    const name = names.current.get(about) ?? titleOf(about, new Set(store.conversations.value.map((c) => c.name ?? c.title)));
-    names.current.set(about, name);
-    const payload = { name, cwd: folder || undefined, ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
+    const { folder, model } = draft;
+    const about = text || draft.files[0].name;
+    const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
+    const choice = JSON.stringify(chosen);
+    const list = store.conversations.value;
+    let attempt = draft.attempt;
+    // The same message again is the same creation; a changed one still belongs into the conversation it already has.
+    if (!attempt || attempt.choice !== choice || !(attempt.created ? list.some((c) => c.id === attempt!.created) : attempt.about === about)) {
+      attempt = { about, choice, request: bridge.requestID(), payload: { name: titleOf(about, new Set(list.map((c) => c.name ?? c.title))), ...chosen } };
+    }
+    if (!updateStart(scope, { attempt, busy: true, error: "", fileError: "" })) {
+      updateStart(scope, { attempt: draft.attempt, busy: false, error: unsavedText });
+      return;
+    }
     try {
-      let created: string;
-      try {
-        created = await creation.create(payload);
-      } catch (err) {
-        // A name that this list does not show, for example of a conversation created a moment ago elsewhere.
-        if ((err as ApiError).code !== "conflict") throw err;
-        const other = `${name} ${creation.firstID.slice(-4)}`;
-        names.current.set(about, other);
-        created = await creation.create({ ...payload, name: other });
+      const created = await create(attempt);
+      updateStart(scope, { attempt: { ...startDraft(scope).attempt!, created } });
+      const { staged, problem } = await stageHeld(store, scope, created);
+      // From here the message belongs to the conversation, also when the owner has gone elsewhere: on its
+      // way there, or in its draft with the files when it could not be sent.
+      const giveBack = (reason: string) => {
+        slots.addDraft!(store.profileId, created, text);
+        addStaged(store.profileId, created, staged, reason);
+      };
+      const posted = problem ? null : slots.sendFirst!(store.profileId, created, text, staged.map((f) => f.id));
+      if (posted) {
+        void posted.then((reason) => reason && giveBack(`The message was not sent: ${reason}`));
+      } else {
+        giveBack(problem || "The message was not sent. Send it from here.");
       }
-      // From here the message belongs to the conversation, also when the owner has gone elsewhere. It
-      // stays a draft there if a file could not be attached or the owner has opened it meanwhile.
-      slots.setDraft!(store.profileId, created, text);
-      clearStart(store);
-      if (!gone.current) {
-        setText("");
-      }
-      if ((await stageHeld(store.profileId, created, files)) && store.selected.value !== created) {
-        slots.sendFirst!(store.profileId, created, text);
-      }
+      clearStart(scope);
       await refreshList(store);
       if (gone.current || activeStore.value !== store) {
         return;
       }
       if (!store.conversations.value.some((c) => c.id === created)) {
-        setError("The conversation was created, but the list could not be read. It appears on the left when the connection is back.");
+        updateStart(scope, { error: "The conversation was created, but the list could not be read. It appears on the left when the connection is back." });
         return;
       }
       selectConversation(created);
@@ -172,10 +184,10 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
         slots.signIn.refresh();
         setRefused({ provider: needs, since: new Date().toISOString() });
       } else {
-        setError(e.message ?? String(err));
+        updateStart(scope, { error: e.message ?? String(err) });
       }
     } finally {
-      updateStart(store, { busy: false });
+      updateStart(scope, { busy: false });
     }
   };
 
@@ -197,7 +209,8 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
   /** offer puts a ready phrase into the field; the owner sends it, changed or not. */
   const offer = (phrase: string) => {
     const typed = area.current!.value.trim();
-    setText(!typed || phrases.includes(typed) ? phrase : `${typed}\n${phrase}`);
+    area.current!.value = !typed || phrases.includes(typed) ? phrase : `${typed}\n${phrase}`;
+    setText(area.current!.value);
     area.current!.focus();
     area.current!.setSelectionRange(area.current!.value.length, area.current!.value.length);
   };
@@ -211,20 +224,20 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
           onInput={() => setText(area.current!.value)}
           onKeyDown={onKeyDown} />
         {error && <p class="composer-hint error" role="alert">{error}</p>}
-        <HeldTray store={store} disabled={busy} />
+        <HeldTray scope={scope} disabled={busy} />
         <div class="composer-row">
-          <HoldButton store={store} disabled={busy} />
-          <Folder store={store} disabled={busy} />
+          <HoldButton scope={scope} disabled={busy} />
+          <Folder store={store} scope={scope} disabled={busy} />
           <Chip class="chip-model" label={shown.model || "Default model"} tip={`Model: ${shown.provider}/${shown.model}`} on={picking} disabled={busy} aria-haspopup="dialog" onClick={() => setPicking(true)} />
           {prefs.value.keyHints && !softKeys.value && <span class="composer-keys">↵ Send · ⇧↵ New line</span>}
           <Tooltip text={block}>
-            <button type="button" class="btn primary send" disabled={busy || (empty && !files.length) || !!block} onClick={() => void send()}>
+            <button type="button" class="btn primary send" disabled={busy || (!text.trim() && !files.length) || !!block} onClick={() => void send()}>
               {busy ? "Starting…" : "Send"}
             </button>
           </Tooltip>
         </div>
         {picking && (
-          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (updateStart(store, { model: m }), setRefused(null))} onClose={(refocus) => {
+          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (updateStart(scope, { model: m }), setRefused(null))} onClose={(refocus) => {
             setPicking(false);
             if (refocus) area.current?.focus();
           }} />
@@ -278,7 +291,7 @@ export function Start({ store }: { store: ProfileStore }) {
       <Mark size={48} state={runningTitles(store).length ? "running" : "idle"} />
       <h2>What should we work on?</h2>
       <p class="start-line">{newcomer ? `Write in your own words. ${profiles.value.find((p) => p.id === store.profileId)?.name ?? "Stead"} can read and change files on ${slots.signIn ? "this Mac" : "the computer it runs on"}.` : status(store)}</p>
-      <Compose key={store.profileId} store={store} newcomer={newcomer} />
+      <Compose key={startScope(store)} store={store} scope={startScope(store)} newcomer={newcomer} />
       {recent.length > 0 && (
         <section class="start-recent" aria-label="Continue">
           <h3 class="t-caption">Continue</h3>

@@ -309,12 +309,13 @@ func loadProfileConfig(home string) (state, reason string, c config) {
 // run owns the root until ctx ends or a stop/restart request arrives.
 func (h *steadHost) run(ctx context.Context, stop func()) error {
 	h.ctx = ctx
-	defer h.signIn.Close()
 	owner, err := service.Acquire(h.root)
 	if err != nil {
 		return err
 	}
 	defer owner.Close()
+	defer h.signIn.Close() // before another host can own the root
+	defer context.AfterFunc(ctx, h.signIn.cancel)()
 	if owner.CurrentStatus().Intent == "stopped" {
 		return errors.New("host is intentionally stopped; use stead-service start explicitly")
 	}

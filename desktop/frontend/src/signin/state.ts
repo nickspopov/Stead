@@ -10,7 +10,7 @@ import type { ApiError } from "../bridge/types";
 import { isStale, requestID } from "../bridge/wails";
 import { loadHome } from "../shell/data";
 import { stateOf } from "../shell/agents";
-import { announce } from "../shell/state";
+import { announce, pageVisible } from "../shell/state";
 import { activeProfileId, connection, profiles } from "../state/profile";
 
 const names: Record<string, string> = { anthropic: "Claude", "openai-codex": "ChatGPT" };
@@ -35,6 +35,10 @@ export const running = (s: SignInState | null) => !!s && ["starting", "waiting",
 
 /** The id of the login this page saw running; an older outcome of the host is not news. */
 let watched = "";
+/** The login this page started and the agent it was for; only its success may select a model. */
+let own: { id: string; generation: number; profile: string } | null = null;
+/** Counts the calls that change the login: an answer read before one is old after it. */
+let turn = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const reasons: Record<string, (provider: string) => string> = {
@@ -42,7 +46,7 @@ const reasons: Record<string, (provider: string) => string> = {
   busy: () => "Another Stead program is using the stored sign-ins. Try again in a moment.",
   browser: (p) => `Stead could not open a browser. Run this in a terminal: ${command(p)}`,
   storage: () => "Stead cannot use the folder with the stored sign-ins. To see why, run this in a terminal: stead auth status",
-  interrupted: () => "Stead restarted during the sign-in, so nothing was saved. Try again.",
+  interrupted: () => "Stead restarted during the sign-in. If you are still asked to sign in, try again.",
   failed: (p) => `The sign-in to ${accountName(p)} did not finish and nothing was saved. Check the internet connection and try again.`,
 };
 
@@ -72,16 +76,22 @@ function apply(next: SignInState): void {
   } else {
     problem.value = null;
     announce(`Signed in to ${accountName(next.provider!)}`);
-    void adoptProvider(next.provider!);
+    if (own?.id === mine && own.generation === generation.value) {
+      void adoptProvider(next.provider!, own.profile);
+    }
   }
 }
 
 /** refresh reads the host's state; a host that does not answer is asked again while a login runs. */
 export async function refresh(): Promise<void> {
+  const asked = turn;
   try {
-    apply(await api.SignIn());
+    const next = await api.SignIn();
+    if (asked === turn) {
+      apply(next);
+    }
   } catch (err) {
-    if (isStale(err)) {
+    if (isStale(err) || asked !== turn) {
       return;
     }
     if (watched) {
@@ -99,13 +109,20 @@ async function call(provider: string, run: () => Promise<SignInState>): Promise<
     return;
   }
   calling.value = true;
+  turn++;
   try {
-    apply(await run());
+    const next = await run();
+    turn++;
+    apply(next);
   } catch (err) {
+    turn++;
+    if (isStale(err)) {
+      return;
+    }
+    // Another window started or ended a login, or the answer was lost: show what the host has now.
+    await refresh();
     const e = err as ApiError;
-    if (e.code === "conflict" || e.code === "not_found") {
-      await refresh(); // another window started or ended a login: show that one
-    } else if (!isStale(err)) {
+    if (e.code !== "conflict" && e.code !== "not_found" && !running(signIn.value)) {
       problem.value = { provider, reason: "error", text: e.message ?? String(err) };
     }
   } finally {
@@ -116,9 +133,11 @@ async function call(provider: string, run: () => Promise<SignInState>): Promise<
 /** start begins a login; replace is the owner's yes to replacing the stored one. */
 export function start(provider: string, replace: boolean): Promise<void> {
   problem.value = null;
+  const profile = activeProfileId.value;
   return call(provider, async () => {
     const next = await api.StartSignIn(provider, replace);
     watched = next.id ?? ""; // it may have ended already
+    own = { id: watched, generation: generation.value, profile };
     return next;
   });
 }
@@ -129,27 +148,31 @@ export const openAgain = () => call(signIn.value?.provider ?? "", () => api.Open
 const providerOf = (provider: string): SignInProvider | undefined => signIn.value?.providers.find((p) => p.provider === provider);
 
 /**
- * neededProvider is the provider of the active agent's model when it has no
- * usable sign-in, "" when nothing is known to be missing, undefined before the
- * host has answered.
+ * neededProvider is the provider of the agent's model when it has no usable
+ * sign-in, "" when nothing is known to be missing, undefined before the host
+ * has answered.
  */
-export function neededProvider(): string | undefined {
+export function neededProvider(profileId = activeProfileId.value): string | undefined {
   if (!signIn.value) {
     return undefined;
   }
-  const provider = profiles.value.find((p) => p.id === activeProfileId.value)?.model?.split("/")[0] ?? "";
+  const provider = profiles.value.find((p) => p.id === profileId)?.model?.split("/")[0] ?? "";
   const known = providerOf(provider);
   return known && !known.usable ? provider : "";
 }
 
 /**
- * adoptProvider gives the active agent a model of provider when the one it has
- * cannot be used, as the installer does after a login. A model that works stays.
+ * adoptProvider gives an agent a model of provider when the one it has cannot
+ * be used, as the installer does after a login. A model that works stays.
  */
-export async function adoptProvider(provider: string): Promise<void> {
-  const profile = profiles.value.find((p) => p.id === activeProfileId.value);
+export async function adoptProvider(provider: string, profileId = activeProfileId.value): Promise<void> {
+  const profile = profiles.value.find((p) => p.id === profileId);
   const model = providerOf(provider)?.model;
-  if (!profile || stateOf(profile) !== "running" || !model || !neededProvider()) {
+  if (!profile || !model || !neededProvider(profileId)) {
+    return;
+  }
+  if (stateOf(profile) !== "running") {
+    problem.value = { provider, reason: "model", text: `You are signed in to ${accountName(provider)}, but ${profile.name} is not running. Start it to select the model.` };
     return;
   }
   problem.value = null;
@@ -170,6 +193,7 @@ export async function adoptProvider(provider: string): Promise<void> {
 export function watchSignIn(): () => void {
   const dispose = effect(() => {
     generation.value;
+    pageVisible.value; // a login can also be made in a terminal while the window is in the back
     if (connection.value === "connected") {
       void refresh();
     }
@@ -178,6 +202,7 @@ export function watchSignIn(): () => void {
     dispose();
     clearTimeout(timer);
     watched = "";
+    own = null;
     latest.value = null;
     problem.value = null;
   };

@@ -106,6 +106,16 @@ test("the end of the input, a cancel, the time limit, a missing browser and bad 
     assert.equal(ok, false);
     assert.deepEqual(events.at(-1), { event: "failed", reason });
   }
+  // Pi's flow without a callback server waits for the prompt alone, whose signal it aborts only afterwards.
+  const deaf = { login: (interaction) => {
+    interaction.notify({ type: "auth_url", url: "https://claude.ai/oauth/authorize?state=x" });
+    return interaction.prompt({ type: "manual_code", signal: new AbortController().signal });
+  } };
+  const ending = new PassThrough();
+  const alive = setInterval(() => {}, 1000); // the timers of a login do not hold the process, its input does
+  t.after(() => clearInterval(alive));
+  assert.deepEqual((await run(path, { open: async () => {}, timeoutMs: 50 }, deaf)).events.at(-1), { event: "failed", reason: "timeout" });
+  assert.deepEqual((await run(path, { input: ending, open: async () => ending.end() }, deaf)).events.at(-1), { event: "failed", reason: "cancelled" });
   assert.deepEqual((await run(path, {}, { login: async () => { throw new Error(access); } })).events, [{ event: "failed", reason: "failed" }]);
   await assert.rejects(readFile(path), { code: "ENOENT" });
   await chmod(join(path, ".."), 0o755);

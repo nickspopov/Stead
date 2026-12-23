@@ -231,3 +231,42 @@ func TestHostServesSignInWithoutARunningAgent(t *testing.T) {
 		t.Fatal("the gateway started a login")
 	}
 }
+
+// A stopping host ends the login at once, not after the agents, which can take long.
+func TestStoppingHostEndsTheSignInBeforeItsAgents(t *testing.T) {
+	root := hostRoot(t, map[string]config{"default": {Mode: "unsupported"}})
+	h, err := newHost(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, mode, _ := newFakeSignIn(t)
+	mode("wait")
+	h.signIn = s
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.wg.Add(1) // an agent that is slow to stop
+	errc := make(chan error, 1)
+	go func() { errc <- h.run(ctx, cancel) }()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if status, err := service.ReadStatus(root); err == nil && status.State == "running" {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("host: %+v %v", status, err)
+		}
+	}
+	if _, err = s.Start("anthropic", false); err != nil {
+		t.Fatal(err)
+	}
+	signInUntil(t, s, localapi.SignInWaiting)
+	cancel()
+	if got := signInUntil(t, s, localapi.SignInFailed); got.Reason != "cancelled" {
+		t.Fatalf("after the stop: %+v", got)
+	}
+	select {
+	case err = <-errc:
+		t.Fatalf("the host did not wait for its agent: %v", err)
+	default:
+	}
+	h.wg.Done()
+	<-errc
+}

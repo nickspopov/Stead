@@ -13,7 +13,7 @@ import { Sheet } from "../ui/Sheet";
 import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
-import { startDraft } from "../start/draft";
+import { startDraft, startScope } from "../start/draft";
 import { creator } from "./create";
 import { focusComposer } from "./keys";
 import { slots } from "./slots";
@@ -155,7 +155,7 @@ export function CreateSheet() {
     createName.value = "";
     return initial;
   });
-  const inherited = current ? (current.cwd ?? "") : startDraft(store).folder;
+  const inherited = current ? (current.cwd ?? "") : startDraft(startScope(store)).folder;
   const [cwd, setCwd] = useState(inherited);
   // The offered name stays that of the first request id.
   const [creation] = useState(() => creator(store));

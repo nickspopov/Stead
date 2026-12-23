@@ -11,7 +11,7 @@ import { installMemory } from "./memory";
 import { installPalette } from "./palette/palette";
 import { installMermaid } from "./markdown/mermaid";
 import { AttachButton, AttachTray, hasReady, installMedia, readyIDs, submitWithAttachments } from "./media";
-import { Composer, ModelControls, sendFirst } from "./composer/composer";
+import { addDraft, Composer, ModelControls, sendFirst } from "./composer/composer";
 import * as receipts from "./composer/receipts";
 import { NowPage } from "./now";
 import { SidePanel } from "./panel";
@@ -81,8 +81,8 @@ function ComposerSlot({ store, conversation }: ConversationProps) {
 export function boot(root: HTMLElement): () => void {
   slots.composer = ComposerSlot;
   slots.transcript = (props) => (props.conversation.resident ? <ResidentChat {...props} /> : <Transcript {...props} />);
-  slots.sendFirst = (profileId, id, text) => sendFirst(composerFor(profileId), profileId, id, text, submitterFor(profileId));
-  slots.setDraft = (profileId, id, text) => receipts.setDraft(composerFor(profileId), id, text);
+  slots.sendFirst = (profileId, id, text, attachments) => sendFirst(composerFor(profileId), profileId, id, text, attachments, submitterFor(profileId));
+  slots.addDraft = (profileId, id, text) => addDraft(composerFor(profileId), id, text);
   slots.panel = SidePanel;
   slots.resources = HostResources;
   slots.sections.now = () => <NowPage />;

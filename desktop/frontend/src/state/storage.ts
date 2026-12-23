@@ -10,11 +10,13 @@ export function readLocal(key: string): string {
   }
 }
 
-export function writeLocal(key: string, value: string): void {
+/** writeLocal returns false when storage is unavailable or full. */
+export function writeLocal(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    // Storage unavailable or full.
+    return false;
   }
 }
 

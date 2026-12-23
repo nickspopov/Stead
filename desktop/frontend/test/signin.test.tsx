@@ -182,3 +182,44 @@ test("under a failed run: sign in there, then the owner sends the message again;
   expect(root.textContent).toContain("stead auth login --provider anthropic");
   expect(button("Sign in")).toBeUndefined();
 });
+
+test("only a login this page started selects a model, for the agent it was started for", async () => {
+  const two = () => [{ id: "default", name: "Stead", model }, { id: "second", name: "Second", model: "anthropic/opus" }];
+  app.Profiles.mockImplementation(() => reply({ profiles: two() }));
+  profiles.value = two();
+  await start();
+  await press("Sign in with ChatGPT");
+  activeProfileId.value = "second";
+  await finish("", ["openai-codex"]);
+  expect(app.SetDefaultModel.mock.calls.map((c) => c[0])).toEqual(["default"]);
+
+  // Another window's login is shown, but it is no choice of a model for this agent.
+  app.SetDefaultModel.mockClear();
+  activeProfileId.value = "default";
+  model = "anthropic/opus";
+  profiles.value = two();
+  store([]);
+  host = { ...host, state: "waiting", id: "other", provider: "openai-codex" };
+  await act(() => slots.signIn!.refresh());
+  await finish("", ["openai-codex"]);
+  expect(app.SetDefaultModel).not.toHaveBeenCalled();
+});
+
+test("neither a late older answer nor a lost one hides a running login", async () => {
+  await start();
+  let late!: () => void;
+  const idle = structuredClone(host);
+  app.SignIn.mockImplementationOnce(() => new Promise((r) => (late = () => r(reply(idle)))));
+  await act(() => slots.signIn!.refresh());
+  await press("Sign in with ChatGPT");
+  late();
+  await tick();
+  expect(root.querySelector(".signin-running")).not.toBeNull();
+  await finish("cancelled");
+  app.StartSignIn.mockImplementationOnce((provider) => {
+    host = { ...host, id: "l9", provider, state: "waiting", reason: undefined };
+    return Promise.reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true }));
+  });
+  await press("Sign in with Claude");
+  expect(root.querySelector(".signin-running")).not.toBeNull();
+});
