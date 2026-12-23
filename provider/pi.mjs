@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { BridgeError, mediaModel, providerFailure } from "./core.mjs";
 import { oauthKey, signInNeeded, withAuthFile } from "./auth.mjs";
+import { codexContextSizes } from "./sizes.mjs";
 import { viewVideo } from "./video.mjs";
 // Inspect protocol fields before the SDK turns refusals into text, length stops or generic errors.
 // Only fixed labels may reach diagnostics, never the explanation or arbitrary category strings.
@@ -235,6 +236,7 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
     getModels() { return [...providers.keys()].flatMap(modelsFor); },
     getModel(provider, id) { return modelsFor(provider).find((m) => m.id === id); },
     videoView(video) { return viewVideo(video, { authFile, oauth: providers.get("openai-codex").auth.oauth, fetch, signal }); },
+    contextSizes() { return codexContextSizes({ authFile, baseUrl: providers.get("openai-codex").baseUrl, fetch, signal }); },
     // An Anthropic foreground request as pi builds it, sent once without streaming and with max_tokens 0.
     async prewarm(model, context, { reasoning, sessionId, binding, deadlineMs }) {
       // Read the stored login as is: a refresh would be a second request outside the deadline, and the

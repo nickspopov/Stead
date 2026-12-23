@@ -11,6 +11,9 @@ lines.on("line", async (line) => {
   if (frame.method === "models") {
     return reply(frame.id, [{ provider: "fake", id: "echo", name: "Echo", contextWindow: 100000, input: ["text"], reasoning: false }]);
   }
+  if (frame.method === "contextSizes") {
+    return reply(frame.id, [{ provider: "fake", id: "echo", maximum: 400000 }]);
+  }
   if (frame.method === "validateAuthorization" || frame.method === "validateModel") {
     return reply(frame.id, {});
   }

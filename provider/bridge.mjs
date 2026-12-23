@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { complete, prewarm, listModels, validateModel, validateAuthorization, BridgeError, MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES, publicError } from "./core.mjs";
+import { complete, prewarm, listModels, contextSizes, validateModel, validateAuthorization, BridgeError, MAX_REQUEST_FRAME_BYTES, MAX_RESPONSE_FRAME_BYTES, publicError } from "./core.mjs";
 import { parseAuthArgs } from "./auth.mjs";
 import { createAdapter } from "./pi.mjs";
 import { videoRequest } from "./video.mjs";
@@ -23,6 +23,7 @@ export async function serve(input, output, adapter) {
     try {
       let result;
       if (request?.method === "models") result = listModels(request, adapter);
+      else if (request?.method === "contextSizes") result = await contextSizes(request, adapter);
       else if (request?.method === "validateModel") result = validateModel(request, adapter);
       else if (request?.method === "validateAuthorization") result = await validateAuthorization(request, adapter);
       else if (request?.method === "videoView") result = await videoRequest(request, adapter);

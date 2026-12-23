@@ -700,6 +700,77 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         self.assertEqual(len(messages(ordinary)), len(ordinary_history) + 2)
         self.assertEqual(ok("GET", "/resident/settings")["settings"], settings)
 
+    def test_smaller_context_size_fits_long_conversations_at_their_next_run(self):
+        """A hand-made 872k works while the provider is unreachable; going back to 272k compacts an ordinary conversation and folds a Resident."""
+        root = self.root / "stead-root"
+        home = root / "agents/default"
+        result = subprocess.run([self.binary, "init", "--home", str(home), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads((home / "config.json").read_text())
+        config["contextWindows"] = {"openai-codex/sized": 872000}
+        (home / "config.json").write_text(json.dumps(config))
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+        calls = self.root / "provider-calls.jsonl"
+        calls.touch()
+        _, socket_path = self.launch_host(root, 1)
+
+        def ok(method, route, body=None, expected=200):
+            status, data = self.host_request(socket_path, method, "/v1/profiles/default" + route, body)
+            self.assertEqual(status, expected, data)
+            return data
+
+        def sized(answer):
+            return next(m for m in answer["models"] if m["model"] == "sized")
+
+        def settle(request, conversation, **payload):
+            """Runs one input to its end; returns the model calls it made."""
+            before = len(calls.read_text().splitlines())
+            epoch = {"resident_epoch": 1} if conversation == resident else {}
+            text = json.dumps({"mode": "reflected", **payload})  # a short fixed answer
+            receipt = ok("POST", "/commands", {"request_id": request, "type": "input.submit", "conversation_id": conversation, "payload": {"text": text, "mode": "follow_up", **epoch}}, 202)
+            deadline = time.monotonic() + 30
+            while receipt.get("work_status") not in ("completed", "failed") and time.monotonic() < deadline:
+                time.sleep(0.05)
+                receipt = ok("GET", "/commands/" + request)
+            self.assertEqual(receipt.get("work_status"), "completed", receipt)
+            return [c for c in map(json.loads, calls.read_text().splitlines()[before:]) if c["method"] == "complete"]
+
+        def messages(conversation):
+            with contextlib.closing(sqlite3.connect(home / "state.sqlite")) as db:
+                return db.execute("SELECT id, role, text FROM messages WHERE conversation_id=? ORDER BY id", (conversation,)).fetchall()
+
+        # Unreachable provider: the hand-made size stands and there is no choice.
+        self.assertEqual(sized(ok("GET", "/models/context")), {"provider": "openai-codex", "model": "sized", "current": 872000, "standard": 272000})
+        resident = None
+        ordinary = ok("POST", "/commands", {"request_id": "ordinary", "type": "conversation.create", "payload": {"name": "Ordinary", "provider": "openai-codex", "model": "sized"}})["conversation_id"]
+        for i in range(5):
+            made = settle(f"ordinary-{i}", ordinary, pad="o" * 100_000)
+            self.assertEqual([(c["purpose"], c["contextWindow"]) for c in made], [(None, 872000)])
+        self.assertGreater(made[0]["textBytes"], 272_000)  # an ordinary budget counts bytes
+
+        # Published sizes: the hand-made one is the maximum.
+        (self.root / "context-sizes.json").write_text(json.dumps([{"provider": "openai-codex", "id": "sized", "maximum": 872000}]))
+        size = sized(ok("GET", "/models/context"))
+        self.assertEqual((size["current"], size["maximum"]), (872000, 872000))
+        settings = dict(ok("GET", "/resident/settings")["settings"], budgetTokens=700_000, tailTokens=600_000)
+        resident = ok("POST", "/commands", {"request_id": "resident", "type": "resident.create", "payload": {"name": "Resident", "provider": "openai-codex", "model": "sized", "confirm_on": True, "settings": settings}})["conversation_id"]
+        for i in range(9):
+            foreground = [c for c in settle(f"resident-{i}", resident, pad="r" * 100_000) if c["purpose"] is None]
+            self.assertEqual([c["contextWindow"] for c in foreground], [872000])
+        self.assertGreater(foreground[0]["textBytes"] / 3, 272_000)  # a Resident's counts three bytes a token
+
+        self.assertEqual(sized(ok("POST", "/models/context", {"provider": "openai-codex", "model": "sized", "size": "standard"}))["current"], 272000)
+        self.assertFalse({"contextWindows", "contextMax"} & set(json.loads((home / "config.json").read_text())))
+        histories = messages(ordinary), messages(resident)
+        for conversation, bytes_per_token in ((ordinary, 1), (resident, 3)):
+            made = settle(f"smaller-{conversation}", conversation)
+            foreground = [c for c in made if c["purpose"] is None]
+            self.assertEqual(len(foreground), 1, made)
+            self.assertLess(foreground[0]["textBytes"] / bytes_per_token, 272_000)
+            self.assertEqual({c["contextWindow"] for c in made}, {None}, "a request kept the larger size")
+            self.assertIn("summary", [c["purpose"] for c in made])
+        self.assertEqual((messages(ordinary)[:len(histories[0])], messages(resident)[:len(histories[1])]), histories, "stored history changed")
+
     def launch_host(self, root, profiles):
         """Starts `stead host --root root`; returns (process, socket path) once every profile runs."""
         import hashlib

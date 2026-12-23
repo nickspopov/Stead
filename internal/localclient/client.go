@@ -278,6 +278,20 @@ func (c *Client) Models(ctx context.Context) (localapi.ModelCatalog, error) {
 	return get[localapi.ModelCatalog](c, ctx, "/v1/models", nil)
 }
 
+// ContextSizes lists the context sizes of the profile's models;
+// the daemon may ask the provider first.
+func (c *Client) ContextSizes(ctx context.Context) (localapi.ContextSizes, error) {
+	return get[localapi.ContextSizes](c, ctx, c.scoped("/models/context"), nil)
+}
+
+// SetContextSize chooses the "standard" or "maximum" size of a model for every
+// conversation of the profile, from its next run; repeating it is harmless.
+func (c *Client) SetContextSize(ctx context.Context, provider, model, size string) (localapi.ContextSizes, error) {
+	var out localapi.ContextSizes
+	err := c.do(ctx, http.MethodPost, c.scoped("/models/context"), nil, localapi.ContextSizeChoice{Provider: provider, Model: model, Size: size}, &out)
+	return out, err
+}
+
 // HostResources samples the daemon's process tree (cached by the daemon for 2 s).
 func (c *Client) HostResources(ctx context.Context) (localapi.HostResources, error) {
 	return get[localapi.HostResources](c, ctx, "/v1/host/resources", nil)

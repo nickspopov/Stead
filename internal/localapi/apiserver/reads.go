@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/emoji"
+	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/hostres"
 	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/kernel"
@@ -1107,6 +1109,36 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) error {
 			Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 	}
 	return writeJSON(w, http.StatusOK, catalog)
+}
+
+func (s *server) contextSizes(w http.ResponseWriter, r *http.Request) error {
+	return writeContextSizes(w, s.Engine.ContextChoices(r.Context()))
+}
+
+func (s *server) setContextSize(w http.ResponseWriter, r *http.Request) error {
+	var p localapi.ContextSizeChoice
+	if err := decodeStrict(r.Body, &p); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(s.Engine.Catalog(), func(m provider.Model) bool { return m.Provider == p.Provider && m.ID == p.Model }) {
+		return invalid("unknown model")
+	}
+	choices, err := s.Engine.SetContextSize(r.Context(), p.Provider, p.Model, p.Size)
+	if errors.Is(err, engine.ErrContextSize) {
+		return invalid("%v", err)
+	}
+	if err != nil {
+		return err
+	}
+	return writeContextSizes(w, choices)
+}
+
+func writeContextSizes(w http.ResponseWriter, choices []provider.ContextChoice) error {
+	out := localapi.ContextSizes{Models: []localapi.ContextSize{}}
+	for _, c := range choices {
+		out.Models = append(out.Models, localapi.ContextSize{Provider: c.Provider, Model: c.Model, Current: c.Current, Standard: c.Standard, Maximum: c.Maximum, PriceAbove: c.PriceAbove, PriceNote: c.PriceNote})
+	}
+	return writeJSON(w, http.StatusOK, out)
 }
 
 // memoryRevision resolves "" to the current filtered HEAD.

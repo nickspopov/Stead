@@ -41,8 +41,12 @@ type config struct {
 	WorkspaceID         string   `json:"workspaceId,omitempty"`
 	SlackPeerUserIDs    []string `json:"slackPeerUserIds,omitempty"`
 
-	// ContextWindows overrides catalog context windows by "provider/model".
+	// ContextWindows are hand-made context sizes by "provider/model"; they win
+	// over ContextMax and are used as they are.
 	ContextWindows map[string]int `json:"contextWindows,omitempty"`
+	// ContextMax holds the models set to their maximum size (model picker, stead
+	// model context) with that maximum at the time; the provider's current one is used.
+	ContextMax map[string]int `json:"contextMax,omitempty"`
 	// ContextTailTokens is the estimated size of recent history kept verbatim
 	// after compaction; 0 selects the default (25000).
 	ContextTailTokens int `json:"contextTailTokens,omitempty"`

@@ -105,7 +105,8 @@ test("models method returns only the real pinned supported catalog without crede
   const expected = createAdapter({ env: {} }).getModels().map((m) => {
     const { provider, id, name, contextWindow, input, reasoning } = m;
     const levels = thinkingLevels(m);
-    return { provider, id, name, contextWindow, input, reasoning, ...(levels.length ? { thinkingLevels: levels } : {}) };
+    const priceTiers = m.cost.tiers?.map((t) => ({ above: t.inputTokensAbove, input: t.input / m.cost.input, output: t.output / m.cost.output }));
+    return { provider, id, name, contextWindow, input, reasoning, ...(levels.length ? { thinkingLevels: levels } : {}), ...(priceTiers ? { priceTiers } : {}) };
   });
   assert.deepEqual(frames[0].result, expected);
   assert.deepEqual([...new Set(expected.map((m) => m.provider))].sort(), ["anthropic", "kimi-coding", "openai-codex"]);

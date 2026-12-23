@@ -77,6 +77,7 @@ func (e *Engine) modelConfigWithSource(ctx context.Context, id string) (Config, 
 	if override != "" {
 		config.CacheRetention = override
 	}
+	config.ContextWindow = e.ContextSizes.Window(config.Provider, config.Model)
 	return config, inherited, err
 }
 

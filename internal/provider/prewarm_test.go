@@ -59,9 +59,8 @@ func TestPrewarmSendsTheForegroundRequestOnceWithoutDump(t *testing.T) {
 	deadline := prewarmDeadline()
 	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6"} {
 		for _, window := range []int{0, 500000} {
-			router.ContextWindows = map[string]int{"anthropic/" + model: window}
 			req := prewarmFixture()
-			req.Model = model
+			req.Model, req.ContextWindow = model, window
 			usage, err := router.Prewarm(context.Background(), req, testBinding, deadline)
 			if err != nil || usage != (Usage{Input: 3, TotalTokens: 1003, CacheRead: 1000}) {
 				t.Fatalf("model %s window %d: usage %+v err %v", model, window, usage, err)

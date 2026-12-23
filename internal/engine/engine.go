@@ -51,6 +51,9 @@ type Config struct {
 	ContextTailTokens int
 	// VoiceName is the agent's name in the instructions of its voice calls.
 	VoiceName string
+	// ContextWindow replaces the catalog window of the selected model; 0 keeps
+	// it. modelConfig sets it, so a run keeps the size it was admitted with.
+	ContextWindow int
 	// ShellEnv adds default environment variables to this profile's Python
 	// kernels and managed shells; explicit env passed to shell.start overrides it.
 	ShellEnv map[string]string
@@ -84,6 +87,11 @@ type Engine struct {
 	PersistDefault func(provider, model, thinking string) error
 	// LoadedModels, when set, returns models a provider loads after startup (agy, on first use).
 	LoadedModels func() []provider.Model
+	// ContextSizes holds the sizes that differ from the catalog's; nil means none.
+	ContextSizes *provider.ContextSizes
+	// PersistContextSize saves a choice for a "provider/model" (config.json):
+	// the maximum in tokens, or 0 for the standard size.
+	PersistContextSize func(key string, maximum int) error
 	// PrepareModel, when set, loads such a model's catalog entry before its context is sized.
 	PrepareModel func(ctx context.Context, provider, model string) error
 	// defaultMu guards Config.Provider, Model and Thinking; see defaultConfig.
@@ -590,7 +598,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, goalErr
 		}
 		modelStarted := time.Now()
-		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id}
+		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
 		result, callErr := e.Provider.Complete(ctx, req)
 		modelDetail := config.Provider + "/" + config.Model
 		if result.ServedModel != "" {
@@ -1391,8 +1399,14 @@ func intOr(value *int, fallback int) int {
 	return *value
 }
 
-// Catalog is the startup catalog plus the models providers loaded since.
+// Catalog is the startup catalog plus the models providers loaded since, with
+// the context sizes the next run uses.
 func (e *Engine) Catalog() []provider.Model {
+	return e.ContextSizes.Apply(e.standardCatalog())
+}
+
+// standardCatalog is Catalog with the providers' own sizes.
+func (e *Engine) standardCatalog() []provider.Model {
 	if e.LoadedModels == nil {
 		return e.Models
 	}

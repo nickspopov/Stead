@@ -299,8 +299,8 @@ func TestComposeContextWindowsOverrideCatalogAndRejectInvalid(t *testing.T) {
 	if err = d.compose(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if d.engine.Models[0].ID != "echo" || d.engine.Models[0].ContextWindow != 5000 {
-		t.Fatalf("models=%+v", d.engine.Models)
+	if catalog := d.engine.Catalog(); catalog[0].ID != "echo" || catalog[0].ContextWindow != 5000 {
+		t.Fatalf("models=%+v", catalog)
 	}
 }
 

@@ -826,6 +826,38 @@ type ModelCatalog struct {
 	Models []CatalogModel `json:"models"`
 }
 
+// ContextSizes is GET and POST /v1/profiles/{p}/models/context: the context
+// sizes of the catalog's models for this profile (/v1/models has the default
+// profile's), without the CLI providers, which size their own. GET may ask the provider for its sizes first; when that fails it answers with
+// the known ones.
+type ContextSizes struct {
+	Models []ContextSize `json:"models"`
+}
+
+// ContextSize is provider.ContextChoice. Sizes are tokens. Current applies to
+// every conversation of the profile with this model from its next run; it is
+// neither Standard nor Maximum when config.json contextWindows sets it.
+type ContextSize struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Current  int    `json:"current"`
+	Standard int    `json:"standard"`
+	// Maximum is absent when no size above Standard is known: no choice.
+	Maximum int `json:"maximum,omitempty"`
+	// PriceAbove is the number of input tokens above which a request costs more
+	// per token at API prices; PriceNote is a sentence with the factors.
+	PriceAbove int    `json:"price_above,omitempty"`
+	PriceNote  string `json:"price_note,omitempty"`
+}
+
+// ContextSizeChoice is the POST body; Size is "standard" or "maximum". It is
+// idempotent and replaces a size from contextWindows.
+type ContextSizeChoice struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Size     string `json:"size"`
+}
+
 // Event is one SSE frame on GET /v1/events?conversation_id=&after=.
 // Seq is a per-daemon-instance ordering hint, not a durable replay position.
 // Cursor is "<daemon_instance>:<seq>" and is also the SSE id field.

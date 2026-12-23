@@ -77,8 +77,6 @@ func (b *Bridge) Prewarm(ctx context.Context, req Request, binding string, deadl
 	return Usage{Input: *u.Input, TotalTokens: *u.TotalTokens, CacheRead: *u.CacheRead, CacheWrite: *u.CacheWrite}, nil
 }
 
-// Prewarm sends the request with the same context window Complete would use.
 func (r *Router) Prewarm(ctx context.Context, req Request, binding string, deadline time.Time) (Usage, error) {
-	req.ContextWindow = r.ContextWindows[req.Provider+"/"+req.Model]
 	return r.Bridge.Prewarm(ctx, req, binding, deadline)
 }

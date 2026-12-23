@@ -66,7 +66,8 @@ type Request struct {
 	CacheRetention string `json:"cacheRetention,omitempty"`
 	// Conversation keys claude-cli's parked process and the Pi session (Codex prompt cache key).
 	Conversation string `json:"conversation,omitempty"`
-	// ContextWindow overrides the catalog window pi-ai clamps output against; zero keeps the catalog value.
+	// ContextWindow is the window of the run (ContextSizes.Window) that pi-ai clamps output against and
+	// that bounds an agy transcript; zero keeps the catalog value.
 	ContextWindow int `json:"contextWindow,omitempty"`
 	// DumpFile is where the bridge writes the final provider request body; set by Bridge.Complete.
 	DumpFile string `json:"dumpFile,omitempty"`
@@ -100,6 +101,8 @@ type Model struct {
 	// OwnsContext marks a model whose provider keeps and compacts the
 	// authoritative conversation itself (agy); Stead never compacts it.
 	OwnsContext bool `json:"ownsContext,omitempty"`
+	// PriceTiers are the higher prices of large requests, if the model has any.
+	PriceTiers []PriceTier `json:"priceTiers,omitempty"`
 }
 type Client interface {
 	Complete(context.Context, Request) (Result, error)

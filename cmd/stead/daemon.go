@@ -217,9 +217,11 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if c.CacheRetention != "" && !engine.ValidCacheRetention(c.CacheRetention) {
 		return errors.New("config: cacheRetention must be none, short or long")
 	}
-	for key, window := range c.ContextWindows {
-		if provider, model, ok := strings.Cut(key, "/"); !ok || provider == "" || model == "" || window <= 0 {
-			return fmt.Errorf("config: contextWindows %q must map provider/model to a positive token count", key)
+	for name, sizes := range map[string]map[string]int{"contextWindows": c.ContextWindows, "contextMax": c.ContextMax} {
+		for key, window := range sizes {
+			if provider, model, ok := strings.Cut(key, "/"); !ok || provider == "" || model == "" || window <= 0 {
+				return fmt.Errorf("config: %s %q must map provider/model to a positive token count", name, key)
+			}
 		}
 	}
 	if c.ContextTailTokens < 0 {
@@ -278,6 +280,8 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
+	runtime.ContextSizes = provider.NewContextSizes(c.ContextWindows, c.ContextMax, bridge.Bridge.ContextSizes)
+	runtime.PersistContextSize = func(key string, maximum int) error { return saveContextSize(home, key, maximum) }
 	d.engine = runtime
 	d.defer_("engine", func() { runtime.Close() })
 	d.hub = engine.NewHub()
@@ -477,6 +481,17 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 	if err := d.host.ResumeCompactions(ctx); err != nil {
 		return err
 	}
+	d.background(ctx, func(ctx context.Context) {
+		// A failure keeps the sizes known so far; an opened model picker asks again.
+		for {
+			_ = d.engine.ContextSizes.Refresh(ctx, 0)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(24 * time.Hour):
+			}
+		}
+	})
 	d.every(ctx, host.ReminderPoll, func(tickCtx context.Context) {
 		if err := d.host.CheckReminders(tickCtx, time.Now()); err != nil && tickCtx.Err() == nil {
 			fmt.Fprintln(os.Stderr, "Reminders check failed:", err)
@@ -504,11 +519,7 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 
 // every runs fn on a ticker until ctx ends; Close waits for it.
 func (d *daemonRuntime) every(ctx context.Context, interval time.Duration, fn func(context.Context)) {
-	tickCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	d.defer_("periodic maintenance", func() { cancel(); <-done })
-	go func() {
-		defer close(done)
+	d.background(ctx, func(tickCtx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -519,6 +530,17 @@ func (d *daemonRuntime) every(ctx context.Context, interval time.Duration, fn fu
 				fn(tickCtx)
 			}
 		}
+	})
+}
+
+// background runs fn, which returns when its context ends; Close waits for it.
+func (d *daemonRuntime) background(ctx context.Context, fn func(context.Context)) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	d.defer_("periodic maintenance", func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		fn(ctx)
 	}()
 }
 

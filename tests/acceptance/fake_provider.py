@@ -9,6 +9,9 @@ import time
 FIXTURE_MODEL = {"provider": "kimi-coding", "id": "fixture", "name": "Fixture", "contextWindow": 128000, "input": ["text"], "reasoning": False}
 # The Resident accepts only API providers; this entry lets it run on the fixture.
 RESIDENT_MODEL = {"provider": "anthropic", "id": "resident-fixture", "name": "Resident fixture", "contextWindow": 200000, "input": ["text"], "reasoning": False}
+# A model with two context sizes; ~/context-sizes.json is the provider's published list, absent when it is unreachable.
+SIZED_MODEL = {"provider": "openai-codex", "id": "sized", "name": "Sized", "contextWindow": 272000, "input": ["text"], "reasoning": False}
+MODELS = [FIXTURE_MODEL, RESIDENT_MODEL, SIZED_MODEL]
 
 
 def reflector(brief, recent):
@@ -27,12 +30,19 @@ def main():
     calls = Path.home() / "provider-calls.jsonl"
     if calls.exists():
         with calls.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({key: request.get(key) for key in ("method", "provider", "model", "conversation")}) + "\n")
+            call = {key: request.get(key) for key in ("method", "provider", "model", "conversation", "purpose", "contextWindow")}
+            call["textBytes"] = len((request.get("system") or "").encode()) + sum(len((m.get("text") or "").encode()) for m in request.get("messages") or [])
+            stream.write(json.dumps(call) + "\n")
     if method == "models":
-        print(json.dumps({"id": request["id"], "ok": True, "result": [FIXTURE_MODEL, RESIDENT_MODEL]}), flush=True)
+        print(json.dumps({"id": request["id"], "ok": True, "result": MODELS}), flush=True)
+        return
+    if method == "contextSizes":
+        published = Path.home() / "context-sizes.json"
+        response = {"ok": True, "result": json.loads(published.read_text())} if published.exists() else {"ok": False, "error": {"code": "context_sizes_failed", "message": "Context sizes are not available (network error)"}}
+        print(json.dumps({"id": request["id"], **response}), flush=True)
         return
     if method in ("validateModel", "validateAuthorization"):
-        known = (request.get("provider"), request.get("model")) in {(m["provider"], m["id"]) for m in (FIXTURE_MODEL, RESIDENT_MODEL)}
+        known = (request.get("provider"), request.get("model")) in {(m["provider"], m["id"]) for m in MODELS}
         response = {"ok": True, "result": {}} if known else {"ok": False, "error": {"code": "unknown_model", "message": "Model is not in the pinned provider catalog"}}
         print(json.dumps({"id": request["id"], **response}), flush=True)
         return

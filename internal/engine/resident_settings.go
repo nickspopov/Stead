@@ -32,6 +32,7 @@ func (e *Engine) residentDefaults(ctx context.Context, config Config) (store.Res
 	if err != nil {
 		return store.ResidentSettings{}, err
 	}
+	config.ContextWindow = e.ContextSizes.Window(config.Provider, config.Model)
 	window := contextWindow(config, model)
 	// Estimated tokens count about 3 UTF-8 bytes of text each, as in the units.
 	room := window - len(system)/3 - residentToolsRoomTokens

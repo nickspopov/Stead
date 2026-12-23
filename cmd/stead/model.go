@@ -26,6 +26,7 @@ const modelUsage = `Usage:
   stead model [show] [--conversation ID]         show the home default or one conversation
   stead model list                                list the model catalog
   stead model set MODEL [--thinking LEVEL] [--conversation ID]
+  stead model context MODEL [standard|maximum]    show or choose the context size
 
 MODEL is provider/model or a model ID that matches exactly one catalog entry.
 Without --conversation, set changes the home default (config.json). With a
@@ -34,6 +35,8 @@ own model, without a restart; otherwise at the next runtime start.
 With --conversation: that conversation from its next run.
 Omitted --thinking keeps the current level; --thinking "" clears the home
 default (stopped runtime only).
+context needs a running agent. The size is for all conversations of the agent
+with this model, from their next run; the provider publishes the maximum.
 Flags: --home PATH (default $STEAD_HOME or ~/.stead/agents/default), --json.`
 
 // defaultLiveApplies explains a live default change; desktop-created
@@ -71,7 +74,7 @@ func modelCommandIO(ctx context.Context, args []string, out, diagnostic io.Write
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
 	}
-	if command != "show" && command != "set" && command != "list" {
+	if command != "show" && command != "set" && command != "list" && command != "context" {
 		return fmt.Errorf("unknown model command %q; see stead model --help", command)
 	}
 	flags := flag.NewFlagSet("model "+command, flag.ContinueOnError)
@@ -102,8 +105,13 @@ func modelCommandIO(ctx context.Context, args []string, out, diagnostic io.Write
 	if conversationSet && strings.TrimSpace(*conversation) == "" {
 		return errors.New("--conversation is empty; omit it to use the home default")
 	}
+	if command == "context" {
+		if len(positional) == 0 || len(positional) > 2 || thinkingSet || conversationSet {
+			return errors.New(modelUsage)
+		}
+	}
 	set := command == "set"
-	if set != (len(positional) == 1) || len(positional) > 1 || (!set && thinkingSet) || (command == "list" && *conversation != "") {
+	if command != "context" && (set != (len(positional) == 1) || len(positional) > 1 || (!set && thinkingSet) || (command == "list" && *conversation != "")) {
 		return errors.New(modelUsage)
 	}
 	selector := ""
@@ -117,6 +125,9 @@ func modelCommandIO(ctx context.Context, args []string, out, diagnostic io.Write
 	absolute, err = filepath.EvalSymlinks(absolute)
 	if err != nil {
 		return fmt.Errorf("agent home %s is not initialized", *home)
+	}
+	if command == "context" {
+		return contextCommand(ctx, absolute, positional, *asJSON, out)
 	}
 	show := func(selected modelSelection) error {
 		if *asJSON {
@@ -139,6 +150,60 @@ func modelCommandIO(ctx context.Context, args []string, out, diagnostic io.Write
 		}
 	}
 	return offlineModel(ctx, absolute, command, *conversation, selector, *thinking, thinkingSet, *asJSON, out, show)
+}
+
+// contextCommand shows or, with a second argument, sets a model's context size.
+func contextCommand(ctx context.Context, home string, args []string, asJSON bool, out io.Writer) error {
+	client, _, err := profileAPI(ctx, home)
+	if err != nil {
+		return fmt.Errorf("stead model context needs a running agent: %w", err)
+	}
+	defer client.Close()
+	sizes, err := client.ContextSizes(ctx)
+	if err != nil {
+		return err
+	}
+	catalog, err := client.Models(ctx)
+	if err != nil {
+		return err
+	}
+	var model localapi.CatalogModel
+	for _, m := range catalog.Models {
+		if args[0] == m.Provider+"/"+m.ID || args[0] == m.ID {
+			if model.ID != "" {
+				return errors.New("ambiguous model ID; use provider/model")
+			}
+			model = m
+		}
+	}
+	if model.ID == "" {
+		return fmt.Errorf("model %q is not in the catalog; see stead model list", args[0])
+	}
+	if len(args) == 2 {
+		if sizes, err = client.SetContextSize(ctx, model.Provider, model.ID, args[1]); err != nil {
+			return err
+		}
+	}
+	size := localapi.ContextSize{Provider: model.Provider, Model: model.ID, Current: model.ContextWindow, Standard: model.ContextWindow}
+	for _, s := range sizes.Models {
+		if s.Provider == model.Provider && s.Model == model.ID {
+			size = s
+		}
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(size)
+	}
+	fmt.Fprintf(out, "%s/%s: %s context\n", size.Provider, size.Model, provider.SizeLabel(size.Current))
+	if size.Maximum == 0 {
+		_, err = fmt.Fprintln(out, "No other size is known for this model.")
+		return err
+	}
+	fmt.Fprintf(out, "Sizes: standard %s, maximum %s\n", provider.SizeLabel(size.Standard), provider.SizeLabel(size.Maximum))
+	fmt.Fprintln(out, "Applies: all conversations of this agent with this model, from the next run")
+	if size.PriceNote != "" {
+		fmt.Fprintln(out, size.PriceNote)
+	}
+	return nil
 }
 
 func liveModel(ctx context.Context, client *localclient.Client, info localapi.Info, home, command, conversation, selector, thinking string, asJSON bool, out io.Writer, show func(modelSelection) error) error {
@@ -209,7 +274,7 @@ func offlineModel(ctx context.Context, home, command, conversation, selector, th
 			return err
 		}
 		catalog := make([]localapi.CatalogModel, 0, len(models))
-		for _, m := range models {
+		for _, m := range provider.NewContextSizes(c.ContextWindows, c.ContextMax, nil).Apply(models) {
 			catalog = append(catalog, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 		}
 		return printCatalog(out, catalog, localapi.ModelSelection{Provider: c.Provider, Model: c.Model, Thinking: c.Thinking}, asJSON)
@@ -295,14 +360,9 @@ func requestID(prefix string) string {
 
 // saveModelDefault rewrites only provider, model and thinking of config.json.
 func saveModelDefault(home, provider, model, thinking string) error {
-	path := filepath.Join(home, "config.json")
-	data, err := os.ReadFile(path)
+	path, raw, err := readRawConfig(home)
 	if err != nil {
 		return err
-	}
-	var raw map[string]json.RawMessage
-	if err = json.Unmarshal(data, &raw); err != nil || raw == nil {
-		return errors.New("invalid home configuration")
 	}
 	for key, value := range map[string]string{"provider": provider, "model": model, "thinking": thinking} {
 		encoded, err := json.Marshal(value)
@@ -315,6 +375,47 @@ func saveModelDefault(home, provider, model, thinking string) error {
 		delete(raw, "thinking")
 	}
 	return writeConfig(path, raw)
+}
+
+// saveContextSize stores a chosen maximum context size for key ("provider/model"),
+// or with 0 the standard one, in config.json; both drop a hand-made size.
+func saveContextSize(home, key string, maximum int) error {
+	path, raw, err := readRawConfig(home)
+	if err != nil {
+		return err
+	}
+	for name, tokens := range map[string]int{"contextWindows": 0, "contextMax": maximum} {
+		sizes := map[string]int{}
+		if raw[name] != nil {
+			if err = json.Unmarshal(raw[name], &sizes); err != nil {
+				return errors.New("invalid home configuration")
+			}
+		}
+		delete(sizes, key)
+		if tokens > 0 {
+			sizes[key] = tokens
+		}
+		if len(sizes) == 0 {
+			delete(raw, name)
+			continue
+		}
+		if raw[name], err = json.Marshal(sizes); err != nil {
+			return err
+		}
+	}
+	return writeConfig(path, raw)
+}
+
+func readRawConfig(home string) (path string, raw map[string]json.RawMessage, err error) {
+	path = filepath.Join(home, "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if err = json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return "", nil, errors.New("invalid home configuration")
+	}
+	return path, raw, nil
 }
 
 // writeConfig atomically replaces config.json with raw.

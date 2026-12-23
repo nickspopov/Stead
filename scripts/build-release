@@ -31,7 +31,7 @@ NAME = "stead-macos-arm64.tar.gz"
 # What a running Stead reads from its release, and the documents that belong to it. Nothing else is packed.
 FILES = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "docs/agent-api.md", "provider/README.md", "third_party/wails/STEAD-PATCHES.md", "third_party/wails/v2/LICENSE",
          "scripts/stead-service", "scripts/stead-setup", "python/stead_repl.py", "python/stead_client", "desktop/frontend/dist",
-         "provider/package.json", "provider/auth-lock.py", *(f"provider/{name}.mjs" for name in ("bridge", "core", "auth", "login", "pi", "video"))]
+         "provider/package.json", "provider/auth-lock.py", *(f"provider/{name}.mjs" for name in ("bridge", "core", "auth", "login", "pi", "sizes", "video"))]
 # The npm packages that bridge.mjs and login.mjs import, directly or through each other. The rest of the lock file
 # serves providers that Stead does not offer. check_release runs the provider tests against exactly these.
 PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-schema", "@earendil-works/pi-telemetry", "@anthropic-ai/sdk", "openai",

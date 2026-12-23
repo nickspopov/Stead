@@ -181,8 +181,17 @@ export function listModels(request, adapter) {
   return adapter.getModels().filter((model) => PROVIDERS.has(model.provider)).map((model) => {
     const levels = thinkingLevels(model);
     return { provider: model.provider, id: model.id, name: model.name, contextWindow: model.contextWindow,
-      input: model.input, reasoning: model.reasoning, ...(levels.length ? { thinkingLevels: levels } : {}) };
+      input: model.input, reasoning: model.reasoning, ...(levels.length ? { thinkingLevels: levels } : {}), ...priceTiers(model.cost) };
   });
+}
+// Prices of a request above a tier's input size, as factors of the base price.
+function priceTiers(cost) {
+  if (!(cost?.input > 0) || !(cost.output > 0) || !cost.tiers?.length) return {};
+  return { priceTiers: cost.tiers.map((t) => ({ above: t.inputTokensAbove, input: t.input / cost.input, output: t.output / cost.output })) };
+}
+export function contextSizes(request, adapter) {
+  if (!object(request) || !nonempty(request.id) || request.id.length > 256 || request.method !== "contextSizes") invalid();
+  return adapter.contextSizes();
 }
 function resolveModel(request, adapter) {
   if (!object(request) || !PROVIDERS.has(request.provider) || !nonempty(request.model)) invalid();
