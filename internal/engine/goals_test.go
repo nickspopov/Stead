@@ -405,3 +405,26 @@ func TestBudgetStopsTheClockAndWatchProbesDoNotCount(t *testing.T) {
 		t.Fatal(first.Elapsed, again.Elapsed, err)
 	}
 }
+
+// A goal is set only under the lock that Stop, Pause and accounting hold while
+// they rewrite the record of the old one.
+func TestGoalIsSetUnderTheGoalLock(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, nil)
+	set := make(chan error, 1)
+	e.mu.Lock()
+	go func() {
+		_, err := e.createGoal(ctx, id, "a goal", 0, true)
+		set <- err
+	}()
+	select {
+	case err := <-set:
+		e.mu.Unlock()
+		t.Fatal("set while another change held the lock", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	e.mu.Unlock()
+	if err := <-set; err != nil {
+		t.Fatal(err)
+	}
+}
