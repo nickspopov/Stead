@@ -56,6 +56,7 @@ type daemonRuntime struct {
 	childSystem    string     // subagent system prompt, set with system
 	residentSystem string     // Resident house text, set with system
 	authFile       string     // provider logins; "" is providerAuthFile(home)
+	signIn         *signIn    // the login of a single home; a host has its own
 	slackSlot      *slackSlot // Slack callbacks that follow the host's Slack loop
 }
 
@@ -261,6 +262,10 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	bridge.Agy.Home, bridge.Agy.Sessions = filepath.Join(home, "cli", provider.AgyProvider), db
 	d.claude = claude
 	d.defer_("Claude CLI provider", claude.Close)
+	if d.root == "" {
+		d.signIn = newSignIn(c.Node, c.Python, c.Repository, authFile)
+		d.defer_("sign-in", d.signIn.Close)
+	}
 	d.agy = bridge.Agy
 	d.defer_("agy provider", bridge.Agy.Close)
 	workerPython, err := skillPython(home, c.Python)
@@ -443,11 +448,15 @@ func (d *daemonRuntime) apiConfig(state func() string) (apiserver.Config, error)
 	if root == "" {
 		root, profile = d.home, localapi.DefaultProfile
 	}
-	return apiserver.Config{
+	config := apiserver.Config{
 		Host: d.host, Hub: d.hub, ChatReceipts: d.host.ChatReceipts, Instance: hex.EncodeToString(instance[:]),
 		SlackEnabled: d.slack != nil || d.slackSlot != nil, State: state, ProfileID: profile,
 		VoiceRoot: root,
-	}, nil
+	}
+	if d.signIn != nil {
+		config.SignIn = d.signIn
+	}
+	return config, nil
 }
 
 // voiceName is the agent's name in the instructions of its voice calls.

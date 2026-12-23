@@ -130,6 +130,7 @@ type steadHost struct {
 	slackAPIURL string        // "" is Slack's production API
 	slackRetry  time.Duration // first delay before re-running a failed Slack transport
 	web         hostWeb
+	signIn      *signIn // the login every profile shares
 
 	ctx context.Context // the host's lifetime; each profile runs under a child context
 	// ops serialises lifecycle operations (create, rename, archive, start, stop).
@@ -159,7 +160,7 @@ func newHost(root string) (*steadHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, web: hostWeb{retry: webRetry}, profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
+	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, web: hostWeb{retry: webRetry}, signIn: newSignIn(c.Node, c.Python, c.Repository, authFile), profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
 }
 
 // slackAPIURL is $STEAD_SLACK_API_URL, the Slack Web API base for a fake
@@ -308,6 +309,7 @@ func loadProfileConfig(home string) (state, reason string, c config) {
 // run owns the root until ctx ends or a stop/restart request arrives.
 func (h *steadHost) run(ctx context.Context, stop func()) error {
 	h.ctx = ctx
+	defer h.signIn.Close()
 	owner, err := service.Acquire(h.root)
 	if err != nil {
 		return err
@@ -373,7 +375,7 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 }
 
 func (h *steadHost) apiConfig() apiserver.HostConfig {
-	return apiserver.HostConfig{Profiles: h.list, Handler: h.handler, Primary: h.primary, Lifecycle: h, Sources: h.sources, Changed: h.changes}
+	return apiserver.HostConfig{Profiles: h.list, Handler: h.handler, Primary: h.primary, Lifecycle: h, Sources: h.sources, Changed: h.changes, SignIn: h.signIn}
 }
 
 // wait reports whether wg finished before ctx ended or the timeout (0: none) passed.

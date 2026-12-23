@@ -35,9 +35,11 @@ import (
 )
 
 var (
-	ErrInvalid     = errors.New("host: invalid request")
-	ErrNotFound    = errors.New("host: not found")
-	ErrReadOnly    = errors.New("host: conversation is read-only for local clients")
+	ErrInvalid  = errors.New("host: invalid request")
+	ErrNotFound = errors.New("host: not found")
+	ErrReadOnly = errors.New("host: conversation is read-only for local clients")
+	// ErrSignIn: the model's provider has no usable sign-in; also an ErrInvalid.
+	ErrSignIn      = errors.New("host: sign-in needed")
 	ErrUnsupported = errors.New("host: operation unsupported for this conversation")
 	ErrConflict    = errors.New("host: request conflicts with existing state")
 	ErrStaleRun    = errors.New("host: expected run is not the active run")
@@ -442,7 +444,7 @@ func (h *Host) reject(ctx context.Context, r Receipt, cause error) error {
 type signInError string
 
 func (e signInError) Error() string        { return string(e) }
-func (e signInError) Is(target error) bool { return target == ErrInvalid }
+func (e signInError) Is(target error) bool { return target == ErrInvalid || target == ErrSignIn }
 
 // invalidModel is the ErrInvalid of a refused model selection. A missing
 // sign-in reads as the sentence it is, without error prefixes.

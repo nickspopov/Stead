@@ -52,6 +52,8 @@ type Config struct {
 	// ChatReceipts, when set, fills the transport state of a Chat page's
 	// Slack items before it is written.
 	ChatReceipts func(context.Context, *localapi.ChatPage) error
+	// SignIn is set by a daemon of one agent; a host serves it itself (HostConfig).
+	SignIn SignIn
 }
 
 type server struct {
@@ -110,6 +112,9 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /v1/models":         s.models,
 		"GET /v1/events":         s.events,
 		"GET /v1/host/resources": s.hostResources,
+	}
+	for pattern, handle := range signInRoutes(config.SignIn, network) {
+		routes[pattern] = handle
 	}
 	scoped := map[string]handler{
 		"GET /conversations":                           s.conversations,

@@ -26,6 +26,8 @@ type HostConfig struct {
 	Sources func() []EventSource
 	// Changed returns a channel closed at the next change of Profiles() or Sources().
 	Changed func() <-chan struct{}
+	// SignIn is the login shared by the profiles; it works while none runs.
+	SignIn SignIn
 }
 
 // Lifecycle is the host's profile management. Errors wrap profiles.Err*.
@@ -132,6 +134,9 @@ func newHostMux(config HostConfig, network bool) *http.ServeMux {
 		}
 		return writeJSON(w, http.StatusAccepted, p)
 	})
+	for pattern, h := range signInRoutes(config.SignIn, network) {
+		handle(pattern, h)
+	}
 	handle("GET /v1/events", func(w http.ResponseWriter, r *http.Request) error {
 		return hostEvents(config, w, r)
 	})

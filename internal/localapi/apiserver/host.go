@@ -32,6 +32,10 @@ func hostError(err error) error {
 		e := apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 		e.Body.Details = map[string]string{"reason": localapi.ReasonInvalidReplyTo}
 		return e
+	case errors.Is(err, host.ErrSignIn):
+		e := apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
+		e.Body.Details = map[string]string{"reason": localapi.ReasonSignIn}
+		return e
 	case errors.Is(err, host.ErrInvalid):
 		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 	case errors.Is(err, host.ErrReadOnly), errors.Is(err, engine.ErrResidentOff), errors.Is(err, store.ErrResidentNotOn), errors.Is(err, sessions.ErrResident), errors.Is(err, tasks.ErrFenced):

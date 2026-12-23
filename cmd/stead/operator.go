@@ -134,17 +134,7 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 	if c.Node == "" || c.Repository == "" || !filepath.IsAbs(c.Repository) {
 		return true, errors.New("login requires configured Node executable and absolute repository path")
 	}
-	if err = os.Mkdir(authDir, 0700); err != nil && !os.IsExist(err) {
-		return true, err
-	}
-	if err = privateAuthPath(authDir, true); err != nil {
-		return true, err
-	}
-	if _, err = os.Lstat(authFile); err == nil {
-		if err = privateAuthPath(authFile, false); err != nil {
-			return true, err
-		}
-	} else if !os.IsNotExist(err) {
+	if err = prepareAuthFile(authFile); err != nil {
 		return true, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -163,6 +153,23 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 		return true, fmt.Errorf("%s login failed: %w", label, err)
 	}
 	return true, nil
+}
+
+// prepareAuthFile creates the private directory of a login and refuses an unsafe one.
+func prepareAuthFile(authFile string) error {
+	authDir := filepath.Dir(authFile)
+	if err := os.Mkdir(authDir, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if err := privateAuthPath(authDir, true); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(authFile); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return privateAuthPath(authFile, false)
 }
 
 // storedProviders reports which provider keys the protected auth file holds,

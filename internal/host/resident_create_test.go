@@ -185,7 +185,7 @@ func TestMissingSignInReadsAsOneSentence(t *testing.T) {
 	_, conversation := f.h.CreateLocalConversation(ctx, host.CreateRequest{RequestID: "c", Name: "First"})
 	_, resident := f.h.CreateResident(ctx, residentRequest("r"))
 	for name, err := range map[string]error{"conversation": conversation, "resident": resident} {
-		if !errors.Is(err, host.ErrInvalid) || err.Error() != message {
+		if !errors.Is(err, host.ErrInvalid) || !errors.Is(err, host.ErrSignIn) || err.Error() != message {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
