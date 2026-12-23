@@ -360,11 +360,11 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
 /**
  * retry posts a message of unknown outcome or a refused one again, unchanged and
  * under its request id: the daemon admits that id once, whatever this page, another
- * tab or a page of an earlier release did with it. Only a message refused in an
- * earlier Resident epoch, which can never be admitted there, gets a fresh id in
- * epoch (the current one). The draft is never touched.
+ * tab or a page of an earlier release did with it. renew is the current Resident
+ * epoch for a message that was refused in an earlier one and, as the daemon has
+ * confirmed, not admitted there: it gets a fresh id. The draft is never touched.
  */
-export function retry(c: Composer, conversationID: string, requestID: string, epoch: number, submit: SubmitFn): Promise<SendResult> | NotPosted {
+export function retry(c: Composer, conversationID: string, requestID: string, submit: SubmitFn, renew = 0): Promise<SendResult> | NotPosted {
   if (c.inFlight[conversationID]) {
     return null;
   }
@@ -375,8 +375,7 @@ export function retry(c: Composer, conversationID: string, requestID: string, ep
   if (known.state !== "failed") {
     return post(c, conversationID, known, submit);
   }
-  const moved = (known.epoch ?? 0) !== epoch;
-  const p = snapshot(moved ? c.newID() : requestID, known.text, known.mode, known.attachments, epoch, known.replyTo, known.goal);
+  const p = snapshot(renew ? c.newID() : requestID, known.text, known.mode, known.attachments, renew || (known.epoch ?? 0), known.replyTo, known.goal);
   if (!record(c, conversationID, (sent) => sent.map((m) => (m.requestID === requestID ? p : m)))) {
     return "unsaved";
   }

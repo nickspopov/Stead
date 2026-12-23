@@ -34,13 +34,14 @@ let posted: string[];
 /** The reply link of each post. */
 let links: string[];
 let answer: (id: string, epoch: number) => Promise<Receipt>;
+let lookup: receipts.LookupFn;
 let c: receipts.Composer;
 
 async function show(conversation: Conversation, capabilities: string[] = []) {
   const submit: receipts.SubmitFn = (id, _conv, text, mode, _attachments, epoch, replyTo) => (posted.push(`${id}:${text}:${mode}:${epoch}`), links.push(replyTo), answer(id, epoch));
   await act(() =>
     render(
-      h("div", null, h(PendingMessages, { profileId: "default", conversation }), h(Composer, { profileId: "default", conversation, composer: c, capabilities, submit })),
+      h("div", null, h(PendingMessages, { profileId: "default", conversation }), h(Composer, { profileId: "default", conversation, composer: c, capabilities, submit, lookup: (id) => lookup(id) })),
       root,
     ),
   );
@@ -53,6 +54,7 @@ beforeEach(() => {
   posted = [];
   links = [];
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}` } as Receipt);
+  lookup = () => Promise.reject({ code: "not_found", message: "no receipt for request", retryable: false });
   outbox.value = {};
   running.value = { default: ["r1"] };
   let n = 0;
@@ -195,7 +197,7 @@ test("a retried snapshot keeps its reply link; another quote is a new request", 
     receipts.setReply(c, "r1", { key: "f:9", text: "Done.", audience: "local" });
     await receipts.send(c, "r1", "follow_up", submit, "ok", false, 1);
   }
-  await receipts.retry(c, "r1", receipts.pendingFor(c, "r1")!.requestID, 0, submit);
+  await receipts.retry(c, "r1", receipts.pendingFor(c, "r1")!.requestID, submit);
   receipts.setReply(c, "r1", { key: "a:3", text: "Later.", audience: "local" });
   await receipts.send(c, "r1", "follow_up", submit, "ok", false, 1);
   expect(posted).toEqual(["req-1:f:9", "req-1:f:9", "req-1:f:9", "req-2:a:3"]);
@@ -271,4 +273,30 @@ test("Retry of a message refused in an earlier epoch is a new request in the cur
   await flush();
   expect(posted).toEqual(["req-1:A:follow_up:1", "req-1:A:follow_up:1", "req-2:A:follow_up:2"]);
   expect(shown()).toEqual(["failed:A"]);
+});
+
+test("a message of an earlier epoch moves to the current one only after its refusal is certain, and only by Retry", async () => {
+  running.value = {};
+  const refuse = (id: string) => Promise.resolve({ request_id: id, status: "rejected", detail: "no" } as Receipt);
+  answer = refuse;
+  await show(resident("on", 1));
+  await send("A");
+  await flush();
+  await show(resident("on", 2));
+  // The host does not answer: nothing is posted, and Send again stays in the epoch of the message.
+  lookup = () => Promise.reject({ code: "unavailable", message: "offline", retryable: true });
+  await click("Retry");
+  await flush();
+  expect(shown()).toEqual(["unknown:A"]);
+  await click("Send again");
+  await flush();
+  expect(posted).toEqual(["req-1:A:follow_up:1", "req-1:A:follow_up:1"]);
+  expect(shown()).toEqual(["failed:A"]);
+  // It was admitted there after all, from another tab whose answer got lost.
+  lookup = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1", work_status: "completed" } as Receipt);
+  await click("Retry");
+  await flush();
+  expect(posted).toHaveLength(2);
+  expect(shown()).toEqual([]);
+  expect(receipts.messages(c, "r1")).toEqual([]);
 });

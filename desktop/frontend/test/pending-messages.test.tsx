@@ -110,6 +110,7 @@ beforeEach(() => {
   store.items.value = [owner(5, "earlier")];
   store.newest.value = 5;
   store.loaded.value = true;
+  store.olderMore.value = false;
   workData(profileStore("default")).value = { trees: [], truncated: false, shells: [], queues: {}, loaded: true, error: "", fetchedAt: 0 };
 });
 afterEach(() => {
@@ -435,7 +436,7 @@ test("a refused message survives a reload with its reason; Retry repeats its req
   expect(shown()).toEqual([]);
 });
 
-test("an accepted message keeps its whole text after a reload until its row is there or its work has started", async () => {
+test("an accepted message keeps its whole text after a reload until its row is there or its work is settled", async () => {
   const text = "a long text ".repeat(60).trim();
   let status = "pending";
   answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: status } as Receipt);
@@ -452,8 +453,17 @@ test("an accepted message keeps its whole text after a reload until its row is t
   await act(() => void (transcript("default", "c1").items.value = [owner(5, "earlier"), owner(6, text, { request_id: first.id })]));
   await flush();
   expect(receipts.messages(c, "c1").map((m) => m.requestID)).toEqual([second.id]);
-  // In a long run its row may be older than all that the new page reads.
-  status = "running";
+  // It runs, or the host is not sure yet: no row, so it stays. Behind rows not read, it is not shown as on its way.
+  for (status of ["running", "receipt_unknown"]) {
+    await reload();
+    await flush();
+    expect(shown()).toEqual(["sending:second"]);
+    await act(() => void (transcript("default", "c1").olderMore.value = true));
+    expect(shown()).toEqual(status === "running" ? [] : ["sending:second"]);
+    expect(receipts.messages(c, "c1")).toHaveLength(1);
+    await act(() => void (transcript("default", "c1").olderMore.value = false));
+  }
+  status = "completed";
   await reload();
   await flush();
   expect(shown()).toEqual([]);
@@ -509,8 +519,47 @@ test("a message refused here but admitted from another tab is not shown as refus
   answer = () => new Promise((_, no) => (fail = no));
   await send("A");
   const other = receipts.create(() => "other", () => Promise.resolve(), { storage: localStorage, profileId: "default" });
-  await receipts.retry(other, "c1", posted[0].id, 0, (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1" } as Receipt));
+  await receipts.retry(other, "c1", posted[0].id, (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1" } as Receipt));
   fail({ code: "invalid_request", message: "no", retryable: false });
   await flush();
   expect(shown()).toEqual(["sending:A"]);
+});
+
+test("what a reload restored says nothing of a new attempt; a check tells of an old one", async () => {
+  await reload();
+  answer = refusal;
+  await send("one");
+  await flush();
+  answer = offline;
+  await send("two");
+  await flush();
+  await reload();
+  await act(() => void (transcript("default", "c1").olderMore.value = true));
+  answer = (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: `w-${id}`, work_status: "running" } as Receipt);
+  await press("Retry");
+  await flush();
+  await press("Check status");
+  await flush();
+  expect(shown()).toEqual(["sending:one"]);
+  expect(receipts.messages(c, "c1").map((m) => `${m.text}:${m.state}`)).toEqual(["one:accepted", "two:accepted"]);
+});
+
+test("a refusal that comes after another tab has settled or admitted the message brings nothing back", async () => {
+  await reload();
+  let fail!: (e: unknown) => void;
+  answer = () => new Promise((_, no) => (fail = no));
+  await send("A");
+  const other = receipts.create(() => "other", () => Promise.resolve(), { storage: localStorage, profileId: "default" });
+  await receipts.retry(other, "c1", posted[0].id, (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w1", work_status: "completed" } as Receipt));
+  fail({ code: "invalid_request", message: "no", retryable: false });
+  await flush();
+  expect(shown()).toEqual(["unknown:A"]);
+  // Admitted there after a refusal here: Edit does not make a second message of it.
+  answer = refusal;
+  await send("B");
+  await flush();
+  await receipts.retry(other, "c1", posted[1].id, (id) => Promise.resolve({ request_id: id, status: "accepted", work_id: "w2" } as Receipt));
+  await press("Edit");
+  expect(area().value).toBe("");
+  expect(receipts.messages(other, "c1")).toMatchObject([{ text: "B", state: "accepted" }]);
 });

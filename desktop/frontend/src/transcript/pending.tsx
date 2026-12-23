@@ -30,7 +30,8 @@ function marker(b: Bubble): string {
 export function PendingMessages({ profileId, conversation }: { profileId: string; conversation: Conversation }) {
   const key = outboxKey(profileId, conversation.id);
   const list = sentFor(key);
-  const items = transcript(profileId, conversation.id).items.value;
+  const { items: rows, olderMore } = transcript(profileId, conversation.id);
+  const items = rows.value;
   const queue = workData(profileStore(profileId)).value.queues[conversation.id] ?? [];
   const running = runActive(profileId, conversation);
   const history = inHistory(items);
@@ -45,7 +46,8 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
     next.confirmed.forEach((s) => act?.confirmed(s));
     next.verify.forEach((s) => act?.verify(s));
   });
-  const shown = bubbles(pending, queue, history);
+  // The row of a message admitted earlier, whose work runs, is most likely among the older rows; its record stays until the row or the end of the work.
+  const shown = bubbles(pending, queue, history).filter((b) => b.state === "queued" || !(b.sent?.begun && olderMore.value));
   if (!shown.length) {
     return null;
   }

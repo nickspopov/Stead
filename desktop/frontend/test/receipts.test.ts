@@ -104,7 +104,7 @@ test("a pending receipt persists across a reload and a retry reuses the request 
   expect(receipts.pendingFor(after, "c1")).toEqual({ requestID: "req-1", text: "deploy", mode: "follow_up", attachments: [] });
   expect(receipts.draft(after, "c1")).toBe("");
   const seen: string[] = [];
-  const r = await receipts.retry(after, "c1", receipts.pendingFor(after, "c1")!.requestID, 0, (id) => (seen.push(id), Promise.resolve(accepted(id))));
+  const r = await receipts.retry(after, "c1", receipts.pendingFor(after, "c1")!.requestID, (id) => (seen.push(id), Promise.resolve(accepted(id))));
   expect(r).toMatchObject({ receipt: { status: "accepted" } });
   expect(seen).toEqual(["req-1"]);
   expect(receipts.pendingFor(after, "c1")).toBe(undefined);
@@ -149,7 +149,7 @@ test("a newer draft survives an old receipt", async () => {
   await receipts.send(c, "c1", "follow_up", (id) => Promise.resolve(pendingReceipt(id)));
   receipts.setDraft(c, "c1", "hello, edited");
   const posted: string[] = [];
-  await receipts.retry(c, "c1", receipts.pendingFor(c, "c1")!.requestID, 0, (id, _conv, text) => (posted.push(`${id}:${text}`), Promise.resolve(accepted(id))));
+  await receipts.retry(c, "c1", receipts.pendingFor(c, "c1")!.requestID, (id, _conv, text) => (posted.push(`${id}:${text}`), Promise.resolve(accepted(id))));
   expect(posted).toEqual(["req-2:hello"]);
   expect(receipts.draft(c, "c1")).toBe("hello, edited");
 });
@@ -231,12 +231,12 @@ test("each record keeps its whole snapshot and its outcome; the storage refusing
   expect(failed).toEqual({ requestID: "req-1", text: "ship it", mode: "follow_up", attachments: ["f1"], epoch: 3, replyTo: quote, goal: { replaces: "g1" }, state: "failed", error: "no" });
   full = true;
   const seen: string[] = [];
-  expect(receipts.retry(c, "c1", "req-1", 4, (id) => (seen.push(id), lost()))).toBe("unsaved");
+  expect(receipts.retry(c, "c1", "req-1", (id) => (seen.push(id), lost()), 4)).toBe("unsaved");
   expect(receipts.messages(c, "c1")).toEqual([failed]);
   full = false;
   // In its own epoch it keeps its request; in a later one, where the old request can never run, it gets a new one.
-  await receipts.retry(c, "c1", "req-1", 3, (id) => (seen.push(id), refuse()));
-  await receipts.retry(c, "c1", "req-1", 4, (id) => (seen.push(id), lost()));
+  await receipts.retry(c, "c1", "req-1", (id) => (seen.push(id), refuse()));
+  await receipts.retry(c, "c1", "req-1", (id) => (seen.push(id), lost()), 4);
   expect(seen).toEqual(["req-1", "req-3"]);
   expect(receipts.messages(c, "c1")).toEqual([{ requestID: "req-3", text: "ship it", mode: "follow_up", attachments: ["f1"], epoch: 4, replyTo: quote, goal: { replaces: "g1" } }]);
 });
@@ -270,10 +270,10 @@ test("two tabs never overwrite each other's messages, and one that was dealt wit
   const seen: string[] = [];
   const submit: receipts.SubmitFn = (id) => (seen.push(id), lost());
   receipts.dismiss(a, "c1", "a-1");
-  expect(receipts.retry(b, "c1", "a-1", 0, submit)).toBe("gone");
+  expect(receipts.retry(b, "c1", "a-1", submit)).toBe("gone");
   // Retried in both tabs, a message is still one request.
-  await receipts.retry(a, "c1", "b-1", 0, submit);
-  await receipts.retry(b, "c1", "b-1", 0, submit);
+  await receipts.retry(a, "c1", "b-1", submit);
+  await receipts.retry(b, "c1", "b-1", submit);
   expect(seen).toEqual(["b-1", "b-1"]);
   expect(list(b)).toEqual(["b-1:B:unknown"]);
 });
@@ -286,7 +286,7 @@ test("a refusal that comes after the acceptance in another tab does not take it 
     let answer!: () => void;
     const first = post(a, "A", (id) => new Promise((ok) => (answer = () => ok(late(id)))));
     const id = receipts.messages(b, "c1")[0].requestID;
-    await receipts.retry(b, "c1", id, 0, () => Promise.resolve({ request_id: id, status: "accepted", work_id: "w" } as Receipt));
+    await receipts.retry(b, "c1", id, () => Promise.resolve({ request_id: id, status: "accepted", work_id: "w" } as Receipt));
     answer();
     await first;
     expect(list(a)).toEqual([`${id}:A:accepted`]);

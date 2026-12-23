@@ -87,6 +87,14 @@ test("a phrase fills the field and sends nothing; Enter creates one conversation
   await pause();
   expect(create).not.toHaveBeenCalled();
 
+  // Its record is there before the draft goes.
+  const record = () => localStorage.getItem("stead.composer.v1/default/new");
+  let kept: string | null | undefined;
+  const real = Storage.prototype.removeItem;
+  const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key: string) {
+    if (kept === undefined && key.startsWith("stead.start") && submit.mock.calls.length) kept = record();
+    real.call(this, key);
+  });
   type(root, "/tidy my desk. Then rest.");
   press(field(root), { key: "Enter" });
   press(field(root), { key: "Enter" });
@@ -97,6 +105,8 @@ test("a phrase fills the field and sends nothing; Enter creates one conversation
   expect(submit).toHaveBeenCalledTimes(1);
   expect(submit.mock.calls[0].slice(2, 5)).toEqual(["new", "/tidy my desk. Then rest.", "follow_up"]);
   expect(root.querySelector(".conversation-pane")).not.toBeNull();
+  remove.mockRestore();
+  expect(kept).toContain("/tidy my desk. Then rest.");
   // Its record waits for its row there.
   expect(JSON.parse(localStorage.getItem("stead.composer.v1/default/new")!).sent).toMatchObject([{ requestID: submit.mock.calls[0][1], text: "/tidy my desk. Then rest.", state: "accepted", workID: "w" }]);
   // The next start screen is empty.

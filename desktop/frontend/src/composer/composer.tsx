@@ -57,8 +57,8 @@ export interface ComposerProps {
 /** Caption is a local command note (paused commands, /cwd), not delivery state. */
 type Caption = { tone: "ok" | "error"; text: string } | null;
 
-/** delivered applies a send result to the sent message. */
-function delivered(sent: Sent, result: receipts.SendResult): Sent {
+/** delivered applies a send result to the sent message; checked, the result only tells of an earlier post. */
+function delivered(sent: Sent, result: receipts.SendResult, checked: boolean): Sent {
   if ("error" in result) {
     return { ...sent, state: result.keep ? "unknown" : "failed", error: result.error.message };
   }
@@ -68,7 +68,7 @@ function delivered(sent: Sent, result: receipts.SendResult): Sent {
   if (result.receipt.status === "rejected") {
     return { ...sent, state: "failed", error: result.receipt.detail || "rejected" };
   }
-  return { ...sent, state: "accepted", error: undefined, workID: result.receipt.work_id };
+  return { ...sent, state: "accepted", error: undefined, workID: result.receipt.work_id, past: checked || result.receipt.duplicate };
 }
 
 export function Composer(props: ComposerProps) {
@@ -168,7 +168,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     for (const m of receipts.messages(c, id)) {
       if (!sentFor(key).some((s) => s.requestID === m.requestID)) {
-        upsert(key, m.state ? { ...m, state: m.state, restored: true } : { ...m, state: "unknown", error: "a message from before may not have been admitted" });
+        upsert(key, m.state ? { ...m, state: m.state, past: true } : { ...m, state: "unknown", error: "a message from before may not have been admitted" });
       }
     }
   }, []);
@@ -188,7 +188,7 @@ export function Composer(props: ComposerProps) {
   useEffect(() => () => clearTimeout(fade.current), []);
 
   // track shows the request as a pending message at once; a message from the textarea (no `sent`) also leaves it.
-  const track = (p: Promise<receipts.SendResult> | receipts.NotPosted, sent?: Sent) => {
+  const track = (p: Promise<receipts.SendResult> | receipts.NotPosted, sent?: Sent, checked = false) => {
     if (p === "unsaved" || p === "gone") {
       show({ tone: "error", text: p === "gone" ? receipts.goneText : receipts.unsavedText });
       return;
@@ -199,8 +199,9 @@ export function Composer(props: ComposerProps) {
       }
       return;
     }
-    const snapshot = c.inFlight[id]!;
-    const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
+    // What is known of an earlier attempt does not hold for this one.
+    const { requestID, text, mode, attachments, epoch, replyTo, goal: setsGoal } = c.inFlight[id]!;
+    const base: Sent = { requestID, text, mode, attachments, epoch, replyTo, goal: setsGoal, state: "sending" };
     if (sent && sent.requestID !== base.requestID) {
       drop(key, sent.requestID);
     }
@@ -217,11 +218,12 @@ export function Composer(props: ComposerProps) {
       const goal = "error" in result && result.error.details?.reason === "goal_active" ? result.error.details.goal_id : "";
       const refused = "error" in result ? !result.keep && result.error.message : result.receipt.status === "rejected" && (result.receipt.detail || "rejected");
       const record = receipts.messages(c, id).find((m) => m.requestID === base.requestID);
-      if (current && refused && record?.state === "accepted") {
-        upsert(key, { ...current, state: "accepted", workID: record.workID, error: undefined }); // admitted from another tab meanwhile
+      if (current && refused && (!record || record.state === "accepted")) {
+        // Another tab has dealt with it meanwhile, so this refusal is not the last word.
+        upsert(key, record ? { ...current, state: "accepted", workID: record.workID } : { ...current, state: "unknown", error: "another window has dealt with it" });
         return;
       }
-      if (current && base.goal && refused && !base.attachments.length && receipts.vacant(c, id)) {
+      if (current && base.goal && refused && record?.state === "failed" && !base.attachments.length && receipts.vacant(c, id)) {
         // Nothing was sent, and a draft holds all of it (files would not survive a reload there): the goal is the saved draft again, also when the page has left the conversation or come back to it since.
         drop(key, base.requestID);
         receipts.takeBack(c, id, base.requestID, receipts.typedText(base), base.replyTo);
@@ -232,7 +234,7 @@ export function Composer(props: ComposerProps) {
       if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
         drop(key, base.requestID);
       } else if (current) {
-        upsert(key, delivered(current, result));
+        upsert(key, delivered(current, result, checked));
       }
     });
   };
@@ -251,13 +253,25 @@ export function Composer(props: ComposerProps) {
         show({ tone: "error", text: `The goal was not set: ${error}` });
       }
     },
-    check: (s) => track(receipts.check(c, id, s, lookup), s),
+    check: (s) => track(receipts.check(c, id, s, lookup), s, true),
     retry: (s) => {
       if (paused()) {
         return;
       }
       follow();
-      track(receipts.retry(c, id, s.requestID, epoch, submit), s);
+      const failed = () => receipts.messages(c, id).find((m) => m.requestID === s.requestID && m.state === "failed");
+      if (s.state !== "failed" || (failed()?.epoch ?? epoch) >= epoch) {
+        track(receipts.retry(c, id, s.requestID, submit), s);
+        return;
+      }
+      // Refused in an earlier Resident epoch: a new request in this one, once the host says that the old one was not admitted there after all.
+      const asked = receipts.check(c, id, s, lookup);
+      track(asked, s, true);
+      void asked?.then((result) => {
+        if (failed() && ("error" in result ? result.error.code === "not_found" : result.receipt.status === "rejected")) {
+          track(receipts.retry(c, id, s.requestID, submit, epoch), s);
+        }
+      });
     },
     dismiss: (s) => {
       receipts.dismiss(c, id, s.requestID);
@@ -293,10 +307,12 @@ export function Composer(props: ComposerProps) {
     verify: (s) =>
       void lookup(s.requestID).then(
         (r) => {
-          // A page read again after a reload may not reach back to the row of work that has started.
-          if (settled(r.work_status) || (s.restored && r.work_status && r.work_status !== "pending")) {
+          const current = sentFor(key).find((m) => m.requestID === s.requestID);
+          if (settled(r.work_status)) {
             receipts.dismiss(c, id, s.requestID);
             drop(key, s.requestID);
+          } else if (current?.past && r.work_status === "running") {
+            upsert(key, { ...current, begun: true });
           }
         },
         (err: ApiError) => {

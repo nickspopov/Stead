@@ -5,7 +5,7 @@
 ### Changes by default
 
 - Input that a worker had taken from the queue, but the host had not yet stored in the history when it stopped or crashed, goes back to its place in the queue and runs after the next start. This holds for messages, scheduled runs and notices; an overdue Resident heartbeat is still skipped. After a crash it happens once per input. Input that is already in the history is still never repeated.
-- Retry of a refused message repeats the same request, so it can never arrive twice; until now it was a new one.
+- Retry of a refused message repeats the same request, so it can never arrive twice; until now it was a new one. A message that a Resident refused before it was switched off and on again is still sent as a new one, after the host has confirmed that it did not arrive.
 - A refused goal with files stays in the conversation as "Not sent" instead of going back to the message field, where a reload would lose the files.
 - After a rollback to an earlier release its page shows only the newest unconfirmed message of a conversation; older ones are lost when it writes there. Close pages of an earlier release that are still open: they can overwrite unconfirmed messages.
 

@@ -25,8 +25,10 @@ export interface Sent {
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;
-  /** An accepted message of before a reload: it leaves when its work starts, also if its row is not among those read. */
-  readonly restored?: boolean;
+  /** It was admitted before this page asked, so its row may be older than the rows the page has read. */
+  readonly past?: boolean;
+  /** The work of a past message runs: the message is not shown while older rows are not read (transcript/pending.tsx). */
+  readonly begun?: boolean;
   /** The work was seen in the daemon queue. */
   readonly queued?: boolean;
   /** The admitted work is neither queued nor in history, and its status was asked for (Actions.verify) in this state: `queued|running`. */

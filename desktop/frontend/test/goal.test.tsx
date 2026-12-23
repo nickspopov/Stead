@@ -225,7 +225,7 @@ test("an unknown outcome repeats the same request as a goal, also after a reload
   expect(sentFor("default/c")[0].state).toBe("unknown");
   const reloaded = receipts.create(() => "other", () => Promise.resolve(), { storage, profileId: "default" });
   const again: unknown[] = [];
-  await receipts.retry(reloaded, "c", receipts.pendingFor(reloaded, "c")!.requestID, 0, async (...args) => (again.push(args[0], args[2], args[7]), { status: "accepted" }) as unknown as Receipt);
+  await receipts.retry(reloaded, "c", receipts.pendingFor(reloaded, "c")!.requestID, async (...args) => (again.push(args[0], args[2], args[7]), { status: "accepted" }) as unknown as Receipt);
   expect(again).toEqual(["req-1", "ship it", {}]);
 });
 
@@ -407,4 +407,17 @@ test("a refused goal with files, or next to a draft that another tab writes, sta
   await flush();
   expect(receipts.draft(tab(), "c")).toBe("typed in the other tab");
   expect(sentFor("default/c").map((s) => [s.text, s.state])).toEqual([["ship it", "failed"], ["another", "failed"]]);
+});
+
+test("a goal refused here after another tab has settled it is not the draft again", async () => {
+  const tab = () => receipts.create(() => "req-1", () => Promise.resolve(), { storage: localStorage, profileId: "default" });
+  c = tab();
+  await show();
+  let fail = () => {};
+  answer = () => new Promise((_, no) => (fail = () => no({ code: "conflict", message: "no", retryable: false })));
+  await say("/goal ship it");
+  receipts.dismiss(tab(), "c", "req-1");
+  fail();
+  await flush();
+  expect([area().value, receipts.draft(tab(), "c")]).toEqual(["", ""]);
 });
