@@ -103,6 +103,28 @@ test("a phrase fills the field and sends nothing; Enter creates one conversation
   expect(field(root).value).toBe("");
 });
 
+test("/goal as the first message sets the goal of the new conversation, also when it is sent again", async () => {
+  const goals: Mock<Bound> = vi.fn<Bound>((_p, rid, id) => (goals.mock.calls.length === 1 ? refuse({ code: "unavailable", message: "Connection lost.", retryable: true }) : reply({ request_id: rid, command_id: "s", type: "input.submit", conversation_id: id, status: "accepted", work_id: "w" })));
+  const app = window.go.main.App as Record<string, unknown>;
+  app.SubmitGoal = goals;
+  app.Info = () => reply({ product: "Stead", protocol_version: 2, capabilities: ["conversation.create", "input.submit", "goal"], default_model: { provider: "anthropic", model: "opus" } }, "");
+  const root = await mount();
+  type(root, "/goal pause");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error")?.textContent?.includes("There is no goal here yet"));
+  expect(create).not.toHaveBeenCalled();
+  type(root, "\n/goal Ship it\nuntil all tests pass");
+  expect(await until(() => root.querySelector(".composer-hint:not(.error)")?.textContent)).toContain("Sets a goal");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error")?.textContent === "Connection lost.");
+  await send(root);
+  await until(() => goals.mock.calls.length === 2);
+  expect(create.mock.calls[0][2]).toEqual({ name: "Ship it" });
+  expect(goals.mock.calls[0].slice(2)).toEqual(["new", "Ship it\nuntil all tests pass", "follow_up", [], 0, "", ""]);
+  expect(goals.mock.calls[1]).toEqual(goals.mock.calls[0]);
+  expect(submit).not.toHaveBeenCalled();
+});
+
 test("a lost answer is retried under the same request; a refused creation keeps the text", async () => {
   create.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
   const root = await mount();

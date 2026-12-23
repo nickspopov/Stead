@@ -191,6 +191,31 @@ export interface Conversation {
   attention?: Attention;
   /** Due reminders waiting for the owner's answer, oldest showing first; opening the conversation does not clear them. */
   reminders?: Reminder[];
+  /** The unfinished goal, or the reached one until it is closed (capability goal). */
+  goal?: Goal;
+}
+
+/** The goal of a conversation (localapi.Goal). */
+export interface Goal {
+  id: string;
+  text: string;
+  /** Names the text; an edit says which one it was made from. */
+  revision: string;
+  /** idle: not paused, but nothing works on it. */
+  state: "active" | "paused" | "idle" | "reached";
+  reason?: "owner" | "stopped" | "step_limit" | "budget" | "waiting" | "failed" | "interrupted";
+  set_by?: "owner" | "agent";
+  set_at: string;
+  reached_at?: string;
+  /** Without the pauses, as of as_of; it runs on while the goal is active or idle. Absent, like turns, for a goal of an earlier release. */
+  elapsed_ms?: number;
+  as_of: string;
+  turns?: number;
+  tokens: number;
+  /** Some use was not reported. */
+  tokens_partial?: boolean;
+  /** Absent without a limit. */
+  token_budget?: number;
 }
 
 /** What waits to be seen (localapi.Attention): each part names the newest unseen thing of its kind. */
@@ -248,6 +273,8 @@ export interface Source {
   origin_request_id?: string;
   /** Owner inputs only: the key of the agent message the input replies to: a Chat key (f:… or a:…) in the Resident, m:<message id> in an ordinary conversation. */
   reply_to?: string;
+  /** This owner input set the goal of the conversation. */
+  goal?: boolean;
 }
 
 /** Artifact descriptor of API-7 (localapi.Artifact): playback only, on steps and on Resident Chat messages. */

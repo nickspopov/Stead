@@ -1,0 +1,30 @@
+/* The goal of a conversation (src/goal): its line on top of the composer, the
+   card and the question before a goal is replaced. */
+.goal{display:flex;align-items:center;gap:var(--s1);height:calc(var(--s6) + var(--s1));padding:0 calc(var(--s1) * 1.5) 0 0;border-bottom:1px solid var(--line);font:var(--t-small);white-space:nowrap}
+.goal-main{flex:1 1 0;display:flex;align-items:center;gap:var(--s2);min-width:0;height:100%;padding:0 var(--s1) 0 var(--s3);border:0;border-radius:var(--r-lg) var(--r-sm) var(--r-sm) 0;background:none;color:var(--text);font:inherit;text-align:left}
+.goal-main:focus-visible{box-shadow:var(--focus-inset)}
+.goal-main>.icon{flex:none;color:var(--accent)}
+.goal-main>b{flex:none;font-weight:600}
+.goal.paused .goal-main>.icon,.goal.idle .goal-main>.icon,.goal.paused b,.goal.idle b{color:var(--warn)}
+.goal.reached .goal-main>.icon,.goal.reached b{color:var(--ok)}
+.goal-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.goal-meta{flex:none;color:var(--text-3)}
+.goal .goal-resume,.goal .goal-resume:hover:not(:disabled){color:var(--accent)}
+@container (max-width: 520px){.goal-meta{display:none}}
+.goal-card{width:min(calc(var(--measure) * 0.64), calc(100vw - var(--s5)));padding:var(--s3);gap:var(--s2)}
+.goal-card{white-space:normal}
+.goal-card p{margin:0}
+.goal-whole{max-height:40vh;overflow-y:auto;font:var(--t-ui);white-space:pre-wrap;overflow-wrap:anywhere}
+.goal-facts,.goal-note{font:var(--t-small);color:var(--text-2)}
+.goal-note.warn{color:var(--warn);max-height:20vh;overflow-y:auto;overflow-wrap:anywhere}
+.goal-note.err{color:var(--err)}
+.goal-edit{display:block;width:100%;max-height:40vh;field-sizing:content;padding:var(--s2);border:0;border-radius:var(--r-sm);background:var(--bg);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--text);font:var(--t-ui);resize:none;outline:none}
+.goal-edit:focus{box-shadow:inset 0 0 0 1px var(--accent)}
+.goal-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2)}
+.goal-ask{display:flex;flex-direction:column;gap:var(--s2);padding:var(--s3);border-bottom:1px solid var(--line);font:var(--t-ui)}
+.goal-ask p{margin:0}
+.goal-old{max-height:6lh;overflow-y:auto;padding-left:var(--s2);border-left:var(--s0) solid var(--accent);color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.goal-mark{display:inline-flex;align-items:center;align-self:flex-start;height:1lh;gap:var(--s1);margin-right:var(--s1);color:var(--accent)}
+.shell[data-phone] .goal{height:var(--touch)}
+.shell[data-phone] .goal .ib,.shell[data-phone] .goal .btn{min-width:var(--touch);height:var(--touch)}
+.shell[data-phone] .goal-acts .btn{height:var(--row-lg)}

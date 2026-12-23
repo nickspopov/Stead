@@ -20,6 +20,7 @@ import { Avatar, Button, Icon, IconButton, Mark } from "../ui";
 import type { ComponentChildren } from "preact";
 import type { ChatQuote, Reminder } from "../bridge/types";
 import { excerpt, replyRequest } from "../composer/reply";
+import { GoalMark } from "../goal/mark";
 import { reveal } from "../palette/palette";
 import { bashDone, Body, firstLine, noticeText, Time, type Row, type RowContext } from "./body";
 import type { RowItem } from "./completeness";
@@ -75,8 +76,9 @@ function Bubble({ row, ctx, kind, time }: { row: Row; ctx: RowContext; kind: "ow
           {all ? "Show less" : "Show all"}
         </button>
       )}
-      <span class={`cap${time || prefix || kind === "legacy" ? "" : " quiet"}`}>
+      <span class={`cap${time || prefix || kind === "legacy" || row.source?.goal ? "" : " quiet"}`}>
         {voice && <Icon name="mic" size={12} />}
+        {row.source?.goal && <GoalMark />}
         {kind === "legacy" ? "Earlier message" : <Time iso={row.created_at} prefix={prefix} />}
       </span>
     </div>

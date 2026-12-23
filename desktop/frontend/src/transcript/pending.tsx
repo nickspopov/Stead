@@ -9,6 +9,7 @@ import { actions, bubbles, inHistory, outboxKey, put, reconcile, sentFor, type B
 import { conversationTitle } from "../shell/data";
 import { profileStore } from "../state/profile";
 import { transcript } from "../state/transcript";
+import { GoalMark } from "../goal/mark";
 import { Button, IconButton } from "../ui";
 import { openQueueCancel } from "../work/cancel-queued";
 import { workData } from "../work/state";
@@ -57,6 +58,7 @@ export function PendingMessages({ profileId, conversation }: { profileId: string
           {b.replyTo && <span class="chat-quote">{b.replyTo.text || "Attachment"}</span>}
           <div class="bubble">{b.text || "Attachments"}</div>
           <span class="cap pending-cap" role="status">
+            {b.goal && <GoalMark />}
             <span class={b.state === "failed" ? "err" : b.state === "unknown" ? "warn" : ""}>{marker(b)}</span>
             {b.state === "queued" && b.item && (
               <IconButton icon="x" dense label="Cancel queued input…" onClick={() => openQueueCancel(profileId, conversation.id, conversationTitle(conversation, profileId), [b.item!])} />

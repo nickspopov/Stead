@@ -27,7 +27,10 @@ import { LiveLine, runActive } from "./live";
 import { actions, drop, outboxKey, sentFor, settled, upsert, type Sent } from "./outbox";
 import * as receipts from "./receipts";
 import { replyRequest, type ReplyTo } from "./reply";
-import { filter, parse, query, slashCommands, type SlashCommand } from "./slash";
+import { filter, goalWord, parse, parseGoal, query, slashCommands, type SlashCommand } from "./slash";
+import { GoalLine, ReplaceGoal } from "../goal";
+import { actOnGoal, goalCard, goalHint, goalsOff, goalsOn, unfinished } from "../goal/state";
+import { refreshList } from "../shell/data";
 
 const FADE_MS = 5000;
 const STEER_HELP = "Added to the current run at its next safe boundary if the run can take it; otherwise it runs as the next turn.";
@@ -80,8 +83,8 @@ export function Composer(props: ComposerProps) {
   const steers = running && conversation.origin !== "slack";
   const submit: receipts.SubmitFn =
     props.submit ??
-    ((requestID, conversationID, text, mode, attachments, epoch, replyTo) =>
-      epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo) : bridge.Submit(profileId, requestID, conversationID, text, mode, [...attachments], replyTo));
+    ((requestID, conversationID, text, mode, attachments, epoch, replyTo, goal) =>
+      goal ? bridge.SubmitGoal(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo, goal.replaces ?? "") : epoch ? bridge.SubmitResident(profileId, requestID, conversationID, text, mode, [...attachments], epoch, replyTo) : bridge.Submit(profileId, requestID, conversationID, text, mode, [...attachments], replyTo));
   const lookup: receipts.LookupFn = props.lookup ?? ((requestID) => bridge.Receipt(profileId, requestID));
 
   const area = useRef<HTMLTextAreaElement>(null);
@@ -92,6 +95,9 @@ export function Composer(props: ComposerProps) {
   const [note, setNote] = useState<Caption>(null);
   const [popover, setPopover] = useState<{ items: SlashCommand[]; index: number } | null>(null);
   const [literal, setLiteral] = useState(false);
+  const [setsGoal, setSetsGoal] = useState(false);
+  /** A goal is there already: the id of the one that the draft would replace, and how the draft was sent. */
+  const [asked, setAsked] = useState<{ goal: string; mode: InputMode } | null>(null);
   const [writing, setWriting] = useState(false);
   const [inFlight, setInFlight] = useState(false);
   const [, setQuoted] = useState(0);
@@ -110,8 +116,13 @@ export function Composer(props: ComposerProps) {
     area.current?.focus();
   }, [request]);
 
-  const visible = () => slashCommands.filter((s) => builtins.has(s.name) || available(s.name, capabilities));
+  const goals = goalsOn(capabilities);
+  const visible = () => slashCommands.filter((s) => builtins.has(s.name) || (s.name === "goal" ? goals : available(s.name, capabilities)));
   const recognised = (text: string) => {
+    const goal = parseGoal(text);
+    if (goal !== null) {
+      return { name: "goal", args: goal };
+    }
     const parsed = pasted.current ? null : parse(text);
     return parsed && visible().some((s) => s.name === parsed.name) ? parsed : null;
   };
@@ -144,6 +155,9 @@ export function Composer(props: ComposerProps) {
     }
     const parsed = pasted.current ? null : parse(text);
     setLiteral(!!parsed && !recognised(text) && typed === null);
+    const goal = parseGoal(text);
+    setSetsGoal(goals && !!goal && !goalWord(goal));
+    setAsked(null);
   };
 
   // A Resident that is not On shows a read-only line; the textarea comes back when it is On again.
@@ -189,6 +203,20 @@ export function Composer(props: ComposerProps) {
       setInFlight(false);
       // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
+      if (current && "error" in result && result.error.details?.reason === "goal_active") {
+        // A goal this page did not know of, or not any more: nothing was sent. The message is a draft again, with the question.
+        drop(key, base.requestID);
+        const draft = area.current?.value.trim();
+        if (!draft && area.current) {
+          setText(receipts.typedText(base));
+          setReply(base.replyTo ?? null);
+          setAsked({ goal: result.error.details.goal_id, mode: base.mode });
+        } else {
+          upsert(key, delivered(current, result)); // another draft is there meanwhile
+        }
+        void refreshList(profileStore(profileId));
+        return;
+      }
       // Work that already finished (a duplicate request) has its row in history or never will.
       if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
         drop(key, base.requestID);
@@ -207,7 +235,7 @@ export function Composer(props: ComposerProps) {
       }
       follow();
       if (s.state === "failed") {
-        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch, replyTo: s.replyTo }, submit);
+        const p = receipts.resend(c, id, { text: s.text, mode: s.mode, attachments: s.attachments, epoch, replyTo: s.replyTo, goal: s.goal }, submit);
         if (p && p !== "unsaved") {
           drop(key, s.requestID);
         }
@@ -231,7 +259,8 @@ export function Composer(props: ComposerProps) {
         return;
       }
       drop(key, s.requestID);
-      setText(el.value ? `${el.value}\n${s.text}` : s.text);
+      const text = el.value ? s.text : receipts.typedText(s);
+      setText(el.value ? `${el.value}\n${text}` : text);
       if (s.replyTo) {
         setReply(s.replyTo);
       }
@@ -268,7 +297,42 @@ export function Composer(props: ComposerProps) {
     return !!block;
   };
 
-  const runCommand = (name: string, args: string) => {
+  /** setGoal sends the draft as the goal; replaces is the unfinished one the owner agreed to give up. */
+  const setGoal = (text: string, mode: InputMode, replaces?: string) => {
+    const old = unfinished(conversation);
+    if (old && !replaces) {
+      setAsked({ goal: old.id, mode });
+      return;
+    }
+    follow();
+    track(receipts.send(c, id, mode, submit, text, false, epoch, quotes, replaces ? { replaces } : {}));
+  };
+
+  const goalCommand = async (args: string, mode: InputMode) => {
+    const goal = conversation.goal;
+    const word = goalWord(args);
+    if (!goals) {
+      show({ tone: "error", text: goalsOff });
+    } else if (args && !word) {
+      if (!paused()) setGoal(args, mode);
+    } else if (!goal || (word && goal.state === "reached")) {
+      if (!word) setText("/goal ");
+      show({ tone: "error", text: word ? `There is no goal to ${word} here.` : "There is no goal here yet. Write what must be true after /goal." });
+    } else if (!word) {
+      setText("");
+      goalCard.value = { profileId, conversationId: id };
+    } else if (!paused()) {
+      setText("");
+      const error = await actOnGoal(profileStore(profileId), id, goal, word);
+      show(error ? { tone: "error", text: error } : { tone: "ok", text: { pause: "Goal paused", resume: "Goal resumed", clear: "Goal cleared" }[word] });
+    }
+  };
+
+  const runCommand = (name: string, args: string, mode: InputMode = steers ? "steer" : "follow_up") => {
+    if (name === "goal") {
+      void goalCommand(args, mode);
+      return;
+    }
     const blocked = name === "compact" && compactBlock(conversation, profileStore(profileId));
     if (blocked) {
       show({ tone: "error", text: blocked });
@@ -305,7 +369,7 @@ export function Composer(props: ComposerProps) {
     const text = area.current!.value;
     const command = recognised(text);
     if (command) {
-      runCommand(command.name, command.args);
+      runCommand(command.name, command.args, mode);
       return;
     }
     if (paused()) {
@@ -431,6 +495,24 @@ export function Composer(props: ComposerProps) {
           ))}
         </div>
       )}
+      {asked ? (
+        <ReplaceGoal
+          key={asked.goal}
+          goal={conversation.goal?.id === asked.goal ? conversation.goal : undefined}
+          block={mutationBlock.value}
+          onKeep={() => {
+            setAsked(null);
+            area.current?.focus();
+          }}
+          onReplace={() => {
+            const text = parseGoal(area.current!.value);
+            setAsked(null);
+            if (text && !paused()) setGoal(text, asked.mode, asked.goal);
+          }}
+        />
+      ) : (
+        <GoalLine store={profileStore(profileId)} conversation={conversation} />
+      )}
       <LiveLine profileId={profileId} conversation={conversation} />
       {reply && quotes && (
         <div class="composer-reply" data-probe="composer-reply">
@@ -459,6 +541,7 @@ export function Composer(props: ComposerProps) {
           {note.text}
         </p>
       )}
+      {setsGoal && !asked && <p class="composer-hint">{goalHint}</p>}
       {literal && <p class="composer-hint">Unknown command — it will be sent as text.</p>}
       {conversation.origin === "slack" && <p class="composer-hint">Slack conversation · replies here stay local</p>}
       {props.attachments}

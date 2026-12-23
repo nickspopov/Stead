@@ -41,6 +41,7 @@ const paths = {
   slack: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
   home: '<path d="M3 11 12 3l9 8M5 10v10h14V10"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
+  flag: '<path d="M4 22V4M4 5h15l-3 5 3 5H4"/>',
   branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',

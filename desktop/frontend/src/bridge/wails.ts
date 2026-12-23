@@ -167,6 +167,15 @@ export const ReminderKickOff = (p: string, requestID: string, conversationID: st
 /** Submit sends input; replyTo is the m:<message id> of the agent message it replies to ("" for none; capability input.reply_to). */
 export const Submit = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[] = [], replyTo = "") =>
   scoped<api.Receipt>("Submit", p, requestID, conversationID, text, mode, attachmentIDs, replyTo);
+/** SubmitGoal is Submit with text as the goal of the conversation; replaces is the unfinished goal the owner agreed to replace, epoch the Resident's, else 0. */
+export const SubmitGoal = (p: string, requestID: string, conversationID: string, text: string, mode: api.InputMode, attachmentIDs: string[], epoch: number, replyTo: string, replaces: string) =>
+  scoped<api.Receipt>("SubmitGoal", p, requestID, conversationID, text, mode, attachmentIDs, epoch, replyTo, replaces);
+/** GoalCommand is goal.pause, goal.resume, goal.clear or goal.close for one goal; repeating it is harmless. */
+export const GoalCommand = (p: string, requestID: string, conversationID: string, type: "goal.pause" | "goal.resume" | "goal.clear" | "goal.close", goalID: string) =>
+  scoped<api.Receipt>("GoalCommand", p, requestID, conversationID, type, goalID);
+/** GoalEdit changes the text of a goal; revision is that of the text it was made from. */
+export const GoalEdit = (p: string, requestID: string, conversationID: string, goalID: string, revision: string, text: string) =>
+  scoped<api.Receipt>("GoalEdit", p, requestID, conversationID, goalID, revision, text);
 export const Stop = (p: string, requestID: string, conversationID: string, expectedRunID: string) =>
   scoped<api.Receipt>("Stop", p, requestID, conversationID, expectedRunID);
 export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Receipt", p, requestID);

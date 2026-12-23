@@ -10,6 +10,7 @@ import { signal } from "@preact/signals";
 import type { InputMode } from "../bridge/types";
 import type { Item } from "../transcript/completeness";
 import type { QueueItem } from "../work/api";
+import type { GoalInput } from "./receipts";
 import type { ReplyTo } from "./reply";
 
 export interface Sent {
@@ -19,6 +20,8 @@ export interface Sent {
   readonly attachments: readonly string[];
   readonly epoch?: number;
   readonly replyTo?: ReplyTo;
+  /** The message sets the goal of the conversation. */
+  readonly goal?: GoalInput;
   readonly state: "sending" | "accepted" | "unknown" | "failed";
   readonly workID?: string;
   readonly error?: string;
@@ -35,6 +38,7 @@ export interface Bubble {
   readonly state: "sending" | "queued" | "unknown" | "failed";
   readonly error?: string;
   readonly replyTo?: ReplyTo;
+  readonly goal?: boolean;
   readonly sent?: Sent;
   readonly item?: QueueItem;
 }
@@ -164,11 +168,12 @@ export function bubbles(list: readonly Sent[], queue: readonly QueueItem[], hist
     state: s.state === "accepted" ? "sending" : s.state,
     error: s.error,
     replyTo: s.replyTo,
+    goal: !!s.goal,
     sent: s,
   });
   const fromQueue = waiting.map((q): Bubble => {
     const s = byWork.get(q.work_id);
-    return { key: s?.requestID ?? q.work_id, text: s?.text ?? q.preview.text, mode: q.mode, state: "queued", replyTo: s?.replyTo, sent: s, item: q };
+    return { key: s?.requestID ?? q.work_id, text: s?.text ?? q.preview.text, mode: q.mode, state: "queued", replyTo: s?.replyTo, goal: !!s?.goal || !!q.goal, sent: s, item: q };
   });
   return [...fromQueue, ...list.filter((s) => !s.workID || !queued.has(s.workID)).map(local)];
 }

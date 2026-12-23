@@ -228,6 +228,10 @@ export function createWebHost(deps: WebDeps) {
     ReminderSnooze: (p, rid: string, c: string, id: string, revision: number, until: string) => command(p, rid, "reminder.snooze", c, { reminder_id: id, revision, until }),
     Submit: (p, rid: string, c: string, text: string, mode: string, ids: string[] = [], replyTo = "") =>
       command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), ...(replyTo ? { reply_to: replyTo } : {}) }),
+    SubmitGoal: (p, rid: string, c: string, text: string, mode: string, ids: string[], epoch: number, replyTo: string, replaces: string) =>
+      command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), ...(epoch ? { resident_epoch: epoch } : {}), ...(replyTo ? { reply_to: replyTo } : {}), goal: replaces ? { replaces } : {} }),
+    GoalCommand: (p, rid: string, c: string, type: string, goal: string) => command(p, rid, type, c, { goal_id: goal }),
+    GoalEdit: (p, rid: string, c: string, goal: string, revision: string, text: string) => command(p, rid, "goal.edit", c, { goal_id: goal, revision, text }),
     Stop: (p, rid: string, c: string, run: string) => command(p, rid, "conversation.stop", c, { expected_run_id: run, scope: "conversation" }),
     SetModel: (p, rid: string, c: string, provider: string, model: string, thinking: string) => command(p, rid, "model.set", c, { provider, model, thinking }),
     ContextSizes: (p, refresh: boolean) => get(`${P(p)}/models/context`, refresh ? { refresh: "true" } : {}),

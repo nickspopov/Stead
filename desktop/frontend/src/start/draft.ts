@@ -33,7 +33,7 @@ export interface Attempt {
   /** The conversation, once the host has confirmed it. */
   readonly created?: string;
   /** The message as it was posted there, until its outcome is known: Send posts the same one again, so it cannot arrive twice. */
-  readonly input?: { readonly request: string; readonly text: string; readonly attachments: readonly string[] };
+  readonly input?: { readonly request: string; readonly text: string; readonly attachments: readonly string[]; readonly goal?: boolean };
 }
 
 interface Draft {

@@ -12,7 +12,7 @@ export const profileId = "default";
 
 /** A transcript row before the daemon gives it message ids and a time. */
 export type Spec =
-  | { t: "owner"; text: string; via?: "slack"; attachments?: Attachment[] }
+  | { t: "owner"; text: string; via?: "slack"; goal?: boolean; attachments?: Attachment[] }
   | { t: "assistant"; text: string }
   | { t: "step"; code: string; stdout?: string; stderr?: string; value?: string; error?: string; ms?: number; running?: boolean }
   | { t: "host"; event: string; text: string }
@@ -38,7 +38,7 @@ export const bt = (text: string): BoundedText => ({ text, bytes: new TextEncoder
 const source = (spec: Spec): Source | undefined => {
   switch (spec.t) {
     case "owner":
-      return { kind: "owner", via: spec.via };
+      return { kind: "owner", via: spec.via, goal: spec.goal };
     case "host":
       return { kind: "host", event: spec.event };
     case "subagent":

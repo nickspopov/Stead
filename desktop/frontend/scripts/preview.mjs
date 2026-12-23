@@ -24,7 +24,7 @@ import { webkitEngine } from "./webkit.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const chromePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const scenarioNames = ["agents", "long-run", "running", "empty", "many-convs", "now", "memory", "panel-subagent", "reconnect", "first-run", "signin", "signin-failed", "no-home", "long-content", "resources", "deep-anchor", "folded-history", "imported", "navigation", "attention", "background", "reminders"];
+const scenarioNames = ["agents", "long-run", "running", "empty", "many-convs", "now", "memory", "panel-subagent", "reconnect", "first-run", "signin", "signin-failed", "no-home", "long-content", "resources", "deep-anchor", "folded-history", "imported", "navigation", "attention", "background", "reminders", "goals"];
 const queryKeys = ["scenario", "theme", "inspector", "stream", "appends", "section", "panel", "select", "resources", "keep", "memory", "open", "signin"];
 
 function usage(message) {

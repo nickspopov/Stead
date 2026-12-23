@@ -73,6 +73,16 @@ describe("web host requests", () => {
     await App.ReminderDone("default", "r6", "c1", "rem", 2);
     await App.ReminderKickOff("default", "r8", "c1", "rem", 2, "steer", 3);
     await App.ReminderSnooze("default", "r7", "c1", "rem", 2, "2026-12-22T08:00:00.000Z");
+    await App.SubmitGoal("default", "g1", "c1", "ship it", "steer", ["a1"], 3, "m:1", "old");
+    await App.SubmitGoal("default", "g2", "c1", "ship it", "follow_up", [], 0, "", "");
+    await App.GoalCommand("default", "g3", "c1", "goal.pause", "g");
+    await App.GoalEdit("default", "g4", "c1", "g", "rev", "new text");
+    expect(calls.splice(-4).map((c) => JSON.parse(String(c.body)))).toEqual([
+      { request_id: "g1", type: "input.submit", conversation_id: "c1", payload: { text: "ship it", mode: "steer", attachment_ids: ["a1"], resident_epoch: 3, reply_to: "m:1", goal: { replaces: "old" } } },
+      { request_id: "g2", type: "input.submit", conversation_id: "c1", payload: { text: "ship it", mode: "follow_up", goal: {} } },
+      { request_id: "g3", type: "goal.pause", conversation_id: "c1", payload: { goal_id: "g" } },
+      { request_id: "g4", type: "goal.edit", conversation_id: "c1", payload: { goal_id: "g", revision: "rev", text: "new text" } },
+    ]);
     expect(calls.map((c) => [c.method, c.url, c.headers["Content-Type"]])).toEqual([
       ["POST", "/v1/profiles/default/commands", "application/json"],
       ["POST", "/v1/profiles/default/commands", "application/json"],

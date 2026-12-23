@@ -1,7 +1,7 @@
 // Scenarios selected by ?scenario=: each builds the fixture daemon, the
 // conversation to open and an optional stream of appends.
 
-import type { Attention, Conversation, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
+import type { Attention, Conversation, Goal, Job, KnownHome, MemoryEntry, Profile, Shell, WorkTree } from "../src/bridge/types";
 import { liveSpecs, longContent, longRun, repo, steps, subagentDone, subagentNotices, subagentUpdate, hostBashDone } from "./content";
 import { bt, Daemon, profileId, type Spec } from "./fixture";
 import type { Phase } from "./host";
@@ -518,11 +518,36 @@ function remindersScenario(): Scenario {
   return { ...s, selected: "c-billing" };
 }
 
+/** goals: the running conversation has a goal; the others show the goal in each other state (select g-paused, g-stopped, g-budget, g-idle, g-reached, g-long, g-none). */
+function goalsScenario(): Scenario {
+  const s = runningScenario();
+  const text = "Migrate every screen to the new pricing function until the cart and the checkout show the same total and all tests pass";
+  const goal = (over: Partial<Goal> = {}): Goal => ({
+    id: "goal-1", text, revision: "r1", state: "active", set_by: "owner", set_at: minutes(72), as_of: new Date().toISOString(), elapsed_ms: 72 * 60_000, turns: 18, tokens: 1_400_000, ...over,
+  });
+  const long = `${text}.\n\nKeep to these rules:\n${["Change one screen at a time and run its tests before the next one.", "Do not touch the public API of the pricing package; add a function if one is missing.", "Compare the totals of the 40 recorded orders in fixtures/orders.json before and after each step.", "Where the old code rounds differently, follow the invoice, and write the case into notes/rounding.md.", "Leave the currency conversion as it is.", "When a test is wrong, say why in the commit message; do not delete it."].map((r) => `- ${r}`).join("\n")}\n\nThe goal is reached when the comparison shows no difference and the whole test suite passes three times in a row.`;
+  s.daemon.conversations.get("c-live")!.meta.goal = goal();
+  const add = (id: string, title: string, answer: string, g?: Goal) =>
+    s.daemon.addConversation(conversation(id, title, { cwd: repo, last_activity_at: minutes(9), last_run: { id: `r-${id}`, status: "completed" }, goal: g }), [
+      { id: `r-${id}`, status: "completed", rows: [{ t: "owner", text: g?.text ?? "How are the totals computed?", goal: !!g }, { t: "assistant", text: answer }] },
+    ], Date.now() - 80 * 60_000);
+  const middle = "The cart and the order page use the new function. Checkout is next.";
+  add("g-paused", "Pricing: step limit", middle, goal({ state: "paused", reason: "step_limit" }));
+  add("g-stopped", "Pricing: stopped", middle, goal({ state: "paused", reason: "stopped" }));
+  add("g-budget", "Pricing: budget", middle, goal({ state: "paused", reason: "budget", set_by: "agent", token_budget: 1_400_000 }));
+  add("g-idle", "Pricing: waiting", "Two recorded orders have no invoice, so I cannot tell which rounding is right. Which one should I follow?", goal({ state: "idle", reason: "waiting" }));
+  add("g-reached", "Pricing: reached", "Every screen uses the new function. The 40 recorded orders give the same totals, and all 312 tests pass.", goal({ state: "reached", reached_at: minutes(9), set_at: minutes(143), elapsed_ms: 134 * 60_000, turns: 31, tokens: 2_310_000 }));
+  add("g-long", "Pricing: a long goal", middle, goal({ text: long }));
+  add("g-none", "Pricing: a question", "In `pricing/total.py`: one function for the cart and the checkout.");
+  return s;
+}
+
 export const scenarios: Record<string, () => Scenario> = {
   navigation: navigationScenario,
   attention: attentionScenario,
   background: backgroundScenario,
   reminders: remindersScenario,
+  goals: goalsScenario,
   agents: agentsScenario,
   "long-run": longRunScenario,
   running: runningScenario,

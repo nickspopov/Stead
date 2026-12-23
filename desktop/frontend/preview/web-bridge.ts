@@ -70,6 +70,11 @@ const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {
   "reminder.done": ["ReminderDone", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision]],
   "reminder.kick_off": ["ReminderKickOff", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision, c.payload.mode, c.payload.resident_epoch ?? 0]],
   "reminder.snooze": ["ReminderSnooze", (p, c) => [p, c.request_id, c.conversation_id, c.payload.reminder_id, c.payload.revision, c.payload.until]],
+  "goal.edit": ["GoalEdit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.goal_id, c.payload.revision, c.payload.text]],
+  "goal.pause": ["GoalCommand", (p, c) => [p, c.request_id, c.conversation_id, c.type, c.payload.goal_id]],
+  "goal.resume": ["GoalCommand", (p, c) => [p, c.request_id, c.conversation_id, c.type, c.payload.goal_id]],
+  "goal.clear": ["GoalCommand", (p, c) => [p, c.request_id, c.conversation_id, c.type, c.payload.goal_id]],
+  "goal.close": ["GoalCommand", (p, c) => [p, c.request_id, c.conversation_id, c.type, c.payload.goal_id]],
   "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.reply_to ?? ""]],
   "conversation.stop": ["Stop", (p, c) => [p, c.request_id, c.conversation_id, c.payload.expected_run_id]],
   "model.set": ["SetModel", (p, c) => [p, c.request_id, c.conversation_id, c.payload.provider, c.payload.model, c.payload.thinking]],
@@ -112,7 +117,9 @@ async function fixtureFetch(input: RequestInfo | URL, init: RequestInit = {}): P
       const profile = decodeURIComponent(url.pathname.split("/")[3]);
       const [name, args] = body.type.startsWith("job.")
         ? ["JobControl", (p: string, c: any) => [p, c.request_id, c.payload.job_id, c.type.slice(4)]]
-        : commands[body.type];
+        : body.payload.goal
+          ? ["SubmitGoal", (p: string, c: any) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.resident_epoch ?? 0, c.payload.reply_to ?? "", c.payload.goal.replaces ?? ""]]
+          : commands[body.type];
       reply = await fixture[name](...args(profile, body));
     } else {
       const route = match(method, url.pathname);

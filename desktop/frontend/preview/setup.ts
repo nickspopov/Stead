@@ -28,7 +28,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -230,6 +230,26 @@ install(daemon, {
   RevealArtifact: () => null,
   HostResources: () => resources.sample(),
   Submit: (_p, requestID: string, id: string, text: string) => (daemon.append(id, { t: "owner", text }), receipt(requestID, id, "input.submit")),
+  SubmitGoal: (_p, requestID: string, id: string, text: string, _mode: string, _files: string[], _epoch: number, _replyTo: string, replaces: string) => {
+    const old = conv(id).meta.goal;
+    if (old && old.state !== "reached" && old.id !== replaces) {
+      throw JSON.stringify({ code: "conflict", message: "this conversation already has a goal that is not reached", retryable: false, details: { reason: "goal_active", goal_id: old.id } });
+    }
+    const at = new Date().toISOString();
+    conv(id).meta.goal = { id: `goal-${requestID}`, text, revision: text, state: "active", set_by: "owner", set_at: at, as_of: at, elapsed_ms: 0, turns: 1, tokens: 0 };
+    daemon.append(id, { t: "owner", text, goal: true });
+    return receipt(requestID, id, "input.submit");
+  },
+  GoalCommand: (_p, requestID: string, id: string, type: string, goalID: string) => {
+    const goal = conv(id).meta.goal;
+    if (goal?.id !== goalID) {
+      throw JSON.stringify({ code: "conflict", message: "the goal has changed meanwhile", retryable: false, details: { reason: "goal_changed" } });
+    }
+    const states = { "goal.pause": { state: "paused", reason: "owner" }, "goal.resume": { state: "active", reason: undefined } } as const;
+    conv(id).meta.goal = type in states ? { ...goal, ...states[type as keyof typeof states] } : undefined;
+    return { ...receipt(requestID, id, type), status: "settled" };
+  },
+  GoalEdit: (_p, requestID: string, id: string, _goalID: string, _revision: string, text: string) => ((conv(id).meta.goal = { ...conv(id).meta.goal!, text, revision: text }), { ...receipt(requestID, id, "goal.edit"), status: "settled" }),
   Stop: (_p, requestID: string, id: string) => receipt(requestID, id, "conversation.stop"),
   Receipt: (_p, requestID: string) => receipt(requestID, scenario.selected, "input.submit"),
   SetModel: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "model.set"), status: "settled" }),

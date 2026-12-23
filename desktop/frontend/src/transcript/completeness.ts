@@ -25,6 +25,8 @@ export interface Source {
   origin_request_id?: string;
   /** Owner input: the key of the agent message it replies to. */
   reply_to?: string;
+  /** Owner input that set the goal of the conversation. */
+  goal?: boolean;
 }
 
 export interface TranscriptRow extends Row {

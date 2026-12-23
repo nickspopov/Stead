@@ -11,6 +11,8 @@ import * as bridge from "../bridge/wails";
 import { outboxKey, settled, upsert } from "../composer/outbox";
 import { settle, unsavedText } from "../composer/receipts";
 import { insertNewline, keyAction, textAttributes } from "../composer/keys";
+import { goalWord, parseGoal } from "../composer/slash";
+import { goalHint, goalsOff, goalsOn } from "../goal/state";
 import { homeOf } from "../conversation/pane";
 import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
 import { Picker } from "../picker/picker";
@@ -92,6 +94,8 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
   const [refused, setRefused] = useState<{ provider: string; since: string } | null>(null);
   const gone = useRef(false);
   const block = mutationBlock.value;
+  const goals = goalsOn(info.value?.capabilities ?? []);
+  const goal = parseGoal(text);
   const profile = profiles.value.find((p) => p.id === store.profileId);
   const [provider = "", id = ""] = profile?.model?.split(/\/(.*)/s) ?? [];
   const byDefault: ModelSelection = { provider, model: id };
@@ -136,9 +140,10 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
     }
   };
 
-  const post = (conversation: string, { request, text, attachments }: NonNullable<Attempt["input"]>) =>
+  const post = (conversation: string, { request, text, attachments, goal }: NonNullable<Attempt["input"]>) =>
     settle(() => {
       requireCurrent(store);
+      if (goal) return bridge.SubmitGoal(store.profileId, request, conversation, text, "follow_up", [...attachments], 0, "", "");
       return bridge.Submit(store.profileId, request, conversation, text, "follow_up", [...attachments]);
     });
 
@@ -149,9 +154,17 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
    */
   const send = async () => {
     const draft = startDraft(scope);
-    const text = draft.text.trim();
+    const goal = parseGoal(draft.text);
+    const text = goal ?? draft.text.trim();
     if (!canSend(draft) || draft.busy) {
       return;
+    }
+    if (goal !== null && !draft.attempt?.input) {
+      const wrong = !goals ? goalsOff : !goal || goalWord(goal) ? "There is no goal here yet. Write what must be true after /goal." : "";
+      if (wrong) {
+        updateStart(scope, { error: wrong });
+        return;
+      }
     }
     if (block) {
       updateStart(scope, { error: block });
@@ -178,7 +191,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       }
       const created = await create(attempt);
       keep({ created });
-      const input = posted ?? { request: bridge.requestID(), text, attachments: await stageHeld(store, scope, created) };
+      const input = posted ?? { request: bridge.requestID(), text, attachments: await stageHeld(store, scope, created), ...(goal !== null ? { goal: true } : {}) };
       if (!posted && !keep({ input })) {
         keep({ input: undefined });
         throw new Error(unsavedText);
@@ -193,7 +206,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       clearStart(scope);
       if (!settled(receipt.work_status)) {
         // Shown there until its row is in the history.
-        upsert(outboxKey(store.profileId, created), { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id });
+        upsert(outboxKey(store.profileId, created), { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id, ...(input.goal ? { goal: {} } : {}) });
       }
       try {
         await listCreated(store, created);
@@ -266,6 +279,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
         <textarea ref={area} rows={2} placeholder={`Message ${profile?.name ?? "Stead"}…`} aria-label="Message" enterkeyhint={softKeys.value ? "enter" : "send"} readOnly={fixed}
           onInput={() => setText(area.current!.value)}
           onKeyDown={onKeyDown} />
+        {goals && !!goal && !goalWord(goal) && <p class="composer-hint">{goalHint}</p>}
         {error && <p class="composer-hint error" role="alert">{error}</p>}
         {unknown && (
           <p class="composer-hint" role="status">

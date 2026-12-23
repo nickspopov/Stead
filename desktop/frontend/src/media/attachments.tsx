@@ -251,8 +251,10 @@ export function onDrop(paths: string[]): void {
  * (also after a reload) re-sends the original payload.
  */
 export function submitWithAttachments(p: string): SubmitFn {
-  return async (requestID, conversationID, text, mode, attachments, epoch, replyTo) => {
-    const receipt = await (epoch
+  return async (requestID, conversationID, text, mode, attachments, epoch, replyTo, goal) => {
+    const receipt = await (goal
+      ? bridge.SubmitGoal(p, requestID, conversationID, text, mode, [...attachments], epoch, replyTo, goal.replaces ?? "")
+      : epoch
       ? bridge.SubmitResident(p, requestID, conversationID, text, mode, [...attachments], epoch, replyTo)
       : bridge.Submit(p, requestID, conversationID, text, mode, [...attachments], replyTo));
     if (attachments.length && (receipt.status === "accepted" || receipt.status === "settled")) {

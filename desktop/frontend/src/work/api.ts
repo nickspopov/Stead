@@ -26,6 +26,8 @@ export interface QueueItem {
   mode: string;
   preview: BoundedText;
   created_at: string;
+  /** The input sets the conversation's goal once it starts. */
+  goal?: boolean;
 }
 
 export interface ProfileWork {

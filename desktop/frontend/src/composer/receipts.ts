@@ -16,8 +16,12 @@ const PENDING_DELAY_MS = 500;
 const STORAGE_PREFIX = "stead.composer.v1";
 
 export type Sleep = (ms: number) => Promise<void>;
+/** A message whose text is the goal of the conversation; replaces is the unfinished goal the owner agreed to replace. */
+export interface GoalInput {
+  readonly replaces?: string;
+}
 /** epoch is the Resident epoch the input is fenced to, 0 for an ordinary conversation; replyTo is the key of the agent message the input replies to (a Resident Chat key or m:<id>), "" for none. */
-export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: string) => Promise<Receipt>;
+export type SubmitFn = (requestID: string, conversationID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: string, goal?: GoalInput) => Promise<Receipt>;
 /** AttachmentsFn returns the attachment ids ready to go with the next input. */
 export type AttachmentsFn = (conversationID: string) => string[];
 export type LookupFn = (requestID: string) => Promise<Receipt>;
@@ -33,11 +37,12 @@ export interface Pending {
   readonly epoch?: number;
   /** The agent message the input replies to. */
   readonly replyTo?: ReplyTo;
+  readonly goal?: GoalInput;
 }
 
 /** snapshot is what one request posts; the caller passes a quote only where the conversation carries one. */
-function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: ReplyTo | undefined): Pending {
-  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(replyTo ? { replyTo } : {}) });
+function snapshot(requestID: string, text: string, mode: InputMode, attachments: readonly string[], epoch: number, replyTo: ReplyTo | undefined, goal: GoalInput | undefined): Pending {
+  return Object.freeze({ requestID, text, mode, attachments: Object.freeze([...attachments]), ...(epoch ? { epoch } : {}), ...(replyTo ? { replyTo } : {}), ...(goal ? { goal } : {}) });
 }
 
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -220,6 +225,9 @@ export function keepRequestID(err: ApiError | undefined): boolean {
   return !!(err && err.retryable && !(err.details && err.details.receipt_status === "rejected"));
 }
 
+/** typedText is the message as the owner writes it. */
+export const typedText = (sent: Pick<Pending, "text" | "goal">) => (sent.goal ? `/goal ${sent.text}` : sent.text);
+
 // finish applies a definitive receipt: the snapshot is resolved, and the draft
 // is cleared only when it still holds what was typed at send time.
 function finish(c: Composer, conversationID: string, sent: Pending, typed: string | null, receipt: Receipt): void {
@@ -227,7 +235,7 @@ function finish(c: Composer, conversationID: string, sent: Pending, typed: strin
     delete c.pending[conversationID];
   }
   if (receipt?.status !== "rejected") {
-    c.lastSent[conversationID] = sent.text;
+    c.lastSent[conversationID] = typedText(sent);
     if (typed !== null && c.drafts[conversationID] === typed) {
       c.drafts[conversationID] = "";
     }
@@ -237,7 +245,7 @@ function finish(c: Composer, conversationID: string, sent: Pending, typed: strin
 
 function post(c: Composer, conversationID: string, sent: Pending, typed: string | null, submit: SubmitFn): Promise<SendResult> {
   c.inFlight[conversationID] = true;
-  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0, sent.replyTo?.key ?? ""), c.sleep).then(
+  return settle(() => submit(sent.requestID, conversationID, sent.text, sent.mode, sent.attachments, sent.epoch ?? 0, sent.replyTo?.key ?? "", ...(sent.goal ? [sent.goal] : [])), c.sleep).then(
     (receipt): SendResult => {
       c.inFlight[conversationID] = false;
       if (receipt?.status === "pending") {
@@ -270,8 +278,9 @@ function post(c: Composer, conversationID: string, sent: Pending, typed: string 
  * text (the caller has ready attachments). A nonzero epoch fences the input to
  * that Resident epoch. quotes says the conversation carries the draft's quote:
  * the Resident (epoch) or an ordinary conversation whose daemon has input.reply_to.
+ * goal makes the text the goal of the conversation.
  */
-export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0, quotes = epoch !== 0): Promise<SendResult> | "unsaved" | null {
+export function send(c: Composer, conversationID: string, mode: InputMode, submit: SubmitFn, text?: string, allowEmpty = false, epoch = 0, quotes = epoch !== 0, goal?: GoalInput): Promise<SendResult> | "unsaved" | null {
   const typed = draft(c, conversationID);
   const body = text ?? typed;
   if ((!allowEmpty && !body.trim()) || c.inFlight[conversationID]) {
@@ -282,8 +291,8 @@ export function send(c: Composer, conversationID: string, mode: InputMode, submi
   const reply = quotes ? c.replies[conversationID] : undefined;
   const before = c.pending[conversationID];
   let p = before;
-  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch || p.replyTo?.key !== reply?.key) {
-    p = snapshot(c.newID(), body, effective, attachments, epoch, reply);
+  if (!p || p.text !== body || p.mode !== effective || p.attachments.join("\n") !== attachments.join("\n") || (p.epoch ?? 0) !== epoch || p.replyTo?.key !== reply?.key || !p.goal !== !goal || p.goal?.replaces !== goal?.replaces) {
+    p = snapshot(c.newID(), body, effective, attachments, epoch, reply, goal);
     if (!replace(c, conversationID, p, before)) {
       return "unsaved";
     }
@@ -297,7 +306,7 @@ export function retry(c: Composer, conversationID: string, submit: SubmitFn): Pr
   if (!p || c.inFlight[conversationID]) {
     return null;
   }
-  return post(c, conversationID, p, p.text, submit);
+  return post(c, conversationID, p, typedText(p), submit);
 }
 
 /** resend posts a copy of a failed snapshot under a fresh request id, in failed.epoch (the current one); the draft is never touched. */
@@ -306,7 +315,7 @@ export function resend(c: Composer, conversationID: string, failed: Omit<Pending
     return null;
   }
   load(c, conversationID);
-  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0, failed.replyTo);
+  const p = snapshot(c.newID(), failed.text, failed.mode, failed.attachments, failed.epoch ?? 0, failed.replyTo, failed.goal);
   if (!replace(c, conversationID, p, c.pending[conversationID])) {
     return "unsaved";
   }
@@ -326,7 +335,7 @@ export function check(c: Composer, conversationID: string, lookup: LookupFn): Pr
       if (receipt?.status === "pending") {
         return { receipt, pending: true };
       }
-      finish(c, conversationID, p, p.text, receipt);
+      finish(c, conversationID, p, typedText(p), receipt);
       return { receipt };
     },
     (error: ApiError): SendResult => {
