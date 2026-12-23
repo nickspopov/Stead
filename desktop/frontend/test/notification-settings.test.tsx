@@ -31,7 +31,7 @@ test("only Enable asks; cancelling even after reopening wins over a late permiss
   await click();
   expect(root.textContent).toContain("Blocked by macOS");
   expect(root.querySelector("button")!.disabled).toBe(true);
-  render(null, root);
+  act(() => render(null, root)); // its listener must go before the environment does
 });
 
 test("previews are a disclosed choice before Enable, and an existing user can opt in", async () => {
@@ -54,6 +54,6 @@ test("previews are a disclosed choice before Enable, and an existing user can op
   await act(async () => { box(root).click(); });
   expect(previews).toHaveBeenLastCalledWith(true);
   expect(box(root).checked).toBe(true);
-  render(null, root);
+  act(() => render(null, root));
   root.remove();
 });
