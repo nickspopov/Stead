@@ -611,7 +611,7 @@ const rowLabel = (id: string) => options().find((o) => o.textContent!.includes(i
 const scopes = () => Array.from(root.querySelectorAll(".picker-scope")).map((n) => n.textContent);
 const price = () => sizeRow()!.querySelector<HTMLButtonElement>(".picker-price button");
 
-test("a model with two context sizes has a Context row; it names its scope; other models have none", async () => {
+test("a model with two context sizes has a Context row; each row names its scope; other models have none", async () => {
   getSizes.mockImplementation(() => sizes(astra()));
   await mount();
   await open("model");
@@ -619,7 +619,7 @@ test("a model with two context sizes has a Context row; it names its scope; othe
   expect(root.querySelector(".picker-footer")!.textContent).toBe(footer);
   await type(search(), "astra");
   expect(labels()).toEqual(["400k*", "872k"]);
-  expect(scopes()).toEqual(["all conversations"]);
+  expect(scopes()).toEqual(["this conversation", "all conversations"]);
   expect(sizeRow()!.querySelector("[role=radiogroup]")!.getAttribute("aria-description")).toBe(`${contextScope} Twice the price above 400k.`);
   expect(root.querySelector(".picker-footer")).toBeNull();
   expect(getSizes).toHaveBeenCalledExactlyOnceWith("default");
@@ -671,6 +671,28 @@ test("a standard size above the price step shows the price line at once", async 
   await open("model");
   expect(labels()).toEqual(["400k*", "872k"]);
   expect(price()!.textContent).toBe("API costs more above 272k.");
+});
+
+test("before a conversation exists the effort is for the new one", async () => {
+  await act(() => {
+    render(<Picker store={profileStore("default")} conversationID="" current={onAstra} profileDefault={profileDefault} onChoose={() => {}} onClose={() => {}} />, root);
+  });
+  await flush();
+  expect(scopes()).toEqual(["new conversation"]);
+});
+
+test("on the start screen the picker gets the room below the composer, also after a resize", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  rect.mockReturnValue({ bottom: window.innerHeight - 400 } as DOMRect);
+  await act(() => {
+    render(<Picker store={profileStore("default")} conversationID="" current={onAstra} profileDefault={profileDefault} onChoose={() => {}} onClose={() => {}} />, root);
+  });
+  const room = () => picker()!.style.getPropertyValue("--picker-room");
+  expect(room()).toBe("400px");
+  rect.mockReturnValue({ bottom: window.innerHeight - 250 } as DOMRect);
+  window.dispatchEvent(new Event("resize"));
+  expect(room()).toBe("250px");
+  rect.mockRestore();
 });
 
 test("the Context row by keyboard: Tab reaches it, arrows move the focus without a change", async () => {

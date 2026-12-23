@@ -5,8 +5,9 @@
 .start-line{margin:var(--s1) 0 var(--s5);text-wrap:balance}
 .start>:is(.composer,.start-list,.start-recent,.signin-line){width:100%;text-align:left}
 .start-composer textarea{padding-top:var(--s3)}
-/* the picker opens below the card, over the rows: above it there may be no room */
-.start-composer .picker.pop{top:calc(100% + var(--s1));bottom:auto}
+/* the picker opens below the card, over the rows: above it there may be no room. It fills at most the
+   room left there (picker.tsx); under a tall draft it keeps a usable height and the page scrolls. */
+.start-composer .picker.pop{top:calc(100% + var(--s1));bottom:auto;max-height:min(60vh,var(--pop-max),max(var(--picker-min),calc(var(--picker-room) - var(--s3))))}
 .start-list{display:flex;flex-direction:column;gap:var(--s2);margin:0;padding:0;list-style:none}
 .start>.start-list{margin-top:var(--s3)}
 .start-recent{margin-top:var(--s5)}

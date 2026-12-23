@@ -12,11 +12,12 @@
 
 ### Changed
 
-- On a phone the effort levels have a line of their own, so that six levels fit without scrolling.
+- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
 - The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
 
 ### Fixed
 
+- On the start screen the model picker could reach below the window and hide its settings.
 - The model picker showed the default agent's context size for every agent of a host.
 - A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When the model's limit is below the Resident's budget, the recent window now takes at most half of that limit. The settings stay as they are and apply in full again on a larger model.
 

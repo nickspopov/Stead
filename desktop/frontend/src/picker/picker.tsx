@@ -113,6 +113,8 @@ export function plan(model: CatalogModel, draft: string, currentEffort: string):
 }
 
 export const contextScope = "For all conversations of this agent with this model, from the next run.";
+export const effortScope = "For this conversation, from the next run.";
+export const newScope = "For the conversation your first message creates.";
 
 /** sizesOf are the segments of the Context row, smallest first; a hand-made size stands between or beside the two. */
 export function sizesOf(size: ContextSize): number[] {
@@ -179,11 +181,7 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
           ))}
         </div>
       </div>
-      <span class="picker-scope">
-        <Tooltip text={contextScope}>
-          <span>all conversations</span>
-        </Tooltip>
-      </span>
+      <Scope text={contextScope}>all conversations</Scope>
       {price && (
         <div class="picker-price">
           <Tooltip text={exact ? "" : size.price_note!}>
@@ -200,6 +198,17 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
         </p>
       )}
     </div>
+  );
+}
+
+/** Scope names whom a row's setting is for; the tooltip says it in full. */
+function Scope({ text, children }: { text: string; children: string }) {
+  return (
+    <span class="picker-scope">
+      <Tooltip text={text}>
+        <span>{children}</span>
+      </Tooltip>
+    </span>
   );
 }
 
@@ -289,6 +298,19 @@ export function Picker(props: PickerProps) {
 
   useLayoutEffect(() => {
     draft.current = draftOf(root.current);
+  }, []);
+
+  // On the start screen the picker opens below a composer in the middle of the
+  // page: it takes only the room there, so its settings stay in the window.
+  useLayoutEffect(() => {
+    if (!props.onChoose) {
+      return;
+    }
+    const pop = root.current!;
+    const fit = () => pop.style.setProperty("--picker-room", `${Math.floor(window.innerHeight - pop.parentElement!.getBoundingClientRect().bottom)}px`);
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, []);
 
   useEffect(() => {
@@ -557,6 +579,7 @@ export function Picker(props: PickerProps) {
             />
           )}
         </div>
+        {chosen && kind.kind !== "none" && <Scope text={props.onChoose ? newScope : effortScope}>{props.onChoose ? "new conversation" : "this conversation"}</Scope>}
       </div>
       {size?.maximum && <ContextRow key={`${size.provider}/${size.model}`} store={store} size={size} row={context} />}
       {busy && (
