@@ -379,6 +379,38 @@ func (s *Service) execute(ctx context.Context, w work) {
 	s.finish(context.WithoutCancel(ctx), w, result, err, ctx.Err() != nil)
 }
 
+const requeuedNote = "requeued: the host ended before the input was stored"
+
+// requeueUnstored puts claimed work back in its place in the queue when the
+// host ended before the engine stored its input: without a receipt no model
+// ran, so nothing can happen twice. It does so once per work, so that an input
+// that ends the host itself is not tried at every start.
+func (s *Service) requeueUnstored(ctx context.Context, w work) (bool, error) {
+	engine, ok := s.cfg.Engine.(InputReceipts)
+	if !ok || w.kind != "engine" && w.kind != "a2a" {
+		return false, nil
+	}
+	if status, _, err := engine.InputReceipt(ctx, "task:"+w.id); err != nil || status != "unknown" {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	updated, err := tx.ExecContext(ctx, `UPDATE work SET status='pending',started_ns=0,error=? WHERE id=? AND status='running' AND error<>?`, requeuedNote, w.id, requeuedNote)
+	if err != nil {
+		return false, err
+	}
+	if n, err := updated.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // A busy conversation must not occupy a worker needed by its own children.
 // Delay this item only; immediately claim other ready work rather than sleeping
 // the whole worker or repeatedly choosing the same oldest busy parent.
@@ -398,6 +430,13 @@ func (s *Service) requeueBusy(ctx context.Context, w work) error {
 }
 
 func (s *Service) finish(ctx context.Context, w work, result string, runErr error, shutdown bool) {
+	if shutdown && runErr != nil {
+		requeued, err := s.requeueUnstored(ctx, w)
+		s.report(err)
+		if requeued {
+			return
+		}
+	}
 	err := s.finishState(ctx, w, result, runErr, shutdown, false)
 	s.report(err)
 	if err == nil && w.jobID != "" {
@@ -899,7 +938,7 @@ func (s *Service) wake(ctx context.Context, agent, deferred string) error {
 }
 
 // recoverExecutions reconciles engine receipts before marking unknown work
-// interrupted. It never dispatches the model or repeats the input.
+// interrupted. It never repeats an input the engine has stored.
 func (s *Service) recoverExecutions(ctx context.Context) error {
 	engine, ok := s.cfg.Engine.(RecoverableEngine)
 	if !ok {
@@ -932,6 +971,8 @@ func (s *Service) recoverExecutions(ctx context.Context) error {
 			if err = s.finishState(ctx, w, result, nil, false, true); err != nil {
 				return fmt.Errorf("tasks recover work %s: %w", w.id, err)
 			}
+		} else if _, err = s.requeueUnstored(ctx, w); err != nil {
+			return fmt.Errorf("tasks requeue work %s: %w", w.id, err)
 		}
 	}
 	return nil

@@ -383,13 +383,13 @@ func TestReviewTaskRecoveryAfterEngineCommitBeforeWorkOutboxNeverReexecutes(t *t
 		providerCalled = true
 		return provider.Result{Text: "must not replay"}, nil
 	}))
-	// Crash image: engine committed the final response, but the task process died
-	// before recording its own result/outbox acknowledgement.
-	run, err := e.Store.StartRun(ctx, id, "original admission")
+	// Crash image: the engine stored the input and ended the run, but the task
+	// process died before recording its own result/outbox acknowledgement.
+	run, err := e.Store.StartRunWithInput(ctx, id, "original admission", nil, "task:crashed-work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = e.Store.FinishRun(ctx, run, "completed", &store.Message{Role: "assistant", Text: "durable engine final"}); err != nil {
+	if err = e.Store.FinishRun(ctx, run, "failed", &store.Message{Role: "assistant", Text: "durable engine final"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "tasks.sqlite")

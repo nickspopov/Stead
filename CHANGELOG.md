@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Input that a worker had taken from the queue, but the host had not yet stored in the history when it stopped or crashed, goes back to its place in the queue and runs after the next start. This holds for messages, scheduled runs and notices. It happens once per input; input that is already in the history is still never repeated.
+
+### Fixed
+
+- A message sent just before the host stopped or crashed could be lost: it was marked as interrupted and never appeared in the conversation.
+
 ## v0.2.35-alpha
 
 ### Changes by default
