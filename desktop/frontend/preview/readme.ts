@@ -65,14 +65,14 @@ const fixRun: Spec[] = [
     stdout: "0\nok  \tpayments/internal/retry\t9.214s\nok  \tpayments/internal/ledger\t2.031s\nok  \tpayments/internal/api\t4.778s" },
   { t: "subagent", name: "reviewer", id: "c-child-reviewer", status: "completed",
     text: "No blocking findings. The delay can no longer drop below `Base << attempt`, and the upper bound stays under the 2 s client timeout." },
-  { t: "assistant", text: `Fixed. The jitter could shorten a delay by up to 10%, so attempt 3 sometimes waited less than the 400 ms the test asks for.
+  { t: "assistant", text: `Fixed, and the test was right: **in March you decided that jitter must never shorten the minimum delay** (\`projects/payments.md\`). The code did, by up to 10%, so attempt 3 sometimes waited less than 400 ms.
 
 | | Before | After |
 |---|---|---|
 | Delay, attempt 3 | 360–440 ms | 400–480 ms |
 | Failures in 500 runs | 26 | 0 |
 
-You decided in March that jitter must never shorten the minimum delay; that was in memory (\`projects/payments.md\`), so I kept to it. The reviewer found nothing blocking. Ready to commit when you say so.` },
+I changed one line in \`backoff.go\` and left the test as it is. The reviewer found nothing blocking. Ready to commit when you say so.` },
 ];
 
 const goalRuns: Run[] = [
