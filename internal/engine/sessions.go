@@ -422,7 +422,7 @@ func (e *Engine) DeleteAgentConversation(ctx context.Context, id string) error {
 func init() {
 	registerCapabilities(
 		Capability{"sessions.create", "Create a named independent root with selected model/cwd; optional prompt is durable admission, not completion.", map[string]string{"name": "unique root name", "provider": "optional provider with bare model", "model": "optional provider/model selector", "thinking": "optional reasoning level", "cwd": "optional absolute existing directory", "prompt": "optional first prompt", "background": "optional boolean; start in Background without owner notifications or attention"}},
-		Capability{"sessions.list", "List managed root session metadata; no transcript copying.", map[string]string{"include_deleted": "optional boolean, default false"}},
+		Capability{"sessions.list", "List managed root session metadata; no transcript copying.", map[string]string{"include_deleted": "optional boolean, default false; when the catalog is full the longest deleted are left out, sessions.get still finds them"}},
 		Capability{"sessions.get", "Inspect one managed root or deleted-ID tombstone.", map[string]string{"id": "root session ID"}},
 		Capability{"sessions.rename", "Rename a managed root without changing its identity/history.", map[string]string{"id": "root session ID", "name": "unique root name"}},
 		Capability{"sessions.delete", "Cancel and purge another root's history/state; persistent shells survive. Refused while it has open reminders for the owner. Current session deletion requires another root/operator.", map[string]string{"id": "root session ID"}},

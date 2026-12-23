@@ -20,7 +20,7 @@ func (s *Service) SetSelection(ctx context.Context, id string, selection Selecti
 	if err != nil {
 		return Session{}, err
 	}
-	i, err := find(c, id)
+	i, err := s.find(ctx, &c, id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -39,7 +39,7 @@ func (s *Service) SetSelection(ctx context.Context, id string, selection Selecti
 	}
 	item := &c.Sessions[i]
 	item.Provider, item.Model, item.Thinking, item.UpdatedAt = selection.Provider, selection.Model, selection.Thinking, time.Now().UTC()
-	raw, err := encode(c)
+	raw, err := s.encode(ctx, c)
 	if err != nil {
 		return Session{}, err
 	}

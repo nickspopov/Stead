@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- The limit of 1000 conversations per agent counts only conversations that exist, no longer deleted ones.
+- When the catalog of conversations is full, the entries deleted longest ago leave it. They still answer as deleted, and `sessions.get` finds them, but `sessions.list` with `include_deleted` no longer shows them.
+
+### Fixed
+
+- An agent that had created 1000 conversations in its lifetime could create no more, even after deleting some: "catalog entry limit reached".
+
 ## v0.2.34-alpha
 
 ### Changes by default

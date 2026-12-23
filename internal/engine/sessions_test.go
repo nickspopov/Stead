@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -526,5 +527,55 @@ func TestContextDumpRejectsClaudeCLI(t *testing.T) {
 	e.Config.Provider = provider.ClaudeCLIProvider
 	if _, err = e.capability(ctx, id, "context.dump", nil); err == nil || !strings.Contains(err.Error(), "claude-cli") {
 		t.Fatalf("claude-cli dump %v", err)
+	}
+}
+
+// A deleted root that had to leave the full catalog is still refused, and not
+// taken for a conversation from before the catalog.
+func TestDeletedRootOutsideTheFullCatalogStaysDeleted(t *testing.T) {
+	ctx := context.Background()
+	e := sessionEngine(t)
+	caller := managedRoot(t, e, "controller")
+	target := ownedRoot(t, e, caller.ID, "target")
+	sessionCall(t, e, caller.ID, "sessions.delete", map[string]any{"id": target.ID})
+	raw, err := e.Store.GetState(ctx, sessions.CatalogKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Schema   int                `json:"schema"`
+		Sessions []sessions.Session `json:"sessions"`
+	}
+	if err = json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(time.Second)
+	for i := len(catalog.Sessions); i < sessions.MaxSessions; i++ {
+		catalog.Sessions = append(catalog.Sessions, sessions.Session{ID: fmt.Sprintf("%032x", i), Status: "deleted", CreatedAt: now, UpdatedAt: now})
+	}
+	if raw, err = json.Marshal(catalog); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.PutState(ctx, sessions.CatalogKey, raw); err != nil {
+		t.Fatal(err)
+	}
+	managedRoot(t, e, "one more")
+	if raw, err = e.Store.GetState(ctx, sessions.CatalogKey); err != nil || strings.Contains(string(raw), target.ID) {
+		t.Fatalf("the longest deleted root is still in the full catalog: %v", err)
+	}
+	if err = e.RequireSessionAdmission(ctx, target.ID); !errors.Is(err, sessions.ErrDeleted) {
+		t.Fatalf("admission: %v", err)
+	}
+	if _, err = e.modelConfig(ctx, target.ID); !errors.Is(err, sessions.ErrDeleted) {
+		t.Fatalf("model config: %v", err)
+	}
+	if peers, err := e.RootSessionPeers(ctx, caller.ID, target.ID); err != nil || peers {
+		t.Fatalf("peers %v %v", peers, err)
+	}
+	// Only its creator may repeat the deletion.
+	sessionCall(t, e, caller.ID, "sessions.delete", map[string]any{"id": target.ID})
+	other := managedRoot(t, e, "other")
+	if _, err = e.sessionCapability(ctx, other.ID, "sessions.delete", json.RawMessage(`{"id":"`+target.ID+`"}`)); err == nil {
+		t.Fatal("a foreign root deleted it")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,13 @@ import (
 )
 
 const CatalogKey = "sessions/v1/catalog"
+
+// deletedKey plus an ID holds a deleted entry that left the full catalog.
+const deletedKey = "sessions/v1/deleted/"
+
+// MaxSessions limits the sessions that exist. Together with MaxCatalogBytes it
+// also bounds the stored catalog, deleted entries included: earlier releases
+// refuse to open a larger one.
 const MaxSessions = 1000
 const MaxCatalogBytes = 1024 * 1024
 
@@ -216,25 +224,64 @@ func (s *Service) read(ctx context.Context) (catalog, error) {
 	return c, nil
 }
 
-func encode(c catalog) (json.RawMessage, error) {
-	// Background lives only in SQLite conversations.background_since.
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
+// encode renders c for the store. When c is over a limit, the entries deleted
+// longest ago leave it for a state row of their own, written first: until the
+// catalog follows, both places say deleted.
+func (s *Service) encode(ctx context.Context, c catalog) (json.RawMessage, error) {
+	var moved []Session
+	for {
+		// Background lives only in SQLite conversations.background_since.
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) <= MaxCatalogBytes && len(c.Sessions) <= MaxSessions {
+			for _, item := range moved {
+				row, err := json.Marshal(item)
+				if err != nil {
+					return nil, err
+				}
+				if err = s.config.Store.PutState(ctx, deletedKey+item.ID, row); err != nil {
+					return nil, err
+				}
+			}
+			return raw, nil
+		}
+		oldest := -1
+		for i, item := range c.Sessions {
+			if item.Status == "deleted" && (oldest < 0 || item.UpdatedAt.Before(c.Sessions[oldest].UpdatedAt)) {
+				oldest = i
+			}
+		}
+		if oldest < 0 {
+			return nil, errors.New("sessions: catalog exceeds byte limit")
+		}
+		moved = append(moved, c.Sessions[oldest])
+		c.Sessions = slices.Delete(slices.Clone(c.Sessions), oldest, oldest+1)
 	}
-	if len(raw) > MaxCatalogBytes {
-		return nil, errors.New("sessions: catalog exceeds byte limit")
-	}
-	return raw, nil
 }
 
-func find(c catalog, id string) (int, error) {
+// find returns the index of id in c. A deleted entry that left the catalog is
+// appended to c, so that it answers like one still in it.
+func (s *Service) find(ctx context.Context, c *catalog, id string) (int, error) {
 	for i, item := range c.Sessions {
 		if item.ID == id {
 			return i, nil
 		}
 	}
-	return -1, ErrNotFound
+	raw, err := s.config.Store.GetState(ctx, deletedKey+id)
+	if err != nil {
+		return -1, err
+	}
+	if raw == nil {
+		return -1, ErrNotFound
+	}
+	var item Session
+	if err = json.Unmarshal(raw, &item); err != nil || item.ID != id || item.Status != "deleted" || !validSession(item) {
+		return -1, errors.New("sessions: invalid deleted entry")
+	}
+	c.Sessions = append(c.Sessions, item)
+	return len(c.Sessions) - 1, nil
 }
 
 func uniqueName(c catalog, name, except string) error {
@@ -331,17 +378,25 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	if err != nil {
 		return Session{}, err
 	}
-	if len(c.Sessions) >= MaxSessions {
+	existing := 0
+	for _, old := range c.Sessions {
+		if old.Status != "deleted" {
+			existing++
+		}
+	}
+	if existing >= MaxSessions {
 		return Session{}, errors.New("sessions: catalog entry limit reached")
 	}
 	if err = uniqueName(c, item.Name, ""); err != nil {
 		return Session{}, err
 	}
-	if _, err = find(c, item.ID); err == nil {
+	if _, err = s.find(ctx, &c, item.ID); err == nil {
 		return Session{}, errors.New("sessions: session ID already exists")
+	} else if !errors.Is(err, ErrNotFound) {
+		return Session{}, err
 	}
 	c.Sessions = append(c.Sessions, item)
-	raw, err := encode(c)
+	raw, err := s.encode(ctx, c)
 	if err != nil {
 		return Session{}, err
 	}
@@ -364,7 +419,7 @@ func (s *Service) Get(ctx context.Context, id string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	i, err := find(c, id)
+	i, err := s.find(ctx, &c, id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -432,7 +487,7 @@ func (s *Service) Rename(ctx context.Context, id, name string) (Session, error) 
 	if err != nil {
 		return Session{}, err
 	}
-	i, err := find(c, id)
+	i, err := s.find(ctx, &c, id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -447,7 +502,7 @@ func (s *Service) Rename(ctx context.Context, id, name string) (Session, error) 
 	}
 	if c.Sessions[i].Name != name {
 		c.Sessions[i].Name, c.Sessions[i].UpdatedAt = name, time.Now().UTC()
-		raw, err := encode(c)
+		raw, err := s.encode(ctx, c)
 		if err != nil {
 			return Session{}, err
 		}
@@ -480,7 +535,7 @@ func (s *Service) Delete(ctx context.Context, id string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	i, err := find(c, id)
+	i, err := s.find(ctx, &c, id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -489,7 +544,7 @@ func (s *Service) Delete(ctx context.Context, id string) (Session, error) {
 	}
 	item = Session{CreatorID: c.Sessions[i].CreatorID, ID: id, Status: "deleted", CreatedAt: c.Sessions[i].CreatedAt, UpdatedAt: time.Now().UTC()}
 	c.Sessions[i] = item
-	raw, err := encode(c)
+	raw, err := s.encode(ctx, c)
 	if err != nil {
 		return Session{}, err
 	}
@@ -506,7 +561,7 @@ func (s *Service) beginDelete(ctx context.Context, id string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	i, err := find(c, id)
+	i, err := s.find(ctx, &c, id)
 	if err != nil {
 		return Session{}, err
 	}
@@ -526,7 +581,7 @@ func (s *Service) beginDelete(ctx context.Context, id string) (Session, error) {
 	}
 	item.Status, item.UpdatedAt = "deleting", time.Now().UTC()
 	c.Sessions[i] = item
-	raw, err := encode(c)
+	raw, err := s.encode(ctx, c)
 	if err != nil {
 		return Session{}, err
 	}
