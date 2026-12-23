@@ -209,24 +209,12 @@ export function Composer(props: ComposerProps) {
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
       const goal = "error" in result && result.error.details?.reason === "goal_active" ? result.error.details.goal_id : "";
       const refused = "error" in result ? !result.keep && result.error.message : result.receipt.status === "rejected" && (result.receipt.detail || "rejected");
-      if (current && base.goal && refused && !actions.has(key) && !receipts.draft(c, id).trim() && !receipts.replyFor(c, id)) {
-        // The conversation is not on screen: the goal waits there as its draft.
+      if (current && base.goal && refused && !receipts.draft(c, id).trim() && !receipts.replyFor(c, id)) {
+        // Nothing was sent: the goal is the saved draft again, also when the page has left the conversation or come back to it since.
         drop(key, base.requestID);
         receipts.setDraft(c, id, receipts.typedText(base));
         receipts.setReply(c, id, base.replyTo ?? null);
-        return;
-      }
-      if (current && base.goal && refused && area.current && !area.current.value.trim() && !receipts.replyFor(c, id)) {
-        // Nothing was sent: the goal is the saved draft again, with the question when another one is there.
-        drop(key, base.requestID);
-        setText(receipts.typedText(base));
-        setReply(base.replyTo ?? null);
-        if (goal) {
-          setAsked({ goal, mode: base.mode });
-          void refreshList(profileStore(profileId));
-        } else {
-          show({ tone: "error", text: `The goal was not set: ${refused}` });
-        }
+        actions.get(key)?.refused(base, goal, refused);
         return;
       }
       // Work that already finished (a duplicate request) has its row in history or never will.
@@ -239,6 +227,16 @@ export function Composer(props: ComposerProps) {
   };
 
   actions.set(key, {
+    refused: (s, goal, error) => {
+      setText(receipts.draft(c, id));
+      setQuoted((n) => n + 1);
+      if (goal) {
+        setAsked({ goal, mode: s.mode });
+        void refreshList(profileStore(profileId));
+      } else {
+        show({ tone: "error", text: `The goal was not set: ${error}` });
+      }
+    },
     resolvable: (s) => receipts.pendingFor(c, id)?.requestID === s.requestID,
     check: (s) => track(receipts.check(c, id, lookup), s),
     retry: (s) => {

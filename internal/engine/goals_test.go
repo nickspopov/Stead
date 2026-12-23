@@ -170,12 +170,24 @@ func TestResumeMessageAfterARestartAndTakenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending(0)
+	// The release before this one records no wake; one of another goal can be left.
+	if err = e.writeContinual(ctx, continualKey("goal-wake", id), goalWake{GoalID: "old", ID: "old"}); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err = e.RecoverContinual(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	pending(1)
+	items, err := queue.QueueItems(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := errors.New("stored")
+	if err = e.storeInput(ctx, id, "task:"+items[0].ID, store.Message{Role: "user", Text: items[0].Prompt, Source: items[0].Source}, func(store.Message) error { return stored }); !errors.Is(err, stored) {
+		t.Fatal("the resume was dropped:", err)
+	}
 	if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +475,22 @@ func TestBudgetWhileARequestIsOnItsWay(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if again, err := e.GoalView(ctx, id); err != nil || again.Elapsed != first.Elapsed {
 		t.Fatal(first.Elapsed, again.Elapsed, err)
+	}
+	// The resume that waited has nothing left to spend: no run, not a failed one.
+	items, err := queue.QueueItems(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatal(items)
+	}
+	for _, item := range items {
+		if _, _, err = e.TryRespondInput(ctx, id, "task:"+item.ID, item.Prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runs, err := e.Store.RecentRuns(ctx, id, 10); err != nil || len(runs) != 1 {
+		t.Fatal(len(items), runs, err)
 	}
 }
 

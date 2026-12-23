@@ -266,8 +266,8 @@ func (e *Engine) storeInput(ctx context.Context, id, key string, message store.M
 		if wake.ID != resumes {
 			return errResumeObsolete // paused and resumed again since
 		}
-		_, state, err := e.requireGoal(ctx, id, wake.GoalID)
-		if errors.Is(err, ErrGoalChanged) || err == nil && state.Suspended != "" {
+		g, state, err := e.requireGoal(ctx, id, wake.GoalID)
+		if errors.Is(err, ErrGoalChanged) || err == nil && (state.Suspended != "" || e.goalOutOfBudget(id, g, state)) {
 			return errResumeObsolete
 		} else if err != nil {
 			return err

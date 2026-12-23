@@ -371,3 +371,18 @@ test("a goal refused after its conversation left the screen is its saved draft",
   expect(receipts.draft(c, "c")).toBe("/goal ship it");
   expect(sentFor("default/c")).toEqual([]);
 });
+
+test("a goal refused after leaving its conversation and coming back is in the field again", async () => {
+  await show();
+  let fail = () => {};
+  answer = () => new Promise((_, reject) => (fail = () => reject({ code: "conflict", message: "no", retryable: false })));
+  await say("/goal ship it");
+  await act(() => render(null, root));
+  await show();
+  expect(area().value).toBe("");
+  fail();
+  await flush();
+  expect(area().value).toBe("/goal ship it");
+  expect(receipts.draft(c, "c")).toBe("/goal ship it");
+  expect(root.textContent).toContain("The goal was not set");
+});

@@ -555,5 +555,11 @@ func (e *Engine) goalResumeRequest(ctx context.Context, id string) (goal string,
 	}
 	allowed = g != nil && g.ID == state.GoalID && g.Status == "active" && state.Suspended == "" && state.ResumeIntent.Generation == generation
 	allowed = allowed && !e.goalOutOfBudget(id, g, state)
+	if allowed {
+		// An earlier release records the request without its wake.
+		if err = e.writeContinual(ctx, continualKey("goal-wake", id), goalWake{GoalID: state.GoalID, ID: state.ResumeIntent.ID}); err != nil {
+			return "", nil, false, err
+		}
+	}
 	return state.GoalID, state.ResumeIntent, allowed, nil
 }
