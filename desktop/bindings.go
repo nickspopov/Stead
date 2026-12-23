@@ -22,6 +22,20 @@ func (a *App) Models() (Reply[localapi.ModelCatalog], error) {
 	return call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.ModelCatalog, error) { return c.Models(ctx) })
 }
 
+// ContextSizes lists the context sizes of the agent's models.
+func (a *App) ContextSizes(profile string) (Reply[localapi.ContextSizes], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ContextSizes, error) {
+		return c.ContextSizes(ctx)
+	})
+}
+
+// SetContextSize chooses a model's standard or maximum size for the agent.
+func (a *App) SetContextSize(profile, provider, model, size string) (Reply[localapi.ContextSizes], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ContextSizes, error) {
+		return c.SetContextSize(ctx, provider, model, size)
+	})
+}
+
 func (a *App) HostResources() (Reply[localapi.HostResources], error) {
 	return call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.HostResources, error) {
 		return c.HostResources(ctx)

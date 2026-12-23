@@ -1,6 +1,6 @@
 // Runs before the app module: preferences from the query and the fixture App.
 
-import type { BoundedText, CatalogModel, Profile } from "../src/bridge/types";
+import type { BoundedText, CatalogModel, ContextSize, Profile } from "../src/bridge/types";
 import { repo } from "./content";
 import { bt, generation, install, profileId } from "./fixture";
 import { hostResources, phases, type Phase } from "./host";
@@ -34,8 +34,12 @@ const capabilities = [
 
 const models: CatalogModel[] = [
   { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", context_window: 200_000, input: ["text", "image"], reasoning: true, thinking_levels: ["low", "medium", "high"] },
-  { provider: "openai-codex", id: "gpt-6-astra", name: "Astra 6", context_window: 400_000, input: ["text", "image"], reasoning: true, thinking_levels: ["medium", "high"] },
+  { provider: "openai-codex", id: "gpt-6-astra", name: "Astra 6", context_window: 272_000, input: ["text", "image"], reasoning: true, thinking_levels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
 ];
+const size: ContextSize = {
+  provider: "openai-codex", model: "gpt-6-astra", current: 272_000, standard: 272_000, maximum: 872_000, price_above: 272_000,
+  price_note: "Above 272k input tokens, API prices are 2× for input and 1.5× for output.",
+};
 
 const conv = (id: string) => daemon.conversations.get(id)!;
 const dropReminder = (id: string, reminder: string) => (conv(id).meta.reminders = conv(id).meta.reminders?.filter((r) => r.id !== reminder));
@@ -113,6 +117,8 @@ install(daemon, {
     limits: { max_body_bytes: 1 << 20, max_input_bytes: 256 << 10, max_page_rows: 50, max_text_bytes: 64 << 10, max_code_bytes: 16 << 10, max_timing_runs: 50, max_shell_tail_lines: 400, max_shell_tail_bytes: 64 << 10, max_memory_bytes: 256 << 10, max_work_agents: 200, max_event_bytes: 64 << 10 },
   }),
   Models: () => ({ models }),
+  ContextSizes: () => ({ models: [size] }),
+  SetContextSize: (_p, _provider: string, _model: string, choice: string) => ((size.current = choice === "maximum" ? size.maximum! : size.standard), { models: [size] }),
   Conversations: (p: string, origin: string, _limit: number, cursor: string) => {
     available(p);
     const conversations = [...daemon.conversations.values()].map((c) => ({ ...c.meta, attention: scenario.attention?.[p]?.[c.meta.id] ?? {} }))

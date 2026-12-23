@@ -172,6 +172,11 @@ export const Stop = (p: string, requestID: string, conversationID: string, expec
 export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Receipt", p, requestID);
 export const SetModel = (p: string, requestID: string, conversationID: string, provider: string, model: string, thinking: string) =>
   scoped<api.Receipt>("SetModel", p, requestID, conversationID, provider, model, thinking);
+/** ContextSizes lists the context sizes of the profile's models; it can take seconds when the daemon asks the provider. */
+export const ContextSizes = (p: string) => scoped<api.ContextSizes>("ContextSizes", p);
+/** SetContextSize chooses a model's size for every conversation of the profile from its next run; repeating it is harmless. */
+export const SetContextSize = (p: string, provider: string, model: string, size: "standard" | "maximum") =>
+  scoped<api.ContextSizes>("SetContextSize", p, provider, model, size);
 
 /** Resident reads the profile's Resident; null when it has none. */
 export const Resident = (p: string) => scoped<api.Resident | null>("Resident", p);

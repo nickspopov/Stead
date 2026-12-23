@@ -24,12 +24,12 @@ import (
 func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 	approved := []string{
 		"AnswerBoardAccess", "AppendVoice", "ArchiveProfile", "AttachHome", "Board", "BoardAction", "BoardData", "BoardFiles", "Boards", "CancelAgent", "CancelQueued", "CancelSignIn", "Chat", "ChatAfter", "ChatAround", "ChooseAttachments", "ChooseDirectory", "ChooseFiles", "ChooseHome",
-		"Content", "Context", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "ImportPins", "Info",
+		"Content", "Context", "ContextSizes", "Conversations", "CreateConversation", "CreateProfile", "History", "HistoryAfter", "Home", "HostResources", "ImportPins", "Info",
 		"JobControl", "Jobs", "Kernel", "KnownHomes", "MCPConnections", "MCPTools", "MemoryFile", "MemoryHistory", "MemorySearch", "MemoryStats", "MemoryTree", "MemoryVersion",
 		"Model", "Models", "NotificationStatus", "Occurrences", "OpenBoardURL", "OpenFile", "OpenSignIn", "OpenURL", "PinConversation", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
 		"ReadingChat", "Receipt", "ReminderDone", "ReminderKickOff", "ReminderSnooze", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
-		"Search", "Seen", "SetBoardState", "SetConversationBackground", "SetDefaultModel", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "SignIn", "Skill", "Skills", "Snapshot",
+		"Search", "Seen", "SetBoardState", "SetContextSize", "SetConversationBackground", "SetDefaultModel", "SetModel", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "SignIn", "Skill", "Skills", "Snapshot",
 		"StageClipboardFile", "StageDropped", "StartSignIn", "Stop", "Submit", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}
 	var bound []string

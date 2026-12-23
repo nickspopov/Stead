@@ -5,17 +5,18 @@
 // check and the profile default a quiet tag, each exactly once. ↑/↓ move the
 // highlight, Enter or a click applies; the Effort segment shows the levels of
 // the highlighted model as the catalog reports them, and a click on a level
-// applies it. Escape from anywhere and a click outside close the picker
+// applies it. A model with more than one context size has a Context row, which
+// sets the size for the whole agent. Escape from anywhere and a click outside close the picker
 // without a change; the outside click is consumed so it never lands on what
 // lies beneath. Focus returns to the composer draft.
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { CatalogModel, ModelSelection } from "../bridge/types";
+import type { ApiError, CatalogModel, ContextSize, ModelSelection } from "../bridge/types";
 import type { ProfileStore } from "../state/profile";
-import { Chip, Icon } from "../ui";
+import { Chip, Icon, Tooltip } from "../ui";
 import { filterModels, type Group } from "./fuzzy";
 import "../ui/picker.css";
-import { change, loadCatalog, outcomeOf, pendingSelection } from "./state";
+import { change, chooseContextSize, contextSizes, loadCatalog, loadContextSizes, outcomeOf, pendingSelection } from "./state";
 
 /** Closes the picker on screen: only one is open at a time (chip, ⌘⇧M or `/model`). */
 let closeOpen: (() => void) | null = null;
@@ -111,6 +112,106 @@ export function plan(model: CatalogModel, draft: string, currentEffort: string):
   return { thinking: want };
 }
 
+export const contextScope = "For all conversations of this agent with this model, from the next run.";
+export const effortScope = "For this conversation, from the next run.";
+export const newScope = "For the conversation your first message creates.";
+
+/** sizesOf are the segments of the Context row, smallest first; a hand-made size stands between or beside the two. */
+export function sizesOf(size: ContextSize): number[] {
+  return [...new Set([size.standard, size.current, size.maximum!])].sort((a, b) => a - b);
+}
+
+/**
+ * ContextRow chooses the context size of one model. Unlike the effort it
+ * belongs to the agent, not to the conversation, so it applies at once and
+ * leaves the picker open. The price line shows while the chosen size reaches a
+ * higher price; a press on it shows the factors, which a phone has no tooltip for.
+ */
+function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSize; row: { current: HTMLDivElement | null } }) {
+  const id = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [exact, setExact] = useState(false);
+  const sizes = sizesOf(size);
+
+  async function choose(tokens: number) {
+    if (busy || tokens === size.current) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await chooseContextSize(store, size.provider, size.model, tokens === size.maximum ? "maximum" : "standard");
+    } catch (err) {
+      setError((err as ApiError).message);
+      void loadContextSizes(store); // the answer may have been lost, not the change
+    }
+    setBusy(false);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    const buttons = [...(row.current?.querySelectorAll<HTMLElement>("[role=radio]") ?? [])];
+    if (step && buttons.length) {
+      e.preventDefault();
+      buttons[(buttons.indexOf(document.activeElement as HTMLElement) + step + buttons.length) % buttons.length].focus();
+    }
+  }
+
+  const price = !!size.price_above && size.current > size.price_above;
+  return (
+    <div ref={row} class="picker-set" aria-busy={busy}>
+      <span class="picker-label" id={`${id}-context`}>
+        Context
+      </span>
+      <div class="picker-control">
+        <div class="seg" role="radiogroup" aria-labelledby={`${id}-context`} aria-description={[contextScope, size.price_note].filter(Boolean).join(" ")} onKeyDown={onKey}>
+          {sizes.map((tokens) => (
+            <button
+              type="button"
+              role="radio"
+              key={tokens}
+              aria-checked={tokens === size.current}
+              tabIndex={tokens === size.current ? 0 : -1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void choose(tokens)}
+            >
+              <span class="t1">{contextLabel(tokens)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <Scope text={contextScope}>all conversations</Scope>
+      {price && (
+        <div class="picker-price">
+          <Tooltip text={exact ? "" : size.price_note!}>
+            <button type="button" aria-expanded={exact} onMouseDown={(e) => e.preventDefault()} onClick={() => setExact(!exact)}>
+              API costs more above {contextLabel(size.price_above!)}.
+            </button>
+          </Tooltip>
+          {exact && <p>{size.price_note}</p>}
+        </div>
+      )}
+      {error && (
+        <p class="picker-price err" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Scope names whom a row's setting is for; the tooltip says it in full. */
+function Scope({ text, children }: { text: string; children: string }) {
+  return (
+    <span class="picker-scope">
+      <Tooltip text={text}>
+        <span>{children}</span>
+      </Tooltip>
+    </span>
+  );
+}
+
 /** The composer draft the picker returns focus to, if any. */
 const draftOf = (el: Element | null) => el?.closest(".composer")?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
 
@@ -170,6 +271,7 @@ export function Picker(props: PickerProps) {
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const segment = useRef<HTMLDivElement>(null);
+  const context = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const draft = useRef<HTMLTextAreaElement | null>(null);
   const open = useRef(true);
@@ -241,6 +343,9 @@ export function Picker(props: PickerProps) {
   useEffect(() => {
     loadCatalog().then(setCatalog, (err) => setCatalogError(`Model catalog unavailable: ${err.message ?? err}`));
   }, []);
+  useEffect(() => void loadContextSizes(store), [store]);
+  const sizes = contextSizes(store).value;
+  const sizeOf = (m: CatalogModel | undefined) => sizes.find((s) => s.provider === m?.provider && s.model === m.id);
   const loaded = catalog.length > 0 || catalogError !== "";
 
   const groups = useMemo(() => withCurrent(filterModels(catalog, query), catalog, current, query), [catalog, query, current.provider, current.model]);
@@ -253,6 +358,7 @@ export function Picker(props: PickerProps) {
   const kind = effortOf(chosen);
   const levels = kind.kind === "levels" ? kind.levels : [];
   const checked = levels.includes(effort) ? effort : "";
+  const size = sizeOf(chosen);
 
   useEffect(() => {
     if (!open.current) {
@@ -332,12 +438,12 @@ export function Picker(props: PickerProps) {
     }
   }
 
-  // Tab cycles between the search field and the effort control.
+  // Tab cycles between the search field, the effort control and the context size.
   function onKey(e: KeyboardEvent) {
     if (e.key !== "Tab" || !root.current) {
       return;
     }
-    const stops = [search.current, segment.current?.querySelector<HTMLElement>("[tabindex='0'], input")].filter((x): x is HTMLElement => !!x);
+    const stops = [search.current, segment.current?.querySelector<HTMLElement>("[tabindex='0'], input"), ...(context.current?.querySelectorAll<HTMLElement>("[tabindex='0'], .picker-price button") ?? [])].filter((x): x is HTMLElement => !!x);
     const at = stops.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
@@ -348,6 +454,7 @@ export function Picker(props: PickerProps) {
   const renderRow = (m: CatalogModel) => {
     const i = row++;
     const isCurrent = same(current, m);
+    const window = sizeOf(m)?.current ?? m.context_window;
     return (
       <li
         key={`${m.provider}/${m.id}`}
@@ -368,9 +475,9 @@ export function Picker(props: PickerProps) {
         <span class="picker-name">{m.name}</span>
         {m.name !== m.id && <span class="picker-id">{m.id}</span>}
         {isDefault(m) && <span class="picker-tag">Default</span>}
-        {m.context_window > 0 && (
-          <span class="picker-context" aria-label={`${contextLabel(m.context_window)} context`}>
-            {contextLabel(m.context_window)}
+        {window > 0 && (
+          <span class="picker-context" aria-label={`${contextLabel(window)} context`}>
+            {contextLabel(window)}
           </span>
         )}
       </li>
@@ -417,47 +524,51 @@ export function Picker(props: PickerProps) {
       {!loaded && <p class="picker-empty">Loading models…</p>}
       {loaded && entries.length === 0 && <p class="picker-empty">{query.trim() ? "No matching models" : "No models"}</p>}
       {catalogError && <p class="picker-note">{catalogError}</p>}
-      <div class="picker-thinking" ref={segment}>
+      <div class="picker-set picker-thinking" ref={segment}>
         <span class="picker-label" id={`${id}-effort`}>
           Effort
         </span>
-        {kind.kind === "levels" ? (
-          <div class="seg" role="radiogroup" aria-labelledby={`${id}-effort`} onKeyDown={onSegmentKey}>
-            {levels.map((l) => (
-              <button
-                type="button"
-                role="radio"
-                data-level={l}
-                aria-checked={l === checked}
-                tabIndex={l === checked || (!checked && l === levels[0]) ? 0 : -1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setEffort(l);
-                  void apply(chosen, l);
-                }}
-              >
-                <span class="t1">{l}</span>
-              </button>
-            ))}
-          </div>
-        ) : kind.kind === "none" ? (
-          <span class="picker-muted">{chosen ? "Not adjustable for this model" : ""}</span>
-        ) : (
-          <input
-            class="picker-effort-input"
-            aria-labelledby={`${id}-effort`}
-            placeholder={currentEffort ? `Keep ${currentEffort}` : "Provider default"}
-            spellcheck={false}
-            autocomplete="off"
-            value={effort}
-            onInput={(e) => {
-              setEffort(e.currentTarget.value);
-              setNote("");
-            }}
-            onKeyDown={onSegmentKey}
-          />
-        )}
+        <div class="picker-control">
+          {kind.kind === "levels" ? (
+            <div class="seg" role="radiogroup" aria-labelledby={`${id}-effort`} onKeyDown={onSegmentKey}>
+              {levels.map((l) => (
+                <button
+                  type="button"
+                  role="radio"
+                  data-level={l}
+                  aria-checked={l === checked}
+                  tabIndex={l === checked || (!checked && l === levels[0]) ? 0 : -1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setEffort(l);
+                    void apply(chosen, l);
+                  }}
+                >
+                  <span class="t1">{l}</span>
+                </button>
+              ))}
+            </div>
+          ) : kind.kind === "none" ? (
+            <span class="picker-muted">{chosen ? "Not adjustable for this model" : ""}</span>
+          ) : (
+            <input
+              class="picker-effort-input"
+              aria-labelledby={`${id}-effort`}
+              placeholder={currentEffort ? `Keep ${currentEffort}` : "Provider default"}
+              spellcheck={false}
+              autocomplete="off"
+              value={effort}
+              onInput={(e) => {
+                setEffort(e.currentTarget.value);
+                setNote("");
+              }}
+              onKeyDown={onSegmentKey}
+            />
+          )}
+        </div>
+        {chosen && kind.kind !== "none" && <Scope text={props.onChoose ? newScope : effortScope}>{props.onChoose ? "new conversation" : "this conversation"}</Scope>}
       </div>
+      {size?.maximum && <ContextRow key={`${size.provider}/${size.model}`} store={store} size={size} row={context} />}
       {busy && (
         <p class="picker-note" role="status">
           {`Changing to ${live!.selection.model}${live!.selection.thinking ? ` · ${live!.selection.thinking}` : ""}…`}
@@ -468,7 +579,7 @@ export function Picker(props: PickerProps) {
           {message}
         </p>
       )}
-      {!props.onChoose && <p class="picker-footer">{footer}</p>}
+      {!props.onChoose && !size?.maximum && <p class="picker-footer">{footer}</p>}
     </div>
   );
 }

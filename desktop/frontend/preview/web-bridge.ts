@@ -35,6 +35,8 @@ const routes: [string, string, Args][] = [
   ["POST /pins/import", "ImportPins", ([p], _q, body) => [p, JSON.parse(body).conversation_ids]],
   ["POST /conversations/:c/seen", "Seen", ([p, c], _q, body) => [p, c, JSON.parse(body)]],
   ["POST /conversations/:c/attachments", "StageClipboardFile", ([p, c], _q, body) => [p, c, "file", "image/png", body]],
+  ["GET /models/context", "ContextSizes", ([p]) => [p]],
+  ["POST /models/context", "SetContextSize", ([p], _q, body) => [p, ...((j) => [j.provider, j.model, j.size])(JSON.parse(body))]],
   ["GET /jobs", "Jobs", ([p]) => [p]],
   ["GET /jobs/:j/occurrences", "Occurrences", ([p, j]) => [p, j]],
   ["GET /work", "ProfileWork", ([p]) => [p]],

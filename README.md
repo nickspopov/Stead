@@ -351,6 +351,8 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
+**Context size.** Some models have a standard and a larger maximum context, for example 272k and 872k. Choose in the model picker under **Context** or with `stead model context MODEL standard|maximum`. The choice is for all conversations of the agent with this model, from their next run; `config.json` keeps it in `contextMax`. The provider publishes the maximum, and Stead asks for it with your ChatGPT sign-in; other providers have one size per model. When you go back to a smaller size, a conversation that no longer fits is compacted at its next run. A Resident still keeps to its own context budget; on a size below that budget it keeps at most half of the model's limit verbatim. A size of your own goes into `contextWindows` in `config.json` (`{"provider/model": tokens}`, read at start); it wins over the choice and Stead does not check it.
+
 **Environment overrides** (for isolated test roots; neither reaches the Python kernel):
 
 | Variable | Effect |

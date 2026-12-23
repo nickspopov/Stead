@@ -7,9 +7,9 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adopt } from "../src/bridge/events";
-import type { CatalogModel, Envelope, ModelSelection } from "../src/bridge/types";
+import type { CatalogModel, ContextSize, Envelope, ModelSelection } from "../src/bridge/types";
 import { filterModels } from "../src/picker/fuzzy";
-import { contextLabel, footer, ModelChips, Picker } from "../src/picker/picker";
+import { contextLabel, contextScope, footer, ModelChips, Picker } from "../src/picker/picker";
 import { change, outcomeOf, pendingSelection, resetPicker } from "../src/picker/state";
 import { profileStore } from "../src/state/profile";
 
@@ -25,7 +25,10 @@ const profileDefault: ModelSelection = { provider: "openai-codex", model: "gpt-6
 
 const handlers: ((e: Envelope) => void)[] = [];
 const setModel = vi.fn();
+const getSizes = vi.fn();
+const setSize = vi.fn();
 let root: HTMLElement;
+const sizes = (...list: ContextSize[]) => Promise.resolve({ generation: 1, profile_id: "default", data: { models: list } });
 
 beforeEach(() => {
   handlers.length = 0;
@@ -33,12 +36,17 @@ beforeEach(() => {
   setModel.mockImplementation((_p, rid: string, conv: string) =>
     Promise.resolve({ generation: 1, profile_id: "default", data: { request_id: rid, command_id: "c", type: "model.set", conversation_id: conv, status: "settled" } }),
   );
+  getSizes.mockReset();
+  getSizes.mockImplementation(() => sizes());
+  setSize.mockReset();
   window.runtime = { EventsOn: (_name, fn) => (handlers.push(fn), () => handlers.splice(handlers.indexOf(fn), 1)) };
   window.go = {
     main: {
       App: {
         Models: () => Promise.resolve({ generation: 1, profile_id: "", data: { models } }),
         SetModel: setModel,
+        ContextSizes: getSizes,
+        SetContextSize: setSize,
       },
     },
   };
@@ -591,4 +599,128 @@ test("an unknown outcome is labelled unconfirmed, not as a failure", async () =>
   await key(search(), "Enter");
   expect(setModel.mock.calls[0][1]).toBe("r1"); // the retry of that same change reuses its id
   expect(outcomeOf(profileStore("default"), "c1").value).toBeNull();
+});
+
+const astra = (over: Partial<ContextSize> = {}): ContextSize => ({ provider: "openai-codex", model: "gpt-6-astra", current: 400_000, standard: 400_000, maximum: 872_000, price_above: 400_000, price_note: "Twice the price above 400k.", ...over });
+const onAstra: ModelSelection = { provider: "openai-codex", model: "gpt-6-astra", thinking: "medium" };
+const sizeRow = () => root.querySelector<HTMLElement>(".picker-set:not(.picker-thinking)");
+const segments = () => Array.from(sizeRow()!.querySelectorAll<HTMLButtonElement>("[role=radio]"));
+const labels = () => segments().map((b) => `${b.textContent}${b.getAttribute("aria-checked") === "true" ? "*" : ""}`);
+const rowLabel = (id: string) => options().find((o) => o.textContent!.includes(id))!.querySelector(".picker-context")!.textContent;
+
+const scopes = () => Array.from(root.querySelectorAll(".picker-scope")).map((n) => n.textContent);
+const price = () => sizeRow()!.querySelector<HTMLButtonElement>(".picker-price button");
+
+test("a model with two context sizes has a Context row; each row names its scope; other models have none", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  await mount();
+  await open("model");
+  expect(sizeRow()).toBeNull();
+  expect(root.querySelector(".picker-footer")!.textContent).toBe(footer);
+  await type(search(), "astra");
+  expect(labels()).toEqual(["400k*", "872k"]);
+  expect(scopes()).toEqual(["this conversation", "all conversations"]);
+  expect(sizeRow()!.querySelector("[role=radiogroup]")!.getAttribute("aria-description")).toBe(`${contextScope} Twice the price above 400k.`);
+  expect(root.querySelector(".picker-footer")).toBeNull();
+  expect(getSizes).toHaveBeenCalledExactlyOnceWith("default");
+});
+
+test("a click sets the size for the agent, leaves the picker open and the conversation's model alone", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation((_p, _provider, _model, size: string) => sizes(astra({ current: size === "maximum" ? 872_000 : 400_000 })));
+  await mount(onAstra);
+  await open("model");
+  await act(() => segments()[1].click());
+  await flush();
+  expect(setSize.mock.calls).toEqual([["default", "openai-codex", "gpt-6-astra", "maximum"]]);
+  expect(labels()).toEqual(["400k", "872k*"]);
+  expect(rowLabel("gpt-6-astra")).toBe("872k");
+  await act(() => segments()[1].click()); // already chosen
+  await act(() => segments()[0].click());
+  await flush();
+  expect(setSize.mock.calls.map((c) => c[3])).toEqual(["maximum", "standard"]);
+  expect(labels()).toEqual(["400k*", "872k"]);
+  expect(setModel).not.toHaveBeenCalled();
+  expect(picker()).not.toBeNull();
+});
+
+test("the price line shows only while the chosen size reaches the higher price; a press shows the factors", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => sizes(astra({ current: 872_000 })));
+  await mount(onAstra);
+  await open("model");
+  expect(price()).toBeNull();
+  await act(() => segments()[1].click());
+  await flush();
+  expect(price()!.textContent).toBe("API costs more above 400k.");
+  expect(sizeRow()!.textContent).not.toContain("Twice");
+  await act(() => price()!.click());
+  expect(price()!.getAttribute("aria-expanded")).toBe("true");
+  expect(sizeRow()!.querySelector(".picker-price p")!.textContent).toBe("Twice the price above 400k.");
+  // Tab reaches it after the sizes.
+  segments()[1].focus();
+  await key(document.activeElement!, "Tab");
+  expect(document.activeElement).toBe(price());
+  await key(price()!, "Tab");
+  expect(document.activeElement).toBe(search());
+});
+
+test("a standard size above the price step shows the price line at once", async () => {
+  getSizes.mockImplementation(() => sizes(astra({ price_above: 272_000 })));
+  await mount(onAstra);
+  await open("model");
+  expect(labels()).toEqual(["400k*", "872k"]);
+  expect(price()!.textContent).toBe("API costs more above 272k.");
+});
+
+test("before a conversation exists the effort is for the new one", async () => {
+  await act(() => {
+    render(<Picker store={profileStore("default")} conversationID="" current={onAstra} profileDefault={profileDefault} onChoose={() => {}} onClose={() => {}} />, root);
+  });
+  await flush();
+  expect(scopes()).toEqual(["new conversation"]);
+});
+
+test("the Context row by keyboard: Tab reaches it, arrows move the focus without a change", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  await mount(onAstra);
+  await open("model");
+  await key(search(), "Tab");
+  await key(document.activeElement!, "Tab");
+  expect(document.activeElement!.textContent).toBe("400k");
+  await key(document.activeElement!, "ArrowRight");
+  expect(document.activeElement!.textContent).toBe("872k");
+  await key(document.activeElement!, "Tab");
+  expect(document.activeElement).toBe(search());
+  expect(setSize).not.toHaveBeenCalled();
+});
+
+test("a hand-made size is shown as it is; without a known maximum it has no row", async () => {
+  getSizes.mockImplementation(() => sizes(astra({ current: 600_000 }), { provider: "fake", model: "think", current: 20_000, standard: 32_000 }));
+  await mount(onAstra);
+  await open("model");
+  expect(labels()).toEqual(["400k", "600k*", "872k"]);
+  expect(rowLabel("think")).toBe("20k");
+  await type(search(), "think");
+  expect(sizeRow()).toBeNull();
+});
+
+test("a refused size keeps the old one and says why; sizes that cannot be read leave the picker as it was", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => Promise.reject(JSON.stringify({ code: "internal", message: "disk full", retryable: false })));
+  await mount(onAstra);
+  await open("model");
+  await act(() => segments()[1].click());
+  await flush();
+  expect(alert()).toBe("disk full");
+  expect(labels()).toEqual(["400k*", "872k"]);
+  expect(getSizes).toHaveBeenCalledTimes(2);
+  await key(search(), "Escape");
+
+  resetPicker();
+  getSizes.mockImplementation(() => Promise.reject(JSON.stringify({ code: "not_found", message: "unknown route", retryable: false })));
+  await open("model");
+  expect(sizeRow()).toBeNull();
+  expect(alert()).toBeUndefined();
+  expect(names()).toHaveLength(models.length);
 });

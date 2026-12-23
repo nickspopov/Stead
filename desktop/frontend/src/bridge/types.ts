@@ -880,6 +880,24 @@ export interface CatalogModel {
   thinking_levels?: string[];
 }
 
+/** ContextSize is a model's context size for one agent, in tokens; CLI providers' models have none. */
+export interface ContextSize {
+  provider: string;
+  model: string;
+  /** The size from the next run; neither standard nor maximum when config.json sets it by hand. */
+  current: number;
+  standard: number;
+  /** Absent when no larger size is known: no choice. */
+  maximum?: number;
+  /** Requests with more input tokens cost more at API prices; price_note says how much. */
+  price_above?: number;
+  price_note?: string;
+}
+
+export interface ContextSizes {
+  models: ContextSize[];
+}
+
 export interface ModelCatalog {
   models: CatalogModel[];
 }

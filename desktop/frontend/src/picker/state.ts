@@ -5,7 +5,7 @@
 
 import { signal, type Signal } from "@preact/signals";
 import { generation, onUpdate } from "../bridge/events";
-import type { ApiError, CatalogModel, Envelope, ModelSelection } from "../bridge/types";
+import type { ApiError, CatalogModel, ContextSize, Envelope, ModelSelection } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { keepRequestID, settle } from "../composer/receipts";
 import { isCurrent, targets, type ProfileStore } from "../state/profile";
@@ -28,6 +28,43 @@ export function loadCatalog(): Promise<CatalogModel[]> {
     });
   }
   return catalog.models;
+}
+
+const sizes = new Map<ProfileStore, Signal<ContextSize[]>>();
+
+/** contextSizes are the context sizes of the profile's models, as last read; empty before loadContextSizes. */
+export function contextSizes(store: ProfileStore): Signal<ContextSize[]> {
+  for (const s of sizes.keys()) {
+    if (!isCurrent(s)) {
+      sizes.delete(s);
+    }
+  }
+  let value = sizes.get(store);
+  if (!value) {
+    value = signal([]);
+    sizes.set(store, value);
+  }
+  return value;
+}
+
+let sizesRead = 0;
+
+/** loadContextSizes reads them again; a failure keeps the last ones, because the picker works without them. */
+export async function loadContextSizes(store: ProfileStore): Promise<void> {
+  const read = ++sizesRead;
+  const result = await bridge.ContextSizes(store.profileId).catch(() => null);
+  if (result && read === sizesRead) {
+    contextSizes(store).value = result.models;
+  }
+}
+
+/** chooseContextSize sets a model's size for the whole agent; it throws the ApiError of a refusal. */
+export async function chooseContextSize(store: ProfileStore, provider: string, model: string, size: "standard" | "maximum"): Promise<void> {
+  const change = ++sizesRead; // a read that started before must not undo what this answers
+  const result = await bridge.SetContextSize(store.profileId, provider, model, size);
+  if (change === sizesRead) {
+    contextSizes(store).value = result.models;
+  }
 }
 
 type ByConversation<T> = Map<ProfileStore, Map<string, T>>;
@@ -151,6 +188,7 @@ function watch() {
 /** resetPicker drops the catalog, pending selections and the event subscription (tests). */
 export function resetPicker(): void {
   catalog = null;
+  sizes.clear();
   pending.clear();
   outcomes.clear();
   sequence.clear();
