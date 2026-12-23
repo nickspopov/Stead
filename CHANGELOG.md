@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.2.34-alpha
+
+### Changes by default
+
+- The limit for starting a subagent (`maxAgents`, 1000 by default) counts only subagents that are working or waiting for their commands or children, no longer every subagent ever started.
+
+### Fixed
+
+- A refused subagent start, for example at the depth or count limit, left an empty conversation in the list of conversations.
+- A reflection subagent whose record could not be written, or was lost in a crash right after its start, ran as an ordinary subagent: its memory changes were not limited and its report woke the conversation. It is now recorded before it starts.
+- Deleting a subagent with an active goal while a finished reflection was being cleaned up could block both for good, and then no conversation of the agent could finish a turn.
+- An agent that had started 1000 subagents in its lifetime, reflections included, could start no more: "maximum agent count reached".
+
+## v0.2.33-alpha
+
+### Changes by default
+
+- With a ChatGPT sign-in, each agent asks the ChatGPT service for its model list at start and once a day. This is no model request, and a failure changes no run.
+- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
+- The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
+- Local API: `GET /v1/models` has the standard context sizes, no longer those of the default agent.
 
 ### Added
 
@@ -8,22 +28,13 @@
 - The maximum comes from the provider, not from a list in Stead: with a ChatGPT sign-in, each agent asks the service for its model list at start, once a day, and when the picker opens and the last answer is older than an hour. This is no model request, and a run never waits for it. A chosen maximum follows the provider when it changes; an answer without a usable size changes nothing.
 - `stead model context MODEL [standard|maximum]` shows or changes the same choice for a running agent.
 - `contextWindows` in `config.json` works as before and is shown in the picker as it is. Choosing a size in the picker replaces it.
-- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`, with the sizes of one agent. `GET /v1/models` now has the standard sizes, no longer those of the default agent.
-
-### Changed
-
-- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
-- The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
+- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`, with the sizes of one agent.
 
 ### Fixed
 
 - On the start screen the model picker could reach below the window and hide its settings.
 - The model picker, the agent's list of models and `stead model list` showed the default agent's context sizes for every agent of a host.
 - A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When nothing else fits, the recent window now takes at most half of the model's limit. A Resident whose context fits is not changed, and the settings stay as they are.
-- A refused subagent start, for example at the depth or count limit, left an empty conversation in the list of conversations.
-- A reflection subagent whose record could not be written, or was lost in a crash right after its start, ran as an ordinary subagent: its memory changes were not limited and its report woke the conversation. It is now recorded before it starts.
-- Deleting a subagent with an active goal while a finished reflection was being cleaned up could block both for good, and then no conversation of the agent could finish a turn.
-- An agent that had started 1000 subagents in its lifetime, reflections included, could start no more: "maximum agent count reached". The limit for starting one (`maxAgents`, 1000 by default) now counts only subagents that are working or waiting for their commands or children.
 
 ## v0.2.32-alpha
 
