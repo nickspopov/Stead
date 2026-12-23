@@ -289,8 +289,10 @@ func clipText(text string, limit int) string {
 	return strings.ToValidUTF8(text[:limit], "")
 }
 
-// startReflection spawns the reflector child; the caller holds reflectMu, so the
-// spawn and the run record form one critical section for the reflector fence.
+// startReflection records the reflector child and then spawns it, so the child
+// is fenced from its first step, whatever fails in between. A crash before the
+// admission leaves a run without a child, which reconcileReflection settles.
+// The caller holds reflectMu.
 func (e *Engine) startReflection(ctx context.Context, id string, settings ReflectionSettings, cursor reflectionCursor, compactionNS, through int64) (reflectionRun, error) {
 	slices, err := e.reflectionSlices(ctx, id, cursor.ThroughID, through)
 	if err != nil {
@@ -334,15 +336,39 @@ func (e *Engine) startReflection(ctx context.Context, id string, settings Reflec
 	}
 	brief := fmt.Sprintf(reflectionBrief, id, shortID(id))
 	brief += "\n\n" + strings.Join(header, "\n") + "\n\nTranscript (JSON lines {id, role, text}):\n" + strings.Join(slices[0].Lines, "\n")
-	child, err := e.Tasks.SpawnWithOptions(ctx, id, "reflection-"+run.ID[:8], labelled(taskFromParentLabel, brief), tasks.AgentOptions{Model: settings.Model, Thinking: settings.Thinking, Memory: "full"})
+	if run.Child, err = newConversationID(); err != nil {
+		return reflectionRun{}, err
+	}
+	if err = e.recordReflector(ctx, run); err != nil {
+		return reflectionRun{}, err
+	}
+	if _, err = e.Tasks.SpawnWithOptions(ctx, id, "reflection-"+run.ID[:8], labelled(taskFromParentLabel, brief), tasks.AgentOptions{ID: run.Child, Model: settings.Model, Thinking: settings.Thinking, Memory: "full"}); err != nil {
+		return reflectionRun{}, errors.Join(err, e.dropUnadmittedReflector(ctx, run))
+	}
+	return run, nil
+}
+
+// recordReflector writes the active run and the mark of its child together.
+func (e *Engine) recordReflector(ctx context.Context, run reflectionRun) error {
+	raw, err := json.Marshal(run)
 	if err != nil {
-		return reflectionRun{}, err
+		return err
 	}
-	run.Child = child.ID
-	if err = e.writeContinual(ctx, reflectionChildKey+child.ID, run); err != nil {
-		return reflectionRun{}, err
+	return e.Store.PutStates(ctx, map[string]json.RawMessage{reflectionChildKey + run.Child: raw, reflectionRunKey: raw})
+}
+
+// dropUnadmittedReflector forgets a run whose spawn failed. A child that was
+// admitted all the same keeps its record and is settled like any other.
+func (e *Engine) dropUnadmittedReflector(ctx context.Context, run reflectionRun) error {
+	ctx = context.WithoutCancel(ctx)
+	if _, admitted, err := e.Tasks.Parent(ctx, run.Child); err != nil || admitted {
+		return err
 	}
-	return run, e.writeContinual(ctx, reflectionRunKey, run)
+	if err := e.clearReflection(ctx); err != nil {
+		return err
+	}
+	_, err := e.Store.DeleteStatePrefix(ctx, reflectionChildKey+run.Child)
+	return err
 }
 
 // reflectionSignalMethods are the calls recordMemorySignal stores as host events.

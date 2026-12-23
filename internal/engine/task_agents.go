@@ -217,9 +217,11 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	if err != nil {
 		return "", tasks.AgentOptions{}, err
 	}
-	conversation, err := newConversationID()
-	if err != nil {
-		return "", tasks.AgentOptions{}, err
+	conversation := options.ID
+	if conversation == "" {
+		if conversation, err = newConversationID(); err != nil {
+			return "", tasks.AgentOptions{}, err
+		}
 	}
 	if err = e.Store.CreateConversationWithState(ctx, conversation, "model/"+conversation, data, false); err != nil {
 		return "", tasks.AgentOptions{}, err

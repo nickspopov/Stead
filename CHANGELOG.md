@@ -21,6 +21,7 @@
 - The model picker, the agent's list of models and `stead model list` showed the default agent's context sizes for every agent of a host.
 - A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When nothing else fits, the recent window now takes at most half of the model's limit. A Resident whose context fits is not changed, and the settings stay as they are.
 - A subagent start that was refused, for example by the depth or count limit, or that failed left an empty conversation in the list.
+- A reflection subagent whose record could not be written, or was lost in a crash right after its start, ran as an ordinary subagent: its memory changes were not limited and its report woke the conversation. It is now recorded before it starts.
 
 ## v0.2.32-alpha
 

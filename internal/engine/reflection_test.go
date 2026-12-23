@@ -25,6 +25,7 @@ type reflectionFixture struct {
 	e         *Engine
 	root      string
 	memoryDir string
+	statePath string
 	mu        sync.Mutex
 	reflector func(context.Context, provider.Request) (provider.Result, error)
 	briefs    []string
@@ -32,8 +33,8 @@ type reflectionFixture struct {
 
 func newReflectionFixture(t *testing.T) *reflectionFixture {
 	t.Helper()
-	f := &reflectionFixture{t: t}
-	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	f := &reflectionFixture{t: t, statePath: filepath.Join(t.TempDir(), "state.sqlite")}
+	db, err := store.Open(f.statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,5 +863,116 @@ func TestReflectionReconcilerContinuesChain(t *testing.T) {
 				t.Fatalf("chain did not stop at its high water: briefs=%d cursor %+v", briefs(), f.cursor())
 			}
 		})
+	}
+}
+
+// The reflector is recorded before it can run: a crash right after its
+// admission leaves a child that is known as the reflector.
+func TestReflectorIsRecordedBeforeItsAdmission(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	f.turn("first")
+	f.compacted()
+	var run, recorded reflectionRun
+	f.e.ValidateModel = func(context.Context, string, string, string) error {
+		return errors.Join(f.e.readContinual(ctx, reflectionRunKey, &run), f.e.readContinual(ctx, reflectionChildKey+run.Child, &recorded))
+	}
+	f.turn("second")
+	children := f.children()
+	if len(children) != 1 || run.Child != children[0].ID || run.Status != "running" || recorded != run {
+		t.Fatalf("before the admission: run %+v, record %+v; children %+v", run, recorded, children)
+	}
+	f.settled("no-op")
+	f.childrenDeleted()
+}
+
+func TestReflectionWithoutRecordStartsNoChild(t *testing.T) {
+	for _, key := range []string{reflectionChildKey + "%", reflectionRunKey} {
+		t.Run(key, func(t *testing.T) {
+			f := newReflectionFixture(t)
+			f.turn("first")
+			f.compacted()
+			allow := refuseState(t, f.statePath, key)
+			f.turn("second")
+			latest, _, err := f.e.Store.LatestRun(context.Background(), f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.quiet()
+			if children := f.children(); len(children) != 0 {
+				t.Errorf("unrecorded reflector %+v", children)
+			}
+			f.notWoken(latest)
+			allow()
+			f.turn("third")
+			f.settled("no-op")
+		})
+	}
+}
+
+// A refused reflector leaves no record, no backoff and a cursor that did not
+// move: the next turn end starts it again.
+func TestRefusedReflectorLeavesNoRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	f.turn("first")
+	f.turn("news")
+	before := f.cursor()
+	f.compacted()
+	validate := f.e.ValidateModel
+	f.e.ValidateModel = func(context.Context, string, string, string) error { return errors.New("model refused") }
+	if _, err := f.call(f.root, "reflection.run", map[string]any{}); err == nil || !strings.Contains(err.Error(), "model refused") {
+		t.Fatalf("reflection.run: %v", err)
+	}
+	if run, active := f.run(); active || f.cursor() != before || len(f.children()) != 0 {
+		t.Fatalf("run %+v, cursor %+v -> %+v", run, before, f.cursor())
+	}
+	if n, err := f.e.Store.DeleteStatePrefix(ctx, reflectionChildKey); err != nil || n != 0 {
+		t.Fatalf("%d reflector records left %v", n, err)
+	}
+	f.e.ValidateModel = validate
+	f.turn("second")
+	f.settled("no-op")
+}
+
+// After a crash between the record and the admission the run has no child; the
+// next reconciliation ends it and frees the slot.
+func TestReflectionRecordedWithoutChildIsSettled(t *testing.T) {
+	f := newReflectionFixture(t)
+	f.turn("first")
+	if err := f.e.writeContinual(context.Background(), reflectionRunKey, reflectionRun{ID: "crashed", Conversation: f.root, Child: "never-admitted", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.call(f.root, "reflection.settings", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if run, active := f.run(); active || f.cursor().LastStatus != "failed: child missing" {
+		t.Fatalf("run %+v, cursor %+v", run, f.cursor())
+	}
+	f.turn("second")
+	if _, err := f.call(f.root, "reflection.run", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	f.settled("no-op")
+}
+
+// A spawn can report an error although the child was admitted, for example
+// from its commit: such a reflector keeps its record.
+func TestAdmittedReflectorKeepsItsRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	child, err := f.e.Tasks.Spawn(ctx, f.root, "admitted", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := reflectionRun{ID: "kept", Conversation: f.root, Child: child.ID, Status: "running"}
+	if err = f.e.recordReflector(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.e.dropUnadmittedReflector(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, reflector, err := f.e.reflectorRun(ctx, child.ID); err != nil || !reflector || got != run {
+		t.Fatalf("run %+v %v %v", got, reflector, err)
 	}
 }

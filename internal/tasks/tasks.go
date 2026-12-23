@@ -102,6 +102,9 @@ type Agent struct {
 }
 
 type AgentOptions struct {
+	// ID is the child's conversation when the host recorded it before the
+	// spawn; empty means a new one.
+	ID               string `json:"-"`
 	Provider         string `json:"provider,omitempty"`
 	Model            string `json:"model"`
 	Thinking         string `json:"thinking"`
@@ -494,7 +497,7 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	var conv string
 	if engine, ok := s.cfg.Engine.(AgentEngine); ok {
 		conv, options, err = engine.StartAgentConversation(ctx, parentID, options)
-	} else if options.Provider != "" || options.Model != "" || options.Thinking != "" || options.WorkingDirectory != "" || options.Memory != "" {
+	} else if options.ID != "" || options.Provider != "" || options.Model != "" || options.Thinking != "" || options.WorkingDirectory != "" || options.Memory != "" {
 		return Agent{}, errors.New("tasks: engine does not support agent model selection")
 	} else {
 		conv, err = s.cfg.Engine.StartConversation(ctx)
