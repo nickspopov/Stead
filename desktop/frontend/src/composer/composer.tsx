@@ -304,25 +304,26 @@ export function Composer(props: ComposerProps) {
       el.focus();
     },
     confirmed: (s) => receipts.dismiss(c, id, s.requestID),
-    verify: (s) =>
+    verify: (s) => {
+      // s is the message as this question left it: any change since, a later question or a new attempt, makes the answer out of date.
+      const latest = () => sentFor(key).includes(s);
       void lookup(s.requestID).then(
         (r) => {
-          const current = sentFor(key).find((m) => m.requestID === s.requestID);
           if (settled(r.work_status)) {
             receipts.dismiss(c, id, s.requestID);
             drop(key, s.requestID);
-          } else if (current?.past && current.verified === s.verified) { // else a later question is open
-            upsert(key, { ...current, begun: r.work_status === "running" });
+          } else if (s.past && latest()) {
+            upsert(key, { ...s, begun: r.work_status === "running" });
           }
         },
         (err: ApiError) => {
-          const current = sentFor(key).find((m) => m.requestID === s.requestID);
-          if (err.code === "not_found" && current?.state === "accepted") {
+          if (err.code === "not_found" && latest()) {
             receipts.forgotten(c, id, s.requestID);
-            upsert(key, { ...current, state: "unknown", workID: undefined, error: "the host does not know this message" });
+            upsert(key, { ...s, state: "unknown", workID: undefined, error: "the host does not know this message" });
           }
         },
-      ),
+      );
+    },
   });
   useEffect(() => () => void actions.delete(key), [key]);
 

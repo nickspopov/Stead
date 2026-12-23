@@ -608,3 +608,32 @@ test("a duplicate acceptance tells of an old admission, whose row may be older t
   expect(shown()).toEqual([]);
   expect(receipts.messages(c, "c1")).toMatchObject([{ text: "A", state: "accepted" }]);
 });
+
+test("only the answer to the latest question counts, also when the run is as it was at an earlier one", async () => {
+  await reload();
+  await send("A");
+  await flush();
+  await act(() => render(null, root));
+  outbox.value = {};
+  running.value = { default: [] };
+  const asked: { ok: (r: Receipt) => void; no: (e: unknown) => void }[] = [];
+  answer = () => new Promise((ok, no) => asked.push({ ok, no }));
+  await act(() => void (transcript("default", "c1").olderMore.value = true));
+  await mount(receipts.create(() => "x", () => Promise.resolve(), { storage: localStorage, profileId: "default" }));
+  await flush();
+  const turn = async (on: boolean) => (await act(() => void (running.value = { default: on ? ["c1"] : [] })), await flush());
+  const says = (work_status: string) => ({ request_id: posted[0].id, status: "accepted", work_id: "w", work_status }) as Receipt;
+  const missing = { code: "not_found", message: "no receipt for request", retryable: false };
+  await turn(true);
+  await turn(false);
+  await turn(true);
+  await turn(false);
+  expect(asked).toHaveLength(5);
+  asked[4].ok(says("receipt_unknown"));
+  await flush();
+  asked[0].ok(says("running"));
+  asked[2].no(missing);
+  await flush();
+  expect(shown()).toEqual(["sending:A"]);
+  expect(receipts.messages(c, "c1")).toMatchObject([{ state: "accepted" }]);
+});
