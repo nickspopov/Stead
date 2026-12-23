@@ -1,8 +1,8 @@
 # Stead
 
-**A coding agent that remembers what you decided in March.**
+**An agent that remembers what you decided in March.**
 
-With most coding agents every session starts almost from zero: you explain the project, the conventions and last week's decision again. Stead is one agent that lives on your Mac and stays. It keeps your decisions and its own lessons in a Git repository of Markdown, finds what was said in any earlier conversation, and works on while you are away. You bring your Claude or ChatGPT subscription; its memory and history stay on your machine.
+With most agents every session starts almost from zero: you explain the project, the conventions and last week's decision again. Stead is one agent that lives on your Mac and stays. It keeps your decisions and its own lessons in a Git repository of Markdown, finds what was said in any earlier conversation, and works on while you are away. You bring your Claude or ChatGPT subscription; its memory and history stay on your machine.
 
 <p align="center">
   <img src="docs/screenshots/conversation.png" alt="The agent fixed a flaky test and says that it kept to a decision from March, which it found in its memory; a reviewer subagent found nothing blocking" width="900">
