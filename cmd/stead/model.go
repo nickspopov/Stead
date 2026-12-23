@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,35 +160,30 @@ func contextCommand(ctx context.Context, home string, args []string, asJSON bool
 		return fmt.Errorf("stead model context needs a running agent: %w", err)
 	}
 	defer client.Close()
-	sizes, err := client.ContextSizes(ctx)
+	sizes, err := client.ContextSizes(ctx, true)
 	if err != nil {
 		return err
 	}
-	catalog, err := client.Models(ctx)
-	if err != nil {
-		return err
-	}
-	var model localapi.CatalogModel
-	for _, m := range catalog.Models {
-		if args[0] == m.Provider+"/"+m.ID || args[0] == m.ID {
-			if model.ID != "" {
+	var size localapi.ContextSize
+	for _, m := range sizes.Models {
+		if args[0] == m.Provider+"/"+m.Model || args[0] == m.Model {
+			if size.Model != "" {
 				return errors.New("ambiguous model ID; use provider/model")
 			}
-			model = m
+			size = m
 		}
 	}
-	if model.ID == "" {
-		return fmt.Errorf("model %q is not in the catalog; see stead model list", args[0])
+	if size.Model == "" {
+		return fmt.Errorf("Stead sets no context size for %q; see stead model list (claude-cli and agy keep their own context)", args[0])
 	}
 	if len(args) == 2 {
-		if sizes, err = client.SetContextSize(ctx, model.Provider, model.ID, args[1]); err != nil {
+		if sizes, err = client.SetContextSize(ctx, size.Provider, size.Model, args[1]); err != nil {
 			return err
 		}
-	}
-	size := localapi.ContextSize{Provider: model.Provider, Model: model.ID, Current: model.ContextWindow, Standard: model.ContextWindow}
-	for _, s := range sizes.Models {
-		if s.Provider == model.Provider && s.Model == model.ID {
-			size = s
+		for _, m := range sizes.Models {
+			if m.Provider == size.Provider && m.Model == size.Model {
+				size = m
+			}
 		}
 	}
 	if asJSON {
@@ -211,6 +207,17 @@ func liveModel(ctx context.Context, client *localclient.Client, info localapi.In
 		catalog, err := client.Models(ctx)
 		if err != nil {
 			return err
+		}
+		sizes, err := client.ContextSizes(ctx, false)
+		if err != nil {
+			return err
+		}
+		for i, m := range catalog.Models {
+			for _, size := range sizes.Models {
+				if m.Provider == size.Provider && m.ID == size.Model {
+					catalog.Models[i].ContextWindow = size.Current
+				}
+			}
 		}
 		return printCatalog(out, catalog.Models, info.DefaultModel, asJSON)
 	}
@@ -274,7 +281,7 @@ func offlineModel(ctx context.Context, home, command, conversation, selector, th
 			return err
 		}
 		catalog := make([]localapi.CatalogModel, 0, len(models))
-		for _, m := range provider.NewContextSizes(c.ContextWindows, c.ContextMax, nil).Apply(models) {
+		for _, m := range provider.NewContextSizes(c.ContextWindows, c.ContextMax, models, nil).Apply(models) {
 			catalog = append(catalog, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 		}
 		return printCatalog(out, catalog, localapi.ModelSelection{Provider: c.Provider, Model: c.Model, Thinking: c.Thinking}, asJSON)
@@ -386,17 +393,23 @@ func saveContextSize(home, key string, maximum int) error {
 	}
 	for name, tokens := range map[string]int{"contextWindows": 0, "contextMax": maximum} {
 		sizes := map[string]int{}
-		if raw[name] != nil {
-			if err = json.Unmarshal(raw[name], &sizes); err != nil {
+		// The decoder that loads the config ignores the case of its keys.
+		for field, value := range raw {
+			if !strings.EqualFold(field, name) {
+				continue
+			}
+			var stored map[string]int
+			if err = json.Unmarshal(value, &stored); err != nil {
 				return errors.New("invalid home configuration")
 			}
+			maps.Copy(sizes, stored)
+			delete(raw, field)
 		}
 		delete(sizes, key)
 		if tokens > 0 {
 			sizes[key] = tokens
 		}
 		if len(sizes) == 0 {
-			delete(raw, name)
 			continue
 		}
 		if raw[name], err = json.Marshal(sizes); err != nil {

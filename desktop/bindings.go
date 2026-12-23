@@ -22,10 +22,11 @@ func (a *App) Models() (Reply[localapi.ModelCatalog], error) {
 	return call(a, "", func(ctx context.Context, c *localclient.Client) (localapi.ModelCatalog, error) { return c.Models(ctx) })
 }
 
-// ContextSizes lists the context sizes of the agent's models.
-func (a *App) ContextSizes(profile string) (Reply[localapi.ContextSizes], error) {
+// ContextSizes lists the context sizes of the agent's models; refresh may ask
+// the provider first and take seconds.
+func (a *App) ContextSizes(profile string, refresh bool) (Reply[localapi.ContextSizes], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.ContextSizes, error) {
-		return c.ContextSizes(ctx)
+		return c.ContextSizes(ctx, refresh)
 	})
 }
 

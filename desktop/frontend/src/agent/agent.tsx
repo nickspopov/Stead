@@ -14,7 +14,7 @@ import { homeOf } from "../conversation/pane";
 import { AgentLifecycle } from "./lifecycle";
 import { KernelCheckpoint } from "../inspector/kernel";
 import { explainer } from "../inspector/context";
-import { loadCatalog } from "../picker/state";
+import { contextSizes, loadCatalog, loadContextSizes } from "../picker/state";
 import { info, shownConversation } from "../shell/data";
 import { phone } from "../shell/state";
 import type { SectionProps } from "../shell/slots";
@@ -235,12 +235,15 @@ function MCPView({ store }: SectionProps) {
   );
 }
 
-function ModelsView() {
+function ModelsView({ store }: SectionProps) {
   const [models, setModels] = useState<CatalogModel[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     loadCatalog().then(setModels, (err) => setError(err?.message ?? String(err)));
-  }, []);
+    void loadContextSizes(store);
+  }, [store]);
+  const sizes = contextSizes(store).models.value;
+  const windowOf = (m: CatalogModel) => (sizes ? (sizes.find((s) => s.provider === m.provider && s.model === m.id)?.current ?? m.context_window) : 0);
   const providers = [...new Set((models ?? []).map((m) => m.provider))];
   return (
     <>
@@ -257,7 +260,7 @@ function ModelsView() {
                     {m.name}
                     <span class="mono as-desc"> {m.id}</span>
                   </span>
-                  {m.context_window ? <span class="trail">{formatTokens(m.context_window)}</span> : null}
+                  {windowOf(m) ? <span class="trail">{formatTokens(windowOf(m))}</span> : null}
                 </div>
               ))}
           </div>
@@ -385,7 +388,7 @@ export function AgentSection({ store }: SectionProps) {
         {tab === "identity" && <IdentityView store={store} />}
         {tab === "skills" && (has("skills") ? <SkillsView store={store} /> : <Absent what="skills" />)}
         {tab === "mcp" && (has("mcp") ? <MCPView store={store} /> : <Absent what="MCP connections" />)}
-        {tab === "models" && <ModelsView />}
+        {tab === "models" && <ModelsView store={store} />}
         {tab === "voice" && <VoiceSection key={`${store.generation}:${store.profileId}`} store={store} />}
         {tab === "diagnostics" && <DiagnosticsView store={store} />}
         {tab === "appearance" && <AppearanceView />}

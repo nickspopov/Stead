@@ -172,8 +172,8 @@ export const Stop = (p: string, requestID: string, conversationID: string, expec
 export const Receipt = (p: string, requestID: string) => scoped<api.Receipt>("Receipt", p, requestID);
 export const SetModel = (p: string, requestID: string, conversationID: string, provider: string, model: string, thinking: string) =>
   scoped<api.Receipt>("SetModel", p, requestID, conversationID, provider, model, thinking);
-/** ContextSizes lists the context sizes of the profile's models; it can take seconds when the daemon asks the provider. */
-export const ContextSizes = (p: string) => scoped<api.ContextSizes>("ContextSizes", p);
+/** ContextSizes lists the known context sizes of the profile's models; refresh lets the daemon ask the provider first, which can take seconds. */
+export const ContextSizes = (p: string, refresh: boolean) => scoped<api.ContextSizes>("ContextSizes", p, refresh);
 /** SetContextSize chooses a model's size for every conversation of the profile from its next run; repeating it is harmless. */
 export const SetContextSize = (p: string, provider: string, model: string, size: "standard" | "maximum") =>
   scoped<api.ContextSizes>("SetContextSize", p, provider, model, size);

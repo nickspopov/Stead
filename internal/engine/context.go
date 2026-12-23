@@ -113,7 +113,7 @@ func (e *Engine) catalogModel(ctx context.Context, config Config) (provider.Mode
 			return provider.Model{}, err
 		}
 	}
-	for _, model := range e.standardCatalog() {
+	for _, model := range e.StandardCatalog() {
 		if model.Provider == config.Provider && model.ID == config.Model {
 			return model, nil
 		}

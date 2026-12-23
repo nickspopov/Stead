@@ -280,7 +280,6 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
-	runtime.ContextSizes = provider.NewContextSizes(c.ContextWindows, c.ContextMax, bridge.Bridge.ContextSizes)
 	runtime.PersistContextSize = func(key string, maximum int) error { return saveContextSize(home, key, maximum) }
 	d.engine = runtime
 	d.defer_("engine", func() { runtime.Close() })
@@ -299,6 +298,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("model catalog: %w", err)
 	}
+	runtime.ContextSizes = provider.NewContextSizes(c.ContextWindows, c.ContextMax, catalog, bridge.Bridge.ContextSizes)
 	// claude-cli windows change once the CLI reports them, so they are read live.
 	runtime.Models = slices.DeleteFunc(catalog, func(m provider.Model) bool { return m.Provider == provider.ClaudeCLIProvider })
 	runtime.LoadedModels = func() []provider.Model { return append(claude.Models(), bridge.Agy.Models()...) }

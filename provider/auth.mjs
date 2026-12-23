@@ -48,6 +48,14 @@ async function readStore(path) {
     fail();
   } finally { await file?.close(); }
 }
+// readCredential reads a stored login without the lock, so it never holds up a run: writers replace
+// the file in one step. It cannot save. Undefined when nothing is stored.
+export async function readCredential(path, provider) {
+  providerLabel(provider);
+  if (path && isAbsolute(path) && await lstat(path).then(() => false, (error) => error.code === "ENOENT")) return undefined;
+  await checkParent(path);
+  return (await readStore(path))[provider];
+}
 async function writeStore(path, data) {
   if (!validStore(data)) fail();
   const temp = `${path}.${randomUUID()}.tmp`;

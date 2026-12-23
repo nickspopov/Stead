@@ -5,10 +5,10 @@
 ### Added
 
 - Model picker: a model with more than one context size has a **Context** row under **Effort**, on the desktop and on the web page. It offers the standard size and the provider's maximum, 272k and 872k for GPT-6.3 Astra. The choice is for all conversations of the agent with this model, from their next run, without a restart. Nothing changes until you choose: the default stays the standard size. While the chosen size reaches a higher API price, a line under it says so; its tooltip or a press shows the factors.
-- The maximum comes from the provider, not from a list in Stead: with a ChatGPT sign-in, each agent asks the service for its model list at start, once a day, and when the picker opens and the last answer is older than an hour. This is no model request, and a run never waits for it. A chosen maximum follows the provider when it changes.
+- The maximum comes from the provider, not from a list in Stead: with a ChatGPT sign-in, each agent asks the service for its model list at start, once a day, and when the picker opens and the last answer is older than an hour. This is no model request, and a run never waits for it. A chosen maximum follows the provider when it changes; an answer without a usable size changes nothing.
 - `stead model context MODEL [standard|maximum]` shows or changes the same choice for a running agent.
 - `contextWindows` in `config.json` works as before and is shown in the picker as it is. Choosing a size in the picker replaces it.
-- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`.
+- Local API: `GET` and `POST /v1/profiles/{profile}/models/context`, with the sizes of one agent. `GET /v1/models` now has the standard sizes, no longer those of the default agent.
 
 ### Changed
 
@@ -18,8 +18,8 @@
 ### Fixed
 
 - On the start screen the model picker could reach below the window and hide its settings.
-- The model picker showed the default agent's context size for every agent of a host.
-- A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When the model's limit is below the Resident's budget, the recent window now takes at most half of that limit. The settings stay as they are and apply in full again on a larger model.
+- The model picker, the agent's list of models and `stead model list` showed the default agent's context sizes for every agent of a host.
+- A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When nothing else fits, the recent window now takes at most half of the model's limit. A Resident whose context fits is not changed, and the settings stay as they are.
 
 ## v0.2.32-alpha
 

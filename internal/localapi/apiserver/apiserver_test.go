@@ -637,15 +637,15 @@ func TestModelSetDefaultChangesHomeDefault(t *testing.T) {
 func TestContextSizes(t *testing.T) {
 	d := startDaemon(t)
 	ctx := context.Background()
-	if got, err := d.client.ContextSizes(ctx); err != nil || got.Models == nil || len(got.Models) != 0 {
+	if got, err := d.client.ContextSizes(ctx, true); err != nil || got.Models == nil || len(got.Models) != 0 {
 		t.Fatalf("without sizes: %+v %v", got, err)
 	}
 	published, failure := map[string]int(nil), errors.New("offline")
-	d.host.Engine.ContextSizes = provider.NewContextSizes(nil, nil, func(context.Context) (map[string]int, error) { return published, failure })
+	d.host.Engine.ContextSizes = provider.NewContextSizes(nil, nil, d.host.Engine.Models, func(context.Context) (map[string]int, error) { return published, failure })
 	d.host.Engine.PersistContextSize = func(string, int) error { return nil }
 	// Offline the catalog still answers and a maximum is refused with the reason.
 	want := localapi.ContextSizes{Models: []localapi.ContextSize{{Provider: "codex", Model: "gpt-5.5", Current: 400000, Standard: 400000}}}
-	if got, err := d.client.ContextSizes(ctx); err != nil || !reflect.DeepEqual(got, want) {
+	if got, err := d.client.ContextSizes(ctx, true); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("offline: %+v %v", got, err)
 	}
 	if _, err := d.client.SetContextSize(ctx, "codex", "gpt-5.5", "maximum"); apiCode(err) != localapi.CodeInvalidRequest {
@@ -653,17 +653,22 @@ func TestContextSizes(t *testing.T) {
 	}
 	published, failure = map[string]int{"codex/gpt-5.5": 872000}, nil
 	want.Models[0].Maximum = 872000
-	if got, err := d.client.ContextSizes(ctx); err != nil || !reflect.DeepEqual(got, want) {
+	if got, err := d.client.ContextSizes(ctx, true); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	want.Models[0].Current = 872000
 	if got, err := d.client.SetContextSize(ctx, "codex", "gpt-5.5", "maximum"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if catalog, err := d.client.Models(ctx); err != nil || catalog.Models[0].ContextWindow != 872000 {
+	// Known sizes come without a lookup; the daemon-wide catalog keeps the standard ones.
+	published, failure = nil, errors.New("offline")
+	if got, err := d.client.ContextSizes(ctx, false); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if catalog, err := d.client.Models(ctx); err != nil || catalog.Models[0].ContextWindow != 400000 {
 		t.Fatalf("catalog %+v %v", catalog, err)
 	}
-	for _, c := range []localapi.ContextSizeChoice{{Provider: "codex", Model: "missing", Size: "standard"}, {Provider: "codex", Model: "gpt-5.5", Size: "872000"}} {
+	for _, c := range []localapi.ContextSizeChoice{{Provider: "codex", Model: "missing", Size: "standard"}, {Provider: "claude-cli", Model: "opus", Size: "standard"}, {Provider: "codex", Model: "gpt-5.5", Size: "872000"}} {
 		if _, err := d.client.SetContextSize(ctx, c.Provider, c.Model, c.Size); apiCode(err) != localapi.CodeInvalidRequest {
 			t.Fatalf("%+v err %v", c, err)
 		}

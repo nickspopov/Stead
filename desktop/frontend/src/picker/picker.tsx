@@ -11,12 +11,12 @@
 // lies beneath. Focus returns to the composer draft.
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ApiError, CatalogModel, ContextSize, ModelSelection } from "../bridge/types";
+import type { CatalogModel, ContextSize, ModelSelection } from "../bridge/types";
 import type { ProfileStore } from "../state/profile";
 import { Chip, Icon, Tooltip } from "../ui";
 import { filterModels, type Group } from "./fuzzy";
 import "../ui/picker.css";
-import { change, chooseContextSize, contextSizes, loadCatalog, loadContextSizes, outcomeOf, pendingSelection } from "./state";
+import { change, chooseContextSize, contextSizes, loadCatalog, loadContextSizes, outcomeOf, pendingSelection, seenSizeFailure, sizeKey } from "./state";
 
 /** Closes the picker on screen: only one is open at a time (chip, ⌘⇧M or `/model`). */
 let closeOpen: (() => void) | null = null;
@@ -121,32 +121,32 @@ export function sizesOf(size: ContextSize): number[] {
   return [...new Set([size.standard, size.current, size.maximum!])].sort((a, b) => a - b);
 }
 
+/** sizeLabel is contextLabel, or the exact number where two sizes would read the same. */
+function sizeLabel(tokens: number, all: number[]): string {
+  return all.some((t) => t !== tokens && contextLabel(t) === contextLabel(tokens)) ? tokens.toLocaleString("en-US") : contextLabel(tokens);
+}
+
 /**
  * ContextRow chooses the context size of one model. Unlike the effort it
  * belongs to the agent, not to the conversation, so it applies at once and
- * leaves the picker open. The price line shows while the chosen size reaches a
- * higher price; a press on it shows the factors, which a phone has no tooltip for.
+ * leaves the picker open; its change and result live in state.ts. The price
+ * line shows while the chosen size reaches a higher price; a press on it shows
+ * the factors, which a phone has no tooltip for.
  */
 function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSize; row: { current: HTMLDivElement | null } }) {
   const id = useId();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const key = sizeKey(size.provider, size.model);
+  const change = contextSizes(store).changes.value[key];
+  const busy = change?.status === "sending";
   const [exact, setExact] = useState(false);
   const sizes = sizesOf(size);
+  // A failure shown here has been seen once the row goes.
+  useEffect(() => () => seenSizeFailure(store, key), []);
 
-  async function choose(tokens: number) {
-    if (busy || tokens === size.current) {
-      return;
+  function choose(tokens: number) {
+    if (tokens !== size.current) {
+      void chooseContextSize(store, size.provider, size.model, tokens === size.maximum ? "maximum" : "standard");
     }
-    setBusy(true);
-    setError("");
-    try {
-      await chooseContextSize(store, size.provider, size.model, tokens === size.maximum ? "maximum" : "standard");
-    } catch (err) {
-      setError((err as ApiError).message);
-      void loadContextSizes(store); // the answer may have been lost, not the change
-    }
-    setBusy(false);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -174,9 +174,9 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
               aria-checked={tokens === size.current}
               tabIndex={tokens === size.current ? 0 : -1}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void choose(tokens)}
+              onClick={() => choose(tokens)}
             >
-              <span class="t1">{contextLabel(tokens)}</span>
+              <span class="t1">{sizeLabel(tokens, sizes)}</span>
             </button>
           ))}
         </div>
@@ -192,9 +192,14 @@ function ContextRow({ store, size, row }: { store: ProfileStore; size: ContextSi
           {exact && <p>{size.price_note}</p>}
         </div>
       )}
-      {error && (
+      {busy && (
+        <p class="picker-price" role="status">
+          Changing to {contextLabel(change.size === "maximum" ? size.maximum! : size.standard)}…
+        </p>
+      )}
+      {change?.status === "failed" && (
         <p class="picker-price err" role="alert">
-          {error}
+          {change.message}
         </p>
       )}
     </div>
@@ -357,8 +362,8 @@ export function Picker(props: PickerProps) {
     loadCatalog().then(setCatalog, (err) => setCatalogError(`Model catalog unavailable: ${err.message ?? err}`));
   }, []);
   useEffect(() => void loadContextSizes(store), [store]);
-  const sizes = contextSizes(store).value;
-  const sizeOf = (m: CatalogModel | undefined) => sizes.find((s) => s.provider === m?.provider && s.model === m.id);
+  const sizes = contextSizes(store).models.value;
+  const sizeOf = (m: CatalogModel | undefined) => sizes?.find((s) => s.provider === m?.provider && s.model === m.id);
   const loaded = catalog.length > 0 || catalogError !== "";
 
   const groups = useMemo(() => withCurrent(filterModels(catalog, query), catalog, current, query), [catalog, query, current.provider, current.model]);
@@ -457,7 +462,9 @@ export function Picker(props: PickerProps) {
       return;
     }
     const stops = [search.current, segment.current?.querySelector<HTMLElement>("[tabindex='0'], input"), ...(context.current?.querySelectorAll<HTMLElement>("[tabindex='0'], .picker-price button") ?? [])].filter((x): x is HTMLElement => !!x);
-    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const active = document.activeElement as HTMLElement;
+    // Any segment stands for its control.
+    const at = stops.findIndex((s) => s === active || s.closest("[role=radiogroup]")?.contains(active));
     e.preventDefault();
     stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
   }
@@ -467,7 +474,8 @@ export function Picker(props: PickerProps) {
   const renderRow = (m: CatalogModel) => {
     const i = row++;
     const isCurrent = same(current, m);
-    const window = sizeOf(m)?.current ?? m.context_window;
+    // Until this agent's sizes are read none is shown: the catalog has only the standard ones.
+    const window = sizes ? (sizeOf(m)?.current ?? m.context_window) : 0;
     return (
       <li
         key={`${m.provider}/${m.id}`}
@@ -543,7 +551,7 @@ export function Picker(props: PickerProps) {
         </span>
         <div class="picker-control">
           {kind.kind === "levels" ? (
-            <div class="seg" role="radiogroup" aria-labelledby={`${id}-effort`} onKeyDown={onSegmentKey}>
+            <div class="seg" role="radiogroup" aria-labelledby={`${id}-effort`} aria-description={props.onChoose ? newScope : effortScope} onKeyDown={onSegmentKey}>
               {levels.map((l) => (
                 <button
                   type="button"

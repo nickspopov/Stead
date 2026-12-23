@@ -750,7 +750,7 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
 
         # Published sizes: the hand-made one is the maximum.
         (self.root / "context-sizes.json").write_text(json.dumps([{"provider": "openai-codex", "id": "sized", "maximum": 872000}]))
-        size = sized(ok("GET", "/models/context"))
+        size = sized(ok("GET", "/models/context?refresh=true"))
         self.assertEqual((size["current"], size["maximum"]), (872000, 872000))
         settings = dict(ok("GET", "/resident/settings")["settings"], budgetTokens=700_000, tailTokens=600_000)
         resident = ok("POST", "/commands", {"request_id": "resident", "type": "resident.create", "payload": {"name": "Resident", "provider": "openai-codex", "model": "sized", "confirm_on": True, "settings": settings}})["conversation_id"]

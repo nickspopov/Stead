@@ -1402,11 +1402,11 @@ func intOr(value *int, fallback int) int {
 // Catalog is the startup catalog plus the models providers loaded since, with
 // the context sizes the next run uses.
 func (e *Engine) Catalog() []provider.Model {
-	return e.ContextSizes.Apply(e.standardCatalog())
+	return e.ContextSizes.Apply(e.StandardCatalog())
 }
 
-// standardCatalog is Catalog with the providers' own sizes.
-func (e *Engine) standardCatalog() []provider.Model {
+// StandardCatalog is Catalog with the providers' own sizes.
+func (e *Engine) StandardCatalog() []provider.Model {
 	if e.LoadedModels == nil {
 		return e.Models
 	}

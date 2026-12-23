@@ -1,12 +1,13 @@
 /* Model picker popover (spec §3.3, §4.4 Popover) and its chips. The picker
    anchors above the composer card, which is its positioned ancestor. */
-.picker.pop{position:absolute;bottom:calc(100% + var(--s1));left:0;width:min(calc(var(--measure) * 2 / 3), 100%);min-width:0;padding:0;overflow:hidden}
+.picker.pop{position:absolute;bottom:calc(100% + var(--s1));left:0;width:min(calc(var(--measure) * 2 / 3), 100%);min-width:0;padding:0;overflow:hidden auto}
 .picker-field{display:flex;align-items:center;gap:var(--s2);flex:none;height:var(--row-lg);padding:0 var(--s3);border-bottom:1px solid var(--line);color:var(--text-3)}
 .picker-search{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
 .picker-search:focus,.picker-search:focus-visible{outline:none;box-shadow:none}
 .picker-search::placeholder{color:var(--text-3)}
 .picker-list,.picker-list ul{margin:0;padding:0;list-style:none}
-.picker-list{flex:1 1 auto;min-height:0;padding:var(--s1);overflow:auto;overscroll-behavior:contain}
+/* the models give way first, down to one row under its provider; then the whole picker scrolls */
+.picker-list{flex:1 1 auto;min-height:calc(var(--row-dense) + var(--row) + var(--s1) * 2);padding:var(--s1);overflow:auto;overscroll-behavior:contain}
 .picker-list:empty{display:none}
 .picker-list>li+li{margin-top:var(--s1)}
 .picker-provider{display:flex;align-items:center;height:var(--row-dense);padding:0 var(--s2) 0 calc(var(--s2) + var(--icon-sm) + var(--s2));font:var(--t-caption);color:var(--text-3)}
@@ -49,6 +50,7 @@
 /* phone: names get the width, ids go; touch-size rows; notes wrap */
 .shell[data-phone] .picker-id{display:none}
 .shell[data-phone] .picker-row{height:var(--touch)}
+.shell[data-phone] .picker-list{min-height:calc(var(--row-dense) + var(--touch) + var(--s1) * 2)}
 .shell[data-phone] :is(.picker-note,.picker-error,.picker-footer){white-space:normal;overflow-wrap:break-word}
 /* the price line is close to the sizes; its touch area reaches into the empty edge below (and under the factors) */
 .shell[data-phone] .picker-price button{display:flex;align-items:flex-start;margin:calc(var(--s1-5) * -1) 0 calc(var(--s2) * -1);padding-top:var(--s1-5)}

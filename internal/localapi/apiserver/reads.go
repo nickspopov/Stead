@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/emoji"
-	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/hostres"
 	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/kernel"
@@ -1104,7 +1102,7 @@ func (s *server) model(w http.ResponseWriter, r *http.Request) error {
 
 func (s *server) models(w http.ResponseWriter, r *http.Request) error {
 	catalog := localapi.ModelCatalog{Models: []localapi.CatalogModel{}}
-	for _, m := range s.Engine.Catalog() {
+	for _, m := range s.Engine.StandardCatalog() {
 		catalog.Models = append(catalog.Models, localapi.CatalogModel{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow,
 			Input: m.Input, Reasoning: m.Reasoning, ThinkingLevels: provider.ThinkingLevels(m)})
 	}
@@ -1112,7 +1110,7 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *server) contextSizes(w http.ResponseWriter, r *http.Request) error {
-	return writeContextSizes(w, s.Engine.ContextChoices(r.Context()))
+	return writeContextSizes(w, s.Engine.ContextChoices(r.Context(), r.URL.Query().Get("refresh") == "true"))
 }
 
 func (s *server) setContextSize(w http.ResponseWriter, r *http.Request) error {
@@ -1120,11 +1118,8 @@ func (s *server) setContextSize(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeStrict(r.Body, &p); err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(s.Engine.Catalog(), func(m provider.Model) bool { return m.Provider == p.Provider && m.ID == p.Model }) {
-		return invalid("unknown model")
-	}
-	choices, err := s.Engine.SetContextSize(r.Context(), p.Provider, p.Model, p.Size)
-	if errors.Is(err, engine.ErrContextSize) {
+	choices, err := s.Engine.SetContextSize(p.Provider, p.Model, p.Size)
+	if errors.Is(err, provider.ErrContextSize) {
 		return invalid("%v", err)
 	}
 	if err != nil {

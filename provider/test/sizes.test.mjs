@@ -45,6 +45,19 @@ test("without a usable login nothing is sent and the login stays as it is", asyn
   assert.equal(calls.length, 0);
 });
 
+test("a lookup neither waits for the login lock nor takes it", async (t) => {
+  const authFile = await home(t);
+  const adapter = createAdapter({ authFile, fetch: answering(json({ models: [{ slug: "gpt-a", max_context_window: 872000 }] })) });
+  await withAuthFile(authFile, async () => {
+    assert.equal((await contextSizes(request, adapter)).length, 1);
+  });
+  await rm(`${authFile}.lock`);
+  await contextSizes(request, adapter);
+  await assert.rejects(readFile(`${authFile}.lock`), { code: "ENOENT" });
+  await chmod(authFile, 0o644);
+  await assert.rejects(contextSizes(request, adapter), { code: "context_sizes_failed", message: "Context sizes are not available (sign-in not readable)" });
+});
+
 test("a refused, changed or broken answer is one bounded error without upstream text", async (t) => {
   const authFile = await home(t);
   for (const [respond, detail] of [

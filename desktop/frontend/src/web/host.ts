@@ -230,7 +230,7 @@ export function createWebHost(deps: WebDeps) {
       command(p, rid, "input.submit", c, { text, mode, ...(ids.length ? { attachment_ids: ids } : {}), ...(replyTo ? { reply_to: replyTo } : {}) }),
     Stop: (p, rid: string, c: string, run: string) => command(p, rid, "conversation.stop", c, { expected_run_id: run, scope: "conversation" }),
     SetModel: (p, rid: string, c: string, provider: string, model: string, thinking: string) => command(p, rid, "model.set", c, { provider, model, thinking }),
-    ContextSizes: (p) => get(`${P(p)}/models/context`),
+    ContextSizes: (p, refresh: boolean) => get(`${P(p)}/models/context`, refresh ? { refresh: "true" } : {}),
     SetContextSize: (p, provider: string, model: string, size: string) => json(`${P(p)}/models/context`, { provider, model, size }),
     RequestCompaction: (p, rid: string, c: string, focus: string) => command(p, rid, "context.compact", c, { instructions: focus }),
     JobControl: (p, rid: string, job: string, action: string) => command(p, rid, `job.${action}`, "", { job_id: job }),

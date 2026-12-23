@@ -820,16 +820,17 @@ type CatalogModel struct {
 	ThinkingLevels []string `json:"thinking_levels,omitempty"`
 }
 
-// ModelCatalog is GET /v1/models: engine.Models in catalog order. Metadata
-// only; it does not prove credentials or account access.
+// ModelCatalog is GET /v1/models: engine.Models in catalog order, with their
+// standard context windows (ContextSizes has a profile's). Metadata only; it does not prove credentials or account access.
 type ModelCatalog struct {
 	Models []CatalogModel `json:"models"`
 }
 
 // ContextSizes is GET and POST /v1/profiles/{p}/models/context: the context
-// sizes of the catalog's models for this profile (/v1/models has the default
-// profile's), without the CLI providers, which size their own. GET may ask the provider for its sizes first; when that fails it answers with
-// the known ones.
+// sizes of the models for this profile (/v1/models has the standard ones),
+// without the CLI providers', which size their own. GET answers at once with
+// the known sizes; with ?refresh=true it first asks the provider when they are
+// old, which can take seconds and may fail without an error here.
 type ContextSizes struct {
 	Models []ContextSize `json:"models"`
 }

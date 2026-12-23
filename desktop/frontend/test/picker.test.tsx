@@ -622,7 +622,7 @@ test("a model with two context sizes has a Context row; each row names its scope
   expect(scopes()).toEqual(["this conversation", "all conversations"]);
   expect(sizeRow()!.querySelector("[role=radiogroup]")!.getAttribute("aria-description")).toBe(`${contextScope} Twice the price above 400k.`);
   expect(root.querySelector(".picker-footer")).toBeNull();
-  expect(getSizes).toHaveBeenCalledExactlyOnceWith("default");
+  expect(getSizes.mock.calls).toEqual([["default", false], ["default", true]]);
 });
 
 test("a click sets the size for the agent, leaves the picker open and the conversation's model alone", async () => {
@@ -704,7 +704,7 @@ test("the Context row by keyboard: Tab reaches it, arrows move the focus without
   expect(document.activeElement!.textContent).toBe("400k");
   await key(document.activeElement!, "ArrowRight");
   expect(document.activeElement!.textContent).toBe("872k");
-  await key(document.activeElement!, "Tab");
+  await key(document.activeElement!, "Tab"); // from a segment that is not chosen, too
   expect(document.activeElement).toBe(search());
   expect(setSize).not.toHaveBeenCalled();
 });
@@ -719,16 +719,81 @@ test("a hand-made size is shown as it is; without a known maximum it has no row"
   expect(sizeRow()).toBeNull();
 });
 
-test("a refused size keeps the old one and says why; sizes that cannot be read leave the picker as it was", async () => {
+test("a refused size keeps the old one and says why, also in a picker opened again; seen, it is gone", async () => {
   getSizes.mockImplementation(() => sizes(astra()));
-  setSize.mockImplementation(() => Promise.reject(JSON.stringify({ code: "internal", message: "disk full", retryable: false })));
+  let refuse: (e: unknown) => void = () => {};
+  setSize.mockImplementation(() => new Promise((_, reject) => (refuse = reject)));
+  await mount(onAstra);
+  await open("model");
+  await act(() => segments()[1].click());
+  expect(sizeRow()!.querySelector("[role=status]")!.textContent).toBe("Changing to 872k…");
+  await act(() => segments()[1].click()); // one change of a model at a time
+  expect(setSize).toHaveBeenCalledTimes(1);
+  await key(search(), "Escape");
+  await open("model");
+  expect(sizeRow()!.querySelector("[role=status]")).not.toBeNull();
+  await key(search(), "Escape");
+  await act(() => refuse(JSON.stringify({ code: "internal", message: "disk full", retryable: false })));
+  await flush();
+  await open("model");
+  expect(alert()).toBe("disk full");
+  expect(labels()).toEqual(["400k*", "872k"]);
+  await key(search(), "Escape");
+  await open("model");
+  expect(alert()).toBeUndefined();
+});
+
+test("a lost answer: the sizes are read again and decide; without them the result is called unknown", async () => {
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(() => sizes(astra({ current: 872_000 })));
+    return Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true }));
+  });
   await mount(onAstra);
   await open("model");
   await act(() => segments()[1].click());
   await flush();
-  expect(alert()).toBe("disk full");
-  expect(labels()).toEqual(["400k*", "872k"]);
-  expect(getSizes).toHaveBeenCalledTimes(2);
+  expect(alert()).toBeUndefined();
+  expect(labels()).toEqual(["400k", "872k*"]);
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true })));
+    return Promise.reject(JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true }));
+  });
+  await act(() => segments()[0].click());
+  await flush();
+  expect(alert()).toBe("It is not known whether the size changed: connection lost");
+});
+
+test("a read that overlaps a change never brings the old size back", async () => {
+  let current = 400_000;
+  const answers: (() => void)[] = [];
+  getSizes.mockImplementation((_p, refresh: boolean) => {
+    const seen = sizes(astra({ current }));
+    return refresh ? new Promise((resolve) => answers.push(() => resolve(seen))) : seen;
+  });
+  let commit: () => void = () => {};
+  setSize.mockImplementation(() => new Promise((resolve) => (commit = () => ((current = 872_000), resolve(sizes(astra({ current })))))));
+  await mount(onAstra);
+  await open("model"); // its refresh is on the way with the old size
+  await act(() => segments()[1].click());
+  await key(search(), "Escape");
+  await open("model"); // reads the old size once more
+  await act(() => commit());
+  await flush();
+  expect(labels()).toEqual(["400k", "872k*"]);
+  await act(() => answers.splice(0).forEach((answer) => answer()));
+  await flush();
+  expect(labels()).toEqual(["400k", "872k*"]);
+  await act(() => answers.splice(0).forEach((answer) => answer()));
+  await flush();
+  expect(labels()).toEqual(["400k", "872k*"]);
+});
+
+test("known sizes show before the provider answers; without this agent's sizes no size is shown", async () => {
+  getSizes.mockImplementation((_p, refresh: boolean) => (refresh ? new Promise(() => {}) : sizes(astra({ current: 600_000 }))));
+  await mount(onAstra);
+  await open("model");
+  expect(labels()).toEqual(["400k", "600k*", "872k"]);
   await key(search(), "Escape");
 
   resetPicker();
@@ -737,4 +802,5 @@ test("a refused size keeps the old one and says why; sizes that cannot be read l
   expect(sizeRow()).toBeNull();
   expect(alert()).toBeUndefined();
   expect(names()).toHaveLength(models.length);
+  expect(root.querySelector(".picker-context")).toBeNull();
 });

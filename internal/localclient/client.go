@@ -278,10 +278,14 @@ func (c *Client) Models(ctx context.Context) (localapi.ModelCatalog, error) {
 	return get[localapi.ModelCatalog](c, ctx, "/v1/models", nil)
 }
 
-// ContextSizes lists the context sizes of the profile's models;
-// the daemon may ask the provider first.
-func (c *Client) ContextSizes(ctx context.Context) (localapi.ContextSizes, error) {
-	return get[localapi.ContextSizes](c, ctx, c.scoped("/models/context"), nil)
+// ContextSizes lists the known context sizes of the profile's models; with
+// refresh the daemon first asks the provider when they are old.
+func (c *Client) ContextSizes(ctx context.Context, refresh bool) (localapi.ContextSizes, error) {
+	var query url.Values
+	if refresh {
+		query = values("refresh", "true")
+	}
+	return get[localapi.ContextSizes](c, ctx, c.scoped("/models/context"), query)
 }
 
 // SetContextSize chooses the "standard" or "maximum" size of a model for every

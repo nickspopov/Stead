@@ -16,7 +16,7 @@ func contextSizeEngine(t *testing.T, chosen map[string]int, complete reviewProvi
 	e := modelSwitchEngine(t, complete)
 	e.Memory = compactionMemory(t)
 	e.Models = []provider.Model{{Provider: "kimi-coding", ID: "k3", ContextWindow: 40000, Input: []string{"text"}}}
-	e.ContextSizes = provider.NewContextSizes(nil, chosen, func(context.Context) (map[string]int, error) {
+	e.ContextSizes = provider.NewContextSizes(nil, chosen, e.Models, func(context.Context) (map[string]int, error) {
 		return map[string]int{"kimi-coding/k3": 200000}, nil
 	})
 	e.PersistContextSize = func(string, int) error { return nil }
@@ -35,7 +35,7 @@ func TestContextSizeAppliesFromTheNextRunAndCompactsWhatNoLongerFits(t *testing.
 	e = contextSizeEngine(t, map[string]int{"kimi-coding/k3": 200000}, func(ctx context.Context, r provider.Request) (provider.Result, error) {
 		requests = append(requests, r)
 		if len(requests) == 1 {
-			if _, err := e.SetContextSize(ctx, "kimi-coding", "k3", ContextStandard); err != nil {
+			if _, err := e.SetContextSize("kimi-coding", "k3", ContextStandard); err != nil {
 				t.Error(err)
 			}
 		}
@@ -108,19 +108,27 @@ func TestSetContextSize(t *testing.T) {
 		}
 	}
 	current(40000)
-	choices, err := e.SetContextSize(ctx, "kimi-coding", "k3", ContextMaximum)
+	// Choosing asks no provider, so it cannot be slow; looking at the choices does.
+	if _, err := e.SetContextSize("kimi-coding", "k3", ContextMaximum); !errors.Is(err, provider.ErrContextSize) {
+		t.Fatal(err)
+	}
+	if known := e.ContextChoices(ctx, false); known[0].Maximum != 0 {
+		t.Fatalf("%+v", known)
+	}
+	e.ContextChoices(ctx, true)
+	choices, err := e.SetContextSize("kimi-coding", "k3", ContextMaximum)
 	if want := []provider.ContextChoice{{Provider: "kimi-coding", Model: "k3", Current: 200000, Standard: 40000, Maximum: 200000}}; err != nil || !reflect.DeepEqual(choices, want) || saved["kimi-coding/k3"] != 200000 {
 		t.Fatalf("%+v %v saved %v", choices, err, saved)
 	}
 	current(200000)
 
 	for _, args := range [][3]string{{"kimi-coding", "k3", "huge"}, {"kimi-coding", "other", ContextMaximum}} {
-		if _, err = e.SetContextSize(ctx, args[0], args[1], args[2]); !errors.Is(err, ErrContextSize) {
+		if _, err = e.SetContextSize(args[0], args[1], args[2]); !errors.Is(err, provider.ErrContextSize) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
 	failure = errors.New("disk full")
-	if _, err = e.SetContextSize(ctx, "kimi-coding", "k3", ContextStandard); !errors.Is(err, failure) {
+	if _, err = e.SetContextSize("kimi-coding", "k3", ContextStandard); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
 	current(200000)

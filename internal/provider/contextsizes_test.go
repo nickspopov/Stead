@@ -21,30 +21,31 @@ func TestContextSizesFollowThePublishedMaximumAndKeepHandMadeSizes(t *testing.T)
 	ctx := context.Background()
 	answer, failure := map[string]int{}, errors.New("offline")
 	sizes := NewContextSizes(map[string]int{"kimi-coding/k": 100000, ClaudeCLIProvider + "/opus": 5, AgyProvider + "/g": 50000},
-		map[string]int{"openai-codex/a": 872000}, func(context.Context) (map[string]int, error) { return answer, failure })
-	window := func(want int) {
-		t.Helper()
-		if got := sizes.Window("openai-codex", "a"); got != want {
-			t.Fatalf("window = %d, want %d", got, want)
-		}
-	}
-
-	// Before and without an answer the stored maximum stands.
-	if err := sizes.Refresh(ctx, 0); err == nil {
-		t.Fatal("a failed lookup reported success")
-	}
-	window(872000)
-	// The published one wins, down and up; a failure and a model that is no longer listed keep a known size.
-	for _, step := range []struct {
+		map[string]int{"openai-codex/a": 872000}, sizesCatalog, func(context.Context) (map[string]int, error) { return answer, failure })
+	// Before and without an answer the stored maximum stands. Then the published
+	// one is followed down and up; a failure, an answer without the model or with an
+	// impossible size keeps the last one, and the standard size leaves no choice.
+	for i, step := range []struct {
 		published map[string]int
 		err       error
 		want      int
-	}{{map[string]int{"openai-codex/a": 400000}, nil, 400000}, {nil, failure, 400000}, {map[string]int{"openai-codex/a": 1000000}, nil, 1000000}, {map[string]int{"openai-codex/x": 5}, nil, 872000}} {
+	}{
+		{nil, failure, 872000},
+		{map[string]int{"openai-codex/a": 400000}, nil, 400000},
+		{nil, failure, 400000},
+		{map[string]int{"openai-codex/x": 5}, nil, 400000},
+		{map[string]int{"openai-codex/a": 1000000}, nil, 1000000},
+		{map[string]int{"openai-codex/a": 872}, nil, 1000000},
+		{map[string]int{"openai-codex/a": 272000}, nil, 0},
+		{map[string]int{"openai-codex/a": 872000}, nil, 872000},
+	} {
 		answer, failure = step.published, step.err
 		if err := sizes.Refresh(ctx, 0); !errors.Is(err, step.err) {
 			t.Fatal(err)
 		}
-		window(step.want)
+		if got := sizes.Window("openai-codex", "a"); got != step.want {
+			t.Fatalf("step %d: window = %d, want %d", i, got, step.want)
+		}
 	}
 
 	var got []int
@@ -58,14 +59,14 @@ func TestContextSizesFollowThePublishedMaximumAndKeepHandMadeSizes(t *testing.T)
 		t.Fatal("claude-cli takes no size; an agy size still reaches its requests")
 	}
 	var none *ContextSizes
-	if none.Window("openai-codex", "a") != 0 || none.Refresh(ctx, 0) != nil || len(none.Choices(sizesCatalog)) != 0 || len(none.Apply(sizesCatalog)) != len(sizesCatalog) {
+	if none.Window("openai-codex", "a") != 0 || none.Refresh(ctx, 0) != nil || len(none.Choices()) != 0 || len(none.Apply(sizesCatalog)) != len(sizesCatalog) {
 		t.Fatal("a nil ContextSizes changes something")
 	}
 }
 
 func TestContextSizesRefreshOnlyWhenOld(t *testing.T) {
 	calls := 0
-	sizes := NewContextSizes(nil, nil, func(context.Context) (map[string]int, error) {
+	sizes := NewContextSizes(nil, nil, sizesCatalog, func(context.Context) (map[string]int, error) {
 		calls++
 		return map[string]int{"openai-codex/a": 872000}, nil
 	})
@@ -81,7 +82,7 @@ func TestContextSizesRefreshOnlyWhenOld(t *testing.T) {
 
 func TestContextSizesWaitingRefreshEndsWithItsContext(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	sizes := NewContextSizes(nil, map[string]int{"openai-codex/a": 872000}, func(context.Context) (map[string]int, error) {
+	sizes := NewContextSizes(nil, map[string]int{"openai-codex/a": 872000}, sizesCatalog, func(context.Context) (map[string]int, error) {
 		close(started)
 		<-release
 		return nil, errors.New("late")
@@ -104,12 +105,12 @@ func TestContextSizesWaitingRefreshEndsWithItsContext(t *testing.T) {
 
 func TestContextSizesChoices(t *testing.T) {
 	ctx := context.Background()
-	sizes := NewContextSizes(map[string]int{"openai-codex/a": 600000, "kimi-coding/k": 100000}, nil, func(context.Context) (map[string]int, error) {
+	sizes := NewContextSizes(map[string]int{"openai-codex/a": 600000, "kimi-coding/k": 100000}, nil, sizesCatalog, func(context.Context) (map[string]int, error) {
 		return map[string]int{"openai-codex/a": 872000, "openai-codex/b": 872000}, nil
 	})
 	b := ContextChoice{Provider: "openai-codex", Model: "b", Current: 872000, Standard: 872000}
 	hand := ContextChoice{Provider: "kimi-coding", Model: "k", Current: 100000, Standard: 262144}
-	if got := sizes.Choices(sizesCatalog); !reflect.DeepEqual(got, []ContextChoice{{Provider: "openai-codex", Model: "a", Current: 600000, Standard: 272000}, b, hand}) {
+	if got := sizes.Choices(); !reflect.DeepEqual(got, []ContextChoice{{Provider: "openai-codex", Model: "a", Current: 600000, Standard: 272000}, b, hand}) {
 		t.Fatalf("before a lookup: %+v", got)
 	}
 	if err := sizes.Refresh(ctx, 0); err != nil {
@@ -118,19 +119,34 @@ func TestContextSizesChoices(t *testing.T) {
 	a := ContextChoice{Provider: "openai-codex", Model: "a", Current: 600000, Standard: 272000, Maximum: 872000,
 		PriceAbove: 272000, PriceNote: "Above 272k input tokens, API prices are 2× for input and 1.5× for output."}
 	// b's maximum is its standard size: nothing to choose.
-	if got := sizes.Choices(sizesCatalog); !reflect.DeepEqual(got, []ContextChoice{a, b, hand}) {
+	if got := sizes.Choices(); !reflect.DeepEqual(got, []ContextChoice{a, b, hand}) {
 		t.Fatalf("%+v", got)
 	}
 
-	if err := sizes.Choose("openai-codex", "a", 872000, func() error { return errors.New("disk full") }); err == nil || sizes.Window("openai-codex", "a") != 600000 {
+	saved := -1
+	save := func(maximum int) error { saved = maximum; return nil }
+	if err := sizes.Choose("openai-codex", "a", true, func(int) error { return errors.New("disk full") }); err == nil || sizes.Window("openai-codex", "a") != 600000 {
 		t.Fatalf("an unsaved choice was applied: %v", err)
 	}
-	for _, step := range []struct{ maximum, want int }{{872000, 872000}, {0, 272000}} {
-		if err := sizes.Choose("openai-codex", "a", step.maximum, func() error { return nil }); err != nil {
-			t.Fatal(err)
+	for _, step := range []struct {
+		maximum     bool
+		saved, want int
+	}{{true, 872000, 872000}, {false, 0, 272000}} {
+		if err := sizes.Choose("openai-codex", "a", step.maximum, save); err != nil || saved != step.saved {
+			t.Fatalf("saved %d: %v", saved, err)
 		}
-		if a.Current = step.want; !reflect.DeepEqual(sizes.Choices(sizesCatalog)[0], a) {
-			t.Fatalf("after %d: %+v", step.maximum, sizes.Choices(sizesCatalog)[0])
+		if a.Current = step.want; !reflect.DeepEqual(sizes.Choices()[0], a) {
+			t.Fatalf("after %v: %+v", step.maximum, sizes.Choices()[0])
+		}
+	}
+	// Nothing is saved for a model without the size, or whose size Stead does not set.
+	saved = -1
+	for _, c := range []struct {
+		provider, model string
+		maximum         bool
+	}{{"openai-codex", "b", true}, {"openai-codex", "missing", false}, {ClaudeCLIProvider, "opus", false}, {AgyProvider, "g", false}} {
+		if err := sizes.Choose(c.provider, c.model, c.maximum, save); !errors.Is(err, ErrContextSize) || saved != -1 {
+			t.Fatalf("%+v: saved %d, %v", c, saved, err)
 		}
 	}
 }

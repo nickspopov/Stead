@@ -1,6 +1,5 @@
-import { lstat } from "node:fs/promises";
 import { BridgeError } from "./core.mjs";
-import { signInNeeded, withAuthFile } from "./auth.mjs";
+import { readCredential, signInNeeded } from "./auth.mjs";
 
 const TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024; // observed: 1 MB, mostly prompts Stead does not read
@@ -24,11 +23,10 @@ async function readBounded(response) {
 // The largest context window of each model as the ChatGPT Codex service lists it: one GET, no model
 // request. The service is not an official API: its form is known from the public Codex source and may
 // change or end without notice. A failure here only takes the choice of a size away; models keep their
-// standard, chosen or hand-made size and no run depends on it. It only reads the stored login: an aborted refresh could lose it, and the next model
-// request renews it anyway.
+// standard, chosen or hand-made size and no run depends on it. It only reads the stored login, without the lock that runs wait for: an aborted refresh
+// could lose it, and the next model request renews it anyway.
 export async function codexContextSizes({ authFile, baseUrl, fetch = globalThis.fetch, signal }) {
-  const stored = authFile && await lstat(authFile).then(() => true, (error) => error.code !== "ENOENT");
-  const credential = stored && await withAuthFile(authFile, async (c) => c, { signal, provider: "codex" });
+  const credential = authFile && await readCredential(authFile, "codex").catch(() => { throw failure("sign-in not readable"); });
   if (!credential) throw signInNeeded("codex");
   if (credential.expires <= Date.now() + 60_000) throw failure("sign-in expired");
   let models;

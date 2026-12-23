@@ -55,6 +55,21 @@ func TestSaveContextSizeChangesOnlyItsModel(t *testing.T) {
 	}
 }
 
+// The loading decoder accepts null and any case of a key, so saving does too.
+func TestSaveContextSizeReadsWhatLoadingAccepts(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"contextMax":null,"ContextWindows":{"p/a":600000,"p/b":5000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveContextSize(home, "p/a", 872000); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"contextWindows": map[string]any{"p/b": 5000.0}, "contextMax": map[string]any{"p/a": 872000.0}}
+	if got := savedConfig(t, home); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+}
+
 // The size belongs to one agent of the host, is saved in its config.json and
 // needs no restart; a hand-made size of another agent stays as it is.
 func TestModelContextCommandChangesOneHostedAgent(t *testing.T) {
@@ -95,7 +110,13 @@ func TestModelContextCommandChangesOneHostedAgent(t *testing.T) {
 	if out, err := command(profiles.Home(root, "default"), "echo"); err != nil || !strings.HasPrefix(out, "fake/echo: 250k context\nSizes: standard 100k, maximum 400k\n") {
 		t.Fatalf("default agent: %v %s", err, out)
 	}
-	for _, args := range [][]string{{}, {"missing"}, {"echo", "huge"}, {"echo", "maximum", "more"}, {"echo", "--thinking", "low"}} {
+	for home, want := range map[string]string{home: "  400k", profiles.Home(root, "default"): "  250k"} {
+		var out bytes.Buffer
+		if err := modelCommandIO(ctx, []string{"list", "--home", home}, &out, io.Discard); err != nil || !strings.Contains(out.String(), "fake/echo"+want) {
+			t.Fatalf("model list: %v %s", err, out.String())
+		}
+	}
+	for _, args := range [][]string{{}, {"missing"}, {"claude-cli/opus", "standard"}, {"echo", "huge"}, {"echo", "maximum", "more"}, {"echo", "--thinking", "low"}} {
 		if out, err := command(home, args...); err == nil {
 			t.Fatalf("accepted %v: %s", args, out)
 		}
