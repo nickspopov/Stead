@@ -21,7 +21,6 @@ import { reading, readingKey } from "../transcript/reading";
 import { chatStore, leaveChatJumps } from "../transcript/resident-chat";
 import { Icon, IconButton, Tooltip } from "../ui";
 import "../ui/composer.css";
-import { firstMessage } from "./first";
 import { ContextGauge } from "./gauge";
 import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
 import { LiveLine, runActive } from "./live";
@@ -67,6 +66,38 @@ function delivered(sent: Sent, result: receipts.SendResult): Sent {
     return { ...sent, state: "failed", error: result.receipt.detail || "rejected" };
   }
   return { ...sent, state: "accepted", error: undefined, workID: result.receipt.work_id };
+}
+
+/** showSent shows the request that p posts as a pending message of the conversation and keeps its state; sent is the message it repeats. */
+function showSent(c: receipts.Composer, profileId: string, id: string, p: Promise<receipts.SendResult>, sent?: Sent): Promise<void> {
+  const key = outboxKey(profileId, id);
+  const base: Sent = { ...sent, ...receipts.pendingFor(c, id)!, state: "sending", error: undefined };
+  upsert(key, base);
+  return p.then((result) => {
+    // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
+    const current = sentFor(key).find((s) => s.requestID === base.requestID);
+    // Work that already finished (a duplicate request) has its row in history or never will.
+    if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
+      drop(key, base.requestID);
+    } else if (current) {
+      upsert(key, delivered(current, result));
+    }
+  });
+}
+
+/**
+ * sendFirst sends the draft of a new conversation, whose composer is not open,
+ * with the files staged for it. A draft that no longer is text stays one.
+ */
+export function sendFirst(c: receipts.Composer, profileId: string, id: string, text: string, submit: receipts.SubmitFn): void {
+  if (receipts.draft(c, id) !== text) {
+    return;
+  }
+  const p = receipts.send(c, id, "follow_up", submit, text, c.attachments(id).length > 0);
+  if (p && p !== "unsaved") {
+    void showSent(c, profileId, id, p);
+    receipts.setDraft(c, id, "");
+  }
 }
 
 export function Composer(props: ComposerProps) {
@@ -178,25 +209,13 @@ export function Composer(props: ComposerProps) {
     if (!p) {
       return;
     }
-    const snapshot = receipts.pendingFor(c, id)!;
-    const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
-    upsert(key, base);
+    const done = showSent(c, profileId, id, p, sent);
     if (!sent) {
       setText("");
       setReply(null);
     }
     setInFlight(true);
-    void p.then((result) => {
-      setInFlight(false);
-      // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
-      const current = sentFor(key).find((s) => s.requestID === base.requestID);
-      // Work that already finished (a duplicate request) has its row in history or never will.
-      if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
-        drop(key, base.requestID);
-      } else if (current) {
-        upsert(key, delivered(current, result));
-      }
-    });
+    void done.then(() => setInFlight(false));
   };
 
   actions.set(key, {
@@ -315,17 +334,6 @@ export function Composer(props: ComposerProps) {
     follow();
     track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty, epoch, quotes));
   };
-
-  const first = firstMessage.value;
-  useEffect(() => {
-    if (!first || first.profileId !== profileId || first.conversationId !== id) {
-      return;
-    }
-    firstMessage.value = null;
-    setText(first.text);
-    pasted.current = true; // a message, also when it starts with a slash
-    sendMode("follow_up");
-  }, [first]);
 
   const choose = (item: SlashCommand) => {
     const typed = query(area.current!.value);

@@ -4,11 +4,11 @@
 
 ### Changes by default
 
-- The app opens on a composer instead of a **New conversation** button. Write the first message and send it: that creates the conversation and names it after the message, no longer after an adjective and an animal. The working directory and the model are small choices below the text. A new agent offers three first messages; a click puts one into the field and does not send it. An agent with conversations offers the last three you used instead. An unsent text stays, also after a reload.
+- The app opens on a composer instead of a **New conversation** button. Write the first message and send it: that creates the conversation and names it after the message, no longer after an adjective and an animal. The working directory and the model are small choices below the text. A new agent offers three first messages; a click puts one into the field and does not send it. An agent with conversations offers the last three you used instead. Pasted, dropped and attached files wait there too and go with the message. An unsent text stays, also after a reload; the files, the directory and the model stay until the app or page is reloaded.
 - ⌘N, the pencil and `/new` open this screen with the working directory of the conversation you came from; Esc in the empty field goes back. The form with a name and a directory is behind **Set a name first**, a second ⌘N and `/new NAME`.
 - When the agent's model has no sign-in, the desktop app shows **Connect a model** with Claude and ChatGPT. After the sign-in the agent gets a model of that provider if its own cannot be used. A model that works is not changed.
 - Under a run that failed for its sign-in, the desktop app has a button to sign in again. Stead never sends the failed message again by itself.
-- The form for a new Resident shows the name and the model. Everything else is under **More**, with the same defaults.
+- The form for a new Resident shows the name and the model, with the agent's default model chosen when a Resident can use it. Everything else is under **More**, with the same defaults.
 - The web page, also on a phone, has the new first screen but cannot start a sign-in; it still shows the command.
 
 ### Added

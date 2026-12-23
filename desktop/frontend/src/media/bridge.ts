@@ -13,6 +13,14 @@ export interface StagedAttachment {
 }
 
 export const ChooseAttachments = (p: string, conversationID: string) => scoped<StagedAttachment[]>("ChooseAttachments", p, conversationID);
+/** ChooseFiles opens the file dialog; StageDropped takes the chosen paths later. */
+export async function ChooseFiles(): Promise<string[]> {
+  try {
+    return ((await window.go.main.App.ChooseFiles()) as string[] | null) ?? [];
+  } catch (err) {
+    throw toError(err);
+  }
+}
 export const StageDropped = (p: string, conversationID: string, paths: string[]) => scoped<StagedAttachment[]>("StageDropped", p, conversationID, paths);
 export const StageClipboardFile = (p: string, conversationID: string, name: string, mime: string, base64: string) =>
   scoped<StagedAttachment>("StageClipboardFile", p, conversationID, name, mime, base64);

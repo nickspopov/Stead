@@ -80,7 +80,7 @@
 .attach-chip.staging{animation:attach-pulse 1.2s var(--ease) infinite alternate}
 @keyframes attach-pulse{to{opacity:.4}}
 .attach-open{display:block;width:100%;height:100%;padding:0;border:0;background:none;cursor:zoom-in}
-.attach-open img{display:block;width:100%;height:100%;object-fit:cover}
+.attach-chip.ready>img,.attach-open img{display:block;width:100%;height:100%;object-fit:cover}
 .attach-chip .attach-remove{position:absolute;top:0;right:0;width:var(--icon);height:var(--icon);min-width:0;padding:0;border-radius:0 0 0 var(--r-sm);background:var(--bg-raised);opacity:0}
 .attach-chip:hover .attach-remove,.attach-chip:focus-within .attach-remove{opacity:1}
 /* touch has no hover: the remove control is always shown, at a size a finger hits */
@@ -90,6 +90,7 @@
 .attach-error{flex:1 1 100%;font:var(--t-small);color:var(--err)}
 /* file tiles (src/media/file.tsx): the same tile in the tray and the transcript */
 .file-card{display:inline-flex;align-items:center;flex:none;max-width:min(100%,calc(var(--row) * 10));height:calc(var(--row) * 2);border-radius:var(--r-md);background:var(--bg-sunken);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+span.file-main{cursor:default}
 .file-main{display:flex;align-items:center;gap:var(--s2);flex:1 1 auto;min-width:0;height:100%;padding:0 var(--s3) 0 var(--s2);border:0;background:none;color:var(--text);text-align:left;cursor:pointer}
 .file-badge{display:flex;align-items:center;justify-content:center;flex:none;width:var(--row);height:var(--row);border-radius:var(--r-sm);font:var(--t-small);font-weight:600;color:var(--text-2);background:var(--fill-hover)}
 .file-card[data-kind=pdf] .file-badge{color:var(--err)}

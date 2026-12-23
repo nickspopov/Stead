@@ -1,6 +1,6 @@
 // The start screen: what the page shows while no conversation is selected. The
 // owner writes the first message at once; sending it creates the conversation,
-// named after the message, and its composer sends it. A new agent gets three
+// named after the message, stages the files and sends both. A new agent gets three
 // ready phrases, one with conversations the ones used last.
 
 import "../ui/start.css";
@@ -8,23 +8,23 @@ import "../ui/composer.css";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ApiError, Conversation, ModelSelection } from "../bridge/types";
 import * as bridge from "../bridge/wails";
-import { firstMessage } from "../composer/first";
 import { insertNewline, keyAction, textAttributes } from "../composer/keys";
 import { homeOf } from "../conversation/pane";
+import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
 import { Picker } from "../picker/picker";
 import { openResident } from "../resident/open";
 import { creator, titleOf } from "../shell/create";
 import { conversationTitle, info, previousConversation, refreshList, runningTitles, selectConversation } from "../shell/data";
 import { focusComposer } from "../shell/keys";
 import { slots } from "../shell/slots";
-import { announce, createOpen, mutationBlock, phone, softKeys, startFolder } from "../shell/state";
+import { announce, createOpen, mutationBlock, phone, softKeys } from "../shell/state";
 import { stateSentence } from "../shell/tile";
 import { hhmm, relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
-import { activeStore, connection, homeScope, profiles, type ProfileStore } from "../state/profile";
-import { readLocal, removeLocal, writeLocal } from "../state/storage";
+import { activeStore, connection, profiles, type ProfileStore } from "../state/profile";
 import { Chip, Icon, Mark, Menu, Tooltip, type MenuItem } from "../ui";
+import { clearStart, setStartText, startDraft, startText, updateStart } from "./draft";
 
 export const phrases = [
   "What can you do for me, and what should I try first?",
@@ -34,7 +34,6 @@ export const phrases = [
 
 const recentCount = 3;
 const folderCount = 5;
-const draftKey = (store: ProfileStore) => `stead.start.v1/${homeScope(store.profileId)}`;
 const activity = (c: Conversation) => c.last_activity_at ?? "";
 
 /** The conversations an owner most likely wants back: those he used last, not Slack's, the Resident's or the background ones. */
@@ -49,7 +48,8 @@ export function recentConversations(list: Conversation[]): Conversation[] {
 function Folder({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
-  const cwd = startFolder.value;
+  const cwd = startDraft(store).folder;
+  const setFolder = (folder: string) => updateStart(store, { folder });
   const name = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const lately = [...store.conversations.value].sort((a, b) => activity(b).localeCompare(activity(a))).map((c) => c.cwd ?? "");
   const folders = [...new Set([cwd, ...lately])].filter((f) => f && f !== homeOf(f)).slice(0, folderCount);
@@ -57,15 +57,15 @@ function Folder({ store, disabled }: { store: ProfileStore; disabled: boolean })
     try {
       const dir = await bridge.ChooseDirectory();
       if (dir) {
-        startFolder.value = dir;
+        setFolder(dir);
       }
     } catch (err) {
       announce((err as ApiError).message ?? String(err));
     }
   };
   const items: MenuItem[] = [
-    { id: "home", icon: "home", label: "Home folder", checked: !cwd, onSelect: () => (startFolder.value = "") },
-    ...folders.map((f) => ({ id: f, icon: "folder" as const, label: name(f), hint: f.replace(homeOf(f), "~"), checked: f === cwd, onSelect: () => (startFolder.value = f) })),
+    { id: "home", icon: "home", label: "Home folder", checked: !cwd, onSelect: () => setFolder("") },
+    ...folders.map((f) => ({ id: f, icon: "folder" as const, label: name(f), hint: f.replace(homeOf(f), "~"), checked: f === cwd, onSelect: () => setFolder(f) })),
     { id: "choose", icon: "plus", label: "Another folder…", onSelect: () => void choose() },
   ];
   return (
@@ -81,16 +81,13 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
   const [creation] = useState(() => creator(store));
   // A retry keeps the name of its text: with another one it would be another conversation.
   const names = useRef(new Map<string, string>());
-  const [model, setModel] = useState<ModelSelection | null>(null);
+  const { folder, model, files, busy } = startDraft(store);
   const [picking, setPicking] = useState(false);
   const [empty, setEmpty] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** The provider that refused the creation for its sign-in, and when. */
   const [refused, setRefused] = useState<{ provider: string; since: string } | null>(null);
   const gone = useRef(false);
-  /** Set at once: a second Enter can come before busy renders. */
-  const sending = useRef(false);
   const block = mutationBlock.value;
   const profile = profiles.value.find((p) => p.id === store.profileId);
   const [provider = "", id = ""] = profile?.model?.split(/\/(.*)/s) ?? [];
@@ -99,17 +96,20 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
   const setText = (text: string) => {
     area.current!.value = text;
     setEmpty(!text.trim());
-    if (text) writeLocal(draftKey(store), text);
-    else removeLocal(draftKey(store));
+    setStartText(store, text);
   };
   useLayoutEffect(() => {
     const el = area.current!;
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
       el.setAttribute(name, value);
     }
-    setText(readLocal(draftKey(store)));
+    setText(startText(store));
     return () => void (gone.current = true);
   }, []);
+  // The text can have left with a screen that was open before this one.
+  useEffect(() => {
+    if (!busy) setText(startText(store));
+  }, [busy]);
   useEffect(() => {
     if (!phone.value && !softKeys.value && document.activeElement === document.body) {
       area.current?.focus();
@@ -118,20 +118,20 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
 
   const send = async () => {
     const text = area.current!.value.trim();
-    if (!text || sending.current) {
+    if ((!text && !files.length) || startDraft(store).busy) {
       return;
     }
     if (block) {
       setError(block);
       return;
     }
-    sending.current = true;
-    setBusy(true);
+    updateStart(store, { busy: true });
     setError("");
     setRefused(null);
-    const name = names.current.get(text) ?? titleOf(text, new Set(store.conversations.value.map((c) => c.name ?? c.title)));
-    names.current.set(text, name);
-    const payload = { name, cwd: startFolder.value || undefined, ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
+    const about = text || files[0].name;
+    const name = names.current.get(about) ?? titleOf(about, new Set(store.conversations.value.map((c) => c.name ?? c.title)));
+    names.current.set(about, name);
+    const payload = { name, cwd: folder || undefined, ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
     try {
       let created: string;
       try {
@@ -140,19 +140,27 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
         // A name that this list does not show, for example of a conversation created a moment ago elsewhere.
         if ((err as ApiError).code !== "conflict") throw err;
         const other = `${name} ${creation.firstID.slice(-4)}`;
-        names.current.set(text, other);
+        names.current.set(about, other);
         created = await creation.create({ ...payload, name: other });
+      }
+      // From here the message belongs to the conversation, also when the owner has gone elsewhere. It
+      // stays a draft there if a file could not be attached or the owner has opened it meanwhile.
+      slots.setDraft!(store.profileId, created, text);
+      clearStart(store);
+      if (!gone.current) {
+        setText("");
+      }
+      if ((await stageHeld(store.profileId, created, files)) && store.selected.value !== created) {
+        slots.sendFirst!(store.profileId, created, text);
       }
       await refreshList(store);
       if (gone.current || activeStore.value !== store) {
-        return; // the owner went elsewhere; the text stays here as a draft
-      }
-      if (!store.conversations.value.some((c) => c.id === created)) {
-        setError("The conversation was created, but the list could not be read. Send again to open it.");
         return;
       }
-      removeLocal(draftKey(store));
-      firstMessage.value = { profileId: store.profileId, conversationId: created, text };
+      if (!store.conversations.value.some((c) => c.id === created)) {
+        setError("The conversation was created, but the list could not be read. It appears on the left when the connection is back.");
+        return;
+      }
       selectConversation(created);
       if (!phone.value) {
         setTimeout(focusComposer);
@@ -167,13 +175,12 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
         setError(e.message ?? String(err));
       }
     } finally {
-      sending.current = false;
-      setBusy(false);
+      updateStart(store, { busy: false });
     }
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    const back = e.key === "Escape" && !area.current!.value && previousConversation();
+    const back = e.key === "Escape" && !area.current!.value && !files.length && previousConversation();
     if (back) {
       e.preventDefault();
       selectConversation(back);
@@ -202,26 +209,22 @@ function Compose({ store, newcomer }: { store: ProfileStore; newcomer: boolean }
       <div class="composer start-composer" data-probe="start-composer">
         <textarea ref={area} rows={2} placeholder={`Message ${profile?.name ?? "Stead"}…`} aria-label="Message" enterkeyhint={softKeys.value ? "enter" : "send"} readOnly={busy}
           onInput={() => setText(area.current!.value)}
-          onPaste={(e) => {
-            if (e.clipboardData?.files.length) {
-              e.preventDefault();
-              setError("Send a message first; then you can add files in the conversation.");
-            }
-          }}
           onKeyDown={onKeyDown} />
         {error && <p class="composer-hint error" role="alert">{error}</p>}
+        <HeldTray store={store} disabled={busy} />
         <div class="composer-row">
+          <HoldButton store={store} disabled={busy} />
           <Folder store={store} disabled={busy} />
           <Chip class="chip-model" label={shown.model || "Default model"} tip={`Model: ${shown.provider}/${shown.model}`} on={picking} disabled={busy} aria-haspopup="dialog" onClick={() => setPicking(true)} />
           {prefs.value.keyHints && !softKeys.value && <span class="composer-keys">↵ Send · ⇧↵ New line</span>}
           <Tooltip text={block}>
-            <button type="button" class="btn primary send" disabled={busy || empty || !!block} onClick={() => void send()}>
+            <button type="button" class="btn primary send" disabled={busy || (empty && !files.length) || !!block} onClick={() => void send()}>
               {busy ? "Starting…" : "Send"}
             </button>
           </Tooltip>
         </div>
         {picking && (
-          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (setModel(m), setRefused(null))} onClose={(refocus) => {
+          <Picker store={store} conversationID="" current={shown} profileDefault={byDefault} onChoose={(m) => (updateStart(store, { model: m }), setRefused(null))} onClose={(refocus) => {
             setPicking(false);
             if (refocus) area.current?.focus();
           }} />

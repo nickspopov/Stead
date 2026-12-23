@@ -161,6 +161,10 @@ describe("web host native degradations", () => {
     const staged = (await App.StageDropped("default", "c1", dropped[0])) as any;
     expect(staged.data).toHaveLength(2);
     expect((await App.StageDropped("default", "c1", dropped[0])) as any).toMatchObject({ data: [] });
+    // Files chosen before there is a conversation carry their name in the key.
+    const chosen = (await App.ChooseFiles()) as string[];
+    expect(chosen.map((k) => k.split("/").pop())).toEqual(["notes.txt"]);
+    expect(((await App.StageDropped("default", "c1", chosen)) as any).data).toHaveLength(1);
   });
 
   test("Open, Reveal and Remove map to new tab, download and DELETE", async () => {

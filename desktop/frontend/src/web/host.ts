@@ -78,6 +78,12 @@ export function createWebHost(deps: WebDeps) {
   let connection: "connected" | "reconnecting" | "" = "";
   const drops = new Map<string, File>();
   let dropSeq = 0;
+  /** keep returns the key that StageDropped resolves to the file; like a path it ends with the name. */
+  const keep = (file: File): string => {
+    const key = `web-drop-${++dropSeq}/${file.name}`;
+    drops.set(key, file);
+    return key;
+  };
 
   async function request(method: string, path: string, body?: BodyInit, headers?: Record<string, string>): Promise<any> {
     let response: Response;
@@ -249,6 +255,7 @@ export function createWebHost(deps: WebDeps) {
     KnownHomes: async () => [],
     AttachHome: home,
     ChooseDirectory: async () => deps.prompt("Working directory on the agent's host (absolute path):")?.trim() ?? "",
+    ChooseFiles: async () => (await deps.pickFiles()).map(keep),
     OpenURL: async (url: string) => (deps.open(url), true),
     OpenFile: async (p: string, c: string, s: string, m: number, i: number) => deps.open(fileURL(p, c, s, m, i)),
     RevealFile: async (p: string, c: string, s: string, m: number, i: number) => deps.download(fileURL(p, c, s, m, i)),
@@ -322,9 +329,7 @@ export function createWebHost(deps: WebDeps) {
   /** drop hands browser-dropped files to the page as keys StageDropped resolves. */
   function drop(files: File[]): void {
     const keys = files.map((f) => {
-      const key = `web-drop-${++dropSeq}`;
-      drops.set(key, f);
-      return key;
+      return keep(f);
     });
     if (keys.length) {
       emit(dropEvent, keys);

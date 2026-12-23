@@ -131,7 +131,7 @@ var (
 // recorded them, so StageDropped never races the recording.
 const dropEvent = "stead:drop"
 
-// dropped holds the paths runtime.OnFileDrop delivered and StageDropped has
+// dropped holds the paths runtime.OnFileDrop or ChooseFiles delivered and StageDropped has
 // not consumed yet; StageDropped accepts no other path.
 var dropped = struct {
 	sync.Mutex
@@ -160,14 +160,29 @@ func (a *App) ChooseAttachments(profile, conversationID string) (Reply[[]localap
 	return a.stageFiles(profile, conversationID, paths)
 }
 
-// StageDropped stages files that were dropped on the window. Each path must
-// come from runtime.OnFileDrop and is accepted once.
+// ChooseFiles opens the native file dialog before there is a conversation to
+// stage in; StageDropped accepts the chosen paths. An empty list means cancelled.
+func (a *App) ChooseFiles() ([]string, error) {
+	paths, err := chooseFiles(a.ctx, runtime.OpenDialogOptions{Title: "Attach files"})
+	if err != nil {
+		return nil, pageError(err)
+	}
+	dropped.Lock()
+	defer dropped.Unlock()
+	for _, p := range paths {
+		dropped.paths[p] = true
+	}
+	return paths, nil
+}
+
+// StageDropped stages files that were dropped on the window or chosen with
+// ChooseFiles. Any other path is refused, and each is accepted once.
 func (a *App) StageDropped(profile, conversationID string, paths []string) (Reply[[]localapi.StagedAttachment], error) {
 	dropped.Lock()
 	for _, p := range paths {
 		if !dropped.paths[p] {
 			dropped.Unlock()
-			return Reply[[]localapi.StagedAttachment]{}, invalidRequest("only files dropped on the window can be attached")
+			return Reply[[]localapi.StagedAttachment]{}, invalidRequest("only files that you dropped or chose can be attached")
 		}
 	}
 	for _, p := range paths {

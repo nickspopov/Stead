@@ -13,10 +13,11 @@ import { Sheet } from "../ui/Sheet";
 import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
+import { startDraft } from "../start/draft";
 import { creator } from "./create";
 import { focusComposer } from "./keys";
 import { slots } from "./slots";
-import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen, startFolder } from "./state";
+import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen } from "./state";
 
 const disclosure: { value: Disclosure; label: string }[] = [
   { value: "collapsed", label: "Collapsed" },
@@ -154,7 +155,7 @@ export function CreateSheet() {
     createName.value = "";
     return initial;
   });
-  const inherited = current ? (current.cwd ?? "") : startFolder.value;
+  const inherited = current ? (current.cwd ?? "") : startDraft(store).folder;
   const [cwd, setCwd] = useState(inherited);
   // The offered name stays that of the first request id.
   const [creation] = useState(() => creator(store));

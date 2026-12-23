@@ -1,5 +1,5 @@
 // The start screen: the first message creates a conversation named after it and
-// is sent once by its composer; a ready phrase only fills the field.
+// is sent once, with its files; a ready phrase only fills the field.
 import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 import type { Conversation } from "../src/bridge/types";
 import { titleOf } from "../src/shell/create";
@@ -178,4 +178,91 @@ test("titleOf: the first sentence, cut at a word, unlike the taken names", () =>
   expect(long).toBe("one two three four five six seven eight nine ten eleven…");
   expect(titleOf("Hello", new Set(["Hello", "Hello 2"]))).toBe("Hello 3");
   expect(titleOf("...", new Set())).toBe("New conversation");
+});
+
+const staged = (id: string, name: string) => reply([{ id, name, mime: "image/png", bytes: 3, inline: true }]);
+const paste = (root: HTMLElement, name: string) => {
+  const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+  const e = new Event("paste", { bubbles: true, cancelable: true });
+  Object.assign(e, { clipboardData: { items: [{ kind: "file", type: file.type, getAsFile: () => file }] } });
+  field(root).dispatchEvent(e);
+};
+const names = (root: HTMLElement) => [...root.querySelectorAll(".start-composer .attach-chip")].map((c) => c.querySelector("img")?.alt ?? c.querySelector(".file-name")!.textContent);
+
+test("a pasted, a dropped and a chosen file wait on the screen and go with the message", async () => {
+  const app = window.go.main.App as Record<string, unknown>;
+  const pasteStage = vi.fn<Bound>(() => reply({ id: "s-paste", name: "shot.png", mime: "image/png", bytes: 3, inline: true }));
+  const pathStage = vi.fn<Bound>((_p, _c, paths) => staged(`s-${paths[0]}`, paths[0]));
+  Object.assign(app, { StageClipboardFile: pasteStage, StageDropped: pathStage, ChooseFiles: () => Promise.resolve(["/tmp/b.pdf"]) });
+  const root = await mount();
+  const { onDrop } = await import("../src/media/attachments");
+  paste(root, "shot.png");
+  onDrop(["/tmp/a.txt"]);
+  root.querySelector<HTMLButtonElement>(".start-composer .attach-button")!.click();
+  await until(() => names(root).length === 3 && root.querySelector(".attach-chip img"));
+  expect(names(root)).toEqual(["shot.png", "a.txt", "b.pdf"]);
+  root.querySelector<HTMLButtonElement>("[aria-label='Remove a.txt']")!.click();
+  await until(() => names(root).length === 2);
+  expect(create).not.toHaveBeenCalled();
+  // No text: the conversation is named after the first file.
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  await pause();
+  expect(create.mock.calls.map((c) => c[2])).toEqual([{ name: "shot.png" }]);
+  expect(pasteStage.mock.calls[0].slice(0, 4)).toEqual(["default", "new", "shot.png", "image/png"]);
+  expect(pathStage.mock.calls).toEqual([["default", "new", ["/tmp/b.pdf"]]]);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0].slice(2, 6)).toEqual(["new", "", "follow_up", ["s-paste", "s-/tmp/b.pdf"]]);
+});
+
+test("a file that cannot be attached keeps the message as the draft of the new conversation, with the other files", async () => {
+  Object.assign(window.go.main.App, {
+    StageDropped: vi.fn<Bound>((_p, _c, paths) => (paths[0] === "/tmp/bad.bin" ? refuse({ code: "invalid_request", message: "too large" }) : staged("s-ok", "ok.png"))),
+  });
+  const root = await mount();
+  const { onDrop } = await import("../src/media/attachments");
+  onDrop(["/tmp/bad.bin", "/tmp/ok.png"]);
+  type(root, "Look at these");
+  await send(root);
+  const area = await until(() => root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea"));
+  await until(() => root.querySelector(".attach-error"));
+  expect(area.value).toBe("Look at these");
+  expect(root.querySelector(".attach-error")!.textContent).toBe("bad.bin: too large");
+  expect(root.querySelectorAll(".conversation-pane .attach-chip:not(.staging)")).toHaveLength(1);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test("a look at another conversation keeps the text, the files and the folder; a message on its way is not sent twice", async () => {
+  listed = [conversation("c1", { cwd: "/home/owner/shop" }), conversation("c2", { cwd: "/home/owner/other" })];
+  const row = (root: HTMLElement, name: string) => [...root.querySelectorAll<HTMLButtonElement>(".conv-row")].find((r) => r.textContent?.includes(name))!;
+  const root = await mount(".conv-row");
+  const { onDrop } = await import("../src/media/attachments");
+  row(root, "My c1").click();
+  await until(() => root.querySelector(".conversation-pane"));
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  type(root, "half a thought");
+  onDrop(["/tmp/a.txt"]);
+  row(root, "My c2").click();
+  await until(() => root.querySelector(".conversation-pane"));
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root) && names(root).length);
+  expect([field(root).value, root.querySelector(".start-composer .chip")!.textContent, ...names(root)]).toEqual(["half a thought", "shop", "a.txt"]);
+
+  let release!: () => void;
+  Object.assign(window.go.main.App, { StageDropped: () => new Promise((r) => (release = () => r(staged("s1", "a.txt")))) });
+  await send(root);
+  await until(() => release);
+  row(root, "My c1").click();
+  await until(() => root.querySelector(".conversation-pane"));
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  expect([field(root).value, field(root).readOnly]).toEqual(["", true]);
+  release();
+  await until(() => submit.mock.calls.length);
+  await until(() => !field(root).readOnly);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls.map((c) => c.slice(2, 6))).toEqual([["new", "half a thought", "follow_up", ["s1"]]]);
+  // The owner stays where he went.
+  expect(field(root)).not.toBeNull();
 });

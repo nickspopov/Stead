@@ -25,8 +25,6 @@ export const settingsOpen = signal(false);
 export const createOpen = signal(false);
 /** On a phone the start screen (src/start) lies over the list; elsewhere it shows whenever no conversation is selected. */
 export const startOpen = signal(false);
-/** The working directory of the next conversation, taken from the one it was started from; "" is the home folder. */
-export const startFolder = signal("");
 /** The conversation the Rename sheet is open on (shell/rename.tsx). */
 export const renameTarget = signal<{ profileId: string; conversationId: string } | null>(null);
 /** The Imported history section of the sidebar is unfolded. */

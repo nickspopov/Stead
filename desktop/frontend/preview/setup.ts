@@ -218,6 +218,7 @@ install(daemon, {
   CancelQueued: (_p, requestID: string, id: string, workIDs: string[]) => ({ ...receipt(requestID, id, "queue.cancel"), status: "settled", detail: JSON.stringify(Object.fromEntries(workIDs.map((w) => [w, "cancelled"]))) }),
   JobControl: (_p, requestID: string, jobID: string, action: string) => ({ ...receipt(requestID, "", `job.${action}`), status: "settled", detail: jobID }),
   ChooseAttachments: () => [],
+  ChooseFiles: () => ["/home/owner/Documents/invoice-december.pdf"],
   StageDropped: () => [],
   StageClipboardFile: (_p, _c, name: string, mime: string, base64: string) => ({ id: "att-1", name: name || "clipboard.png", mime, bytes: Math.floor((base64.length * 3) / 4), inline: mime.startsWith("image/") }),
   RevealArtifact: () => null,

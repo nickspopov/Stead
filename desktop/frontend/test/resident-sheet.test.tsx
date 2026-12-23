@@ -7,7 +7,7 @@ import { adopt } from "../src/bridge/events";
 import type { Envelope, Resident, ResidentSettings, ResidentSettingsView } from "../src/bridge/types";
 import { resetPicker } from "../src/picker/state";
 import { ResidentSheet } from "../src/resident/sheet";
-import { activeProfileId, connection, home, profileStore } from "../src/state/profile";
+import { activeProfileId, connection, home, profiles, profileStore } from "../src/state/profile";
 
 vi.mock("../src/resident/fields", async (original) => ({
   ...(await original<typeof import("../src/resident/fields")>()),
@@ -129,6 +129,7 @@ beforeEach(() => {
   adopt(1);
   home.value = { home: "/tmp/home", generation: 1, connection: "connected" };
   connection.value = "connected";
+  profiles.value = [];
   activeProfileId.value = "default";
   profileStore("default").conversations.value = [];
   profileStore("default").selected.value = null;
@@ -168,6 +169,24 @@ test("opening reads only and offers API-provider models without a preselection",
   const more = $<HTMLDetailsElement>("details.rs-more")!;
   expect([more.open, !!more.querySelector(".fields-stub"), !!more.querySelector("#resident-model")]).toEqual([false, true, false]);
   expect(root.textContent).toContain("Creating turns the Resident on");
+});
+
+test("the agent's own model is chosen first when a Resident may use it, and the owner's choice wins", async () => {
+  resident = null;
+  settingsView = view({ mode: "absent", epoch: 0, revision: "" });
+  const model = () => $<HTMLSelectElement>("#resident-model")!.value;
+  profiles.value = [{ id: "default", name: "Stead", model: "openai-codex/astra" }];
+  await mount();
+  expect(model()).toBe("openai-codex/astra");
+  expect(button("Create and turn on")!.disabled).toBe(false);
+  expect(mutations()).toEqual([]);
+  await choose("#resident-model", "anthropic/opus");
+  expect(model()).toBe("anthropic/opus");
+
+  render(null, root);
+  profiles.value = [{ id: "default", name: "Stead", model: "claude-cli/cli" }];
+  await mount();
+  expect([model(), button("Create and turn on")!.disabled]).toEqual(["", true]);
 });
 
 test("create retries an unknown outcome under the same request id, then opens the chat", async () => {

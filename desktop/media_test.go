@@ -319,6 +319,15 @@ func TestChooseAttachmentsAndClipboardStaging(t *testing.T) {
 	if reply, err := app.ChooseAttachments(localapi.DefaultProfile, mediaConv); err != nil || len(reply.Data) != 2 {
 		t.Fatalf("ChooseAttachments = %+v, %v", reply, err)
 	}
+	if chosen, err := app.ChooseFiles(); err != nil || len(chosen) != 2 {
+		t.Fatalf("ChooseFiles = %v, %v", chosen, err)
+	}
+	if reply, err := app.StageDropped(localapi.DefaultProfile, mediaConv, paths[:1]); err != nil || len(reply.Data) != 1 {
+		t.Fatalf("a chosen file was not staged: %+v, %v", reply, err)
+	}
+	if _, err := app.StageDropped(localapi.DefaultProfile, mediaConv, paths[2:3]); err == nil {
+		t.Fatal("a file that was not chosen was staged")
+	}
 	chooseFiles = func(context.Context, runtime.OpenDialogOptions) ([]string, error) { return paths, nil }
 	if _, err := app.ChooseAttachments(localapi.DefaultProfile, mediaConv); err == nil {
 		t.Fatal("nine files were staged for one message")

@@ -7,10 +7,11 @@ import { signal } from "@preact/signals";
 import * as bridge from "../bridge/wails";
 import type { ApiError } from "../bridge/types";
 import type { SubmitFn } from "../composer/receipts";
-import { activeStore } from "../state/profile";
+import { startDraft, updateStart, type HeldFile } from "../start/draft";
+import { activeStore, type ProfileStore } from "../state/profile";
 import { size } from "../transcript/step";
-import { IconButton, Tooltip } from "../ui";
-import { ChooseAttachments, RemoveAttachment, StageClipboardFile, StageDropped, type StagedAttachment } from "./bridge";
+import { Icon, IconButton, Tooltip } from "../ui";
+import { ChooseAttachments, ChooseFiles, RemoveAttachment, StageClipboardFile, StageDropped, type StagedAttachment } from "./bridge";
 import { FileTile, fileKind } from "./file";
 import { openLightbox, type LightboxItem } from "./lightbox";
 import { stagedURL } from "./url";
@@ -142,7 +143,8 @@ export function onPaste(e: ClipboardEvent): void {
   const items = Array.from(e.clipboardData?.items ?? []);
   const item = items.find((i) => i.kind === "file");
   const at = current();
-  if (!item || !at || !target?.closest(".composer")) {
+  const start = target?.closest(".start-composer");
+  if (!item || !(start || (at && target?.closest(".composer")))) {
     return;
   }
   e.preventDefault();
@@ -150,12 +152,62 @@ export function onPaste(e: ClipboardEvent): void {
   if (!file) {
     return;
   }
+  if (start || !at) {
+    hold(activeStore.value, [file]);
+    return;
+  }
   // Pasted bytes cross the bridge as base64: refuse a large file before reading it.
   if (file.size > maxPasteBytes) {
     update(at.p, at.c, (t) => ({ ...t, error: tooLargePaste }));
     return;
   }
-  void stage(at.p, at.c, 1, async () => [await StageClipboardFile(at.p, at.c, file.name, file.type, base64(await file.arrayBuffer()))]);
+  void stage(at.p, at.c, 1, () => stagePasted(at.p, at.c, file));
+}
+
+const stagePasted = async (p: string, c: string, file: File) => [await StageClipboardFile(p, c, file.name, file.type, base64(await file.arrayBuffer()))];
+
+/** hold keeps files on the start screen until its message creates the conversation they are staged in. */
+export function hold(store: ProfileStore, sources: readonly (File | string)[]): void {
+  const { files: held, busy } = startDraft(store);
+  if (busy) {
+    return; // the message leaves without it
+  }
+  const fresh = sources.filter((s) => typeof s !== "string" || !held.some((h) => h.source === s));
+  if (held.length + fresh.length > maxAttachments) {
+    updateStart(store, { fileError: tooMany });
+    return;
+  }
+  if (fresh.some((s) => typeof s !== "string" && s.size > maxPasteBytes)) {
+    updateStart(store, { fileError: tooLargePaste });
+    return;
+  }
+  const files = fresh.map((source): HeldFile => ({ key: nextKey++, source, name: (typeof source === "string" ? source.split("/").pop() : source.name) || "Pasted file" }));
+  updateStart(store, { files: [...held, ...files], fileError: "" });
+  for (const { key, source } of files) {
+    if (typeof source !== "string" && fileKind(source.name, source.type) === "image") {
+      // The page's policy shows data: images only.
+      void source.arrayBuffer().then((data) => {
+        const preview = `data:${source.type};base64,${base64(data)}`;
+        updateStart(store, { files: startDraft(store).files.map((f) => (f.key === key ? { ...f, preview } : f)) });
+      });
+    }
+  }
+}
+
+/** stageHeld stages held files for a new conversation, one by one, so that a file which fails is named and the others stay. */
+export async function stageHeld(p: string, c: string, files: readonly HeldFile[]): Promise<boolean> {
+  const errors: string[] = [];
+  for (const { name, source } of files) {
+    await stage(p, c, 1, () => (typeof source === "string" ? StageDropped(p, c, [source]) : stagePasted(p, c, source)));
+    const { error } = tray(p, c);
+    if (error) {
+      errors.push(`${name}: ${error}`);
+    }
+  }
+  if (errors.length) {
+    update(p, c, (t) => ({ ...t, error: errors.join(" ") }));
+  }
+  return !errors.length;
 }
 
 /** onDrop stages the paths Go reported for a native drop on the window. */
@@ -163,6 +215,8 @@ export function onDrop(paths: string[]): void {
   const at = current();
   if (at && paths?.length) {
     void stage(at.p, at.c, paths.length, () => StageDropped(at.p, at.c, paths));
+  } else if (paths?.length && document.querySelector(".start-composer")) {
+    hold(activeStore.value, paths);
   }
 }
 
@@ -185,6 +239,58 @@ export function submitWithAttachments(p: string): SubmitFn {
   };
 }
 
+const attachLabel = (full: boolean) => (full ? tooMany.slice(0, -1) : `Attach files (any type · ${maxAttachments} per message · images up to 5 MB)`);
+
+/** HoldButton and HeldTray are the paperclip and the files of the start screen, which has no conversation to stage them in yet. */
+export function HoldButton({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
+  const full = startDraft(store).files.length >= maxAttachments;
+  const choose = () =>
+    ChooseFiles().then(
+      (paths) => paths.length && hold(store, paths),
+      (err: ApiError) => updateStart(store, { fileError: err.message ?? String(err) }),
+    );
+  return <IconButton icon="paperclip" class="attach-button" label={attachLabel(full)} disabled={full || disabled} onClick={() => void choose()} />;
+}
+
+export function HeldTray({ store, disabled }: { store: ProfileStore; disabled: boolean }) {
+  const { files, fileError } = startDraft(store);
+  if (!files.length && !fileError) {
+    return null;
+  }
+  return (
+    <div class="attach-tray">
+      {files.map((f) => {
+        const remover = <IconButton icon="x" dense class="attach-remove" label={`Remove ${f.name}`} disabled={disabled} onClick={() => updateStart(store, { files: startDraft(store).files.filter((h) => h.key !== f.key), fileError: "" })} />;
+        return f.preview ? (
+          <span key={f.key} class="attach-chip ready">
+            <img src={f.preview} alt={f.name} />
+            {remover}
+          </span>
+        ) : (
+          <span key={f.key} class="attach-chip file">
+            <span class="file-card">
+              <span class="file-main">
+                <span class="file-badge" aria-hidden="true">
+                  <Icon name="file" size={16} />
+                </span>
+                <span class="file-text">
+                  <span class="file-name">{f.name}</span>
+                </span>
+              </span>
+            </span>
+            {remover}
+          </span>
+        );
+      })}
+      {fileError && (
+        <span class="attach-error" role="alert">
+          {fileError}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** AttachButton: the control-row button that opens the file dialog. */
 export function AttachButton({ profileId, conversationId }: { profileId: string; conversationId: string }) {
   const full = tray(profileId, conversationId).chips.length >= maxAttachments;
@@ -192,7 +298,7 @@ export function AttachButton({ profileId, conversationId }: { profileId: string;
     <IconButton
       icon="paperclip"
       class="attach-button"
-      label={full ? `At most ${maxAttachments} files per message` : `Attach files (any type · ${maxAttachments} per message · images up to 5 MB)`}
+      label={attachLabel(full)}
       disabled={full}
       onClick={() => void stage(profileId, conversationId, 0, () => ChooseAttachments(profileId, conversationId))}
     />

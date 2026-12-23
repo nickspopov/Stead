@@ -9,9 +9,10 @@ import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Prof
 import { markShown, unseen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { handOverPins } from "../state/pins";
+import { beginStart } from "../start/draft";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, createOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section, startFolder, startOpen } from "./state";
+import { announce, archivesOpen, createOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section, startOpen } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -280,7 +281,7 @@ export function startConversation(): void {
   if (current && !isArchive(current.id)) {
     previous = { profileId: store.profileId, id: current.id };
   }
-  startFolder.value = current?.cwd ?? "";
+  beginStart(store, current?.cwd ?? "");
   store.selected.value = null;
   store.childPath.value = [];
   section.value = "conversations";
@@ -465,7 +466,6 @@ export function switchProfile(id: string): void {
     return;
   }
   activeProfileId.value = id;
-  startFolder.value = "";
   renameTarget.value = null;
   rememberProfile(id, from);
   void refreshList(activeStore.value);

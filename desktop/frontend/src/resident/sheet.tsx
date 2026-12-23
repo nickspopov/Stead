@@ -8,7 +8,7 @@ import * as bridge from "../bridge/wails";
 import { keepRequestID } from "../composer/receipts";
 import { commit, loadCatalog, type Attempt } from "../picker/state";
 import { refreshList, selectConversation } from "../shell/data";
-import { activeStore, isCurrent, profileStore, targets } from "../state/profile";
+import { activeStore, isCurrent, profiles, profileStore, targets } from "../state/profile";
 import { Badge, Button, Icon, Pill, Sheet } from "../ui";
 import { foldConflict, ResidentFields } from "./fields";
 import { ResidentHeartbeatControls } from "./heartbeat";
@@ -395,7 +395,7 @@ function useCatalog(): [CatalogModel[], string] {
 
 const keyOf = (s: { provider: string; model?: string; id?: string }) => `${s.provider}/${s.model ?? s.id}`;
 
-/** ModelChoice is a select over the API-provider models; nothing is chosen until the owner chooses. */
+/** ModelChoice is a select over the API-provider models. */
 /** unset labels the empty thinking choice by what the daemon does with it. */
 function ModelChoice({ value, onChange, disabled, unset }: { value: ModelSelection | null; onChange: (s: ModelSelection | null) => void; disabled: boolean; unset: string }) {
   const [models, error] = useCatalog();
@@ -549,6 +549,19 @@ function CreateResident(props: {
     }
   }
 
+  // The agent's own model is the first choice when a Resident may use it.
+  const touched = useRef(false);
+  useEffect(() => {
+    const own = profiles.value.find((p) => p.id === profileId)?.model;
+    void loadCatalog().then(
+      (all) => {
+        const m = all.find((c) => residentProviders.includes(c.provider) && keyOf(c) === own);
+        if (m && !touched.current && !dismissed.current) void choose({ provider: m.provider, model: m.id });
+      },
+      () => {}, // ModelChoice shows the failure
+    );
+  }, []);
+
   async function open(id: string) {
     await refreshList(store);
     if (dismissed.current || !isCurrent(store) || activeStore.value !== store) return;
@@ -617,7 +630,7 @@ function CreateResident(props: {
           <span class="form-label">Name</span>
           <input disabled={locked} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocomplete="off" spellcheck={false} />
         </label>
-        <ModelChoice value={model} onChange={(m) => void choose(m)} disabled={locked} unset="Use profile thinking setting" />
+        <ModelChoice value={model} onChange={(m) => ((touched.current = true), void choose(m))} disabled={locked} unset="Use profile thinking setting" />
         {fitting && (
           <p class="muted" role="status">
             Fitting the context sizes to this model…
