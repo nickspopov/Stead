@@ -12,7 +12,7 @@
 
 ### Changed
 
-- The model picker says whom a setting is for: the effort is for this conversation, or for the new one on the start screen. The picker is wider, so that six effort levels fit; on a phone they no longer need scrolling.
+- On a phone the effort levels have a line of their own, so that six levels fit without scrolling.
 - The selected segment of a switch, for example in Memory and in the picker, is easier to see in the dark theme.
 
 ### Fixed

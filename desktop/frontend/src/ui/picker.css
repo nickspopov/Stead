@@ -1,6 +1,6 @@
 /* Model picker popover (spec §3.3, §4.4 Popover) and its chips. The picker
    anchors above the composer card, which is its positioned ancestor. */
-.picker.pop{position:absolute;bottom:calc(100% + var(--s1));left:0;width:min(calc(var(--measure) * 2 / 3), 100%);min-width:0;padding:0;overflow:hidden}
+.picker.pop{position:absolute;bottom:calc(100% + var(--s1));left:0;width:min(calc(var(--measure) * 5 / 9), 100%);min-width:0;padding:0;overflow:hidden}
 .picker-field{display:flex;align-items:center;gap:var(--s2);flex:none;height:var(--row-lg);padding:0 var(--s3);border-bottom:1px solid var(--line);color:var(--text-3)}
 .picker-search{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
 .picker-search:focus,.picker-search:focus-visible{outline:none;box-shadow:none}
@@ -19,9 +19,11 @@
 .picker-id{flex:0 10 auto;min-width:0;overflow:hidden;font:var(--t-small);color:var(--text-3);text-overflow:ellipsis}
 .picker-tag{flex:none;padding:0 var(--s1-5);border-radius:var(--r-xs);background:var(--fill-active);font:var(--t-caption);color:var(--text-2)}
 .picker-context{flex:none;margin-left:auto;padding-left:var(--s2);font:var(--t-small);color:var(--text-3);font-variant-numeric:tabular-nums}
-/* a setting: label, control and whom it is for; under them the price or an error */
+/* a setting: label, control and, for Context, whom it is for; under them the price or an error.
+   Six effort levels need the whole width of a narrow composer. */
 .picker-set{display:grid;grid-template-columns:var(--picker-label) minmax(0,1fr) auto;align-items:center;column-gap:var(--s3);flex:none;padding:var(--s2) var(--s3);border-top:1px solid var(--line)}
 .picker-label{font:var(--t-small);color:var(--text-2)}
+.picker-thinking .picker-control{grid-column:2/-1}
 .picker-control{display:flex;min-width:0;min-height:var(--ctl-lg);align-items:center}
 .picker-control .seg{flex:0 1 auto;overflow-x:auto;scrollbar-width:none}
 .picker-control .seg button{padding:0 var(--s2)}
@@ -31,9 +33,9 @@
 .picker-price button:hover{color:var(--text-2)}
 .picker-price p{margin:0}
 .picker-price.err{color:var(--err)}
-@container (max-width: 500px){
+@container (max-width: 400px){
   .picker-set{grid-template-columns:minmax(0,1fr) auto;row-gap:var(--s1-5)}
-  .picker-control{grid-row:2;grid-column:1/-1}
+  .picker-set .picker-control{grid-row:2;grid-column:1/-1}
   .picker-price{grid-column:1/-1;margin-top:0}
 }
 .picker-muted{font:var(--t-small);color:var(--text-3)}
