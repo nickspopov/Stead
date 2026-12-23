@@ -107,3 +107,24 @@ func TestFitTailOnlyWhenTheWindowIsSmallerThanTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// A summarizer failure ends the build: the bounded recent window is for
+// layouts that cannot fit, not a second try of the failed call.
+func TestSmallerWindowDoesNotRepeatAFailedFold(t *testing.T) {
+	s, id, _ := residentStore(t, 70)
+	calls := 0
+	m := windowManager(t, s, 40000, func(context.Context, string) (string, error) {
+		calls++
+		return "", &SummaryFailure{Class: "provider", Err: errors.New("overloaded")}
+	})
+	// The recent window leaves room to fold, so the first attempt reaches the summarizer.
+	settings := store.ResidentSettings{BudgetTokens: 100000, TailTokens: 25000, SegmentTokens: 1400, FoldTokens: 500}
+	if bounded := fitTail(settings, m.config); bounded.TailTokens >= settings.TailTokens {
+		t.Fatal("the case has no bounded recent window to try")
+	}
+	_, err := m.BuildStep(context.Background(), id, "base", settings)
+	var failure *SummaryFailure
+	if !errors.As(err, &failure) || calls != 1 {
+		t.Fatalf("%d summarizer calls, %v", calls, err)
+	}
+}

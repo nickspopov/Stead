@@ -462,7 +462,11 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		if rejected != 0 || score.MediaBytes > MaxImageBytes || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
-		return m.render(ctx, id, system, c, result, cfg, settings, last)
+		a, renderErr := m.render(ctx, id, system, c, result, cfg, settings, last)
+		if renderErr != nil {
+			return Assembly{}, errors.Join(err, renderErr)
+		}
+		return a, nil
 	}
 }
 

@@ -408,7 +408,9 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	}
 	a, err := resolve(settings)
-	if bounded := fitTail(settings, cfg); errors.Is(err, ErrBudget) && ctx.Err() == nil && bounded.TailTokens < settings.TailTokens {
+	// A failed summarizer call is not repeated with other settings: the next run tries again.
+	var failure *SummaryFailure
+	if bounded := fitTail(settings, cfg); errors.Is(err, ErrBudget) && !errors.As(err, &failure) && ctx.Err() == nil && bounded.TailTokens < settings.TailTokens {
 		a, err = resolve(bounded)
 		a.Manifest.BoundedTail = true
 	}
