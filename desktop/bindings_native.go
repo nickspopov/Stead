@@ -177,7 +177,7 @@ func (a *App) ChooseFiles() ([]string, error) {
 }
 
 // StageDropped stages files that were dropped on the window or chosen with
-// ChooseFiles. Any other path is refused, and each choice is accepted once.
+// ChooseFiles. Any other path is refused, and each choice can be staged once.
 func (a *App) StageDropped(profile, conversationID string, paths []string) (Reply[[]localapi.StagedAttachment], error) {
 	dropped.Lock()
 	for _, p := range paths {
@@ -192,7 +192,15 @@ func (a *App) StageDropped(profile, conversationID string, paths []string) (Repl
 		}
 	}
 	dropped.Unlock()
-	return a.stageFiles(profile, conversationID, paths)
+	reply, err := a.stageFiles(profile, conversationID, paths)
+	if err != nil { // it can be tried again
+		dropped.Lock()
+		defer dropped.Unlock()
+		for _, p := range paths {
+			dropped.paths[p]++
+		}
+	}
+	return reply, err
 }
 
 // StageClipboardFile stages one pasted file given as base64; pasted bytes

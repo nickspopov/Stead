@@ -66,6 +66,13 @@ export function isCurrent(store: ProfileStore): boolean {
   return store.generation === generation.value && stores.get(store.profileId) === store;
 }
 
+/** requireCurrent throws before a call that would go to a home attached since. */
+export function requireCurrent(store: ProfileStore): void {
+  if (!isCurrent(store)) {
+    throw new Error("The connection changed before the message was sent. Send it again.");
+  }
+}
+
 /**
  * targets tells whether an envelope belongs to store: same generation, and the
  * same profile unless the envelope concerns the whole stream (no profile_id:

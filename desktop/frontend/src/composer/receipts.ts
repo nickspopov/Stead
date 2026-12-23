@@ -6,7 +6,6 @@
 // quotes and pending records persist per (profile, conversation) across reloads.
 
 import type { ApiError, InputMode, Receipt } from "../bridge/types";
-import { isStale } from "../bridge/wails";
 import type { ReplyTo } from "./reply";
 
 // A "pending" receipt is bound but not yet admitted. The client re-posts the
@@ -218,7 +217,7 @@ export function confirmed(c: Composer, conversationID: string, requestID: string
  * nothing was admitted, so the next attempt may use a fresh id.
  */
 export function keepRequestID(err: ApiError | undefined): boolean {
-  return isStale(err) || !!(err && err.retryable && !(err.details && err.details.receipt_status === "rejected"));
+  return !!(err && err.retryable && !(err.details && err.details.receipt_status === "rejected"));
 }
 
 // finish applies a definitive receipt: the snapshot is resolved, and the draft

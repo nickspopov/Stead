@@ -64,11 +64,11 @@ function apply(next: SignInState): void {
     timer = setTimeout(() => void refresh(), pollMs);
     return;
   }
-  if (!watched) {
+  const mine = before ? watched : ""; // of another connection when there was no state yet
+  watched = "";
+  if (!mine) {
     return;
   }
-  const mine = watched;
-  watched = "";
   if (next.id !== mine) {
     fail(before?.provider ?? "", "interrupted");
   } else if (next.state === "failed") {
@@ -82,7 +82,7 @@ function apply(next: SignInState): void {
   }
 }
 
-/** refresh reads the host's state; a host that does not answer is asked again while a login runs. */
+/** refresh reads the host's state; a host that does not answer is asked again. */
 export async function refresh(): Promise<void> {
   const asked = turn;
   try {
@@ -94,10 +94,9 @@ export async function refresh(): Promise<void> {
     if (isStale(err) || asked !== turn) {
       return;
     }
-    if (watched) {
-      clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), pollMs);
-    } else {
+    clearTimeout(timer);
+    timer = setTimeout(() => void refresh(), pollMs);
+    if (!watched) {
       // Without an answer nothing is known to be missing.
       latest.value = { generation: generation.value, state: { state: "idle", providers: [] } };
     }
@@ -116,11 +115,11 @@ async function call(provider: string, run: () => Promise<SignInState>): Promise<
     apply(next);
   } catch (err) {
     turn++;
+    // Another window started or ended a login, the answer was lost or another home is attached: show what the host has now.
+    await refresh();
     if (isStale(err)) {
       return;
     }
-    // Another window started or ended a login, or the answer was lost: show what the host has now.
-    await refresh();
     const e = err as ApiError;
     if (e.code !== "conflict" && e.code !== "not_found" && !running(signIn.value)) {
       problem.value = { provider, reason: "error", text: e.message ?? String(err) };

@@ -178,6 +178,7 @@ test("titleOf: the first sentence, cut at a word, unlike the taken names", () =>
   expect(long).toBe("one two three four five six seven eight nine ten eleven…");
   expect(titleOf("Hello", new Set(["Hello", "Hello 2"]))).toBe("Hello 3");
   expect(titleOf("Bonjour ! Ça va ?", new Set())).toBe("Bonjour");
+  expect(new TextEncoder().encode(titleOf("😀".repeat(60), new Set())).length).toBeLessThan(190);
   expect(titleOf("...", new Set())).toBe("New conversation");
 });
 
@@ -216,21 +217,26 @@ test("a pasted, a dropped and a chosen file wait on the screen and go with the m
   expect(submit.mock.calls[0].slice(2, 6)).toEqual(["new", "", "follow_up", ["s-paste", "s-/tmp/b.pdf"]]);
 });
 
-test("a file that cannot be attached keeps the message as the draft of the new conversation, with the other files", async () => {
-  Object.assign(window.go.main.App, {
-    StageDropped: vi.fn<Bound>((_p, _c, paths) => (paths[0] === "/tmp/bad.bin" ? refuse({ code: "invalid_request", message: "too large" }) : staged("s-ok", "ok.png"))),
-  });
+test("a file that cannot be attached stays with the message, which is not sent; the next Send does only what is left", async () => {
+  let bad = true;
+  const stage = vi.fn<Bound>((_p, _c, paths) => (bad && paths[0] === "/tmp/bad.bin" ? refuse({ code: "invalid_request", message: "too large" }) : staged(`s-${paths[0]}`, "x")));
+  Object.assign(window.go.main.App, { StageDropped: stage });
   const root = await mount();
   const { onDrop } = await import("../src/media/attachments");
-  onDrop(["/tmp/bad.bin", "/tmp/ok.png"]);
+  onDrop(["/tmp/ok.png", "/tmp/bad.bin"]);
   type(root, "Look at these");
   await send(root);
-  const area = await until(() => root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea"));
-  await until(() => root.querySelector(".attach-error"));
-  expect(area.value).toBe("Look at these");
-  expect(root.querySelector(".attach-error")!.textContent).toBe("bad.bin: too large");
-  expect(root.querySelectorAll(".conversation-pane .attach-chip:not(.staging)")).toHaveLength(1);
+  await until(() => root.querySelector(".composer-hint.error"));
+  expect(root.querySelector(".composer-hint.error")!.textContent).toContain("bad.bin: too large");
+  expect([field(root).value, ...names(root)]).toEqual(["Look at these", "ok.png", "bad.bin"]);
   expect(submit).not.toHaveBeenCalled();
+  bad = false;
+  type(root, "Look at both");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(stage.mock.calls.map((c) => c[2][0])).toEqual(["/tmp/ok.png", "/tmp/bad.bin", "/tmp/bad.bin"]);
+  expect(submit.mock.calls[0].slice(2, 6)).toEqual(["new", "Look at both", "follow_up", ["s-/tmp/ok.png", "s-/tmp/bad.bin"]]);
 });
 
 test("a look at another conversation keeps the text, the files and the folder; a message on its way is not sent twice", async () => {
@@ -330,19 +336,103 @@ test("the new conversation opened early keeps what the owner types there; the me
   expect(root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea")!.value).toBe("a new draft");
 });
 
-test("a refused message is the draft of its conversation, with the reason, also after a reload", async () => {
-  submit.mockImplementation(() => refuse({ code: "invalid_request", message: "too long" }));
+const failure = (root: HTMLElement) => until(() => root.querySelector(".composer-hint.error")?.textContent);
+
+test("a refused message stays on the screen, also after a reload, and goes into the same conversation", async () => {
+  submit.mockImplementationOnce(() => refuse({ code: "invalid_request", message: "too long" }));
   let root = await mount();
   type(root, "Hello. The second sentence.");
   await send(root);
-  const area = () => root.querySelector<HTMLTextAreaElement>(".conversation-pane .composer textarea");
-  await until(() => area()?.value);
-  expect(area()!.value).toBe("Hello. The second sentence.");
-  expect(root.querySelector(".attach-error")!.textContent).toBe("The message was not sent: too long");
-  root = await reload(".conversation-pane");
-  await until(() => area()?.value);
-  expect(area()!.value).toBe("Hello. The second sentence.");
+  expect(await failure(root)).toBe("The message was not sent: too long");
+  root = await reload();
+  expect(field(root).value).toBe("Hello. The second sentence.");
+  type(root, "Shorter.");
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[1].slice(2, 4)).toEqual(["new", "Shorter."]);
+  expect(submit.mock.calls[1][1]).not.toBe(submit.mock.calls[0][1]);
+});
+
+test("after a lost answer the same message is posted again as it was, with its files, also after a reload", async () => {
+  Object.assign(window.go.main.App, { StageDropped: () => staged("s1", "a.txt") });
+  submit.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
+  let root = await mount();
+  const { onDrop } = await import("../src/media/attachments");
+  onDrop(["/tmp/a.txt"]);
+  await send(root);
+  expect(await failure(root)).toContain("it cannot arrive twice");
+  root = await reload();
+  expect(root.querySelector(".attach-error")).toBeNull();
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+  expect(submit.mock.calls[0][5]).toEqual(["s1"]);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+test("a message changed after a lost answer goes only when the owner knows what became of the earlier one", async () => {
+  submit.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
+  Object.assign(window.go.main.App, { Receipt: (_p: string, rid: string) => reply({ request_id: rid, conversation_id: "new", status: "accepted", work_id: "w" }) });
+  const root = await mount();
+  type(root, "First");
+  await send(root);
+  await failure(root);
+  type(root, "Second");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error")?.textContent?.includes("before the change"));
   expect(submit).toHaveBeenCalledTimes(1);
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(submit.mock.calls[1].slice(2, 4)).toEqual(["new", "Second"]);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+test("a conversation deleted before its message came: the message stays and the next Send starts another one", async () => {
+  submit.mockImplementationOnce(() => refuse({ code: "not_found", message: "conversation not found" }));
+  const root = await mount();
+  type(root, "Hello");
+  await send(root);
+  expect(await failure(root)).toContain("was deleted");
+  expect(field(root).value).toBe("Hello");
+  await send(root);
+  await until(() => submit.mock.calls.length === 2);
+  expect(create.mock.calls[1][1]).not.toBe(create.mock.calls[0][1]);
+});
+
+test("files that a reload lost: ⌘N keeps the creation, the files are asked for again; an emptied field gives it up", async () => {
+  listed = [conversation("c1", { cwd: "/home/owner/shop" })];
+  let hang = true;
+  const app = { StageDropped: () => (hang ? new Promise(() => {}) : staged("s1", "a.txt")) };
+  Object.assign(window.go.main.App, app);
+  let root = await mount(".conv-row");
+  const start = async () => {
+    press(window, { code: "KeyN", metaKey: true });
+    await until(() => field(root));
+  };
+  if (!field(root)) await start();
+  (await import("../src/media/attachments")).onDrop(["/tmp/a.txt"]);
+  await send(root);
+  await until(() => create.mock.calls.length);
+  await pause();
+  hang = false;
+  root = await reload(".conv-row");
+  if (!field(root)) await start();
+  expect(root.querySelector(".attach-error")!.textContent).toContain("Attach them again");
+  (await import("../src/media/attachments")).onDrop(["/tmp/a.txt"]);
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create).toHaveBeenCalledTimes(1);
+
+  const { startDraft, startScope, updateStart } = await import("../src/start/draft");
+  const { activeStore } = await import("../src/state/profile");
+  const scope = startScope(activeStore.value);
+  await until(() => !startDraft(scope).busy);
+  await start();
+  type(root, "Never mind");
+  updateStart(scope, { attempt: { about: "x", choice: "{}", request: "r", payload: { name: "x" }, created: "new" } });
+  type(root, "");
+  expect(startDraft(scope).attempt).toBeNull();
 });
 
 test("without storage the text stays on the screen and nothing is sent", async () => {

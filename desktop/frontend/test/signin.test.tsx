@@ -223,3 +223,28 @@ test("neither a late older answer nor a lost one hides a running login", async (
   await press("Sign in with Claude");
   expect(root.querySelector(".signin-running")).not.toBeNull();
 });
+
+test("a home attached during a call, and a read that fails, still end with the host's state", async () => {
+  await start();
+  let refuseStart!: () => void;
+  app.StartSignIn.mockImplementationOnce(() => new Promise((_, reject) => (refuseStart = () => reject(JSON.stringify({ code: "stale_generation", message: "stale", retryable: false })))));
+  await press("Sign in with Claude");
+  let first!: () => void;
+  app.SignIn.mockImplementationOnce(() => new Promise((r) => (first = () => r(reply(host)))));
+  await act(() => void adopt(generation.value + 1));
+  refuseStart();
+  await tick();
+  first();
+  await tick();
+  expect(button("Sign in with Claude")).toBeDefined();
+  expect(root.querySelector("[role=alert]")).toBeNull();
+
+  const gone = () => Promise.reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true }));
+  app.StartSignIn.mockImplementationOnce((provider) => ((host = { ...host, id: "l9", provider, state: "waiting" }), gone()));
+  app.SignIn.mockImplementationOnce(gone);
+  const { SignIn } = await import("../src/signin");
+  await act(() => render(<SignIn providers={["anthropic"]} />, root));
+  await press("Sign in with Claude");
+  await tick(1000);
+  expect(root.querySelector(".signin-running")).not.toBeNull();
+});

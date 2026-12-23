@@ -8,10 +8,12 @@ import "../ui/composer.css";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ApiError, Conversation, ModelSelection } from "../bridge/types";
 import * as bridge from "../bridge/wails";
-import { unsavedText } from "../composer/receipts";
+import { isStale } from "../bridge/wails";
+import { outboxKey, settled, upsert } from "../composer/outbox";
+import { keepRequestID, settle, unsavedText } from "../composer/receipts";
 import { insertNewline, keyAction, textAttributes } from "../composer/keys";
 import { homeOf } from "../conversation/pane";
-import { addStaged, HeldTray, HoldButton, stageHeld } from "../media/attachments";
+import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
 import { Picker } from "../picker/picker";
 import { openResident } from "../resident/open";
 import { createConversation, titleOf } from "../shell/create";
@@ -23,9 +25,9 @@ import { stateSentence } from "../shell/tile";
 import { hhmm, relative } from "../shell/time";
 import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
-import { activeStore, connection, profiles, type ProfileStore } from "../state/profile";
+import { activeStore, connection, profiles, requireCurrent, type ProfileStore } from "../state/profile";
 import { Chip, Icon, Mark, Menu, Tooltip, type MenuItem } from "../ui";
-import { clearStart, startDraft, startScope, updateStart, type Attempt } from "./draft";
+import { canSend, clearStart, editStart, startDraft, startScope, updateStart, type Attempt } from "./draft";
 
 export const phrases = [
   "What can you do for me, and what should I try first?",
@@ -79,7 +81,8 @@ function Folder({ store, scope, disabled }: { store: ProfileStore; scope: string
 
 function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: string; newcomer: boolean }) {
   const area = useRef<HTMLTextAreaElement>(null);
-  const { text, model, files, busy, error } = startDraft(scope);
+  const draft = startDraft(scope);
+  const { text, model, files, busy, error } = draft;
   const [picking, setPicking] = useState(false);
   /** The provider that refused the creation for its sign-in, and when. */
   const [refused, setRefused] = useState<{ provider: string; since: string } | null>(null);
@@ -89,7 +92,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
   const [provider = "", id = ""] = profile?.model?.split(/\/(.*)/s) ?? [];
   const byDefault: ModelSelection = { provider, model: id };
 
-  const setText = (text: string) => void updateStart(scope, { text });
+  const setText = (text: string) => editStart(scope, { text });
   useLayoutEffect(() => {
     const el = area.current!;
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
@@ -123,10 +126,21 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
     }
   };
 
+  const post = (conversation: string, { request, text, attachments }: NonNullable<Attempt["input"]>) =>
+    settle(() => {
+      requireCurrent(store);
+      return bridge.Submit(store.profileId, request, conversation, text, "follow_up", [...attachments]);
+    });
+
+  /**
+   * send creates the conversation, stages the files there and posts the message.
+   * Until the host has taken it, the message stays here, so that nothing is lost
+   * and Send repeats exactly the step that is open.
+   */
   const send = async () => {
     const draft = startDraft(scope);
     const text = draft.text.trim();
-    if ((!text && !draft.files.length) || draft.busy) {
+    if (!canSend(draft) || draft.busy) {
       return;
     }
     if (block) {
@@ -134,43 +148,64 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       return;
     }
     setRefused(null);
-    const { folder, model } = draft;
-    const about = text || draft.files[0].name;
+    const { folder, model, files, lost } = draft;
     const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
     const choice = JSON.stringify(chosen);
-    const list = store.conversations.value;
+    const about = text || files[0]?.name || draft.attempt!.about;
+    const earlier = draft.attempt?.input;
+    const ids = files.map((f) => f.staged?.file.id);
+    const same = !!earlier && earlier.text === text && draft.attempt!.choice === choice && ((lost && !files.length) || ids.join("\n") === earlier.attachments.join("\n"));
     let attempt = draft.attempt;
     // The same message again is the same creation; a changed one still belongs into the conversation it already has.
-    if (!attempt || attempt.choice !== choice || !(attempt.created ? list.some((c) => c.id === attempt!.created) : attempt.about === about)) {
-      attempt = { about, choice, request: bridge.requestID(), payload: { name: titleOf(about, new Set(list.map((c) => c.name ?? c.title))), ...chosen } };
+    if (!attempt || attempt.choice !== choice || (!attempt.created && attempt.about !== about)) {
+      const taken = new Set(store.conversations.value.map((c) => c.name ?? c.title));
+      attempt = { about, choice, request: bridge.requestID(), payload: { name: titleOf(about, taken), ...chosen } };
     }
-    if (!updateStart(scope, { attempt, busy: true, error: "", fileError: "" })) {
-      updateStart(scope, { attempt: draft.attempt, busy: false, error: unsavedText });
-      return;
-    }
+    const keep = (change: Partial<Attempt>) => updateStart(scope, { attempt: { ...startDraft(scope).attempt!, ...change } });
+    updateStart(scope, { busy: true, error: "", fileError: "" });
     try {
+      if (earlier && !same) {
+        // Changed after an unknown outcome: if the earlier one has arrived, this one is a second message.
+        const old = await bridge.Receipt(store.profileId, earlier.request).catch((err: ApiError) => {
+          if (err.code !== "not_found") throw err;
+          return null;
+        });
+        if (old && old.status !== "rejected") {
+          if (old.status === "pending") await post(draft.attempt!.created!, earlier);
+          keep({ input: undefined });
+          throw new Error("Your message was sent as it was before the change. Send again to send this one too.");
+        }
+      }
+      if (!updateStart(scope, { attempt: same ? attempt : { ...attempt, input: undefined } })) {
+        updateStart(scope, { attempt: draft.attempt });
+        throw new Error(unsavedText);
+      }
       const created = await create(attempt);
-      updateStart(scope, { attempt: { ...startDraft(scope).attempt!, created } });
-      const { staged, problem } = await stageHeld(store, scope, created);
-      // From here the message belongs to the conversation, also when the owner has gone elsewhere: on its
-      // way there, or in its draft with the files when it could not be sent.
-      const giveBack = (reason: string) => {
-        slots.addDraft!(store.profileId, created, text);
-        addStaged(store.profileId, created, staged, reason);
-      };
-      const posted = problem ? null : slots.sendFirst!(store.profileId, created, text, staged.map((f) => f.id));
-      if (posted) {
-        void posted.then((reason) => reason && giveBack(`The message was not sent: ${reason}`));
-      } else {
-        giveBack(problem || "The message was not sent. Send it from here.");
+      keep({ created });
+      const input = same ? earlier : { request: bridge.requestID(), text, attachments: await stageHeld(store, scope, created) };
+      if (!keep({ input })) {
+        keep({ input: undefined });
+        throw new Error(unsavedText);
+      }
+      const receipt = await post(created, input);
+      if (receipt.status === "pending") {
+        throw { code: "unavailable", message: "Stead has not confirmed the message.", retryable: true } satisfies ApiError;
+      }
+      if (receipt.status === "rejected") {
+        keep({ input: undefined });
+        throw new Error(`The message was not sent: ${receipt.detail || "rejected"}`);
       }
       clearStart(scope);
+      if (!settled(receipt.work_status)) {
+        // Shown there until its row is in the history.
+        upsert(outboxKey(store.profileId, created), { requestID: input.request, text: input.text, mode: "follow_up", attachments: input.attachments, state: "accepted", workID: receipt.work_id });
+      }
       await refreshList(store);
       if (gone.current || activeStore.value !== store) {
         return;
       }
       if (!store.conversations.value.some((c) => c.id === created)) {
-        updateStart(scope, { error: "The conversation was created, but the list could not be read. It appears on the left when the connection is back." });
+        updateStart(scope, { error: "The message was sent, but the list of conversations could not be read. The new one appears on the left when the connection is back." });
         return;
       }
       selectConversation(created);
@@ -179,12 +214,24 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       }
     } catch (err) {
       const e = err as ApiError;
+      const now = startDraft(scope).attempt;
       const needs = model?.provider ?? provider;
+      let text = e.message ?? String(err);
+      if (now?.created && e.code === "not_found") {
+        updateStart(scope, { attempt: null });
+        text = "The conversation of this message was deleted. Send it again to start a new one.";
+      } else if (now?.input && e.code && !isStale(e) && !keepRequestID(e)) {
+        keep({ input: undefined }); // refused
+        text = `The message was not sent: ${text}`;
+      } else if (now?.input && e.code) {
+        text = `${isStale(e) ? "The connection changed." : text} It is not known whether the message arrived. Send it again: it cannot arrive twice.`;
+      }
       if (e.details?.reason === "sign_in" && slots.signIn?.can(needs)) {
         slots.signIn.refresh();
         setRefused({ provider: needs, since: new Date().toISOString() });
       } else {
-        updateStart(scope, { error: e.message ?? String(err) });
+        updateStart(scope, { error: text });
+        announce(text);
       }
     } finally {
       updateStart(scope, { busy: false });
@@ -231,7 +278,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
           <Chip class="chip-model" label={shown.model || "Default model"} tip={`Model: ${shown.provider}/${shown.model}`} on={picking} disabled={busy} aria-haspopup="dialog" onClick={() => setPicking(true)} />
           {prefs.value.keyHints && !softKeys.value && <span class="composer-keys">↵ Send · ⇧↵ New line</span>}
           <Tooltip text={block}>
-            <button type="button" class="btn primary send" disabled={busy || (!text.trim() && !files.length) || !!block} onClick={() => void send()}>
+            <button type="button" class="btn primary send" disabled={busy || !canSend(draft) || !!block} onClick={() => void send()}>
               {busy ? "Starting…" : "Send"}
             </button>
           </Tooltip>

@@ -21,10 +21,6 @@ export interface Slots {
   composer?: ComponentType<ConversationProps>;
   /** Page bodies below the shell's bar: now (⌘2), memory (⌘3), and agent = the Agent sheet body (⌘,). */
   sections: Partial<Record<string, ComponentType<SectionProps>>>;
-  /** Posts the first message of a new conversation; null when nothing was posted, else why it was refused, "" when it was not. */
-  sendFirst?: (profileId: string, conversationId: string, text: string, attachments: readonly string[]) => Promise<string> | null;
-  /** Adds text to the draft of a conversation. */
-  addDraft?: (profileId: string, conversationId: string, text: string) => void;
   /** The side panel (spec §3.2); docked as a grid column or as an overlay over main. */
   panel?: ComponentType<{ overlay: boolean }>;
   /** Host resources, bottom-left of the sidebar (spec §6.3). */

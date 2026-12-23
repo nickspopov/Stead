@@ -6,7 +6,6 @@
 // The textarea is uncontrolled so live re-renders never touch its value,
 // caret or IME composition.
 
-import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as bridge from "../bridge/wails";
@@ -67,55 +66,6 @@ function delivered(sent: Sent, result: receipts.SendResult): Sent {
     return { ...sent, state: "failed", error: result.receipt.detail || "rejected" };
   }
   return { ...sent, state: "accepted", error: undefined, workID: result.receipt.work_id };
-}
-
-/** showSent shows the request that p posts as a pending message of the conversation and keeps its state; sent is the message it repeats. */
-function showSent(c: receipts.Composer, profileId: string, id: string, p: Promise<receipts.SendResult>, sent?: Sent): Promise<void> {
-  const key = outboxKey(profileId, id);
-  const base: Sent = { ...sent, ...receipts.pendingFor(c, id)!, state: "sending", error: undefined };
-  upsert(key, base);
-  return p.then((result) => {
-    // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
-    const current = sentFor(key).find((s) => s.requestID === base.requestID);
-    // Work that already finished (a duplicate request) has its row in history or never will.
-    if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
-      drop(key, base.requestID);
-    } else if (current) {
-      upsert(key, delivered(current, result));
-    }
-  });
-}
-
-/**
- * sendFirst posts the first message of a new conversation from its own
- * snapshot: what the owner may already have typed or attached there stays his
- * draft. It returns null when nothing was posted, else a promise of why the
- * message was refused, "" when it was admitted or is pending there.
- */
-export function sendFirst(c: receipts.Composer, profileId: string, id: string, text: string, attachments: readonly string[], submit: receipts.SubmitFn): Promise<string> | null {
-  const p = receipts.pendingFor(c, id) ? null : receipts.resend(c, id, { text, mode: "follow_up", attachments }, submit);
-  if (!p || p === "unsaved") {
-    return null;
-  }
-  const { requestID } = receipts.pendingFor(c, id)!;
-  const key = outboxKey(profileId, id);
-  return showSent(c, profileId, id, p).then(() => {
-    const failed = sentFor(key).find((s) => s.requestID === requestID && s.state === "failed");
-    if (!failed) {
-      return "";
-    }
-    drop(key, requestID);
-    return failed.error || "rejected";
-  });
-}
-
-/** Counts the drafts changed from outside, for a composer that is open. */
-const draftAdded = signal(0);
-
-/** addDraft adds text to the draft of a conversation, whether or not its composer is open. */
-export function addDraft(c: receipts.Composer, id: string, text: string): void {
-  receipts.setDraft(c, id, [receipts.draft(c, id), text].filter(Boolean).join("\n"));
-  draftAdded.value++;
 }
 
 export function Composer(props: ComposerProps) {
@@ -212,11 +162,8 @@ export function Composer(props: ComposerProps) {
     for (const [name, value] of Object.entries(textAttributes(softKeys.value))) {
       el.setAttribute(name, value);
     }
-    const saved = receipts.draft(c, id);
-    if (el.value !== saved) {
-      el.value = saved;
-    }
-  }, [closed, draftAdded.value]);
+    el.value = receipts.draft(c, id);
+  }, [closed]);
 
   useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
   useEffect(() => () => clearTimeout(fade.current), []);
@@ -230,13 +177,25 @@ export function Composer(props: ComposerProps) {
     if (!p) {
       return;
     }
-    const done = showSent(c, profileId, id, p, sent);
+    const snapshot = receipts.pendingFor(c, id)!;
+    const base: Sent = { ...sent, ...snapshot, state: "sending", error: undefined };
+    upsert(key, base);
     if (!sent) {
       setText("");
       setReply(null);
     }
     setInFlight(true);
-    void done.then(() => setInFlight(false));
+    void p.then((result) => {
+      setInFlight(false);
+      // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
+      const current = sentFor(key).find((s) => s.requestID === base.requestID);
+      // Work that already finished (a duplicate request) has its row in history or never will.
+      if (current && "receipt" in result && !result.pending && settled(result.receipt.work_status)) {
+        drop(key, base.requestID);
+      } else if (current) {
+        upsert(key, delivered(current, result));
+      }
+    });
   };
 
   actions.set(key, {

@@ -232,10 +232,11 @@ export function createWebHost(deps: WebDeps) {
     CancelAgent: (p, rid: string, c: string, child: string) => command(p, rid, "agent.cancel", c, { child_id: child }),
     CancelQueued: (p, rid: string, c: string, ids: string[]) => command(p, rid, "queue.cancel", c, { work_ids: ids }),
     ChooseAttachments: async (p, c: string) => uploadAll(p, c, await deps.pickFiles()),
-    StageDropped: (p, c: string, keys: string[]) => {
+    StageDropped: async (p, c: string, keys: string[]) => {
       const files = keys.map((k) => drops.get(k)).filter((f): f is File => !!f);
-      keys.forEach((k) => drops.delete(k));
-      return uploadAll(p, c, files);
+      const staged = await uploadAll(p, c, files);
+      keys.forEach((k) => drops.delete(k)); // a failed upload can be tried again
+      return staged;
     },
     Boards: (p) => get(`${P(p)}/boards`),
     Board: (p, scope: string) => get(`${P(p)}/boards/${enc(scope)}`),

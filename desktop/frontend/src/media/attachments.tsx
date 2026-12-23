@@ -7,8 +7,8 @@ import { signal } from "@preact/signals";
 import * as bridge from "../bridge/wails";
 import type { ApiError } from "../bridge/types";
 import type { SubmitFn } from "../composer/receipts";
-import { startDraft, startScope, updateStart, type HeldFile } from "../start/draft";
-import { activeStore, isCurrent, type ProfileStore } from "../state/profile";
+import { editStart, startDraft, startScope, updateStart, type HeldFile } from "../start/draft";
+import { activeStore, isCurrent, requireCurrent, type ProfileStore } from "../state/profile";
 import { size } from "../transcript/step";
 import { Icon, IconButton, Tooltip } from "../ui";
 import { ChooseAttachments, ChooseFiles, RemoveAttachment, StageClipboardFile, StageDropped, type StagedAttachment } from "./bridge";
@@ -180,7 +180,7 @@ export function hold(scope: string, sources: readonly (File | string)[]): void {
     return;
   }
   const files = fresh.map((source): HeldFile => ({ key: nextKey++, source, name: (typeof source === "string" ? source.split("/").pop() : source.name) || "Pasted file" }));
-  updateStart(scope, { files: [...held, ...files], fileError: "" });
+  updateStart(scope, { files: [...held, ...files], fileError: "", lost: false });
   for (const { key, source } of files) {
     if (typeof source !== "string" && fileKind(source.name, source.type) === "image") {
       // The page's policy shows data: images only.
@@ -192,13 +192,13 @@ export function hold(scope: string, sources: readonly (File | string)[]): void {
 const change = (scope: string, key: number, to: Partial<HeldFile>) => updateStart(scope, { files: startDraft(scope).files.map((f) => (f.key === key ? { ...f, ...to } : f)) });
 
 /**
- * stageHeld stages the held files of scope in a new conversation, outside its
- * tray, which the owner may already use. problem names the files that could not
- * be attached. It throws when the home is no longer attached.
+ * stageHeld stages the held files of scope in the conversation of its message,
+ * outside the tray there, and returns their ids. A file that fails stays held;
+ * the error names it.
  */
-export async function stageHeld(store: ProfileStore, scope: string, c: string): Promise<{ staged: StagedAttachment[]; problem: string }> {
+export async function stageHeld(store: ProfileStore, scope: string, c: string): Promise<string[]> {
   const p = store.profileId;
-  const staged: StagedAttachment[] = [];
+  const ids: string[] = [];
   const problems: string[] = [];
   let bytes = 0;
   for (const { key, name, source, staged: before } of startDraft(scope).files) {
@@ -206,12 +206,10 @@ export async function stageHeld(store: ProfileStore, scope: string, c: string): 
     if (!file) {
       try {
         const data = typeof source === "string" ? null : base64(await source.arrayBuffer());
-        if (!isCurrent(store)) {
-          throw new Error("The connection changed before the files were attached. Send the message again.");
-        }
+        requireCurrent(store);
         file = data === null ? (await StageDropped(p, c, [source as string]))[0] : await StageClipboardFile(p, c, name, (source as File).type, data);
       } catch (err) {
-        if (!isCurrent(store)) {
+        if (!isCurrent(store) || (err as ApiError).code === "not_found") {
           throw err;
         }
         problems.push(`${name}: ${(err as ApiError).message ?? err}`);
@@ -224,20 +222,15 @@ export async function stageHeld(store: ProfileStore, scope: string, c: string): 
       change(scope, key, { staged: { conversation: c, file } });
     }
     bytes += file.inline ? file.bytes : 0;
-    if (file.inline && bytes > maxAttachmentBytes) {
-      bytes -= file.bytes;
-      problems.push(`${name}: ${tooLarge}`);
-      void RemoveAttachment(p, c, file.id).catch(() => undefined);
-      continue;
-    }
-    staged.push(file);
+    ids.push(file.id);
   }
-  return { staged, problem: problems.join(" ") };
-}
-
-/** addStaged puts staged files into the tray of a conversation, with the reason they wait there. */
-export function addStaged(p: string, c: string, files: readonly StagedAttachment[], error: string): void {
-  update(p, c, (t) => ({ chips: [...t.chips, ...files.map((staged): Chip => ({ key: nextKey++, state: "ready", staged }))], error }));
+  if (bytes > maxAttachmentBytes) {
+    problems.push(tooLarge);
+  }
+  if (problems.length) {
+    throw new Error(`The message was not sent. ${problems.join(" ")}`);
+  }
+  return ids;
 }
 
 /** onDrop stages the paths Go reported for a native drop on the window. */
@@ -283,14 +276,15 @@ export function HoldButton({ scope, disabled }: { scope: string; disabled: boole
 }
 
 export function HeldTray({ scope, disabled }: { scope: string; disabled: boolean }) {
-  const { files, fileError } = startDraft(scope);
+  const { files, fileError: refused, lost, attempt } = startDraft(scope);
+  const fileError = refused || (lost && !attempt?.input ? "The attached files did not survive the reload. Attach them again." : "");
   if (!files.length && !fileError) {
     return null;
   }
   return (
     <div class="attach-tray">
       {files.map((f) => {
-        const remover = <IconButton icon="x" dense class="attach-remove" label={`Remove ${f.name}`} disabled={disabled} onClick={() => updateStart(scope, { files: startDraft(scope).files.filter((h) => h.key !== f.key), fileError: "" })} />;
+        const remover = <IconButton icon="x" dense class="attach-remove" label={`Remove ${f.name}`} disabled={disabled} onClick={() => editStart(scope, { files: startDraft(scope).files.filter((h) => h.key !== f.key), fileError: "" })} />;
         return f.preview ? (
           <span key={f.key} class="attach-chip ready">
             <img src={f.preview} alt={f.name} />

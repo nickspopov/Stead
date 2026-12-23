@@ -33,6 +33,8 @@ export async function createConversation(store: ProfileStore, request: string, p
 }
 
 const maxTitle = 60;
+/** The host takes 200 bytes; a number or a mark may follow. */
+const maxTitleBytes = 180;
 
 /** titleOf names a conversation after its first message: the first sentence, at most 60 characters, unlike the taken names. */
 export function titleOf(text: string, taken: ReadonlySet<string>): string {
@@ -44,7 +46,10 @@ export function titleOf(text: string, taken: ReadonlySet<string>): string {
     const cut = runes.slice(0, maxTitle).join("");
     title = `${cut.replace(/\s+\S*$/, "")}…`;
   }
-  title ||= "New conversation";
+  while (new TextEncoder().encode(title).length > maxTitleBytes) {
+    title = [...title].slice(0, -1).join("");
+  }
+  title = title.trimEnd() || "New conversation";
   let name = title;
   for (let n = 2; taken.has(name); n++) {
     name = `${title} ${n}`;
