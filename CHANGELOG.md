@@ -22,6 +22,7 @@
 - A Resident whose recent verbatim window (`tailTokens`) does not fit the model failed every run with "no smaller layout fits the protected windows", for example after a change to a model with a smaller context. When nothing else fits, the recent window now takes at most half of the model's limit. A Resident whose context fits is not changed, and the settings stay as they are.
 - A subagent start that was refused, for example by the depth or count limit, or that failed left an empty conversation in the list.
 - A reflection subagent whose record could not be written, or was lost in a crash right after its start, ran as an ordinary subagent: its memory changes were not limited and its report woke the conversation. It is now recorded before it starts.
+- Deleting a subagent with an active goal while a finished reflection was being cleaned up could block both for good, and with them the end of every turn of the agent.
 
 ## v0.2.32-alpha
 

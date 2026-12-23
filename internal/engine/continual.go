@@ -274,11 +274,12 @@ func (e *Engine) GoalContinuation(ctx context.Context, id string) (bool, string,
 // within one run; a tool call resets the count.
 const goalTextContinuationLimit = 3
 
-// Keep the child list and its ownership markers consistent: settlement can
-// delete both before a goal decides whether to wait for a wake-up.
+// goalAwaitsChild reports an unsettled child that will wake id. It must not
+// take reflectMu: the holder can wait, through a delete, for this very run.
+// A reflector is marked before it is admitted and loses the mark only after it
+// is deleted, so a child without one is ordinary unless it was deleted since
+// the list was read.
 func (e *Engine) goalAwaitsChild(ctx context.Context, id string) (bool, error) {
-	e.reflectMu.Lock()
-	defer e.reflectMu.Unlock()
 	children, err := e.Tasks.UnsettledChildren(ctx, id)
 	if err != nil {
 		return false, err
@@ -288,9 +289,15 @@ func (e *Engine) goalAwaitsChild(ctx context.Context, id string) (bool, error) {
 		if err := e.readContinual(ctx, reflectionChildKey+child, &run); err != nil {
 			return false, err
 		}
-		if run.ID == "" {
-			return true, nil
+		if run.ID != "" {
+			continue
 		}
+		if err := e.Tasks.RequireActive(ctx, child); errors.Is(err, tasks.ErrRecipientCancelled) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	return false, nil
 }

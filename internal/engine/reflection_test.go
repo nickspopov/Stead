@@ -8,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -974,5 +975,106 @@ func TestAdmittedReflectorKeepsItsRecord(t *testing.T) {
 	}
 	if got, reflector, err := f.e.reflectorRun(ctx, child.ID); err != nil || !reflector || got != run {
 		t.Fatalf("run %+v %v %v", got, reflector, err)
+	}
+}
+
+// A turn end holds reflectMu and deletes a finished reflector, a delete by the
+// parent holds the task service's delete lock and waits for its subagent, and
+// that subagent decides whether its goal waits for a child. None may wait for
+// the first again.
+func TestReflectionCleanupDuringDeleteOfGoalChild(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	if err := f.e.ConfigureHarness(); err != nil {
+		t.Fatal(err)
+	}
+	inModel, finish := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	f.e.Provider = reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		if strings.Contains(r.Messages[0].Text, "BLOCK") {
+			first.Do(func() { close(inModel) })
+			<-finish
+		}
+		return provider.Result{Text: "ok", Usage: &provider.Usage{}}, nil
+	})
+	finished, err := f.e.Tasks.Spawn(ctx, f.root, "finished", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.quiet()
+	busy, err := f.e.Tasks.Spawn(ctx, f.root, "busy", "BLOCK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-inModel
+	if _, err = f.call(busy.ID, "goals.create", map[string]any{"objective": "synthetic", "user_requested": true}); err != nil {
+		t.Fatal(err)
+	}
+	f.e.reflectMu.Lock() // the turn end
+	defer f.e.reflectMu.Unlock()
+	close(finish)
+	time.Sleep(100 * time.Millisecond) // the subagent reaches its decision
+	deleteCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.e.Tasks.Delete(deleteCtx, f.root, busy.ID) }()
+	reviewWait(t, func() bool { return f.e.Tasks.RequireActive(ctx, busy.ID) != nil })
+	if err = f.e.writeContinual(ctx, reflectionCleanupKey, []reflectionCleanup{{Conversation: f.root, Child: finished.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- f.e.cleanupReflections(ctx, f.root) }()
+	select {
+	case err = <-cleaned:
+		if err = errors.Join(err, <-deleted); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		stop()
+		t.Fatalf("deadlock; ended by cancelling the delete: %v, cleanup %v", <-deleted, <-cleaned)
+	}
+}
+
+// A reflector deleted while a goal looks at its children is no reason to wait:
+// it will wake nobody.
+func TestGoalNeverAwaitsReflectorBeingDeleted(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	if err := f.e.Tasks.Stop(ctx); err != nil { // the reflectors stay unsettled
+		t.Fatal(err)
+	}
+	var reflectors []string
+	for i := range 50 {
+		child := fmt.Sprintf("reflector-%d", i)
+		if err := f.e.recordReflector(ctx, reflectionRun{ID: child, Conversation: f.root, Child: child, Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.e.Tasks.SpawnWithOptions(ctx, f.root, child, "synthetic", tasks.AgentOptions{ID: child}); err != nil {
+			t.Fatal(err)
+		}
+		reflectors = append(reflectors, child)
+	}
+	// Many children, deleted from the last one listed, make the look long
+	// enough for a delete to finish within it.
+	deleted := make(chan error, 1)
+	go func() {
+		var err error
+		for _, child := range slices.Backward(reflectors) {
+			err = errors.Join(err, f.e.Tasks.Delete(ctx, f.root, child))
+		}
+		deleted <- err
+	}()
+	for {
+		if awaits, err := f.e.goalAwaitsChild(ctx, f.root); err != nil || awaits {
+			t.Fatalf("awaits %v %v; deletes %v", awaits, err, <-deleted)
+		}
+		select {
+		case err := <-deleted:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
 	}
 }
