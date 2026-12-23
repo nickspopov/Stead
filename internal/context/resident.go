@@ -323,7 +323,6 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	if cfg.NoCompaction {
 		return 0, errors.New("the Resident needs a context that Stead folds; this model's provider keeps its own")
 	}
-	settings = fitTail(settings, cfg)
 	unlock := m.lock(id)
 	p, err := m.loadProjection(ctx, id)
 	if err == nil {
@@ -332,6 +331,9 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	if err != nil {
 		unlock()
 		return 0, err
+	}
+	if p.Manifest.BoundedTail {
+		settings = fitTail(settings, cfg)
 	}
 	x, err := m.sourceIndex(ctx, id, cfg)
 	var head int64
@@ -385,7 +387,6 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	if cfg.NoCompaction {
 		return Assembly{}, errors.New("the Resident needs a context that Stead folds; this model's provider keeps its own")
 	}
-	settings = fitTail(settings, cfg)
 	head, err := m.memory.Revision(ctx)
 	if err != nil {
 		return Assembly{}, fmt.Errorf("committed memory: %w", err)
@@ -402,8 +403,15 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 		return Assembly{}, err
 	}
 	system := residentHeader(baseSystem, snapshot, notes)
-	w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: baseSystem}
-	a, err := m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
+	resolve := func(settings store.ResidentSettings) (Assembly, error) {
+		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: baseSystem}
+		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
+	}
+	a, err := resolve(settings)
+	if bounded := fitTail(settings, cfg); errors.Is(err, ErrBudget) && ctx.Err() == nil && bounded.TailTokens < settings.TailTokens {
+		a, err = resolve(bounded)
+		a.Manifest.BoundedTail = true
+	}
 	if err != nil {
 		return Assembly{}, err
 	}

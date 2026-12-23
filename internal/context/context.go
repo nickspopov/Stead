@@ -186,6 +186,8 @@ type Manifest struct {
 	Folds        []int64          `json:"folds,omitempty"`
 	LayoutPolicy int              `json:"layoutPolicy,omitempty"`
 	Resolution   *ResolutionState `json:"resolution,omitempty"`
+	// BoundedTail marks a Resident layout that fits only with fitTail.
+	BoundedTail bool `json:"boundedTail,omitempty"`
 	// OwnerNS and TurnNS are the times of the newest owner message and
 	// assistant turn at or before the Resident's fold boundary.
 	OwnerNS int64  `json:"ownerNS,omitempty"`

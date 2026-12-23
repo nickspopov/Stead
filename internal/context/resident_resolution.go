@@ -208,7 +208,8 @@ func (c *residentChoice) previous(last Manifest, policy int) error {
 
 // fitTail bounds the recent window of settings made for a larger model window
 // than cfg's. All of it is protected from folding, so one that fills the model
-// window would leave nothing to fold and fail every run.
+// window leaves nothing to fold. It is used only when no layout fits with the
+// settings as they are, and then for the preparation after that run.
 func fitTail(settings store.ResidentSettings, cfg Config) store.ResidentSettings {
 	if limit, _, _ := thresholds(cfg); limit < settings.BudgetTokens {
 		settings.TailTokens = min(settings.TailTokens, limit/2)

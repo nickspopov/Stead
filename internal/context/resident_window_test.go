@@ -54,6 +54,23 @@ func TestSmallerWindowKeepsALayoutThatFits(t *testing.T) {
 			if narrow.System != wide.System || !reflect.DeepEqual(narrow.History, wide.History) || !reflect.DeepEqual(narrow.Manifest.Folds, wide.Manifest.Folds) || !reflect.DeepEqual(narrow.Manifest.HistoryIDs, wide.Manifest.HistoryIDs) {
 				t.Fatalf("layout changed:\n%+v\n%+v", wide.Manifest, narrow.Manifest)
 			}
+			if narrow.Manifest.BoundedTail {
+				t.Fatal("a layout that fits was built with a bounded recent window")
+			}
+			// Preparation after it does what it does on the larger window.
+			if err = s.PutStates(ctx, narrow.Accept); err != nil {
+				t.Fatal(err)
+			}
+			prepared := func(tokens int) int {
+				calls, err := windowManager(t, s, tokens, func(context.Context, string) (string, error) { return "", errors.New("stop") }).Prepare(ctx, id, c.settings, 1, 1)
+				if err != nil && calls == 0 {
+					t.Fatal(err)
+				}
+				return calls
+			}
+			if a, b := prepared(200000), prepared(40000); a != b || name == "raw" && b != 0 {
+				t.Fatalf("preparation calls: %d on the larger window, %d on the smaller", a, b)
+			}
 		})
 	}
 }
@@ -66,7 +83,7 @@ func TestSmallerWindowFoldsARecentWindowThatDoesNotFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if limit, _, _ := thresholds(m.config); len(built.Manifest.Folds) == 0 || built.Manifest.Budget.Level() > limit {
+	if limit, _, _ := thresholds(m.config); len(built.Manifest.Folds) == 0 || !built.Manifest.BoundedTail || built.Manifest.Budget.Level() > limit {
 		t.Fatalf("%+v", built.Manifest)
 	}
 	checkLayout(t, s, built.Manifest, ids)
