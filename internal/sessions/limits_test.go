@@ -156,8 +156,10 @@ func TestDeletedSessionsGiveRoomInBytes(t *testing.T) {
 	s := service(t, store, noCleanup(t))
 	// A rename to longer names needs room too, not only a create.
 	for i := 0; size <= MaxCatalogBytes; i += 2 {
-		if _, err := s.Rename(ctx, items[i].ID, fmt.Sprintf("%d%s", i, strings.Repeat("n", 90))); err != nil {
-			t.Fatal(err)
+		name := fmt.Sprintf("%d%s", i, strings.Repeat("n", 90))
+		item, err := s.Rename(ctx, items[i].ID, name)
+		if err != nil || item.ID != items[i].ID || item.Name != name {
+			t.Fatalf("rename of %s returned %s %q %v", items[i].ID, item.ID, item.Name, err)
 		}
 		size += 80
 	}

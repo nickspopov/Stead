@@ -4,8 +4,8 @@
 
 ### Changes by default
 
-- The limit of 1000 conversations per agent counts only conversations that exist, no longer deleted ones.
-- When the catalog of conversations is full, the entries deleted longest ago leave it. They still answer as deleted, and `sessions.get` finds them, but `sessions.list` with `include_deleted` no longer shows them.
+- The limit of 1000 conversations per agent counts only conversations that exist, no longer deleted ones. As before, subagents and conversations started from Slack do not count.
+- When the catalog of conversations is full, the entries deleted longest ago leave it. They still answer as deleted, and `sessions.get` finds them, but `sessions.list` with `include_deleted` no longer shows them. An earlier release opens the catalog after a rollback, but does not know these entries as deleted; input for one of them fails there because the conversation is missing.
 
 ### Fixed
 
