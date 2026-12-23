@@ -6,11 +6,11 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { adopt } from "../src/bridge/events";
+import { adopt, generation } from "../src/bridge/events";
 import type { CatalogModel, ContextSize, Envelope, ModelSelection } from "../src/bridge/types";
 import { filterModels } from "../src/picker/fuzzy";
 import { contextLabel, contextScope, footer, ModelChips, Picker } from "../src/picker/picker";
-import { change, outcomeOf, pendingSelection, resetPicker } from "../src/picker/state";
+import { answerMs, change, chooseContextSize, contextSizes, loadContextSizes, outcomeOf, pendingSelection, resetPicker } from "../src/picker/state";
 import { profileStore } from "../src/state/profile";
 
 const models: CatalogModel[] = [
@@ -627,7 +627,10 @@ test("a model with two context sizes has a Context row; each row names its scope
 
 test("a click sets the size for the agent, leaves the picker open and the conversation's model alone", async () => {
   getSizes.mockImplementation(() => sizes(astra()));
-  setSize.mockImplementation((_p, _provider, _model, size: string) => sizes(astra({ current: size === "maximum" ? 872_000 : 400_000 })));
+  setSize.mockImplementation((_p, _provider, _model, size: string) => {
+    getSizes.mockImplementation(() => sizes(astra({ current: size === "maximum" ? 872_000 : 400_000 })));
+    return getSizes();
+  });
   await mount(onAstra);
   await open("model");
   await act(() => segments()[1].click());
@@ -646,7 +649,10 @@ test("a click sets the size for the agent, leaves the picker open and the conver
 
 test("the price line shows only while the chosen size reaches the higher price; a press shows the factors", async () => {
   getSizes.mockImplementation(() => sizes(astra()));
-  setSize.mockImplementation(() => sizes(astra({ current: 872_000 })));
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(() => sizes(astra({ current: 872_000 })));
+    return getSizes();
+  });
   await mount(onAstra);
   await open("model");
   expect(price()).toBeNull();
@@ -824,6 +830,73 @@ test("answers never go back in time: a slow refresh is not shown itself, and rea
   await act(() => commit());
   await flush();
   expect(labels()).toEqual(["400k", "600k*", "872k"]);
+});
+
+test("a read that never answers holds up neither a change nor later reads", async () => {
+  getSizes.mockImplementationOnce(() => new Promise(() => {}));
+  getSizes.mockImplementation(() => sizes(astra()));
+  setSize.mockImplementation(() => {
+    getSizes.mockImplementation(() => sizes(astra({ current: 872_000 })));
+    return sizes(astra({ current: 872_000 }));
+  });
+  await mount(onAstra);
+  await open("model"); // its read hangs
+  await key(search(), "Escape");
+  await open("model");
+  expect(labels()).toEqual(["400k*", "872k"]);
+  await act(() => segments()[1].click());
+  await flush();
+  expect(labels()).toEqual(["400k", "872k*"]);
+  expect(sizeRow()!.querySelector("[role=status]")).toBeNull();
+});
+
+test("a change without an answer in time is unknown, is settled by the next read, and can be made again", async () => {
+  const store = profileStore("default");
+  getSizes.mockImplementation(() => sizes(astra()));
+  await loadContextSizes(store);
+  vi.useFakeTimers();
+  try {
+    setSize.mockImplementation(() => new Promise(() => {}));
+    getSizes.mockImplementation(() => new Promise(() => {}));
+    void chooseContextSize(store, "openai-codex", "gpt-6-astra", "maximum");
+    const status = () => contextSizes(store).changes.value["openai-codex/gpt-6-astra"]?.status;
+    expect(status()).toBe("sending");
+    await vi.advanceTimersByTimeAsync(answerMs);
+    expect(status()).toBe("unknown");
+    expect(contextSizes(store).models.value).toBeNull();
+    await vi.advanceTimersByTimeAsync(answerMs);
+    getSizes.mockImplementation(() => sizes(astra()));
+    await loadContextSizes(store);
+    expect(status()).toBe("failed");
+    void chooseContextSize(store, "openai-codex", "gpt-6-astra", "maximum");
+    expect(setSize).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("after a switch to another home nothing more is sent for the old one", async () => {
+  const store = profileStore("default");
+  let answer: () => void = () => {};
+  getSizes.mockImplementation(() => new Promise((resolve) => (answer = () => resolve(sizes(astra())))));
+  const loading = loadContextSizes(store);
+  adopt(2);
+  answer();
+  await loading;
+  await chooseContextSize(store, "openai-codex", "gpt-6-astra", "maximum");
+  expect(getSizes).toHaveBeenCalledTimes(1);
+  expect(setSize).not.toHaveBeenCalled();
+
+  // The answer to a change sent before the switch starts no read in the new home.
+  let changed: () => void = () => {};
+  setSize.mockImplementation(() => new Promise((resolve) => (changed = () => resolve(sizes(astra())))));
+  const changing = chooseContextSize(profileStore("default"), "openai-codex", "gpt-6-astra", "maximum");
+  expect(setSize).toHaveBeenCalledTimes(1);
+  adopt(3);
+  changed();
+  await changing;
+  expect(getSizes).toHaveBeenCalledTimes(1);
+  generation.value = 1;
 });
 
 test("known sizes show before the provider answers; without this agent's sizes no size is shown", async () => {

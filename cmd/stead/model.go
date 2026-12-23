@@ -366,7 +366,7 @@ func requestID(prefix string) string {
 
 // saveModelDefault rewrites only provider, model and thinking of config.json.
 func saveModelDefault(home, provider, model, thinking string) error {
-	path, raw, err := readRawConfig(home)
+	path, _, raw, err := readRawConfig(home)
 	if err != nil {
 		return err
 	}
@@ -386,16 +386,12 @@ func saveModelDefault(home, provider, model, thinking string) error {
 // saveContextSize stores a chosen maximum context size for key ("provider/model"),
 // or with 0 the standard one, in config.json; both drop a hand-made size.
 func saveContextSize(home, key string, maximum int) error {
-	path, raw, err := readRawConfig(home)
+	path, data, raw, err := readRawConfig(home)
 	if err != nil {
 		return err
 	}
 	// Read as at start: that ignores the case of a key and lets a later spelling win.
 	var c config
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
 	if err = json.Unmarshal(data, &c); err != nil {
 		return errors.New("invalid home configuration")
 	}
@@ -423,16 +419,16 @@ func saveContextSize(home, key string, maximum int) error {
 	return writeConfig(path, raw)
 }
 
-func readRawConfig(home string) (path string, raw map[string]json.RawMessage, err error) {
+func readRawConfig(home string) (path string, data []byte, raw map[string]json.RawMessage, err error) {
 	path = filepath.Join(home, "config.json")
-	data, err := os.ReadFile(path)
+	data, err = os.ReadFile(path)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if err = json.Unmarshal(data, &raw); err != nil || raw == nil {
-		return "", nil, errors.New("invalid home configuration")
+		return "", nil, nil, errors.New("invalid home configuration")
 	}
-	return path, raw, nil
+	return path, data, raw, nil
 }
 
 // writeConfig atomically replaces config.json with raw.

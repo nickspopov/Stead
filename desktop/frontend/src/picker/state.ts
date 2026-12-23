@@ -42,16 +42,19 @@ export interface SizeChange {
 
 /**
  * Sizes is what the page knows of one profile's context sizes. It outlives the
- * picker, so closing it loses no result. Requests that answer with sizes run
- * one after the other, so each answer is newer than the one before it.
+ * picker, so closing it loses no result. No request waits for another one:
+ * reads are numbered by their start, and one that started before the read shown
+ * last, or before a change ended, is dropped.
  */
 interface Sizes {
   /** As last read; null while they are not known. */
   models: Signal<ContextSize[] | null>;
   /** By sizeKey. */
   changes: Signal<Record<string, SizeChange>>;
-  /** The end of the last request. */
-  queue: Promise<unknown>;
+  /** The number of the last read or end of a change. */
+  last: number;
+  /** Reads with a lower number are too old to show. */
+  oldest: number;
 }
 
 const sizes = new Map<ProfileStore, Sizes>();
@@ -65,17 +68,10 @@ export function contextSizes(store: ProfileStore): Sizes {
   }
   let value = sizes.get(store);
   if (!value) {
-    value = { models: signal(null), changes: signal({}), queue: Promise.resolve() };
+    value = { models: signal(null), changes: signal({}), last: 0, oldest: 0 };
     sizes.set(store, value);
   }
   return value;
-}
-
-/** inTurn runs request after the profile's earlier ones; request must not fail. */
-function inTurn(known: Sizes, request: () => Promise<void>): Promise<void> {
-  const done = known.queue.then(request);
-  known.queue = done;
-  return done;
 }
 
 function setChange(known: Sizes, key: string, change: SizeChange | null): void {
@@ -95,23 +91,45 @@ function publish(known: Sizes, models: ContextSize[]): void {
   }
 }
 
-const readSizes = async (store: ProfileStore, known: Sizes) => {
-  const result = await bridge.ContextSizes(store.profileId, false).catch(() => null);
-  if (result) {
+/** answerMs bounds the wait for an answer the daemon has at once. */
+export const answerMs = 15_000;
+
+/** answered is the request's result, or an error when there is none in time; a later one is ignored. */
+function answered<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject({ code: "unavailable", message: "Stead did not answer in time.", retryable: true }), answerMs);
+  });
+  return Promise.race([request, late]).finally(() => clearTimeout(timer));
+}
+
+/** readSizes shows the sizes the daemon knows now, unless something newer is shown; false when it did not answer. */
+async function readSizes(store: ProfileStore, known: Sizes): Promise<boolean> {
+  if (!isCurrent(store)) {
+    return false;
+  }
+  const number = ++known.last;
+  const result = await answered(bridge.ContextSizes(store.profileId, false)).catch(() => null);
+  if (!result || !isCurrent(store)) {
+    return false;
+  }
+  if (number >= known.oldest) {
+    known.oldest = number;
     publish(known, result.models);
   }
-};
+  return true;
+}
 
 /**
  * loadContextSizes shows the known sizes at once and reads them again when the
- * daemon has asked the provider. That can take seconds, so it is outside the
- * queue and its own answer is not used. A failure keeps what is shown.
+ * daemon has asked the provider, which can take seconds. A failure keeps what
+ * is shown.
  */
 export async function loadContextSizes(store: ProfileStore): Promise<void> {
   const known = contextSizes(store);
-  await inTurn(known, () => readSizes(store, known));
-  if (await bridge.ContextSizes(store.profileId, true).catch(() => null)) {
-    await inTurn(known, () => readSizes(store, known));
+  await readSizes(store, known);
+  if (isCurrent(store) && (await bridge.ContextSizes(store.profileId, true).catch(() => null))) {
+    await readSizes(store, known);
   }
 }
 
@@ -125,27 +143,36 @@ export function seenSizeFailure(store: ProfileStore, key: string): void {
 
 /**
  * chooseContextSize sets a model's size for the whole agent, one change of a
- * model at a time. After an error the sizes are read: they tell whether only
- * the answer was lost. Until they can be read none is shown as chosen.
+ * model at a time. It sends at once, so to the home on screen. Then the sizes
+ * are read: after an error they tell whether only the answer was lost. Until
+ * they can be read none is shown as chosen.
  */
 export async function chooseContextSize(store: ProfileStore, provider: string, model: string, size: "standard" | "maximum"): Promise<void> {
   const known = contextSizes(store);
   const key = sizeKey(provider, model);
-  if (known.changes.peek()[key]?.status === "sending") {
+  if (!isCurrent(store) || known.changes.peek()[key]?.status === "sending") {
     return;
   }
   setChange(known, key, { size, status: "sending", message: "" });
-  await inTurn(known, async () => {
-    try {
-      const result = await bridge.SetContextSize(store.profileId, provider, model, size);
-      setChange(known, key, null);
-      publish(known, result.models);
-    } catch (err) {
-      known.models.value = null;
-      setChange(known, key, { size, status: "unknown", message: (err as ApiError).message || "The context size was not changed." });
-      await readSizes(store, known);
+  let answer: ContextSize[] | null = null;
+  let message = "";
+  try {
+    answer = (await answered(bridge.SetContextSize(store.profileId, provider, model, size))).models;
+  } catch (err) {
+    message = (err as ApiError).message || "The context size was not changed.";
+  }
+  known.oldest = ++known.last;
+  if (!answer) {
+    known.models.value = null;
+    setChange(known, key, { size, status: "unknown", message });
+  }
+  const read = await readSizes(store, known);
+  if (answer) {
+    if (!read) {
+      publish(known, answer);
     }
-  });
+    setChange(known, key, null);
+  }
 }
 
 type ByConversation<T> = Map<ProfileStore, Map<string, T>>;
