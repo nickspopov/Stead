@@ -88,7 +88,7 @@ func TestProviderFailureRecordsOneSafeEvent(t *testing.T) {
 func TestRefusedSignInIsLabelledAndSummarized(t *testing.T) {
 	ctx := context.Background()
 	e, id := reviewEngine(t, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) {
-		return provider.Result{}, errors.New("provider failed (auth_required): " + upstreamMarker)
+		return provider.Result{}, errors.New("provider failed (claude_cli_logged_out): " + upstreamMarker)
 	}))
 	if _, err := e.RespondInput(ctx, id, "input-1", "hello"); err == nil {
 		t.Fatal("failure ignored")
