@@ -144,8 +144,9 @@ export function seenSizeFailure(store: ProfileStore, key: string): void {
 /**
  * chooseContextSize sets a model's size for the whole agent, one change of a
  * model at a time. It sends at once, so to the home on screen. Then the sizes
- * are read: after an error they tell whether only the answer was lost. Until
- * they can be read none is shown as chosen.
+ * are read: only a read started after the change shows its result, and after an
+ * error it tells whether only the answer was lost. Until one succeeds no size is
+ * shown as chosen.
  */
 export async function chooseContextSize(store: ProfileStore, provider: string, model: string, size: "standard" | "maximum"): Promise<void> {
   const known = contextSizes(store);
@@ -154,23 +155,24 @@ export async function chooseContextSize(store: ProfileStore, provider: string, m
     return;
   }
   setChange(known, key, { size, status: "sending", message: "" });
-  let answer: ContextSize[] | null = null;
-  let message = "";
+  let unknown: SizeChange | null = null;
   try {
-    answer = (await answered(bridge.SetContextSize(store.profileId, provider, model, size))).models;
+    // The sizes in the answer are not used: reads may have shown newer ones since.
+    await answered(bridge.SetContextSize(store.profileId, provider, model, size));
   } catch (err) {
-    message = (err as ApiError).message || "The context size was not changed.";
+    unknown = { size, status: "unknown", message: (err as ApiError).message || "The context size was not changed." };
   }
-  known.oldest = ++known.last;
-  if (!answer) {
+  const end = ++known.last;
+  known.oldest = end;
+  if (unknown) {
     known.models.value = null;
-    setChange(known, key, { size, status: "unknown", message });
+    setChange(known, key, unknown);
   }
   const read = await readSizes(store, known);
-  if (answer) {
-    if (!read) {
-      publish(known, answer);
-    }
+  if (!read && known.oldest === end) {
+    known.models.value = null; // nothing newer than the change was read
+  }
+  if (!unknown) {
     setChange(known, key, null);
   }
 }

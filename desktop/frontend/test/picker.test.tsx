@@ -875,6 +875,40 @@ test("a change without an answer in time is unknown, is settled by the next read
   }
 });
 
+test("when the read after a change fails, the change's own answer never replaces newer sizes", async () => {
+  const store = profileStore("default");
+  const current = () => contextSizes(store).models.value?.[0].current;
+  const change = () => chooseContextSize(store, "openai-codex", "gpt-6-astra", "maximum");
+  getSizes.mockImplementation(() => sizes(astra()));
+  await loadContextSizes(store);
+
+  // Read after the change, while its own read is on the way: kept.
+  let fail: () => void = () => {};
+  setSize.mockImplementation(() => sizes(astra({ current: 872_000 })));
+  getSizes.mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(JSON.stringify({ code: "unavailable", message: "gone", retryable: true })))));
+  const first = change();
+  await flush();
+  await loadContextSizes(store); // another client chose the standard size again
+  fail();
+  await first;
+  expect(current()).toBe(400_000);
+
+  // Read before the change ended: neither it nor the answer is known to hold.
+  let commit: () => void = () => {};
+  setSize.mockImplementation(() => new Promise((resolve) => (commit = () => resolve(sizes(astra({ current: 872_000 }))))));
+  const second = change();
+  getSizes.mockImplementation(() => sizes(astra({ current: 600_000, maximum: 600_000 })));
+  await loadContextSizes(store);
+  expect(current()).toBe(600_000);
+  getSizes.mockImplementationOnce(lost);
+  commit();
+  await second;
+  expect(contextSizes(store).models.value).toBeNull();
+  expect(contextSizes(store).changes.value).toEqual({});
+  await loadContextSizes(store);
+  expect(current()).toBe(600_000);
+});
+
 test("after a switch to another home nothing more is sent for the old one", async () => {
   const store = profileStore("default");
   let answer: () => void = () => {};
