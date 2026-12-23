@@ -151,7 +151,12 @@ func profileAPI(ctx context.Context, home string) (client *localclient.Client, i
 	if root, hosted := hostedRoot(home); hosted {
 		socketHome, id = root, filepath.Base(home)
 	}
-	if client, err = localclient.New(socketHome); err != nil {
+	if client, err = localclient.New(socketHome); errors.Is(err, os.ErrNotExist) {
+		if socketHome != home {
+			return nil, "", errors.New("Stead is not running. Start it with: stead host start")
+		}
+		return nil, "", fmt.Errorf("Stead is not running for %s. Start it with: stead daemon --home %s", home, home)
+	} else if err != nil {
 		return nil, "", err
 	}
 	return client.Profile(id), id, nil

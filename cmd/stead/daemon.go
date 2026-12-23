@@ -146,6 +146,9 @@ func runBounded(ctx context.Context, name string, fn func(context.Context) error
 // transport enabled; chat keeps the embedded console loop.
 func runtimeCommand(command, home string, c config, conversation, text string) error {
 	owner, err := service.Acquire(home)
+	if errors.Is(err, service.ErrOwned) && command == "chat" {
+		return fmt.Errorf("Stead is already running for this agent; write to it in the app or with stead tui (%w)", err)
+	}
 	if err != nil {
 		return err
 	}

@@ -48,6 +48,9 @@ func run(args []string) error {
 	}
 	client, err := localclient.New(absolute)
 	if errors.Is(err, os.ErrNotExist) {
+		if _, hosted := os.Stat(filepath.Join(absolute, "host.json")); hosted == nil {
+			return errors.New("Stead is not running. Start it with: stead host start")
+		}
 		return fmt.Errorf("daemon for %s is not running (no control socket); start it with: stead daemon --home %s", absolute, absolute)
 	}
 	if err != nil {

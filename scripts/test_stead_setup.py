@@ -191,6 +191,24 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("http://", text)
         self.assertNotIn("web token", text)
 
+    def test_the_summary_does_not_call_an_agent_without_a_login_ready(self):
+        web = {"details": {"web": {"listen": "127.0.0.1:8787"}}}
+
+        def summary(sign_in):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                setup.summary(self.home, "v1", web, sign_in)
+            return out.getvalue()
+
+        text = summary("Sign in with: X")
+        self.assertIn("not signed in yet", text)
+        self.assertNotIn("ready", text)
+        self.assertTrue(text.endswith("Sign in with: X\n"))
+        self.assertIn("is ready", summary(""))
+        self.assertIn("New conversation", summary(""))
+        self.assertNotIn("New conversation", summary(None))
+        self.assertIn("host stop", summary(None))
+
     def test_interruption_at_any_step_is_continued(self):
         release = self.release("a" * 40)
         steps = [(setup, "write_host"), (service, "point_symlink"), (setup, "create_agent"), (setup.os, "rename"), (setup, "ensure_service"), (setup, "wait_ready")]
@@ -394,13 +412,14 @@ class SetupTest(unittest.TestCase):
             path.write_text(text)
             out = io.StringIO()
             with open(path) as reader, contextlib.redirect_stdout(out), mock.patch.dict(os.environ, LOGIN=code):
-                setup.login(self.root, release, (reader, io.StringIO()))
-            return out.getvalue(), [line.split(" --home")[0] for line in log.read_text().splitlines()][1:]
+                pending = setup.login(self.root, release, (reader, io.StringIO()))
+            return pending, out.getvalue(), [line.split(" --home")[0] for line in log.read_text().splitlines()][1:]
 
-        self.assertEqual(answer("x\n2\n"), ("", ["auth login --provider codex", "model set openai-codex/gpt-6.3-astra"]))
-        self.assertEqual(answer("\n"), ("", ["auth login --provider anthropic"]))
-        text, calls = answer("2\n", "1")
+        self.assertEqual(answer("x\n2\n"), ("", "", ["auth login --provider codex", "model set openai-codex/gpt-6.3-astra"]))
+        self.assertEqual(answer("\n"), ("", "", ["auth login --provider anthropic"]))
+        pending, text, calls = answer("2\n", "1")
         self.assertIn("did not finish", text)
+        self.assertIn("auth login --provider codex", pending)
         self.assertEqual(calls, ["auth login --provider codex"])
         self.assertIn("model set openai-codex/", answer("3\n")[0])
         self.assertIn("cannot answer before you sign in", answer("")[0])

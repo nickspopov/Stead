@@ -72,7 +72,7 @@ func webCommandIO(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Web token %q (shown once; only its hash is stored):\n%s\n", names[0], token)
+		fmt.Fprintf(out, "Web token %q for the sign-in page of the web gateway (stead status shows its address).\nShown once; only its hash is stored:\n%s\n", names[0], token)
 		return nil
 	case action == "revoke" && len(names) == 1:
 		if err := webgateway.RevokeToken(*home, names[0]); err != nil {

@@ -362,27 +362,28 @@ def terminal():
 
 
 def login(root, release, tty):
-    """Sign in to the provider of the default agent unless that is done; never fails the installation."""
+    """Sign in to the provider of the default agent unless that is done; never fails the installation.
+
+    Returns None when nothing was to be done, "" after a sign-in, else what the user has to do."""
     home = root / "agents/default"
     stead = release / "bin/stead"
     try:
         config = json.loads((home / "config.json").read_text())
         stored = json.loads(run(stead, "auth", "status", "--home", home, "--json").stdout)
     except (OSError, ValueError):
-        return
+        return None
     provider = config.get("provider")
     if provider not in LOGINS or stored.get(LOGINS[provider]):
-        return
-    later = ("Your agent cannot answer before you sign in to a provider. Run the install command again, or:\n"
+        return None
+    later = ("Your agent cannot answer before you sign in. Run the install command again, or one of these:\n"
              f"  Claude   {stead_command()} auth login --provider anthropic\n"
              f"  ChatGPT  {stead_command()} auth login --provider codex && {stead_command()} model set openai-codex/{MODELS['openai-codex']}")
     if provider != "anthropic":
         later = f"Your agent cannot answer before you sign in: {stead_command()} auth login --provider {LOGINS[provider]}"
     if tty is None:
-        say(later)
-        return
+        return later
     reader, writer = tty
-    writer.write("\nWhich subscription should your agent use?\n  1  Claude (Pro or Max)\n  2  ChatGPT (Codex)\n  3  Decide later\n")
+    writer.write("\nYour agent uses your own Claude or ChatGPT subscription. The sign-in is stored only on this Mac.\nWhich one should it use?\n  1  Claude (Pro or Max)\n  2  ChatGPT (Codex)\n  3  Decide later\n")
     answer = None
     while answer not in ("1", "2", "3"):
         writer.write("Choose 1, 2 or 3 [1]: ")
@@ -390,18 +391,19 @@ def login(root, release, tty):
         line = reader.readline()
         answer = "3" if not line else line.strip() or "1"
     if answer == "3":
-        say(later)
-        return
+        return later
     chosen = "anthropic" if answer == "1" else "openai-codex"
     result = subprocess.run([str(stead), "auth", "login", "--provider", LOGINS[chosen], "--home", str(home)], stdin=reader)
     if result.returncode:
-        say(f"The sign-in did not finish. Try again with: {stead_command()} auth login --provider {LOGINS[chosen]}")
-        return
+        say("The sign-in did not finish.")
+        return later
     if chosen != provider:
         result = run(stead, "model", "set", f"{chosen}/{MODELS[chosen]}", "--home", home)
         if result.returncode:
             say(f"Signed in, but the model is still {provider}/{config.get('model')}: {result.stderr.strip()}\n"
                 f"Select it with: {stead_command()} model set {chosen}/{MODELS[chosen]}")
+            return None
+    return ""
 
 
 def app_running():
@@ -427,8 +429,8 @@ def stead_command():
     return "stead" if found and Path(found).resolve() == ours.resolve() else "~/.local/bin/stead"
 
 
-def summary(home, version, status):
-    say(f"\nStead {version} is ready.")
+def summary(home, version, status, sign_in):
+    say(f"\nStead {version} is {'installed and running, but you are not signed in yet' if sign_in else 'ready'}.")
     app = home / "Applications/Stead.app"
     say(f"  App      {app if service.app_identifier(app) == service.APP_ID else service.current_link() / 'Stead.app'}")
     web = web_status(status)
@@ -442,6 +444,11 @@ def summary(home, version, status):
     if command.startswith("~"):
         say("           To type just \"stead\", run: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zprofile")
     say("  Update   run the install command again")
+    say(f"  Stop     {command} host stop    (start it again: {command} host start)")
+    if sign_in:
+        say(f"\n{sign_in}")
+    elif sign_in == "":
+        say("\nNext: in the app choose New conversation and write to your agent, for example: What can you do for me?")
 
 
 def install(args, lock):
@@ -489,9 +496,8 @@ def install(args, lock):
     for profile in status["details"]["profiles"]:
         if profile.get("state") == "failed":
             say(f"Note: agent {profile['id']} did not start: {profile.get('error')}")
-    if not updated and not args.no_login:
-        login(root, release, terminal())
-    summary(home, version, status)
+    sign_in = None if updated else login(root, release, None if args.no_login else terminal())
+    summary(home, version, status, sign_in)
     if not args.no_open:
         open_app(home / "Applications/Stead.app")
 

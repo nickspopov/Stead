@@ -24,7 +24,9 @@ On a Mac with Apple silicon and macOS 13 or newer:
 curl -fsSL https://raw.githubusercontent.com/nickspopov/stead/main/install.sh | bash
 ```
 
-The command installs Stead for the current user, starts it, asks you to sign in to Claude or ChatGPT and opens the app. Stead brings its own Python and Node. The only other thing it needs is Apple's Command Line Tools, for Git; if they are missing, the installer says how to get them. Nothing needs `sudo`. If the installation is interrupted, run the command again.
+You also need your own Claude (Pro or Max) or ChatGPT subscription: the agent's model runs there, so what it works on is sent to that provider. Its memory and history are stored on your Mac.
+
+The command installs Stead for the current user, starts it, asks you to sign in to Claude or ChatGPT and opens the app. For the sign-in it prints a web address: open it in a browser. Stead brings its own Python and Node. The only other thing it needs is Apple's Command Line Tools, for Git; if they are missing, the installer says how to get them. Nothing needs `sudo`. If the installation is interrupted, run the command again.
 
 | What | Where |
 |---|---|
@@ -34,7 +36,29 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 | `stead` command | `~/.local/bin/stead` |
 | Service, starts at login | `~/Library/LaunchAgents/dev.stead.<hash>.plist` |
 
-The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser`. Options for scripts: `--no-web`, `--no-login`, `--no-open`, `--version TAG`; with the piped command they follow `bash -s --`.
+**The agent works with your permissions.** It can read and change your files and run programs without asking before each step, as you could in a terminal. It is not a sandbox. Its instructions tell it to ask before it publishes, writes to people or deletes what it did not create, but that is an instruction, not a lock. A separate macOS user is a good place to try it.
+
+### First steps
+
+1. Open Stead from `~/Applications` (the installer does it the first time), choose **New conversation**, leave both fields empty and choose **Create**. The working directory is where the agent starts; empty means your home folder.
+2. Write what you want in your own words. Some first messages:
+   - *What can you do for me, and what should I try first?*
+   - *Remember that I like short answers.*
+   - *Look through my Downloads folder and suggest how to tidy it, but do not move anything yet.*
+   - *Remind me tomorrow at 9 to call the dentist.*
+3. **Memory** shows what the agent noted about you and your work, **Now** what is running or scheduled, and **Board** the tables and plans it made for you. They start almost empty.
+
+Use one conversation per task; all of them share the agent's memory. A *Resident* is optional: one long conversation that you come back to for everything.
+
+If a message ends with **Run failed**, the line below it says what to do, for example how to sign in again. `stead status` shows whether Stead runs, `stead logs` what the service wrote. If your terminal does not find `stead`, use `~/.local/bin/stead`.
+
+To pause Stead, run `stead host stop`: it stays off, also after a login, until `stead host start`. Closing the app does not stop the agent.
+
+### The web page and other devices
+
+The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser` and paste it into the page. A phone cannot reach this address; see [Web gateway](#web-gateway) for that.
+
+Options for scripts: `--no-web`, `--no-login`, `--no-open`, `--version TAG`; with the piped command they follow `bash -s --`.
 
 **From a file, or for another user of the same Mac.** Get `stead-macos-arm64.tar.gz`, its `.sha256` file and `install.sh` from a release, or [build them](#build-the-release-archive). The checksum shows that the archive arrived undamaged. It is not a signature: the file comes from the same place as the archive, so it does not protect against someone who can replace both. Get them only from a source you trust. The programs are not notarized by Apple. An archive downloaded with a browser carries a quarantine mark, with which macOS would refuse to start them; the installer verifies the checksum and installs without the mark. Start `install.sh` with `bash` as below, not with a double click.
 
@@ -322,6 +346,8 @@ The unit's `PATH` is systemd's minimal default, so `claude` in `~/.local/bin` is
 | `kimi-coding` | `KIMI_API_KEY` in the daemon's environment |
 | `claude-cli` | the official `claude` CLI, installed and logged in (`claudeCommand` overrides its path: in `host.json` under `stead host`, in `config.json` for a standalone daemon) |
 | `agy` | the Google Antigravity `agy` CLI, installed and logged in (`agyCommand` in `config.json` overrides its path; the service's PATH often lacks `~/.local/bin`) |
+
+The background service on a Mac does not see the variables of your terminal, so an installed Stead needs one of the logins; the API keys are for `stead daemon` and for Linux, where the service reads `~/.stead/service/env`.
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
