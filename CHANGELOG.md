@@ -12,10 +12,10 @@
 
 ### Added
 
-- Goals, on the desktop and on the web page: `/goal` and what must be true sets one, in a conversation and as the first message on the start screen. The agent starts at once and keeps working until it marks the goal as reached. The line shows the text, time and turns, and why a goal is paused or waits (for you, or for a schedule that wakes the conversation), with Pause and Resume. A press on it opens the whole text with Edit, Pause or Resume, and Clear; an edit keeps time, turns and tokens. `/goal` alone opens the same card, `/goal pause`, `/goal resume` and `/goal clear` act on the goal. A goal that is not reached is replaced only after a question. A reached goal stays until you close it.
+- Goals, on the desktop and on the web page: `/goal` and what must be true sets one, in a conversation and as the first message on the start screen. The agent starts at once and keeps working until it marks the goal as reached. The line shows the text, time and turns, and why a goal is paused or waits (for you, or for a schedule that wakes the conversation), with Pause and Resume. A press on it opens the whole text with Edit, Pause or Resume, and Clear; an edit keeps time, turns and tokens, and a turn that has not seen the new text cannot mark the goal as reached. `/goal` alone opens the same card, `/goal pause`, `/goal resume` and `/goal clear` act on the goal. A goal that is not reached is replaced only after a question. A reached goal stays until you close it.
 - The goal exists from the moment its message is in the history. A message that is cancelled in the queue sets none.
 - Time runs from setting the goal until it is reached, without its pauses. Turns are the turns that worked on it. For a goal set by an earlier release both are unknown and left out.
-- `stead ask "/goal ..."` sets a goal; with `--name` or `--conversation`, `/goal`, `/goal pause`, `/goal resume` and `/goal clear` show it or act on it. The same words work in the TUI.
+- `stead ask "/goal ..."` sets a goal; with `--name` or `--conversation`, `/goal`, `/goal pause`, `/goal resume` and `/goal clear` show it or act on it. The same words work in the TUI. The plain console chat refuses `/goal` with words instead of sending it as text.
 - Local API (capability `goal`): `input.submit` takes `goal`, new commands `goal.edit`, `goal.pause`, `goal.resume`, `goal.clear` and `goal.close`, and `goal` on conversations. After a rollback to an earlier release goals stay; a goal message still in the queue then arrives as an ordinary message.
 
 ### Changed

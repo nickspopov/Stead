@@ -120,7 +120,11 @@ func (m *Model) reject(p *pending, why string) {
 	if p.goal {
 		text = "/goal " + text
 	}
-	if current := m.composer.Value(); current != "" {
+	if current := m.composer.Value(); current != "" && p.goal {
+		m.composer.SetValue(current + "\n\n" + text)
+		m.status += " The goal is back below your draft; send the two apart."
+		return
+	} else if current != "" {
 		m.composer.SetValue(text + "\n" + current)
 	} else {
 		m.composer.SetValue(text)
@@ -174,7 +178,7 @@ func (m *Model) afterAccepted(p *pending) tea.Cmd {
 		m.status = "Queued."
 	}
 	if p.goal {
-		m.status = "Goal set; the agent keeps working until it is reached. " + m.status
+		m.status = "Goal sent; it is set when the agent reads it. " + m.status
 	}
 	return m.fetch(keySnapshot)
 }

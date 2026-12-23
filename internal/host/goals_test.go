@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -460,6 +462,8 @@ func TestSteeredGoalReplacesInTheRun(t *testing.T) {
 		return result, nil
 	}
 	f := goalFixture(t, p, python)
+	events := &recorder{}
+	f.e.Observer = events
 	conversation := f.create(t, "create", "steer")
 	if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: "g1", ConversationID: conversation, Text: "block: old goal", Goal: true}); err != nil {
 		t.Fatal(err)
@@ -476,11 +480,124 @@ func TestSteeredGoalReplacesInTheRun(t *testing.T) {
 	waitWork(t, f.h, "g1", "completed")
 	waitWork(t, f.h, "g2", "completed")
 	view := f.waitGoal(t, conversation, engine.GoalIdle, engine.GoalReasonWaiting)
+	// The list is read again when the steer sets the goal, not only when the run ends.
+	events.mu.Lock()
+	started, told := false, false
+	for _, event := range events.events {
+		started = started || event.Kind == engine.EventRunStarted
+		if event.Kind == engine.EventRunFinished {
+			break
+		}
+		told = told || started && event.Kind == engine.EventSnapshotInvalidate && slices.Contains(event.Sections, "conversations")
+	}
+	events.mu.Unlock()
+	if !told {
+		t.Fatal("clients were not told of the steered goal")
+	}
 	if view.Goal.Objective != "new goal" || view.Goal.ID == old.Goal.ID || view.Turns != 1 {
 		t.Fatalf("%+v", view)
 	}
 	runs, err := f.e.Store.RecentRuns(ctx, conversation, 10)
 	if err != nil || len(runs) != 1 || runs[0].Status != "completed" {
 		t.Fatal(runs, err)
+	}
+}
+
+// The receipt commits with the effect: without it nothing happened, and the
+// repeat of a command never acts twice.
+func TestGoalCommandAndReceiptCommitTogether(t *testing.T) {
+	ctx := context.Background()
+	f := goalFixture(t, &scripted{answer: func(provider.Request) (provider.Result, error) { return used("a question"), nil }}, "")
+	conversation := f.create(t, "create", "receipts")
+	if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: "g1", ConversationID: conversation, Text: "a goal", Goal: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitWork(t, f.h, "g1", "completed")
+	goal := f.waitGoal(t, conversation, engine.GoalIdle, engine.GoalReasonWaiting)
+	db, err := sql.Open("sqlite", filepath.Join(f.home, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER refuse BEFORE INSERT ON state WHEN NEW.key LIKE 'host/v1/request/%' BEGIN SELECT RAISE(ABORT,'disk'); END"); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range []host.GoalRequest{{Type: host.CommandGoalPause}, {Type: host.CommandGoalResume}, {Type: host.CommandGoalClear}, {Type: host.CommandGoalEdit, Text: "edited", Revision: engine.GoalRevision("a goal")}} {
+		req.RequestID, req.ConversationID, req.GoalID = "x"+string(rune('0'+i)), conversation, goal.Goal.ID
+		if _, err = f.h.GoalCommand(ctx, req); err == nil {
+			t.Fatal(req.Type, "accepted without a receipt")
+		}
+		if now := f.goal(t, conversation); now == nil || now.State != engine.GoalIdle || now.Goal.Objective != "a goal" || now.Turns != 1 {
+			t.Fatalf("%s left an effect: %+v", req.Type, now)
+		}
+	}
+}
+
+// Resume while the paused turn still runs is the next turn, whatever that turn
+// has already decided.
+func TestResumeDuringARunIsTheNextTurn(t *testing.T) {
+	ctx := context.Background()
+	p := &scripted{release: make(chan struct{}), started: make(chan string, 16)}
+	p.answer = func(provider.Request) (provider.Result, error) { return used("a question"), nil }
+	f := goalFixture(t, p, "")
+	conversation := f.create(t, "create", "resume")
+	if _, err := f.h.SendInput(ctx, host.InputRequest{RequestID: "g1", ConversationID: conversation, Text: "block: a goal", Goal: true}); err != nil {
+		t.Fatal(err)
+	}
+	<-p.started
+	goal := f.waitGoal(t, conversation, engine.GoalActive, "").Goal.ID
+	if err := f.act(host.CommandGoalPause, "pause", conversation, goal); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []string{"resume", "resume", "resume-2"} {
+		if err := f.act(host.CommandGoalResume, request, conversation, goal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.waitGoal(t, conversation, engine.GoalActive, "")
+	close(p.release)
+	view := f.waitGoal(t, conversation, engine.GoalIdle, engine.GoalReasonWaiting)
+	runs, err := f.e.Store.RecentRuns(ctx, conversation, 10)
+	if err != nil || len(runs) != 2 || view.Turns != 2 {
+		t.Fatalf("%+v %+v %v", runs, view, err)
+	}
+}
+
+// Off fences the goal of the Resident at the moment of the change.
+func TestGoalOfAnOffResidentIsReadOnly(t *testing.T) {
+	ctx := context.Background()
+	f := goalFixture(t, &scripted{}, "")
+	resident, err := f.e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.e.Harness.View(resident, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal, err := view.GoalCreate(ctx, "a goal", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.e.Store.Resident(ctx, resident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]string{{store.ResidentOn, store.ResidentStopping}, {store.ResidentStopping, store.ResidentOff}} {
+		if err = f.e.Store.TransitionResident(ctx, resident, state.Epoch, step[0], step[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revision := engine.GoalRevision("a goal")
+	for name, act := range map[string]func() error{
+		"pause":  func() error { return f.e.PauseOwnerGoal(ctx, resident, goal.ID, nil) },
+		"resume": func() error { return f.e.ResumeOwnerGoal(ctx, resident, goal.ID, nil) },
+		"clear":  func() error { return f.e.ClearOwnerGoal(ctx, resident, goal.ID, nil) },
+		"close":  func() error { return f.e.CloseOwnerGoal(ctx, resident, goal.ID, nil) },
+		"edit":   func() error { return f.e.EditOwnerGoal(ctx, resident, goal.ID, revision, "edited", nil) },
+	} {
+		if err := act(); !errors.Is(err, engine.ErrResidentOff) {
+			t.Fatal(name, err)
+		}
 	}
 }

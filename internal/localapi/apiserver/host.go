@@ -38,7 +38,7 @@ func hostError(err error) error {
 		return goalError(err, localapi.ReasonGoalChanged, "")
 	case errors.Is(err, engine.ErrGoalBudget):
 		return goalError(errors.New("the token budget of this goal is used up, or its use is unknown"), localapi.ReasonGoalBudget, "")
-	case errors.Is(err, harness.ErrObjective):
+	case errors.Is(err, harness.ErrObjective), errors.Is(err, harness.ErrFull):
 		return apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())
 	case errors.Is(err, host.ErrInvalidReplyTo):
 		e := apiError(http.StatusBadRequest, localapi.CodeInvalidRequest, err.Error())

@@ -20,6 +20,7 @@ import (
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localapi/apiserver"
+	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/nickspopov/stead/internal/mcp"
 	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/processes"
@@ -577,7 +578,16 @@ func chat(ctx context.Context, runtime *engine.Engine, conversation, text string
 		}
 	}
 	fmt.Fprintln(os.Stderr, "Conversation:", conversation)
+	noGoal := func(text string) error {
+		if _, _, goal := localclient.ParseGoal(text); goal {
+			return errors.New("/goal does not work in this chat, and nothing was sent; use stead ask \"/goal ...\", the TUI or the app")
+		}
+		return nil
+	}
 	if text != "" {
+		if err := noGoal(text); err != nil {
+			return err
+		}
 		answer, err := runtime.Respond(ctx, conversation, text)
 		if err != nil {
 			return err
@@ -594,6 +604,10 @@ func chat(ctx context.Context, runtime *engine.Engine, conversation, text string
 		}
 		if input.Text() == "/exit" {
 			return nil
+		}
+		if err := noGoal(input.Text()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
 		}
 		answer, err := runtime.Respond(ctx, conversation, input.Text())
 		if err != nil {

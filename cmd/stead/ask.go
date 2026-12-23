@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -196,6 +197,12 @@ func (f *follower) ask(ctx context.Context, s streamFlags, cwd, text string) (ou
 	}
 	defer client.Close()
 	f.client, f.view.agent = client, agent
+	if f.goal {
+		// Before a conversation is created for it.
+		if err = requireGoals(ctx, client); err != nil {
+			return outcome{}, err
+		}
+	}
 	f.request = requestID("ask")
 	conv, err := askConversation(ctx, client, s, cwd, f.request)
 	if err != nil {
@@ -243,6 +250,9 @@ func goalCommandLine(ctx context.Context, home string, s streamFlags, word local
 		return err
 	}
 	defer client.Close()
+	if err = requireGoals(ctx, client); err != nil {
+		return err
+	}
 	id, err := existingConversation(ctx, client, s)
 	if err != nil {
 		return err
@@ -273,6 +283,14 @@ func goalCommandLine(ctx context.Context, home string, s streamFlags, word local
 		_, err = fmt.Fprintln(out, "goal cleared")
 	} else {
 		_, err = fmt.Fprintln(out, localclient.DescribeGoal(goal))
+	}
+	return err
+}
+
+func requireGoals(ctx context.Context, client *localclient.Client) error {
+	info, err := client.Info(ctx)
+	if err == nil && !slices.Contains(info.Capabilities, "goal") {
+		err = errors.New("the running Stead cannot set goals yet; restart it after the update")
 	}
 	return err
 }

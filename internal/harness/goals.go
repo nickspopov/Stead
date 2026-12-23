@@ -83,27 +83,27 @@ func ValidObjective(text string) error {
 	return nil
 }
 
-// GoalEdit changes the objective of the active goal id and nothing else: its
-// ID, counters and budget stay. from is the objective the editor started from;
-// ErrConflict when that is no longer the goal's.
-func (v *View) GoalEdit(ctx context.Context, id string, from func(objective string) bool, objective string) (*Goal, error) {
-	if err := ValidObjective(objective); err != nil {
-		return nil, err
-	}
+// GoalChange changes the active goal id with a commit of the caller, who writes
+// the document under its key together with what belongs to the change. An error
+// of change or commit means that nothing changed.
+func (v *View) GoalChange(ctx context.Context, id string, change func(*Goal) error, commit func(key string, document json.RawMessage) error) error {
 	v.service.mu.Lock()
 	defer v.service.mu.Unlock()
 	d, revision, err := v.readEntries(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if d.Goal == nil || d.Goal.ID != id || d.Goal.Status != "active" || !from(d.Goal.Objective) {
-		return nil, ErrConflict
+	if d.Goal == nil || d.Goal.ID != id || d.Goal.Status != "active" {
+		return ErrConflict
 	}
-	d.Goal.Objective = objective
-	if err = v.writeEntries(ctx, d, revision); err != nil {
-		return nil, err
+	if err = change(d.Goal); err != nil {
+		return err
 	}
-	return d.Goal, nil
+	document, err := v.encodeEntries(ctx, d, revision)
+	if err != nil {
+		return err
+	}
+	return commit(v.key, document)
 }
 func (v *View) GoalGet(ctx context.Context) (*Goal, error) {
 	if v.global {
@@ -174,19 +174,6 @@ func (v *View) GoalClear(ctx context.Context, userRequested bool) (*Goal, error)
 	if v.global || !userRequested {
 		return nil, errors.New("harness: clearing a session goal requires an explicit owner request")
 	}
-	return v.goalCancel(ctx, "")
-}
-
-// GoalCancel is GoalClear for the goal id only; ErrConflict when it is not the
-// active one.
-func (v *View) GoalCancel(ctx context.Context, id string) (*Goal, error) {
-	if id == "" {
-		return nil, ErrConflict
-	}
-	return v.goalCancel(ctx, id)
-}
-
-func (v *View) goalCancel(ctx context.Context, id string) (*Goal, error) {
 	v.service.mu.Lock()
 	defer v.service.mu.Unlock()
 	d, revision, err := v.readEntries(ctx)
@@ -196,7 +183,7 @@ func (v *View) goalCancel(ctx context.Context, id string) (*Goal, error) {
 	if d.Goal == nil {
 		return nil, ErrNotFound
 	}
-	if d.Goal.Status != "active" || id != "" && d.Goal.ID != id {
+	if d.Goal.Status != "active" {
 		return nil, ErrConflict
 	}
 	now := time.Now().UTC()

@@ -266,6 +266,9 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             await module.a.agents.send("child", "hello")
         with self.assertRaisesRegex(TypeError, "memory.append takes at most 2 positional arguments: path, text. All keyword arguments: "):
             module.memory.append("a.md", "line", "why")
+        contract["arguments"] = {}
+        with self.assertRaisesRegex(TypeError, "runtime.info takes no arguments"):
+            module.runtime.info(1)
         self.assertEqual(calls, [])
 
 

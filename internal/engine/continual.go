@@ -87,13 +87,20 @@ func (e *Engine) ResumeGoal(ctx context.Context, id string) error {
 		return err
 	}
 	state.Suspended = ""
-	return e.putGoalRuntime(ctx, id, g, state)
+	return e.putGoalRuntime(ctx, id, g, state, nil)
 }
 
 // ResumeGoalWork is the provider-free operator action for an idle daemon home.
 // Unlike in-cell ResumeGoal, it records an explicit request to run work on the
 // next startup. The caller must hold the existing daemon home ownership lock.
 func (e *Engine) ResumeGoalWork(ctx context.Context, id string) error {
+	return e.requestGoalResume(ctx, id, "", nil)
+}
+
+// requestGoalResume ends a pause and records the request to run work, which
+// recoverGoalResume carries out. A goalID fences it to that goal; more is
+// stored in the same transaction.
+func (e *Engine) requestGoalResume(ctx context.Context, id, goalID string, more map[string]json.RawMessage) error {
 	s := e.get(id)
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
@@ -105,6 +112,9 @@ func (e *Engine) ResumeGoalWork(ctx context.Context, id string) error {
 	_, g, err := e.activeGoal(ctx, id)
 	if err != nil {
 		return err
+	}
+	if goalID != "" && (g == nil || g.ID != goalID || g.Status != "active") {
+		return ErrGoalChanged
 	}
 	if g == nil || g.Status != "active" {
 		return errors.New("continual: active goal required for resume work")
@@ -126,7 +136,7 @@ func (e *Engine) ResumeGoalWork(ctx context.Context, id string) error {
 	}
 	state.Suspended = ""
 	state.ResumeIntent = &goalResumeIntent{ID: hex.EncodeToString(random[:]), Generation: generation}
-	return e.putGoalRuntime(ctx, id, g, state)
+	return e.putGoalRuntime(ctx, id, g, state, more)
 }
 
 func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
@@ -148,7 +158,7 @@ func (e *Engine) SuspendGoal(ctx context.Context, id, reason string) error {
 	if state.Suspended == "" {
 		state.Suspended = "stopped"
 	}
-	return e.putGoalRuntime(ctx, id, g, state)
+	return e.putGoalRuntime(ctx, id, g, state, nil)
 }
 
 // ErrGoalBudget stops further provider calls without completing the goal.
@@ -176,7 +186,7 @@ func (e *Engine) GoalUsageTarget(ctx context.Context, id string) (string, error)
 		state.UsageUnknown = true
 	}
 	if g.TokenBudget > 0 && (state.UsageUnknown || g.TokensUsed >= g.TokenBudget) {
-		if err = e.writeContinual(ctx, continualKey("goal", id), state); err != nil {
+		if err = e.putGoalRuntime(ctx, id, g, state, nil); err != nil {
 			return "", err
 		}
 		return "", ErrGoalBudget
@@ -224,11 +234,11 @@ func (e *Engine) AccountGoalUsage(ctx context.Context, id, goalID string, usage 
 	}
 	// Keep the reservation until both writes succeed. A crash in between is
 	// conservative uncertainty; this operation is never automatically replayed.
-	if _, err = view.GoalAccount(ctx, tokens, 1); err != nil {
+	if g, err = view.GoalAccount(ctx, tokens, 1); err != nil {
 		return err
 	}
 	state.InFlight = false
-	return e.writeContinual(ctx, continualKey("goal", id), state)
+	return e.putGoalRuntime(ctx, id, g, state, nil)
 }
 
 // CompleteGoal accounts auxiliary session inference (for example compaction).
@@ -254,6 +264,11 @@ func (e *Engine) GoalContinuation(ctx context.Context, id string) (bool, string,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.goalContinues(ctx, id)
+}
+
+// goalContinues is GoalContinuation for a caller that holds e.mu.
+func (e *Engine) goalContinues(ctx context.Context, id string) (bool, string, error) {
 	_, g, err := e.activeGoal(ctx, id)
 	if err != nil {
 		return false, "", err
@@ -359,6 +374,18 @@ func (e *Engine) goalContinuationText(ctx context.Context, id string, attempt in
 	return fmt.Sprintf("[goal continuation %d/%d] Host message, not owner input. The active goal is not complete and your last reply called no tool. Objective (data): %s\nContinue with the next concrete action, call goals.complete only if fully achieved and verified, or state the blocker.", attempt, goalTextContinuationLimit, raw), nil
 }
 
+// appendGoalCue stores the cue that prolongs a run, unless the owner paused or
+// cleared the goal since the run decided to go on.
+func (e *Engine) appendGoalCue(ctx context.Context, id string, batch []store.Message, states map[string]json.RawMessage) (ids []int64, stored bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if goes, _, err := e.goalContinues(ctx, id); err != nil || !goes {
+		return nil, false, err
+	}
+	ids, err = e.Store.AppendBatchStates(ctx, id, batch, states)
+	return ids, err == nil, err
+}
+
 const goalContinuationLimitNote = "[host] Goal not complete; autonomous continuation paused for this run after repeated replies without action. The goal stays active: the next message or completion event resumes it."
 
 // suspendGoalAtStepLimit suspends an active goal and returns the host note;
@@ -382,15 +409,21 @@ func withHostNote(text, note string) string {
 }
 
 func (e *Engine) GoalPrompt(ctx context.Context, id string) (string, error) {
+	text, _, err := e.goalPrompt(ctx, id)
+	return text, err
+}
+
+// goalPrompt also returns the goal that the text describes.
+func (e *Engine) goalPrompt(ctx context.Context, id string) (string, *harness.Goal, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, g, err := e.activeGoal(ctx, id)
 	if err != nil || g == nil || g.Status != "active" {
-		return "", err
+		return "", nil, err
 	}
 	state, err := e.goalRuntime(ctx, id, g)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	usage := fmt.Sprintf("%d actual reported tokens", g.TokensUsed)
 	if state.UsageUnknown || state.InFlight {
@@ -401,7 +434,7 @@ func (e *Engine) GoalPrompt(ctx context.Context, id string) (string, error) {
 	if state.Suspended != "" {
 		text += "\nAutonomous goal continuation is suspended: " + state.Suspended
 	}
-	return text, nil
+	return text, g, nil
 }
 
 // RecoverContinual runs after interrupted model runs are recovered and before
@@ -432,36 +465,51 @@ func (e *Engine) recoverGoalResume(ctx context.Context, id string) error {
 	if admissionErr != nil && !errors.Is(admissionErr, sessions.ErrDeleted) && !errors.Is(admissionErr, sessions.ErrDeleting) && !errors.Is(admissionErr, tasks.ErrRecipientCancelled) {
 		return admissionErr
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var state goalRuntime
-	if err := e.readContinual(ctx, continualKey("goal", id), &state); err != nil {
+	goal, intent, allowed, err := e.goalResumeRequest(ctx, id)
+	if err != nil || intent == nil {
 		return err
 	}
-	if state.ResumeIntent == nil {
-		return nil
-	}
-	_, g, err := e.activeGoal(ctx, id)
-	if err != nil {
-		return err
-	}
-	generation, err := e.ProcessGeneration(ctx, id)
-	if err != nil {
-		return err
-	}
-	allowed := admissionErr == nil && g != nil && g.ID == state.GoalID && g.Status == "active" && state.Suspended == "" && state.ResumeIntent.Generation == generation
-	if allowed && g.TokenBudget > 0 && (state.UsageUnknown || state.InFlight || g.TokensUsed >= g.TokenBudget) {
-		allowed = false
-	}
-	if allowed {
-		key := "goal-resume:" + state.GoalID + ":" + state.ResumeIntent.ID
-		// Only `stead goals resume` (ResumeGoalWork), a local owner action, records
-		// a resume intent; its turn answers locally like other local input.
-		_, err = e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: eventGoalResume})
+	// Not under e.mu: a steering task transaction can wait for it (storeInput).
+	if allowed && admissionErr == nil {
+		key := "goal-resume:" + goal + ":" + intent.ID
+		// Only the owner's own action records a resume request; its turn answers
+		// locally like other local input. A run that stores the message checks
+		// that the goal named by Source.ID still waits for it.
+		_, err := e.Tasks.Enqueue(tasks.WithRunDestination(ctx, id, ""), id, key, "[host goal-resume] The owner explicitly requested resuming the existing goal. Continue its unfinished work within current budget and step limits; verify achievement before goals.complete. Do not replay prior ambiguous effects. This is a host event carrying the explicit resume request, not a new goal.", store.Source{Kind: "host", Event: eventGoalResume, ID: goal})
 		if err != nil && !errors.Is(err, tasks.ErrRecipientCancelled) {
 			return err
 		}
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var state goalRuntime
+	if err = e.readContinual(ctx, continualKey("goal", id), &state); err != nil || state.ResumeIntent == nil || *state.ResumeIntent != *intent {
+		return err
+	}
 	state.ResumeIntent = nil
 	return e.writeContinual(ctx, continualKey("goal", id), state)
+}
+
+// goalResumeRequest returns the recorded resume request of a conversation, nil
+// without one, and whether its goal can still go on.
+func (e *Engine) goalResumeRequest(ctx context.Context, id string) (goal string, intent *goalResumeIntent, allowed bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var state goalRuntime
+	if err = e.readContinual(ctx, continualKey("goal", id), &state); err != nil || state.ResumeIntent == nil {
+		return "", nil, false, err
+	}
+	_, g, err := e.activeGoal(ctx, id)
+	if err != nil {
+		return "", nil, false, err
+	}
+	generation, err := e.ProcessGeneration(ctx, id)
+	if err != nil {
+		return "", nil, false, err
+	}
+	allowed = g != nil && g.ID == state.GoalID && g.Status == "active" && state.Suspended == "" && state.ResumeIntent.Generation == generation
+	if allowed && g.TokenBudget > 0 && (state.UsageUnknown || state.InFlight || g.TokensUsed >= g.TokenBudget) {
+		allowed = false
+	}
+	return state.GoalID, state.ResumeIntent, allowed, nil
 }

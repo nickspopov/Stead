@@ -949,7 +949,7 @@ func (h *Host) saveStop(ctx context.Context, receipt Receipt) error {
 	if err := h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
 		return err
 	}
-	h.emit(receipt.ConversationID, "snapshot", "shells", "kernel", "work")
+	h.emit(receipt.ConversationID, "snapshot", "shells", "kernel", "work", "conversations")
 	return nil
 }
 

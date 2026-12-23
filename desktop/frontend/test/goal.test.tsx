@@ -20,6 +20,7 @@ vi.mock("../src/bridge/wails", async (original) => ({
   },
   GoalEdit: async (...args: unknown[]) => {
     calls.push(["edit", ...args.slice(3)]);
+    await new Promise((r) => setTimeout(r));
     after();
     if (refuse) throw refuse;
     return { status: "settled" };
@@ -75,7 +76,7 @@ async function say(text: string, pasted = false) {
   await flush();
 }
 const button = (label: string, inside: ParentNode = root) => [...inside.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label);
-const press = async (label: string, inside?: ParentNode) => (await act(() => button(label, inside)!.click()), await flush());
+const press = async (label: string, inside?: ParentNode) => (await act(() => button(label, inside)!.click()), await flush(), await flush());
 const line = () => root.querySelector(".goal .goal-main")?.textContent;
 const card = () => root.querySelector<HTMLElement>(".goal-card");
 
@@ -181,6 +182,36 @@ test("a goal set elsewhere meanwhile brings the message back with the question",
   expect(sent.map((s) => [s.id, s.text, s.goal])).toEqual([["req-1", "mine\nof two lines", {}], ["req-2", "mine\nof two lines", { replaces: "g9" }]]);
 });
 
+test("a refused goal is the saved draft again; next to another draft it is never mixed with it", async () => {
+  await show();
+  answer = () => Promise.reject({ code: "conflict", message: "another goal is already waiting", retryable: false, details: { reason: "goal_queued" } });
+  await say("/goal ship it");
+  expect(area().value).toBe("/goal ship it");
+  expect(receipts.draft(c, "c")).toBe("/goal ship it");
+  expect(root.textContent).toContain("The goal was not set: another goal is already waiting");
+  expect(sentFor("default/c")).toEqual([]);
+  // The owner types on before the refusal comes.
+  let fail = () => {};
+  answer = () => new Promise((_, reject) => (fail = () => reject({ code: "conflict", message: "no", retryable: false })));
+  await say("/goal ship it");
+  await type("an ordinary draft");
+  fail();
+  await flush();
+  const { actions } = await import("../src/composer/outbox");
+  await act(() => actions.get("default/c")!.edit(sentFor("default/c")[0]));
+  expect(area().value).toBe("an ordinary draft");
+  expect(sentFor("default/c")).toHaveLength(1);
+  await type("");
+  await act(() => actions.get("default/c")!.edit(sentFor("default/c")[0]));
+  expect(area().value).toBe("/goal ship it");
+});
+
+test("/queue /goal sets a goal for the next turn, not a text", async () => {
+  await show();
+  await say("/queue /goal ship it");
+  expect(sent).toMatchObject([{ text: "ship it", mode: "follow_up", goal: {} }]);
+});
+
 test("an unknown outcome repeats the same request as a goal, also after a reload", async () => {
   const storage = localStorage;
   let n = 0;
@@ -281,4 +312,26 @@ test("Edit names the text it was made from; a text changed elsewhere is shown an
   after = () => (listed = [conversation(goal({ text: "Ship it thrice", revision: "r4" }))]);
   await press("Save", card()!);
   expect(card()!.querySelector("textarea")).toBeNull();
+});
+
+test("an unsaved edit survives a closed card and a goal that is gone, and is fixed while it is saved", async () => {
+  await show(goal());
+  const open = () => act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());
+  await open();
+  await press("Edit", card()!);
+  const edit = () => card()!.querySelector("textarea")!;
+  await act(() => ((edit().value = "Ship it twice"), void edit().dispatchEvent(new Event("input", { bubbles: true }))));
+  await open();
+  expect(card()).toBeNull();
+  await open();
+  expect(edit().value).toBe("Ship it twice");
+  let locked = false;
+  refuse = { code: "conflict", message: "x", details: { reason: "goal_changed" } };
+  after = () => ((locked = edit().readOnly), (listed = [conversation(goal({ id: "g2", text: "Newer" }))]));
+  await press("Save", card()!);
+  expect(locked).toBe(true);
+  expect(root.querySelector("[data-probe=goal-lost-edit]")!.textContent).toContain("Ship it twice");
+  expect(root.textContent).toContain("Newer");
+  await press("Discard the text");
+  expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
 });

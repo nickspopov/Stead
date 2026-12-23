@@ -2,6 +2,7 @@
    card and the question before a goal is replaced. */
 .goal{display:flex;align-items:center;gap:var(--s1);height:calc(var(--s6) + var(--s1));padding:0 calc(var(--s1) * 1.5) 0 0;border-bottom:1px solid var(--line);font:var(--t-small);white-space:nowrap}
 .goal-main{flex:1 1 0;display:flex;align-items:center;gap:var(--s2);min-width:0;height:100%;padding:0 var(--s1) 0 var(--s3);border:0;border-radius:var(--r-lg) var(--r-sm) var(--r-sm) 0;background:none;color:var(--text);font:inherit;text-align:left}
+p.goal-main{margin:0}
 .goal-main:focus-visible{box-shadow:var(--focus-inset)}
 .goal-main>.icon{flex:none;color:var(--accent)}
 .goal-main>b{flex:none;font-weight:600}

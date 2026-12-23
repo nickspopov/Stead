@@ -11,6 +11,14 @@ import type { ProfileStore } from "../state/profile";
 /** The conversation whose goal card is open. */
 export const goalCard = signal<{ profileId: string; conversationId: string } | null>(null);
 
+/** The edits of goals that are not saved, by profile and conversation: kept when the card closes or the goal goes. */
+export const goalEdits = signal<Readonly<Record<string, { readonly from: Goal; readonly text: string }>>>({});
+export const editKey = (store: ProfileStore, conversationId: string) => `${store.profileId}/${conversationId}`;
+export function setGoalEdit(key: string, edit: { from: Goal; text: string } | null): void {
+  const { [key]: _, ...rest } = goalEdits.value;
+  goalEdits.value = edit ? { ...rest, [key]: edit } : rest;
+}
+
 /** The host refuses a goal over this (localapi.MaxGoalChars). */
 export const maxGoalChars = 8000;
 
@@ -41,7 +49,7 @@ export async function editGoal(store: ProfileStore, conversationId: string, goal
     await bridge.GoalEdit(store.profileId, bridge.requestID(), conversationId, goal.id, goal.revision, text);
     return "";
   } catch (err) {
-    if (bridge.isStale(err)) return "";
+    if (bridge.isStale(err)) return "The connection changed before the text was saved. Save it again.";
     await refreshList(store);
     // An answer that was lost: the text is there already.
     const now = store.conversations.value.find((c) => c.id === conversationId)?.goal;

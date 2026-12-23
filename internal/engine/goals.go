@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -17,6 +18,10 @@ import (
 
 // The owner's side of goals. How a goal continues is in continual.go; nothing
 // here starts or prolongs a run, except through an admitted input.
+//
+// Every change of a goal, its runtime and its record is checked and written
+// under e.mu. A steering task transaction takes e.mu (storeInput), so nothing
+// calls the task service while it holds e.mu.
 
 var (
 	// ErrGoalQueued refuses a goal while the message that sets another one waits.
@@ -71,7 +76,8 @@ func (e *Engine) goalRecord(ctx context.Context, id string, g *harness.Goal) (*g
 }
 
 // goalStates are the state values of a goal runtime and, if the goal has one,
-// its record with the pause that begins or ends with that runtime.
+// its record with the pause that begins or ends with that runtime. A used up
+// or unknown budget is a pause too.
 func (e *Engine) goalStates(ctx context.Context, id string, g *harness.Goal, state goalRuntime) (map[string]json.RawMessage, error) {
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -83,7 +89,7 @@ func (e *Engine) goalStates(ctx context.Context, id string, g *harness.Goal, sta
 		return states, err
 	}
 	now := time.Now().UnixNano()
-	switch paused := state.Suspended != ""; {
+	switch paused := state.Suspended != "" || g.TokenBudget > 0 && (state.UsageUnknown || g.TokensUsed >= g.TokenBudget); {
 	case paused && record.PausedAt == 0:
 		record.PausedAt = now
 	case !paused && record.PausedAt != 0:
@@ -108,6 +114,8 @@ func (e *Engine) startGoal(ctx context.Context, id string, spec harness.GoalSpec
 	if err != nil {
 		return nil, err
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return view.GoalStart(ctx, spec, func(goal *harness.Goal, key string, document json.RawMessage) error {
 		record, err := json.Marshal(goalRecord{GoalID: goal.ID, SetBy: setBy})
 		if err != nil {
@@ -221,11 +229,19 @@ func goalObjective(text string, hostAt int) string {
 	return strings.TrimSpace(text)
 }
 
+// errResumeObsolete: the goal of a resume message is paused again or gone.
+var errResumeObsolete = errors.New("engine: the goal no longer waits for this resume")
+
 // storeInput stores an input row through put; a message that sets a goal
-// creates it in the same transaction. An input key that is stored already
-// changes nothing, as without a goal.
+// creates it in the same transaction, and one that resumes a goal is stored
+// only while that goal can go on (errResumeObsolete). An input key that is
+// stored already changes nothing, as without a goal.
 func (e *Engine) storeInput(ctx context.Context, id, key string, message store.Message, put func(store.Message) error) error {
-	if !message.Source.Goal {
+	resumes := ""
+	if message.Source.Event == eventGoalResume {
+		resumes = message.Source.ID // "" in a message of an earlier release
+	}
+	if !message.Source.Goal && resumes == "" {
 		return put(message)
 	}
 	if e.Harness == nil {
@@ -236,6 +252,17 @@ func (e *Engine) storeInput(ctx context.Context, id, key string, message store.M
 	} else if status != "unknown" {
 		return put(message)
 	}
+	if resumes != "" {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, state, err := e.requireGoal(ctx, id, resumes)
+		if errors.Is(err, ErrGoalChanged) || err == nil && state.Suspended != "" {
+			return errResumeObsolete
+		} else if err != nil {
+			return err
+		}
+		return put(message)
+	}
 	spec := harness.GoalSpec{Objective: goalObjective(message.Text, message.Source.HostTextAt), Replaces: message.Source.GoalReplaces}
 	_, err := e.startGoal(ctx, id, spec, GoalSetByOwner, func(states map[string]json.RawMessage) error {
 		message.States = states
@@ -244,6 +271,7 @@ func (e *Engine) storeInput(ctx context.Context, id, key string, message store.M
 	if err != nil {
 		return fmt.Errorf("set the goal of this message: %w", err)
 	}
+	e.goalsChanged(id)
 	return nil
 }
 
@@ -333,7 +361,7 @@ func (e *Engine) GoalView(ctx context.Context, id string) (*GoalView, error) {
 		if record == nil || record.Closed {
 			return nil, nil
 		}
-		view.State = GoalReached
+		view.State, view.TokensPartial = GoalReached, state.UsageUnknown || state.InFlight
 		return view, nil
 	}
 	// What is still to come is read before the latest run, so that work which
@@ -404,42 +432,65 @@ func (e *Engine) requireGoal(ctx context.Context, id, goalID string) (*harness.G
 	return g, state, err
 }
 
-// PauseOwnerGoal suspends the goal goalID, as goals.pause does. A run that is
-// working finishes its turn. A paused goal stays as it is.
-func (e *Engine) PauseOwnerGoal(ctx context.Context, id, goalID string) error {
+func (e *Engine) putGoalRuntime(ctx context.Context, id string, g *harness.Goal, state goalRuntime, more map[string]json.RawMessage) error {
+	states, err := e.goalStates(ctx, id, g, state)
+	if err != nil {
+		return err
+	}
+	maps.Copy(states, more)
+	return e.Store.PutStates(ctx, states)
+}
+
+// ownerGoal runs an owner's action on the goal goalID in any status. No Stop,
+// Off or other change of the goal comes between its checks and its write. In
+// the actions below receipt is the command's, stored with the effect.
+func (e *Engine) ownerGoal(ctx context.Context, id, goalID string, act func(view *harness.View, g *harness.Goal) error) error {
 	s := e.get(id)
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	e.mu.Lock()
-	g, state, err := e.requireGoal(ctx, id, goalID)
-	if err == nil && state.Suspended == "" {
-		state.Suspended, state.ResumeIntent = suspendedByOwner, nil
-		err = e.putGoalRuntime(ctx, id, g, state)
+	defer e.mu.Unlock()
+	if _, err := e.ResidentEpoch(ctx, id); err != nil {
+		return err
 	}
-	e.mu.Unlock()
+	view, g, err := e.activeGoal(ctx, id)
+	if err != nil {
+		return err
+	}
+	if g == nil || g.ID != goalID {
+		return ErrGoalChanged
+	}
+	if err = act(view, g); errors.Is(err, harness.ErrConflict) {
+		return ErrGoalChanged
+	}
+	return err
+}
+
+// PauseOwnerGoal suspends the goal goalID, as goals.pause does. A run that is
+// working finishes its turn. A paused goal stays as it is.
+func (e *Engine) PauseOwnerGoal(ctx context.Context, id, goalID string, receipt map[string]json.RawMessage) error {
+	err := e.ownerGoal(ctx, id, goalID, func(_ *harness.View, _ *harness.Goal) error {
+		g, state, err := e.requireGoal(ctx, id, goalID)
+		if err != nil {
+			return err
+		}
+		if state.Suspended == "" {
+			state.Suspended, state.ResumeIntent = suspendedByOwner, nil
+		}
+		return e.putGoalRuntime(ctx, id, g, state, receipt)
+	})
 	if err != nil {
 		return err
 	}
 	return e.dropGoalResume(ctx, id)
 }
 
-func (e *Engine) putGoalRuntime(ctx context.Context, id string, g *harness.Goal, state goalRuntime) error {
-	states, err := e.goalStates(ctx, id, g, state)
-	if err != nil {
-		return err
-	}
-	return e.Store.PutStates(ctx, states)
-}
-
-// ResumeOwnerGoal lets the goal goalID go on now. An active run takes it up by
-// itself; otherwise the resume request that `stead goals resume` leaves for the
-// next start is recorded and carried out here, so a crash between the two ends
-// the same way. A goal that is worked on stays as it is.
-func (e *Engine) ResumeOwnerGoal(ctx context.Context, id, goalID string) error {
-	// A request that an earlier attempt recorded and did not carry out.
-	if err := e.recoverGoalResume(ctx, id); err != nil {
-		return err
-	}
+// ResumeOwnerGoal lets the goal goalID go on now: the resume request that
+// `stead goals resume` leaves for the next start is recorded and carried out
+// here, so a crash between the two ends the same way. During a run its message
+// is the next turn, so it does not matter whether the run has already decided
+// to end. A goal that is worked on stays as it is.
+func (e *Engine) ResumeOwnerGoal(ctx context.Context, id, goalID string, receipt map[string]json.RawMessage) error {
 	view, err := e.GoalView(ctx, id)
 	if err != nil {
 		return err
@@ -450,80 +501,122 @@ func (e *Engine) ResumeOwnerGoal(ctx context.Context, id, goalID string) error {
 	case view.Reason == GoalReasonBudget:
 		return ErrGoalBudget
 	case view.State == GoalActive:
-		return nil
+		return e.Store.PutStates(ctx, receipt)
 	}
-	if _, run, err := e.Store.LatestRun(ctx, id); err != nil {
-		return err
-	} else if run == "running" {
-		return e.ResumeGoal(ctx, id)
-	}
-	if err = e.ResumeGoalWork(ctx, id); err != nil {
+	// A message from before the pause would be a second one.
+	if err = e.dropGoalResume(ctx, id); err != nil {
 		return err
 	}
+	if err = e.requestGoalResume(ctx, id, goalID, receipt); err != nil {
+		return err
+	}
+	return e.FinishGoalResume(ctx, id)
+}
+
+// FinishGoalResume carries out a recorded resume request, if there is one.
+func (e *Engine) FinishGoalResume(ctx context.Context, id string) error {
 	return e.recoverGoalResume(ctx, id)
 }
 
 // EditOwnerGoal changes the text of the goal goalID, made from the text named
 // by revision. Counters, budget and a pause stay.
-func (e *Engine) EditOwnerGoal(ctx context.Context, id, goalID, revision, text string) error {
-	view, err := e.Harness.View(id, false)
-	if err != nil {
+func (e *Engine) EditOwnerGoal(ctx context.Context, id, goalID, revision, text string, receipt map[string]json.RawMessage) error {
+	text = strings.TrimSpace(text)
+	if err := harness.ValidObjective(text); err != nil {
 		return err
 	}
-	_, err = view.GoalEdit(ctx, goalID, func(objective string) bool { return GoalRevision(objective) == revision }, strings.TrimSpace(text))
-	if errors.Is(err, harness.ErrConflict) {
-		return ErrGoalChanged
-	}
-	return err
+	return e.ownerGoal(ctx, id, goalID, func(view *harness.View, _ *harness.Goal) error {
+		return view.GoalChange(ctx, goalID, func(g *harness.Goal) error {
+			if GoalRevision(g.Objective) != revision {
+				return ErrGoalChanged
+			}
+			g.Objective = text
+			return nil
+		}, e.putGoalDocument(ctx, receipt))
+	})
 }
 
 // ClearOwnerGoal cancels the goal goalID. A run that is working goes on without it.
-func (e *Engine) ClearOwnerGoal(ctx context.Context, id, goalID string) error {
-	s := e.get(id)
-	s.eventMu.Lock()
-	defer s.eventMu.Unlock()
-	view, err := e.Harness.View(id, false)
-	if err != nil {
-		return err
-	}
-	g, err := view.GoalGet(ctx)
-	if err != nil {
-		return err
-	}
-	if g == nil || g.ID != goalID {
-		return ErrGoalChanged
-	}
-	if g.Status != "cancelled" {
-		if _, err = view.GoalCancel(ctx, goalID); errors.Is(err, harness.ErrConflict) {
-			return ErrGoalChanged
-		} else if err != nil {
-			return err
+func (e *Engine) ClearOwnerGoal(ctx context.Context, id, goalID string, receipt map[string]json.RawMessage) error {
+	err := e.ownerGoal(ctx, id, goalID, func(view *harness.View, g *harness.Goal) error {
+		if g.Status == "cancelled" {
+			return e.Store.PutStates(ctx, receipt)
 		}
+		return view.GoalChange(ctx, goalID, func(g *harness.Goal) error {
+			now := time.Now().UTC()
+			g.Status, g.CancelledAt = "cancelled", &now
+			return nil
+		}, e.putGoalDocument(ctx, receipt))
+	})
+	if err != nil {
+		return err
 	}
 	return e.dropGoalResume(ctx, id)
 }
 
-// CloseOwnerGoal puts a reached goal away.
-func (e *Engine) CloseOwnerGoal(ctx context.Context, id, goalID string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	_, g, err := e.activeGoal(ctx, id)
-	if err != nil {
-		return err
+func (e *Engine) putGoalDocument(ctx context.Context, more map[string]json.RawMessage) func(string, json.RawMessage) error {
+	return func(key string, document json.RawMessage) error {
+		states := map[string]json.RawMessage{key: document}
+		maps.Copy(states, more)
+		return e.Store.PutStates(ctx, states)
 	}
-	if g == nil || g.ID != goalID || g.Status != "completed" {
-		return ErrGoalChanged
-	}
-	record, err := e.goalRecord(ctx, id, g)
-	if err != nil || record == nil || record.Closed {
-		return err
-	}
-	record.Closed = true
-	return e.writeContinual(ctx, continualKey("goal-view", id), record)
 }
 
-// dropGoalResume takes back resume messages that no run has read. The caller
-// holds the conversation's eventMu.
+// CloseOwnerGoal puts a reached goal away.
+func (e *Engine) CloseOwnerGoal(ctx context.Context, id, goalID string, receipt map[string]json.RawMessage) error {
+	return e.ownerGoal(ctx, id, goalID, func(_ *harness.View, g *harness.Goal) error {
+		if g.Status != "completed" {
+			return ErrGoalChanged
+		}
+		record, err := e.goalRecord(ctx, id, g)
+		if err != nil {
+			return err
+		}
+		states := map[string]json.RawMessage{}
+		maps.Copy(states, receipt)
+		if record != nil && !record.Closed {
+			record.Closed = true
+			raw, err := json.Marshal(record)
+			if err != nil {
+				return err
+			}
+			states[continualKey("goal-view", id)] = raw
+		}
+		return e.Store.PutStates(ctx, states)
+	})
+}
+
+// goalSeenKey carries the goal that a model step was shown (*harness.Goal).
+type goalSeenKey struct{}
+
+// completeGoal is the agent's goals.complete. A step that was shown another
+// text of this goal cannot say that the goal is reached.
+func (e *Engine) completeGoal(ctx context.Context, id string, achieved bool) (*harness.Goal, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	view, g, err := e.activeGoal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if seen, _ := ctx.Value(goalSeenKey{}).(*harness.Goal); seen != nil && g != nil && seen.ID == g.ID && seen.Objective != g.Objective {
+		return nil, errors.New("harness: the owner changed the text of the goal after this step began; you see it at your next step, so judge the new text there")
+	}
+	return view.GoalComplete(ctx, achieved)
+}
+
+// clearGoal is the agent's goals.clear.
+func (e *Engine) clearGoal(ctx context.Context, id string, userRequested bool) (*harness.Goal, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	view, err := e.Harness.View(id, false)
+	if err != nil {
+		return nil, err
+	}
+	return view.GoalClear(ctx, userRequested)
+}
+
+// dropGoalResume takes back resume messages that no worker has claimed; a
+// claimed one is not stored (storeInput).
 func (e *Engine) dropGoalResume(ctx context.Context, id string) error {
 	if e.Tasks == nil {
 		return nil

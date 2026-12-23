@@ -3,9 +3,10 @@ package localclient
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nickspopov/stead/internal/localapi"
 )
@@ -39,18 +40,16 @@ const (
 // Command is the command type of a word other than GoalShow.
 func (w GoalWord) Command() string { return "goal." + string(w) }
 
-var goalText = regexp.MustCompile(`(?s)^\s*/goal(?:\s+(.*))?$`)
-
 // ParseGoal reads the "/goal" of a text client: a goal to set, which can have
 // many lines, or a word that acts on the goal there is. ok is false for any
 // other text. Such a text must not be sent as a message, where it would look
 // like a goal and be none.
 func ParseGoal(text string) (goal string, word GoalWord, ok bool) {
-	match := goalText.FindStringSubmatch(text)
-	if match == nil {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(text), "/goal")
+	if after, _ := utf8.DecodeRuneInString(rest); !ok || rest != "" && !unicode.IsSpace(after) {
 		return "", "", false
 	}
-	switch rest := strings.TrimSpace(match[1]); GoalWord(rest) {
+	switch rest = strings.TrimSpace(rest); GoalWord(rest) {
 	case GoalShow, GoalPause, GoalResume, GoalClear:
 		return "", GoalWord(rest), true
 	default:

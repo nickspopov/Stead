@@ -21,6 +21,7 @@ func TestParseGoal(t *testing.T) {
 		"/goal resume":                     {word: GoalResume, ok: true},
 		"/goal clear":                      {word: GoalClear, ok: true},
 		"/goal pause the nightly job":      {goal: "pause the nightly job", ok: true},
+		"/goal\u00a0pasted":                {goal: "pasted", ok: true},
 		"/goals are good":                  {},
 		"What does /goal do?":              {},
 		"an ordinary message\n/goal later": {},

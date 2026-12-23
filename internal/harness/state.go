@@ -165,6 +165,9 @@ func (v *View) writeEntries(ctx context.Context, d document, revision string) er
 	return v.service.store.PutState(ctx, v.key, data)
 }
 
+// ErrFull: the goal and the entries of a scope together exceed MaxDocumentBytes.
+var ErrFull = fmt.Errorf("the goal and the harness entries together exceed %d bytes", MaxDocumentBytes)
+
 // encodeEntries checks d against its bounds and revision and returns what to store.
 func (v *View) encodeEntries(ctx context.Context, d document, revision string) (json.RawMessage, error) {
 	// One daemon-owned Service serializes all mutations. Recheck the content hash
@@ -181,7 +184,7 @@ func (v *View) encodeEntries(ctx context.Context, d document, revision string) (
 		return nil, err
 	}
 	if len(data) > MaxDocumentBytes {
-		return nil, errors.New("harness: state document exceeds byte limit")
+		return nil, ErrFull
 	}
 	return data, nil
 }

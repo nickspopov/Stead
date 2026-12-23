@@ -20,6 +20,8 @@ def _surplus(method, args):
     return len(args) > len(POSITIONAL.get(method, ()))
 
 def _surplus_error(method, contract):
+    if not contract["arguments"]:
+        return TypeError(method + " takes no arguments")
     names, accepted = POSITIONAL.get(method, ()), "; ".join(sorted(contract["arguments"]))
     if names:
         text = " takes at most " + str(len(names)) + " positional argument" + "s" * (len(names) > 1) + ": " + ", ".join(names) + ". All keyword arguments: "

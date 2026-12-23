@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -26,7 +25,8 @@ type GoalRequest struct {
 }
 
 // GoalCommand is the owner's action on a goal. Except for goal.edit, repeating
-// one that has its effect already is accepted and changes nothing.
+// one that has its effect already is accepted and changes nothing. The receipt
+// commits with the effect.
 func (h *Host) GoalCommand(ctx context.Context, req GoalRequest) (Receipt, error) {
 	sum := digest(req.Type, req.ConversationID, req.GoalID, req.Text, req.Revision)
 	h.mu.Lock()
@@ -35,39 +35,42 @@ func (h *Host) GoalCommand(ctx context.Context, req GoalRequest) (Receipt, error
 	if err != nil {
 		return Receipt{}, err
 	}
+	durable := context.WithoutCancel(ctx)
 	if r != nil {
+		// The message of a resume may not have been sent when its receipt was stored.
+		if req.Type == CommandGoalResume {
+			if err = h.Engine.FinishGoalResume(durable, req.ConversationID); err != nil {
+				return Receipt{}, fmt.Errorf("%w: %v", ErrUnknown, err)
+			}
+		}
 		r.Duplicate = true
 		return *r, nil
 	}
 	if _, err = h.requireRoot(ctx, req.ConversationID); err != nil {
 		return Receipt{}, err
 	}
-	// An Off Resident is read-only.
-	if _, err = h.Engine.ResidentEpoch(ctx, req.ConversationID); err != nil {
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: req.Type, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	states, err := storedReceipt(receipt)
+	if err != nil {
 		return Receipt{}, err
 	}
-	durable := context.WithoutCancel(ctx)
 	switch req.Type {
 	case CommandGoalEdit:
-		err = h.Engine.EditOwnerGoal(durable, req.ConversationID, req.GoalID, req.Revision, req.Text)
+		err = h.Engine.EditOwnerGoal(durable, req.ConversationID, req.GoalID, req.Revision, req.Text, states)
 	case CommandGoalPause:
-		err = h.Engine.PauseOwnerGoal(durable, req.ConversationID, req.GoalID)
+		err = h.Engine.PauseOwnerGoal(durable, req.ConversationID, req.GoalID, states)
 	case CommandGoalResume:
-		err = h.Engine.ResumeOwnerGoal(durable, req.ConversationID, req.GoalID)
+		err = h.Engine.ResumeOwnerGoal(durable, req.ConversationID, req.GoalID, states)
 	case CommandGoalClear:
-		err = h.Engine.ClearOwnerGoal(durable, req.ConversationID, req.GoalID)
+		err = h.Engine.ClearOwnerGoal(durable, req.ConversationID, req.GoalID, states)
 	case CommandGoalClose:
-		err = h.Engine.CloseOwnerGoal(durable, req.ConversationID, req.GoalID)
+		err = h.Engine.CloseOwnerGoal(durable, req.ConversationID, req.GoalID, states)
 	default:
 		return Receipt{}, fmt.Errorf("%w: unknown goal command %q", ErrInvalid, req.Type)
 	}
 	h.emit(req.ConversationID, "conversations", "snapshot")
 	if err != nil {
 		return Receipt{}, err
-	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: req.Type, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
-	if err = h.writeReceipt(durable, receipt); err != nil {
-		return Receipt{}, errors.Join(ErrUnknown, err)
 	}
 	return receipt, nil
 }

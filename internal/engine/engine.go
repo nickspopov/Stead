@@ -354,6 +354,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		return err
 	})
+	if errors.Is(err, errResumeObsolete) {
+		return "", started, nil // nothing to answer: no run, no row
+	}
 	if resident != nil {
 		if errors.Is(err, store.ErrResidentNotOn) {
 			if incomingEpoch != 0 {
@@ -583,7 +586,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
 		}
-		goal, goalErr := e.GoalPrompt(ctx, id)
+		goal, goalSeen, goalErr := e.goalPrompt(ctx, id)
 		if goalErr != nil {
 			return "", started, goalErr
 		}
@@ -605,6 +608,12 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		goalID, goalErr := e.GoalUsageTarget(ctx, id)
 		if goalErr != nil {
 			return "", started, goalErr
+		}
+		if goalID != "" && goalID != countedGoal {
+			countedGoal = goalID
+			if err = e.countGoalTurn(ctx, id, goalID); err != nil {
+				return "", started, err
+			}
 		}
 		modelStarted := time.Now()
 		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
@@ -653,12 +662,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
 			return "", started, accountErr
-		}
-		if goalID != "" && goalID != countedGoal {
-			countedGoal = goalID
-			if err = e.countGoalTurn(context.WithoutCancel(ctx), id, goalID); err != nil {
-				return "", started, err
-			}
 		}
 		if e.Context != nil && resident == nil {
 			if err = e.Context.Delivered(context.WithoutCancel(ctx), id, notice); err != nil {
@@ -755,13 +758,25 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 					return "", started, err
 				}
 				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: cueSource, RunID: run}}
-				var ids []int64
-				if ids, err = e.Store.AppendBatchStates(ctx, id, continuation, notice.Accept); err != nil {
-					return "", started, err
+				ids, stored, cueErr := e.appendGoalCue(ctx, id, continuation, notice.Accept)
+				if cueErr != nil {
+					return "", started, cueErr
 				}
-				overflowErr = nil
-				e.observeMessages(id, run, withIDs(continuation, ids))
-				continue
+				if stored {
+					overflowErr = nil
+					e.observeMessages(id, run, withIDs(continuation, ids))
+					continue
+				}
+				// The run ends like one without a goal; its intake is still open.
+				if next != nil {
+					steered, nextErr := next(ctx, run, true)
+					if nextErr != nil {
+						return "", started, nextErr
+					}
+					if steered {
+						continue
+					}
+				}
 			}
 			if stepLimit {
 				finalNote = e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, steps)
@@ -859,6 +874,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
 				callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
 				callCtx = carryProjectInstructions(callCtx, ctx)
+				callCtx = context.WithValue(callCtx, goalSeenKey{}, goalSeen)
 				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
 				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
 				if slices.Contains(reflectionSignalMethods, method) {

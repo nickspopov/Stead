@@ -120,7 +120,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 	case "goals.get":
 		value, err = view.GoalGet(ctx)
 	case "goals.complete":
-		value, err = view.GoalComplete(ctx, a.Achieved)
+		value, err = e.completeGoal(ctx, id, a.Achieved)
 	case "goals.pause", "goals.resume":
 		if !a.UserRequested {
 			return nil, errors.New("harness: goal pause/resume requires an explicit owner request")
@@ -144,7 +144,7 @@ func (e *Engine) harnessCapability(ctx context.Context, id, method string, raw j
 			value, err = e.GoalPrompt(ctx, id)
 		}
 	case "goals.clear":
-		value, err = view.GoalClear(ctx, a.UserRequested)
+		value, err = e.clearGoal(ctx, id, a.UserRequested)
 	default:
 		return nil, fmt.Errorf("unknown harness operation %q", method)
 	}

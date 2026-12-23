@@ -2,10 +2,14 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/provider"
@@ -172,20 +176,232 @@ func TestResumeMessageAfterARestartAndTakenBack(t *testing.T) {
 		}
 	}
 	pending(1)
-	if err = e.ResumeOwnerGoal(ctx, id, goal.ID); err != nil {
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	pending(1)
-	if err = e.PauseOwnerGoal(ctx, id, goal.ID); err != nil {
+	if err = e.PauseOwnerGoal(ctx, id, goal.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	pending(0)
-	if err = e.ResumeOwnerGoal(ctx, id, goal.ID); err != nil {
+	if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	pending(1)
-	if err = e.ClearOwnerGoal(ctx, id, goal.ID); err != nil {
+	if err = e.ClearOwnerGoal(ctx, id, goal.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	pending(0)
+}
+
+// A worker can have claimed the resume message before Pause, Clear or another
+// goal: the message is then not stored and no run starts.
+func TestClaimedResumeOfAGoalThatNoLongerWaits(t *testing.T) {
+	ctx := context.Background()
+	for name, change := range map[string]func(e *Engine, id, goal string) error{
+		"paused":  func(e *Engine, id, goal string) error { return e.PauseOwnerGoal(ctx, id, goal, nil) },
+		"cleared": func(e *Engine, id, goal string) error { return e.ClearOwnerGoal(ctx, id, goal, nil) },
+		"replaced": func(e *Engine, id, goal string) error {
+			if err := e.ClearOwnerGoal(ctx, id, goal, nil); err != nil {
+				return err
+			}
+			_, err := e.createGoal(ctx, id, "another", 0, true)
+			return err
+		},
+		"still waits": func(*Engine, string, string) error { return nil },
+	} {
+		calls := 0
+		e, id, _ := harnessTestEngine(t, harnessTestProvider(func(context.Context, provider.Request) (provider.Result, error) {
+			calls++
+			return goalText("a question"), nil
+		}))
+		queue, err := tasks.Open(tasks.Config{Path: filepath.Join(t.TempDir(), "tasks.db"), Engine: e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { queue.Close() })
+		e.Tasks = queue
+		goal, err := e.createGoal(ctx, id, "a goal", 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = e.ResumeOwnerGoal(ctx, id, goal.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		items, err := queue.QueueItems(ctx, id)
+		if err != nil || len(items) != 1 {
+			t.Fatal(items, err)
+		}
+		if err = change(e, id, goal.ID); err != nil {
+			t.Fatal(name, err)
+		}
+		answer, started, err := e.TryRespondInput(ctx, id, "task:"+items[0].ID, items[0].Prompt)
+		run, _, runErr := e.Store.LatestRun(ctx, id)
+		if waits := name == "still waits"; err != nil || runErr != nil || !started || (calls > 0) != waits || (run != "") != waits || (answer != "") != waits {
+			t.Fatal(name, answer, started, calls, run, err, runErr)
+		}
+	}
+}
+
+// Clear against the accounting of a request, and Stop against a goal that
+// replaces the old one: neither fails the run nor mixes the two goals.
+func TestGoalChangesDoNotInterleave(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, nil)
+	run, err := e.Store.StartRun(ctx, id, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := func(a, b func() error) {
+		t.Helper()
+		start, errs := make(chan struct{}), make(chan error, 2)
+		for _, f := range []func() error{a, b} {
+			go func() { <-start; errs <- f() }()
+		}
+		close(start)
+		if err := errors.Join(<-errs, <-errs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 300 {
+		goal, err := e.createGoal(ctx, id, "a goal", 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, err := e.GoalUsageTarget(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		both(func() error { return e.ClearOwnerGoal(ctx, id, goal.ID, nil) },
+			func() error { return e.AccountGoalUsage(ctx, id, target, &provider.Usage{TotalTokens: 1}) })
+		if goal, err = e.createGoal(ctx, id, "an old goal", 0, true); err != nil {
+			t.Fatal(err)
+		}
+		message := store.Message{Role: "user", Text: "a new goal", Source: store.Source{Kind: "owner", Goal: true, GoalReplaces: goal.ID}}
+		key := fmt.Sprintf("task:%d", i)
+		both(func() error { return e.SuspendGoal(ctx, id, suspendedByStop) },
+			func() error {
+				return e.storeInput(ctx, id, key, message, func(m store.Message) error {
+					_, err := e.Store.AppendRunMessage(ctx, run, key, m)
+					return err
+				})
+			})
+		view, err := e.GoalView(ctx, id)
+		if err != nil || view.Goal.Objective != "a new goal" || !view.Known || view.SetBy != GoalSetByOwner {
+			t.Fatalf("%+v %v", view, err)
+		}
+		if err = e.ClearOwnerGoal(ctx, id, view.Goal.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The owner pauses or clears the goal after a run decided to go on: the run
+// ends with its answer and gets no cue.
+func TestPauseBeforeTheCueEndsTheRun(t *testing.T) {
+	ctx := context.Background()
+	for _, act := range []func(e *Engine, id, goal string) error{
+		func(e *Engine, id, goal string) error { return e.PauseOwnerGoal(ctx, id, goal, nil) },
+		func(e *Engine, id, goal string) error { return e.ClearOwnerGoal(ctx, id, goal, nil) },
+	} {
+		calls := 0
+		e, id, _ := harnessTestEngine(t, harnessTestProvider(func(context.Context, provider.Request) (provider.Result, error) {
+			calls++
+			return goalText("Half done."), nil
+		}))
+		goal, err := e.createGoal(ctx, id, "a goal", 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := false
+		answer, err := e.respondSteered(ctx, id, "go", nil, nil, "", func(_ context.Context, _ string, closing bool) (bool, error) {
+			if calls == 1 && !closing {
+				return false, act(e, id, goal.ID) // GoalContinuation has said yes
+			}
+			closed = closed || closing
+			return false, nil
+		})
+		if err != nil || answer != "Half done." || calls != 1 || !closed || len(continuationCues(t, e, id)) != 0 {
+			t.Fatal(answer, err, calls, closed, continuationCues(t, e, id))
+		}
+	}
+}
+
+// A step that saw the old text cannot reach the edited goal.
+func TestCompleteIsForTheTextTheStepSaw(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, nil)
+	goal, err := e.createGoal(ctx, id, "do one thing", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete := func(seen *harness.Goal) error {
+		_, err := e.harnessCapability(context.WithValue(ctx, goalSeenKey{}, seen), id, "goals.complete", json.RawMessage(`{"achieved":true}`))
+		return err
+	}
+	_, seen, err := e.goalPrompt(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.EditOwnerGoal(ctx, id, goal.ID, GoalRevision("do one thing"), "do two things", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = complete(seen); err == nil || !strings.Contains(err.Error(), "next step") {
+		t.Fatal(err)
+	}
+	if _, seen, err = e.goalPrompt(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = complete(seen); err != nil {
+		t.Fatal(err)
+	}
+	// A goal set and reached within one step.
+	if _, err = e.createGoal(ctx, id, "a small thing", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = complete(seen); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A used budget stops the clock; the probe of a watch is no work on the goal.
+func TestBudgetStopsTheClockAndWatchProbesDoNotCount(t *testing.T) {
+	ctx := context.Background()
+	e, id, _ := harnessTestEngine(t, nil)
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	queue, err := tasks.Open(tasks.Config{Path: path, Engine: e})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { queue.Close() })
+	e.Tasks = queue
+	if _, err = e.createGoal(ctx, id, "a goal", 5, true); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`INSERT INTO work(id,conversation_id,prompt,status,scheduled_ns,created_ns,kind) VALUES('probe',?,'','running',1,1,'watch')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := e.GoalView(ctx, id); err != nil || view.State != GoalIdle {
+		t.Fatalf("%+v %v", view, err)
+	}
+	target, err := e.GoalUsageTarget(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.AccountGoalUsage(ctx, id, target, &provider.Usage{TotalTokens: 6}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.GoalView(ctx, id)
+	if err != nil || first.Reason != GoalReasonBudget {
+		t.Fatalf("%+v %v", first, err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if again, err := e.GoalView(ctx, id); err != nil || again.Elapsed != first.Elapsed {
+		t.Fatal(first.Elapsed, again.Elapsed, err)
+	}
 }

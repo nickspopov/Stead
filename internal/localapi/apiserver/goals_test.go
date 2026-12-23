@@ -3,9 +3,11 @@ package apiserver
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/nickspopov/stead/internal/provider"
@@ -98,7 +100,7 @@ func TestGoalOverTheAPI(t *testing.T) {
 	if g = goal(); g != nil {
 		t.Fatalf("%+v", g)
 	}
-	if _, err = d.client.SubmitGoal(ctx, "long", conv, string(make([]byte, localapi.MaxGoalChars+1)), localapi.ModeFollowUp, 0, ""); apiCode(err) != localapi.CodeInvalidRequest {
+	if _, err = d.client.SubmitGoal(ctx, "long", conv, strings.Repeat("g", localapi.MaxGoalChars+1), localapi.ModeFollowUp, 0, ""); apiCode(err) != localapi.CodeInvalidRequest || !strings.Contains(err.Error(), "8001") || localapi.MaxGoalChars != harness.MaxEntryChars {
 		t.Fatal(err)
 	}
 }

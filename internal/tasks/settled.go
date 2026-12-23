@@ -172,10 +172,10 @@ func (s *Service) StopSubtree(ctx context.Context, conversation string) (members
 }
 
 // OpenInputs lists the admitted work of conversation that is not finished,
-// oldest first. Work of an active run stays listed until its worker settles
+// oldest first, without the probes of watches, which wake nobody. Work of an active run stays listed until its worker settles
 // it, so a caller that asks what is still to come checks the input receipts.
 func (s *Service) OpenInputs(ctx context.Context, conversation string) ([]OpenInput, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,status,source FROM work WHERE conversation_id=? AND status IN ('pending','running','receipt_unknown','awaiting_response') ORDER BY created_ns,id`, conversation)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,status,source FROM work WHERE conversation_id=? AND kind<>'watch' AND status IN ('pending','running','receipt_unknown','awaiting_response') ORDER BY created_ns,id`, conversation)
 	if err != nil {
 		return nil, err
 	}

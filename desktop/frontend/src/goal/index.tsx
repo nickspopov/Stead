@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conversation, Goal } from "../bridge/types";
 import { notice } from "../shell/notice";
-import { mutationBlock, phone } from "../shell/state";
+import { announce, mutationBlock } from "../shell/state";
 import { hhmm } from "../shell/time";
 import type { ProfileStore } from "../state/profile";
 import { refreshList } from "../shell/data";
@@ -13,7 +13,7 @@ import { Button, IconButton } from "../ui/Button";
 import { formatTokens } from "../ui/format";
 import { Icon } from "../ui/icons";
 import { Popover } from "../ui/Popover";
-import { actOnGoal, editGoal, goalCard, maxGoalChars, measures, reasons, resumable, type GoalAct } from "./state";
+import { actOnGoal, editGoal, editKey, goalCard, goalEdits, maxGoalChars, measures, reasons, resumable, setGoalEdit, type GoalAct } from "./state";
 import "../ui/goal.css";
 
 const titles = { active: "", paused: "Goal paused", idle: "Goal waiting", reached: "Goal reached" };
@@ -33,7 +33,24 @@ function useNow(goal: Goal): number {
 
 export function GoalLine({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
   const goal = conversation.goal;
-  return goal ? <Line key={goal.id} store={store} conversation={conversation} goal={goal} /> : null;
+  const key = editKey(store, conversation.id);
+  const edit = goalEdits.value[key];
+  return (
+    <>
+      {edit && edit.from.id !== goal?.id && (
+        <div class="goal paused" role="status" data-probe="goal-lost-edit">
+          <p class="goal-main">
+            <Icon name="flag" size={14} />
+            <b>The goal you edited is gone</b>
+            <span class="goal-text">{edit.text}</span>
+          </p>
+          <Button size="sm" variant="ghost" class="goal-resume" onClick={() => void navigator.clipboard.writeText(edit.text).then(() => announce("Text copied"))}>Copy text</Button>
+          <IconButton icon="x" dense label="Discard the text" onClick={() => setGoalEdit(key, null)} />
+        </div>
+      )}
+      {goal && <Line key={goal.id} store={store} conversation={conversation} goal={goal} />}
+    </>
+  );
 }
 
 function Line({ store, conversation, goal }: { store: ProfileStore; conversation: Conversation; goal: Goal }) {
@@ -100,9 +117,10 @@ function explain(goal: Goal, running: boolean): string {
 }
 
 function Card({ store, conversation, goal, anchor, now, onClose }: { store: ProfileStore; conversation: Conversation; goal: Goal; anchor: HTMLElement | null; now: number; onClose: () => void }) {
+  const key = editKey(store, conversation.id);
   /** The goal as it was when the edit began; the edit is made from its text. */
-  const [from, setFrom] = useState<Goal | null>(null);
-  const [text, setText] = useState("");
+  const { from, text } = goalEdits.value[key] ?? { from: null, text: "" };
+  const edit = (from: Goal | null, text = "") => setGoalEdit(key, from && { from, text });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
@@ -128,17 +146,17 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
   const save = () => {
     if (busy || block || !text.trim() || over > 0 || !from) return;
     if (text.trim() === from.text) {
-      setFrom(null);
+      edit(null);
       return;
     }
-    void run(() => editGoal(store, conversation.id, from, text), () => setFrom(null));
+    void run(() => editGoal(store, conversation.id, from, text), () => edit(null));
   };
   const off = busy || !!block;
   return (
     <Popover label="Goal" class="goal-card" anchor={anchor} side="top" align="start" onClose={onClose}>
       {from ? (
         <>
-          <textarea ref={area} class="goal-edit" aria-label="Goal" rows={3} value={text} onInput={(e) => setText(e.currentTarget.value)}
+          <textarea ref={area} class="goal-edit" aria-label="Goal" rows={3} value={text} readOnly={busy} onInput={(e) => edit(from, e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
@@ -159,18 +177,18 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
       <div class="goal-acts">
         {from ? (
           <>
-            <Button disabled={busy} onClick={() => (setFrom(null), setError(""))}>Cancel</Button>
+            <Button disabled={busy} onClick={() => (edit(null), setError(""))}>Cancel</Button>
             {from.revision === goal.revision ? (
               <Button variant="primary" disabled={off || !text.trim() || over > 0} tip={block || undefined} onClick={save}>Save</Button>
             ) : (
-              <Button disabled={off} onClick={() => (setFrom(goal), setError(""))}>Edit the current goal</Button>
+              <Button disabled={off} onClick={() => (edit(goal, text), setError(""))}>Edit the current goal</Button>
             )}
           </>
         ) : goal.state === "reached" ? (
           <Button disabled={off} tip={block || undefined} onClick={() => act("close", onClose)}>Close</Button>
         ) : (
           <>
-            <Button disabled={off} tip={block || undefined} onClick={() => (setText(goal.text), setFrom(goal), setError(""))}>Edit</Button>
+            <Button disabled={off} tip={block || undefined} onClick={() => (edit(goal, goal.text), setError(""))}>Edit</Button>
             {resumable(goal) && <Button disabled={off} tip={block || undefined} onClick={() => act("resume")}>Resume</Button>}
             {goal.state === "active" && <Button disabled={off} tip={block || undefined} onClick={() => act("pause")}>Pause</Button>}
             <Button disabled={off} tip={block || (conversation.active ? "The running turn goes on; Stop ends it" : undefined)} onClick={() => act("clear", onClose)}>Clear</Button>
@@ -185,20 +203,20 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
 export function ReplaceGoal({ goal, block, onKeep, onReplace }: { goal: Goal | undefined; block: string; onKeep: () => void; onReplace: () => void }) {
   const keep = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!phone.value) keep.current?.querySelector("button")?.focus();
+    keep.current?.querySelector("button")?.focus();
   }, []);
   return (
-    <div ref={keep} class="goal-ask" role="alertdialog" aria-label="Replace the goal?" data-probe="goal-replace"
+    <div ref={keep} class="goal-ask" role="alertdialog" aria-label="Replace the goal?" aria-describedby="goal-ask-text" data-probe="goal-replace"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
           onKeep();
         }
       }}>
-      <p>
+      <p id="goal-ask-text">
         <b>Replace the goal?</b> {goal ? "This conversation already has one:" : "This conversation already has another one."}
       </p>
-      {goal && <p class="goal-old">{goal.text}</p>}
+      {goal && <p class="goal-old" tabIndex={0} aria-label="The goal there is">{goal.text}</p>}
       <div class="goal-acts">
         <Button onClick={onKeep}>Keep the old one</Button>
         <Button variant="primary" disabled={!!block} tip={block || undefined} onClick={onReplace}>Replace</Button>

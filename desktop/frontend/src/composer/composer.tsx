@@ -143,6 +143,10 @@ export function Composer(props: ComposerProps) {
     updateSlash();
   };
 
+  const isGoal = (text: string) => {
+    const goal = parseGoal(text);
+    return goals && !!goal && !goalWord(goal);
+  };
   const updateSlash = () => {
     const text = area.current?.value ?? "";
     const typed = pasted.current ? null : query(text);
@@ -155,8 +159,7 @@ export function Composer(props: ComposerProps) {
     }
     const parsed = pasted.current ? null : parse(text);
     setLiteral(!!parsed && !recognised(text) && typed === null);
-    const goal = parseGoal(text);
-    setSetsGoal(goals && !!goal && !goalWord(goal));
+    setSetsGoal(isGoal(text));
     setAsked(null);
   };
 
@@ -177,6 +180,7 @@ export function Composer(props: ComposerProps) {
       el.setAttribute(name, value);
     }
     el.value = receipts.draft(c, id);
+    setSetsGoal(isGoal(el.value));
   }, [closed]);
 
   useEffect(() => register({ id: "writing-mode", title: "Toggle writing mode", run: () => setWriting((w) => !w) }), []);
@@ -203,18 +207,19 @@ export function Composer(props: ComposerProps) {
       setInFlight(false);
       // Merge into the current state: reconciliation may have advanced it, or confirmed the message already.
       const current = sentFor(key).find((s) => s.requestID === base.requestID);
-      if (current && "error" in result && result.error.details?.reason === "goal_active") {
-        // A goal this page did not know of, or not any more: nothing was sent. The message is a draft again, with the question.
+      const goal = "error" in result && result.error.details?.reason === "goal_active" ? result.error.details.goal_id : "";
+      const refused = "error" in result ? !result.keep && result.error.message : result.receipt.status === "rejected" && (result.receipt.detail || "rejected");
+      if (current && base.goal && refused && area.current && !area.current.value.trim() && !receipts.replyFor(c, id)) {
+        // Nothing was sent: the goal is the saved draft again, with the question when another one is there.
         drop(key, base.requestID);
-        const draft = area.current?.value.trim();
-        if (!draft && area.current) {
-          setText(receipts.typedText(base));
-          setReply(base.replyTo ?? null);
-          setAsked({ goal: result.error.details.goal_id, mode: base.mode });
+        setText(receipts.typedText(base));
+        setReply(base.replyTo ?? null);
+        if (goal) {
+          setAsked({ goal, mode: base.mode });
+          void refreshList(profileStore(profileId));
         } else {
-          upsert(key, delivered(current, result)); // another draft is there meanwhile
+          show({ tone: "error", text: `The goal was not set: ${refused}` });
         }
-        void refreshList(profileStore(profileId));
         return;
       }
       // Work that already finished (a duplicate request) has its row in history or never will.
@@ -258,9 +263,13 @@ export function Composer(props: ComposerProps) {
         show({ tone: "error", text: "The draft replies to another message; send or clear it first." });
         return;
       }
+      // Together the two would be one goal, or no goal.
+      if (el.value.trim() && (s.goal || parseGoal(el.value) !== null)) {
+        show({ tone: "error", text: "A goal is a message of its own; send or clear the draft first." });
+        return;
+      }
       drop(key, s.requestID);
-      const text = el.value ? s.text : receipts.typedText(s);
-      setText(el.value ? `${el.value}\n${text}` : text);
+      setText(el.value.trim() ? `${el.value}\n${s.text}` : receipts.typedText(s));
       if (s.replyTo) {
         setReply(s.replyTo);
       }
@@ -349,6 +358,12 @@ export function Composer(props: ComposerProps) {
         setText("/");
         return;
       case "queue": {
+        const goal = parseGoal(args);
+        if (goal !== null) {
+          setText(`/goal ${goal}`); // the question, if there is one, is about this draft
+          void goalCommand(goal, "follow_up");
+          return;
+        }
         follow();
         track(receipts.send(c, id, "follow_up", submit, args, false, epoch, quotes));
         return;
@@ -508,6 +523,7 @@ export function Composer(props: ComposerProps) {
             const text = parseGoal(area.current!.value);
             setAsked(null);
             if (text && !paused()) setGoal(text, asked.mode, asked.goal);
+            area.current?.focus();
           }}
         />
       ) : (

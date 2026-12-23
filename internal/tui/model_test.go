@@ -884,7 +884,7 @@ func TestGoalCommand(t *testing.T) {
 		t.Fatal(m.status)
 	}
 	say("/goal ship it\nuntil all tests pass")
-	if !slices.Equal(f.goals, []string{"set ship it\nuntil all tests pass"}) || !strings.Contains(m.status, "Goal set") {
+	if !slices.Equal(f.goals, []string{"set ship it\nuntil all tests pass"}) || !strings.Contains(m.status, "Goal sent") {
 		t.Fatal(f.goals, m.status)
 	}
 	s := f.snapshots[localID]
