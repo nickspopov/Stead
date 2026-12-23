@@ -60,6 +60,18 @@ func DefaultHome() string {
 	return filepath.Join(os.Getenv("HOME"), ".stead", "agents", "default")
 }
 
+// HostedRoot returns the root when home is <root>/agents/<id> of a root with
+// host.json; such a home has no socket of its own, its host listens for the root.
+func HostedRoot(home string) (string, bool) {
+	agents := filepath.Dir(home)
+	root := filepath.Dir(agents)
+	if filepath.Base(agents) != "agents" {
+		return "", false
+	}
+	_, err := os.Stat(filepath.Join(root, "host.json"))
+	return root, err == nil
+}
+
 // SocketPath uses a short, private, deterministic location, independent of home
 // length. Canonicalization makes symlink aliases of one home use one endpoint.
 func SocketPath(home string) (string, error) {

@@ -8,11 +8,8 @@ import { leave } from "./leave";
 
 export function Sheet({ title, onClose, children, class: cls }: { title: string; onClose: () => void; children: ComponentChildren; class?: string }) {
   const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    (focusables(panel.current!)[1] ?? panel.current!).focus();
-    return () => opener?.focus();
-  }, []);
+  const opener = useRef(document.activeElement as HTMLElement | null);
+  useEffect(() => (focusables(panel.current!)[1] ?? panel.current!).focus(), []);
   // A control that is disabled while it has the focus drops it to the page, where neither Esc nor Tab reach the sheet.
   useLayoutEffect(() => {
     if (document.activeElement === document.body) {
@@ -22,7 +19,10 @@ export function Sheet({ title, onClose, children, class: cls }: { title: string;
   useLayoutEffect(() => {
     const scrim = panel.current!.parentElement;
     // A layout cleanup: Preact 11 runs passive cleanups after the node is gone.
-    return () => leave(scrim);
+    return () => {
+      leave(scrim);
+      opener.current?.focus();
+    };
   }, []);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

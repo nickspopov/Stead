@@ -176,3 +176,25 @@ test("actual Pi auth preflight shares one rotation with concurrent completion an
     release(); await Promise.allSettled([admission, completion]); globalThis.fetch = originalFetch;
   }
 });
+
+test("Codex: no login yet asks for the sign-in; a refused one and a usage limit keep their class", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "stead-codex-")); await chmod(dir, 0o700);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const req = { id: "first", method: "complete", provider: "openai-codex", model: "gpt-6-sol", system: "system", messages: [{ role: "user", text: "hi" }] };
+  // A new home has neither the file nor its directory.
+  for (const authFile of [undefined, join(dir, "auth.json"), join(dir, "missing", "auth.json")]) {
+    await assert.rejects(validateAuthorization({ ...req, method: "validateAuthorization" }, createAdapter({ authFile, env: {} })),
+      { code: "auth_required", message: /^Not signed in to ChatGPT\. .*--provider codex / });
+  }
+  const path = join(dir, "auth.json");
+  const token = "fake." + Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })).toString("base64") + ".fake";
+  await withAuthFile(path, async (_, save) => save({ type: "oauth", access: token, refresh: "fake-refresh", accountId: "test-account", expires: Date.now() + 3_600_000 }));
+  for (const [status, error, want] of [
+    [401, { code: "token_expired", message: "Signed out" }, "Provider request failed or was cancelled (HTTP 401)"],
+    [429, { type: "usage_limit_reached", message: "Limit" }, "Provider request failed or was cancelled (usage limit)"],
+    [400, { type: "other", message: "401 is not the status" }, "Provider request failed or was cancelled"],
+  ]) {
+    const adapter = createAdapter({ authFile: path, env: {}, fetch: async () => Response.json({ error }, { status }) });
+    await assert.rejects(complete(req, adapter), { code: "provider_failed", message: want });
+  }
+});

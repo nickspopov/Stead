@@ -43,13 +43,14 @@ export function RunView({ conversationId, runId }: { conversationId: string; run
   const label = d.events.find((e) => e.kind === "host" && e.detail.startsWith("failure: "))?.detail.slice("failure: ".length);
   const last = calls.length ? modelOf(calls[calls.length - 1]) : "";
   const failure = failureText(label, last);
-  // The run counts failed model and tool calls together.
-  const failedCalls = calls.filter((c) => c.status !== "ok").length;
-  const failed = (n: number) => (n > 0 ? ` · ${n} failed` : "");
+  const failed = (kind: string) => {
+    const n = d.events.filter((e) => e.kind === kind && e.status !== "ok").length;
+    return n ? ` · ${n} failed` : "";
+  };
   const facts: KV[] = run
     ? [
-        { key: "Model", value: <span class="t1 num">{`${formatDuration(ms(run.model_ns))} · ${run.model_calls} call${run.model_calls === 1 ? "" : "s"}${failed(failedCalls)}`}</span> },
-        { key: "Tools", value: <span class="t1 num">{`${formatDuration(ms(run.tool_ns))} · ${run.tool_calls} call${run.tool_calls === 1 ? "" : "s"}${failed((run.failed_calls ?? 0) - failedCalls)}`}</span> },
+        { key: "Model", value: <span class="t1 num">{`${formatDuration(ms(run.model_ns))} · ${run.model_calls} call${run.model_calls === 1 ? "" : "s"}${failed("model")}`}</span> },
+        { key: "Tools", value: <span class="t1 num">{`${formatDuration(ms(run.tool_ns))} · ${run.tool_calls} call${run.tool_calls === 1 ? "" : "s"}${failed("tool")}`}</span> },
         { key: "Idle", value: <span class="num">{formatDuration(ms(run.idle_ns))}</span> },
         { key: "Tokens", value: <span class="t1 num">{u?.reported_calls ? `${formatTokens(u.input)} in · ${formatTokens(u.output)} out` : notReported}</span> },
         { key: "Cache hit", value: <span class="t1 num">{percent(readShare(calls.map((c) => c.usage)))}</span> },

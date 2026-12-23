@@ -407,28 +407,44 @@ func FailureClass(err error) string {
 	return ""
 }
 
+var (
+	errSignIn = errors.New("provider sign-in")
+	errLimit  = errors.New("provider limit")
+)
+
 // SignInFailure reports that the provider has no usable credential for the
 // request: none is stored, its refresh failed or the provider refused it.
+// Like LimitFailure it also recognizes a failure joined with an earlier one.
 func SignInFailure(err error) bool {
-	code, detail, _ := strings.Cut(FailureClass(err), ": ")
-	switch code {
-	case "auth_required", "auth_refresh", "claude_cli_logged_out", "agy_logged_out":
+	if errors.Is(err, errSignIn) {
 		return true
 	}
-	return code == "provider_failed" && failureStatus(detail) == "401"
+	class := FailureClass(err)
+	return class == "claude_cli_logged_out" || class == "agy_logged_out"
 }
 
 // LimitFailure reports that the provider refused the request for its rate or
 // the account's usage limit.
-func LimitFailure(err error) bool {
-	code, detail, _ := strings.Cut(FailureClass(err), ": ")
-	return code == "provider_failed" && failureStatus(detail) == "429"
+func LimitFailure(err error) bool { return errors.Is(err, errLimit) }
+
+// The bridge's own status and class names of a failed request. Codex reports
+// its usage limit without a status.
+var (
+	failureStatus = regexp.MustCompile(`\([^()]*\bHTTP (\d{3})\b[^()]*\)$`)
+	usageLimit    = regexp.MustCompile(`\([^()]*\b(usage limit|usage_limit_reached)\b[^()]*\)$`)
+)
+
+func (f *bridgeFailure) signIn() bool {
+	return f.code == "auth_required" || f.code == "auth_refresh" || f.code == "provider_failed" && f.status() == "401"
 }
 
-var httpStatus = regexp.MustCompile(`\bHTTP (\d{3})\b`)
+func (f *bridgeFailure) limited() bool {
+	status := f.status()
+	return f.code == "provider_failed" && (status == "429" || status == "" && usageLimit.MatchString(f.message))
+}
 
-func failureStatus(detail string) string {
-	if match := httpStatus.FindStringSubmatch(detail); match != nil {
+func (f *bridgeFailure) status() string {
+	if match := failureStatus.FindStringSubmatch(f.message); match != nil {
 		return match[1]
 	}
 	return ""
@@ -447,7 +463,15 @@ func SignInMessage(err error) string {
 var errRefusal = errors.New("provider refusal")
 
 func (f *bridgeFailure) Is(target error) bool {
-	return target == errRefusal && f.code == "provider_refusal"
+	switch target {
+	case errRefusal:
+		return f.code == "provider_refusal"
+	case errSignIn:
+		return f.signIn()
+	case errLimit:
+		return f.limited()
+	}
+	return false
 }
 
 // IsRefusal also recognizes a refusal joined with an earlier overflow error.

@@ -109,7 +109,13 @@ test("a refused creation is retried under its id, and under a new one after an e
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await again();
+  await act(() => {
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await again();
   const ids = create.mock.calls.map((c) => c[1]);
+  expect(ids[3]).toBe(ids[0]);
   expect(ids[1]).toBe(ids[0]);
   expect(ids[2]).not.toBe(ids[0]);
   expect(input.placeholder).toBe(offered);
@@ -134,8 +140,16 @@ test("the composer has the focus after a creation", async () => {
   const composer = document.body.appendChild(document.createElement("div"));
   composer.className = "composer";
   const field = composer.appendChild(document.createElement("textarea"));
-  await submit("New project");
-  await new Promise((r) => setTimeout(r, 0));
+  const opener = composer.appendChild(document.createElement("button"));
+  opener.focus();
+  const Shell = () => (createOpen.value ? <CreateSheet /> : null);
+  await act(() => render(<Shell />, root));
+  await act(async () => {
+    root.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(root.querySelector("[role=dialog]")).toBeNull();
+  await new Promise((r) => setTimeout(r, 100)); // past a frame: passive cleanups have run
   expect(document.activeElement).toBe(field);
   composer.remove();
 });

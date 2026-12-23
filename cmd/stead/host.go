@@ -118,16 +118,8 @@ func hostCommand(args []string) error {
 	return h.run(ctx, stop)
 }
 
-// hostedRoot returns the root when home is <root>/agents/<id> of a root with host.json.
-func hostedRoot(home string) (string, bool) {
-	agents := filepath.Dir(home)
-	root := filepath.Dir(agents)
-	if filepath.Base(agents) != "agents" {
-		return "", false
-	}
-	_, err := os.Stat(filepath.Join(root, "host.json"))
-	return root, err == nil
-}
+// hostedRoot is service.HostedRoot.
+func hostedRoot(home string) (string, bool) { return service.HostedRoot(home) }
 
 // steadHost is one process serving every profile under a root.
 type steadHost struct {

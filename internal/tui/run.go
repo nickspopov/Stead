@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
 )
 
@@ -30,14 +29,14 @@ func isTerminal(f *os.File) bool {
 // Run draws the TUI until the user quits or ctx ends. Bubble Tea restores the
 // terminal on exit and on panics in Update, View and commands; all client I/O
 // runs as commands, so a client panic restores the terminal too. The TUI
-// shows the daemon's default profile.
-func Run(ctx context.Context, client *localclient.Client, home string) error {
+// shows the given profile.
+func Run(ctx context.Context, client *localclient.Client, profile, home string) error {
 	if err := CheckTerminal(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	program := tea.NewProgram(New(ctx, client.Profile(localapi.DefaultProfile), home), tea.WithContext(ctx), tea.WithAltScreen())
+	program := tea.NewProgram(New(ctx, client.Profile(profile), home), tea.WithContext(ctx), tea.WithAltScreen())
 	_, err := program.Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		return nil

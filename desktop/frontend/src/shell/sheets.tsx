@@ -156,7 +156,7 @@ export function CreateSheet() {
   // One request id per command: a retry after an unknown outcome cannot create twice, and an edited form is
   // a new command. The offered name stays that of the first id.
   const [firstID] = useState(bridge.requestID);
-  const attempt = useRef({ key: "", requestID: firstID });
+  const requests = useRef(new Map<string, string>());
   const fallback = defaultName(firstID);
   const [created, setCreated] = useState("");
   const [error, setError] = useState("");
@@ -190,10 +190,9 @@ export function CreateSheet() {
       if (!id) {
         const payload = { name: chosen, cwd: cwd.trim() || undefined };
         const key = JSON.stringify(payload);
-        if (attempt.current.key !== key) {
-          attempt.current = { key, requestID: attempt.current.key ? bridge.requestID() : firstID };
-        }
-        const receipt = await bridge.CreateConversation(store.profileId, attempt.current.requestID, payload);
+        const request = requests.current.get(key) ?? (requests.current.size ? bridge.requestID() : firstID);
+        requests.current.set(key, request);
+        const receipt = await bridge.CreateConversation(store.profileId, request, payload);
         if (receipt.status === "rejected" || !receipt.conversation_id) {
           setError(receipt.detail || "The daemon did not confirm the conversation.");
           return;

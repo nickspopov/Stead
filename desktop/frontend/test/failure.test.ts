@@ -9,7 +9,7 @@ test.each([
 ])("a refused sign-in of %s names the account and the command", (model, account, command) => {
   const text = failureText("model/sign-in", model);
   expect(text).toContain(account);
-  expect(text).toContain(`run: ${command}`);
+  expect(text).toContain(`terminal: ${command}`);
 });
 
 test("other labels: a sentence when there is one, nothing for an unknown label", () => {

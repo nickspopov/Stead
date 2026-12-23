@@ -364,18 +364,18 @@ def terminal():
 def login(root, release, tty):
     """Sign in to the provider of the default agent unless that is done; never fails the installation.
 
-    Returns None when nothing was to be done, "" after a sign-in, else what the user has to do."""
+    Returns None when nothing was to be done, "" after a complete sign-in, else what the user has to do."""
     home = root / "agents/default"
     stead = release / "bin/stead"
     try:
         config = json.loads((home / "config.json").read_text())
         stored = json.loads(run(stead, "auth", "status", "--home", home, "--json").stdout)
     except (OSError, ValueError):
-        return None
+        return f"The sign-in could not be checked. See: {stead_command()} auth status"
     provider = config.get("provider")
     if provider not in LOGINS or stored.get(LOGINS[provider]):
         return None
-    later = ("Your agent cannot answer before you sign in. Run the install command again, or one of these:\n"
+    later = ("Your agent cannot answer before you sign in. Run one of these:\n"
              f"  Claude   {stead_command()} auth login --provider anthropic\n"
              f"  ChatGPT  {stead_command()} auth login --provider codex && {stead_command()} model set openai-codex/{MODELS['openai-codex']}")
     if provider != "anthropic":
@@ -400,9 +400,8 @@ def login(root, release, tty):
     if chosen != provider:
         result = run(stead, "model", "set", f"{chosen}/{MODELS[chosen]}", "--home", home)
         if result.returncode:
-            say(f"Signed in, but the model is still {provider}/{config.get('model')}: {result.stderr.strip()}\n"
-                f"Select it with: {stead_command()} model set {chosen}/{MODELS[chosen]}")
-            return None
+            return (f"You are signed in, but the agent still uses {provider}/{config.get('model')}: {result.stderr.strip()}\n"
+                    f"Select the new model with: {stead_command()} model set {chosen}/{MODELS[chosen]}")
     return ""
 
 
@@ -429,8 +428,8 @@ def stead_command():
     return "stead" if found and Path(found).resolve() == ours.resolve() else "~/.local/bin/stead"
 
 
-def summary(home, version, status, sign_in):
-    say(f"\nStead {version} is {'installed and running, but you are not signed in yet' if sign_in else 'ready'}.")
+def summary(home, version, status, sign_in, updated=False):
+    say(f"\nStead {version} is {'installed and running, but one step is left (below)' if sign_in else 'installed' if updated else 'ready'}.")
     app = home / "Applications/Stead.app"
     say(f"  App      {app if service.app_identifier(app) == service.APP_ID else service.current_link() / 'Stead.app'}")
     web = web_status(status)
@@ -497,7 +496,7 @@ def install(args, lock):
         if profile.get("state") == "failed":
             say(f"Note: agent {profile['id']} did not start: {profile.get('error')}")
     sign_in = None if updated else login(root, release, None if args.no_login else terminal())
-    summary(home, version, status, sign_in)
+    summary(home, version, status, sign_in, updated)
     if not args.no_open:
         open_app(home / "Applications/Stead.app")
 

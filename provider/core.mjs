@@ -314,7 +314,11 @@ const CONTEXT_OVERFLOW = /prompt is too long|context_length_exceeded|maximum con
 export function providerFailure(event) {
   const raw = typeof event.error?.errorMessage === "string" ? event.error.errorMessage : "";
   // Anthropic starts with the status ("529 {...}"); OpenAI-style providers put it in parentheses after a label.
-  const status = (raw.match(/^\s*([1-5]\d\d)\b/) ?? raw.match(/^[^:]*\(([1-5]\d\d)\):/))?.[1];
+  const named = (raw.match(/^\s*([1-5]\d\d)\b/) ?? raw.match(/^[^:]*\(([1-5]\d\d)\):/))?.[1];
+  // Codex errors carry only a message. A refused sign-in is told by the response itself, and a number in the
+  // text that contradicts the response is not a status.
+  const real = event.httpStatus === undefined ? named : String(event.httpStatus);
+  const status = real === "401" || real === named ? real : undefined;
   const detail = [event.reason === "aborted" ? "aborted" : "", status ? `HTTP ${status}` : "", raw.match(FAILURE_CLASS)?.[1],
     CONTEXT_OVERFLOW.test(raw) ? "context_overflow" : ""].filter(Boolean).join(", ");
   return new BridgeError("provider_failed", "Provider request failed or was cancelled" + (detail ? ` (${detail})` : ""),

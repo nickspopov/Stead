@@ -281,10 +281,12 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
       let anthropicInputReported = false;
       let anthropicOutputReported = false;
       let declined;
+      let httpStatus;
       // Some SDKs discard the error code on HTTP rejection. Leave the original response for their parser.
       const send = async (url, init) => {
         if (declined) throw declined;
         const response = await (transport ?? globalThis.fetch)(url, init);
+        if (!response.ok) httpStatus = response.status;
         if (response.ok) return observeErrors(response, model.provider, error => { declined = error; });
         declined = await httpRefusal(response);
         return response;
@@ -351,7 +353,8 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         // Only a stored subscription login is an OAuth token: an environment one is refused in keyFor.
         const binding = event.type === "done" && model.provider === "anthropic" && sessionId !== undefined && /sk-ant-oat/.test(apiKey)
           ? { prewarmBinding: prewarmBinding(apiKey, sessionId, model.id) } : {};
-        yield event.type === "done" ? { ...event, usageReported, ...binding } : event;
+        yield event.type === "done" ? { ...event, usageReported, ...binding }
+          : event.type === "error" ? { ...event, httpStatus } : event;
       }
     },
   };

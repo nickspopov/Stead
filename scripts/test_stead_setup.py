@@ -194,20 +194,21 @@ class SetupTest(unittest.TestCase):
     def test_the_summary_does_not_call_an_agent_without_a_login_ready(self):
         web = {"details": {"web": {"listen": "127.0.0.1:8787"}}}
 
-        def summary(sign_in):
+        def summary(sign_in, updated=False):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                setup.summary(self.home, "v1", web, sign_in)
+                setup.summary(self.home, "v1", web, sign_in, updated)
             return out.getvalue()
 
         text = summary("Sign in with: X")
-        self.assertIn("not signed in yet", text)
+        self.assertIn("one step is left", text)
         self.assertNotIn("ready", text)
         self.assertTrue(text.endswith("Sign in with: X\n"))
         self.assertIn("is ready", summary(""))
         self.assertIn("New conversation", summary(""))
         self.assertNotIn("New conversation", summary(None))
         self.assertIn("host stop", summary(None))
+        self.assertIn("v1 is installed.", summary(None, True))
 
     def test_interruption_at_any_step_is_continued(self):
         release = self.release("a" * 40)
@@ -404,14 +405,14 @@ class SetupTest(unittest.TestCase):
         self.installed(release)
         (self.root / "agents/default/config.json").write_text('{"provider":"anthropic"}')
         log = self.home / "stead.log"
-        (release / "bin/stead").write_text(f"#!/bin/sh\necho \"$*\" >>'{log}'\n[ \"$2\" = status ] && echo '{{\"codex\":false,\"anthropic\":false}}'\n[ \"$2\" != login ] || exit ${{LOGIN:-0}}\n")
+        (release / "bin/stead").write_text(f"#!/bin/sh\necho \"$*\" >>'{log}'\n[ \"$2\" = status ] && echo '{{\"codex\":false,\"anthropic\":false}}'\n[ \"$2\" != login ] || exit ${{LOGIN:-0}}\n[ \"$1\" != model ] || exit ${{MODEL:-0}}\n")
 
-        def answer(text, code="0"):
+        def answer(text, code="0", model="0"):
             log.unlink(missing_ok=True)
             path = self.home / "answers"
             path.write_text(text)
             out = io.StringIO()
-            with open(path) as reader, contextlib.redirect_stdout(out), mock.patch.dict(os.environ, LOGIN=code):
+            with open(path) as reader, contextlib.redirect_stdout(out), mock.patch.dict(os.environ, LOGIN=code, MODEL=model):
                 pending = setup.login(self.root, release, (reader, io.StringIO()))
             return pending, out.getvalue(), [line.split(" --home")[0] for line in log.read_text().splitlines()][1:]
 
@@ -421,8 +422,11 @@ class SetupTest(unittest.TestCase):
         self.assertIn("did not finish", text)
         self.assertIn("auth login --provider codex", pending)
         self.assertEqual(calls, ["auth login --provider codex"])
+        self.assertIn("still uses anthropic/", answer("2\n", model="1")[0])
         self.assertIn("model set openai-codex/", answer("3\n")[0])
         self.assertIn("cannot answer before you sign in", answer("")[0])
+        (release / "bin/stead").write_text("#!/bin/sh\nexit 1\n")
+        self.assertIn("could not be checked", setup.login(self.root, release, None))
 
 
 @unittest.skipUnless(sys.platform == "darwin" and os.uname().machine == "arm64", "install.sh is for Apple silicon Macs")

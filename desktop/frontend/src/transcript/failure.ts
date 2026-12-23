@@ -6,6 +6,7 @@ const signIn: Record<string, { account: string; command: string }> = {
   anthropic: { account: "Claude", command: "stead auth login --provider anthropic" },
   "openai-codex": { account: "ChatGPT", command: "stead auth login --provider codex" },
   "claude-cli": { account: "the claude CLI", command: "claude auth login" },
+  agy: { account: "the agy CLI", command: "agy (it asks you to sign in)" },
 };
 
 function signInText(provider: string): string {
@@ -14,7 +15,7 @@ function signInText(provider: string): string {
     return `The provider${provider && ` ${provider}`} did not accept Stead's sign-in or API key. Check it, then send your message again.`;
   }
   const where = known.command.startsWith("stead ") ? " (if the command is not found: ~/.local/bin/stead)" : "";
-  return `The sign-in to ${known.account} is missing, expired or revoked. In a terminal on the computer that runs Stead, run: ${known.command}${where}. Then send your message again.`;
+  return `Stead could not use the sign-in to ${known.account}: it is missing, expired or revoked, or there was no connection to renew it. If the computer is online, run this there in a terminal: ${known.command}${where}. Then send your message again.`;
 }
 
 /** failureText is the sentence of a Failure label, "" for a label that has none. model is provider/model. */

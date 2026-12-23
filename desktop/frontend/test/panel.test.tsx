@@ -177,6 +177,7 @@ test("run: a failed model call counts as one, not as a failed tool", async () =>
   app.Timings.mockImplementationOnce(() => reply({ runs: [{ ...timings.data.runs.find((r) => r.run_id === runId)!, model_calls: 1, tool_calls: 0, failed_calls: 1 }] }));
   app.RunEvents.mockImplementationOnce(() => reply({ events: [
     { kind: "model", detail: "anthropic/m error: private error", status: "error", started_ns: 0, finished_ns: 1 },
+    { kind: "host", detail: "context-build", status: "error" },
     { kind: "host", detail: "failure: model/sign-in", status: "ok" },
   ] }));
   await show({ kind: "run", conversationId: id, runId });

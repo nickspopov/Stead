@@ -50,13 +50,13 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 
 Use one conversation per task; all of them share the agent's memory. A *Resident* is optional: one long conversation that you come back to for everything.
 
-If a message ends with **Run failed**, the line below it says what to do, for example how to sign in again. `stead status` shows whether Stead runs, `stead logs` what the service wrote. If your terminal does not find `stead`, use `~/.local/bin/stead`.
+If a message ends with **Run failed**, the line below it says why if Stead knows, for example that you have to sign in again and how. `stead status` shows whether Stead runs, `stead logs` what the service wrote. If your terminal does not find `stead`, use `~/.local/bin/stead`.
 
 To pause Stead, run `stead host stop`: it stays off, also after a login, until `stead host start`. Closing the app does not stop the agent.
 
 ### The web page and other devices
 
-The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser` and paste it into the page. A phone cannot reach this address; see [Web gateway](#web-gateway) for that.
+The installer turns on the [web gateway](#web-gateway) for this Mac only, on the first free port from 8787, and prints its address. To sign in there, create a device token with `stead web token create my-browser` and paste it into the page. Every browser gets its own token with its own name. A phone cannot reach this address; see [Web gateway](#web-gateway) for that.
 
 Options for scripts: `--no-web`, `--no-login`, `--no-open`, `--version TAG`; with the piped command they follow `bash -s --`.
 

@@ -12,8 +12,7 @@ const checkSignal = (signal) => { if (signal?.aborted) throw cancelled(); };
 const signInCommand = (provider) => `In a terminal on the computer that runs Stead, run: stead auth login --provider ${provider}` +
   " (if the command is not found: ~/.local/bin/stead). Then try again.";
 const ACCOUNTS = { codex: "ChatGPT", anthropic: "Claude" };
-export const signInNeeded = (provider) => new BridgeError("auth_required", `Not signed in to ${ACCOUNTS[provider]}. ${signInCommand(provider)}` +
-  (provider === "anthropic" ? " Or start Stead with ANTHROPIC_API_KEY set." : ""));
+export const signInNeeded = (provider) => new BridgeError("auth_required", `Not signed in to ${ACCOUNTS[provider]}. ${signInCommand(provider)}`);
 const PROVIDERS = { codex: "Codex", anthropic: "Anthropic" };
 export const providerLabel = (provider) => {
   if (!Object.hasOwn(PROVIDERS, provider)) throw new BridgeError("invalid_config", "Auth provider must be codex or anthropic");
@@ -131,6 +130,8 @@ export async function withAuthFile(path, operation, { signal, lockTimeoutMs = AU
 }
 // Returns undefined when this provider has no stored login; one lock covers refresh, key and account.
 export async function oauthAuth(path, provider, oauth, signal) {
+  // Before the first login there is no file, and in a new home no directory either.
+  if (path && isAbsolute(path) && await lstat(path).then(() => false, (error) => error.code === "ENOENT")) return undefined;
   return withAuthFile(path, async (credential, save) => {
     if (!credential) return undefined;
     if (credential.expires <= Date.now() + 60_000) {

@@ -70,7 +70,10 @@ func TestSignInAndLimitFailures(t *testing.T) {
 		{failed("HTTP 401, authentication_error"), true, false, ""},
 		{errors.New("provider failed (claude_cli_logged_out): run claude auth login"), true, false, ""},
 		{failed("HTTP 429, rate_limit_error"), false, true, ""},
+		{failed("usage limit"), false, true, ""},
 		{failed("HTTP 500, api_error"), false, false, ""},
+		{failed("HTTP 400, usage_limit_reached"), false, false, ""},
+		{errors.Join(failed("HTTP 400, invalid_request_error, context_overflow"), failed("HTTP 401")), true, false, ""},
 		// Only the bridge's own status counts, never upstream or foreign text.
 		{&bridgeFailure{"provider_failed", "Provider request failed or was cancelled (HTTP 400, invalid_request_error)", "HTTP 401"}, false, false, ""},
 		{errors.New("provider failed (provider_failed): text (HTTP 401)"), false, false, ""},

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/nickspopov/stead/internal/tui"
 )
@@ -46,18 +47,29 @@ func run(args []string) error {
 	if err = tui.CheckTerminal(); err != nil {
 		return err
 	}
-	client, err := localclient.New(absolute)
-	if errors.Is(err, os.ErrNotExist) {
-		if _, hosted := os.Stat(filepath.Join(absolute, "host.json")); hosted == nil {
-			return errors.New("Stead is not running. Start it with: stead host start")
-		}
-		return fmt.Errorf("daemon for %s is not running (no control socket); start it with: stead daemon --home %s", absolute, absolute)
-	}
+	client, profile, err := attach(absolute)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
-	return tui.Run(ctx, client, absolute)
+	return tui.Run(ctx, client, profile, absolute)
+}
+
+// attach connects to the daemon of home, or for an agent under a host root to
+// the host, and names the profile to show.
+func attach(home string) (*localclient.Client, string, error) {
+	owner, profile, start := home, localapi.DefaultProfile, "stead daemon --home "+home
+	if root, hosted := service.HostedRoot(home); hosted {
+		owner, profile = root, filepath.Base(home)
+	}
+	if _, err := os.Stat(filepath.Join(owner, "host.json")); err == nil {
+		start = "stead host start"
+	}
+	client, err := localclient.New(owner)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", fmt.Errorf("Stead is not running. Start it with: %s", start)
+	}
+	return client, profile, err
 }
