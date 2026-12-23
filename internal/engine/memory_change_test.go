@@ -154,8 +154,13 @@ for _ in range(2):
         raise AssertionError("stale write accepted")
     except Exception as error:
         assert "next step" in str(error), error
-stead.memory.edit(path="f.md", old_str="a1", new_str="A2")
-await stead.a.memory.append(path="f.md", text="c")
+stead.memory.edit("f.md", "a1", "A2")
+await stead.a.memory.append("f.md", "c")
+try:
+    stead.agents.send("child", "hello")
+    raise AssertionError("positional agents.send accepted")
+except TypeError as error:
+    assert "keyword arguments only: dedup_key; recipient_id; text." in str(error), error
 assert stead.call("memory.read", path="f.md") == "A2\nB2\nc\n"
 print("edits ok")`)}}, nil
 	})

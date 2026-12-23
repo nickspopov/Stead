@@ -229,8 +229,44 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             module.memory("x")
         with self.assertRaises(TypeError):
             module.recall("x")
-        with self.assertRaisesRegex(TypeError, r"keyword arguments only; see stead.describe\('memory.write'\)"):
-            module.memory.write("MEMORY.md", "text")
+
+    async def test_positional_arguments(self):
+        import types
+        import stead_client
+        calls = []
+        contract = {"name": "agents.send", "arguments": {"dedup_key": "", "recipient_id": "", "text": ""}}
+        def call(method, /, **arguments):
+            if method == "capabilities.describe":
+                return contract
+            calls.append((method, arguments))
+        async def acall(method, /, **arguments):
+            return call(method, **arguments)
+        module = types.ModuleType("stead_fixture")
+        module.call, module.acall = call, acall
+        stead_client.install(module)
+        module.memory.append("a.md", "line", message="why")
+        module.memory.append("a.md", text="line")
+        module.memory.write("a.md", "whole")
+        module.memory.edit("a.md", "old", "new")
+        module.memory.edit("a.md", old_str="old", new_str="new")
+        module.jobs.cancel("j1")
+        await module.a.memory.append("a.md", "line")
+        self.assertEqual(calls, [
+            ("memory.append", dict(path="a.md", text="line", message="why")), ("memory.append", dict(path="a.md", text="line")),
+            ("memory.write", dict(path="a.md", content="whole")),
+            ("memory.edit", dict(path="a.md", old_str="old", new_str="new")), ("memory.edit", dict(path="a.md", old_str="old", new_str="new")),
+            ("jobs.cancel", dict(job_id="j1")), ("memory.append", dict(path="a.md", text="line"))])
+        calls.clear()
+        with self.assertRaisesRegex(TypeError, "memory.append got text both positionally and by keyword"):
+            module.memory.append("a.md", "line", text="other")
+        accepted = r"agents.send takes keyword arguments only: dedup_key; recipient_id; text. See stead.describe\('agents.send'\)"
+        with self.assertRaisesRegex(TypeError, accepted):
+            module.agents.send("child", "hello")
+        with self.assertRaisesRegex(TypeError, accepted):
+            await module.a.agents.send("child", "hello")
+        with self.assertRaisesRegex(TypeError, "memory.append takes at most 2 positional arguments: path, text. All keyword arguments: "):
+            module.memory.append("a.md", "line", "why")
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

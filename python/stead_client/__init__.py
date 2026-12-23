@@ -1,20 +1,31 @@
 """Python conveniences over the single Stead host bridge; no extra model tools."""
 from types import SimpleNamespace
 
-# Methods whose single main argument may be passed positionally.
-POSITIONAL = {"slack.reply": "text", "memory.read": "path", "memory.list": "dir", "memory.log": "path",
-              "memory.search": "query", "memory.delete": "path", "recall.search": "query", "recall.read": "message_id",
-              "skills.read": "name", "files.read": "path", "agents.progress": "text",
-              "resident.reply": "text", "resident.react": "emoji", "resident.action": "id"}
+# Arguments that may be passed positionally, in this order.
+POSITIONAL = {"slack.reply": ("text",), "memory.read": ("path",), "memory.list": ("dir",), "memory.log": ("path",),
+              "memory.search": ("query",), "memory.delete": ("path",), "memory.write": ("path", "content"),
+              "memory.append": ("path", "text"), "memory.edit": ("path", "old_str", "new_str"),
+              "recall.search": ("query",), "recall.read": ("message_id",), "jobs.cancel": ("job_id",),
+              "skills.read": ("name",), "files.read": ("path",), "agents.progress": ("text",),
+              "resident.reply": ("text",), "resident.react": ("emoji",), "resident.action": ("id",)}
 
 def _arguments(method, args, arguments):
-    if args:
-        if len(args) != 1 or method not in POSITIONAL:
-            raise TypeError(method + " takes keyword arguments only; see stead.describe(" + repr(method) + ")")
-        if POSITIONAL[method] in arguments:
-            raise TypeError(method + " got " + POSITIONAL[method] + " both positionally and by keyword; see stead.describe(" + repr(method) + ")")
-        arguments[POSITIONAL[method]] = args[0]
+    for name, value in zip(POSITIONAL.get(method, ()), args):
+        if name in arguments:
+            raise TypeError(method + " got " + name + " both positionally and by keyword; see stead.describe(" + repr(method) + ")")
+        arguments[name] = value
     return arguments
+
+def _surplus(method, args):
+    return len(args) > len(POSITIONAL.get(method, ()))
+
+def _surplus_error(method, contract):
+    names, accepted = POSITIONAL.get(method, ()), "; ".join(sorted(contract["arguments"]))
+    if names:
+        text = " takes at most " + str(len(names)) + " positional argument" + "s" * (len(names) > 1) + ": " + ", ".join(names) + ". All keyword arguments: "
+    else:
+        text = " takes keyword arguments only: "
+    return TypeError(method + text + accepted + ". See stead.describe(" + repr(method) + ")")
 
 class CapabilityNamespace:
     """A discoverable namespace. Operations remain host-authorized per execution."""
@@ -28,6 +39,8 @@ class CapabilityNamespace:
             raise AttributeError(name)
         def operation(*args, **arguments):
             method = self._prefix + "." + name
+            if _surplus(method, args):
+                raise _surplus_error(method, self._call("capabilities.describe", method=method))
             return self._call(method, **_arguments(method, args, arguments))
         operation.__name__ = name
         operation.__doc__ = "Call " + self._prefix + "." + name + "; use stead.describe for its schema."
@@ -39,6 +52,8 @@ class AsyncCapabilityNamespace(CapabilityNamespace):
             raise AttributeError(name)
         async def operation(*args, **arguments):
             method = self._prefix + "." + name
+            if _surplus(method, args):
+                raise _surplus_error(method, await self._call("capabilities.describe", method=method))
             return await self._call(method, **_arguments(method, args, arguments))
         operation.__name__ = name
         return operation
@@ -49,8 +64,9 @@ stead.discover(query) searches capabilities; stead.describe(method) returns one 
 description and exact argument names; stead.call(method, **args) calls it.
 
 Namespaces are shortcuts with snake_case keyword arguments: stead.memory.read(path=...) is
-stead.call("memory.read", path=...). These take their main argument positionally:
+stead.call("memory.read", path=...). These also take arguments positionally:
 slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
+memory.write(path, content), memory.append(path, text), memory.edit(path, old_str, new_str), jobs.cancel(job_id),
 recall.search(query), recall.read(message_id), skills.read(name), files.read(path),
 agents.progress(text), resident.reply(text), resident.react(emoji), resident.action(id). Namespaces: agents, memory, recall, reflection, resident, runtime, skills, models,
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
@@ -58,8 +74,8 @@ cache, kernel, board, slack, files, mcp, audio, video.
 
 memory.search takes several words or word stems at once ("double quotes" keep a phrase) and
 returns the matching lines of each file, best match first; memory.read(path) opens a file.
-memory.edit(path=, old_str=, new_str=) and memory.append(path=, text=) change the file as it is now;
-memory.write(path=, content=) replaces it whole; an existing file only if you have read that version.
+memory.edit and memory.append change the file as it is now;
+memory.write replaces it whole; an existing file only if you have read that version.
 
 await stead.acall(method, **args) and await stead.a.<namespace>.<method>(...) are the async
 forms: run independent calls together with asyncio.gather, never dependent mutations.
