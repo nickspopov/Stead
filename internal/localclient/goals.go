@@ -64,6 +64,7 @@ var goalReasons = map[string]string{
 	localapi.GoalReasonStepLimit:   "paused: step limit of one turn",
 	localapi.GoalReasonBudget:      "paused: token budget used up or its use unknown",
 	localapi.GoalReasonWaiting:     "not reached; the agent waits for you",
+	localapi.GoalReasonScheduled:   "not reached; the agent waits for its next schedule or watch",
 	localapi.GoalReasonFailed:      "not reached; the last turn failed",
 	localapi.GoalReasonInterrupted: "not reached; the last turn was interrupted",
 }

@@ -203,7 +203,7 @@ export interface Goal {
   revision: string;
   /** idle: not paused, but nothing works on it. */
   state: "active" | "paused" | "idle" | "reached";
-  reason?: "owner" | "stopped" | "step_limit" | "budget" | "waiting" | "failed" | "interrupted";
+  reason?: "owner" | "stopped" | "step_limit" | "budget" | "waiting" | "scheduled" | "failed" | "interrupted";
   set_by?: "owner" | "agent";
   set_at: string;
   reached_at?: string;

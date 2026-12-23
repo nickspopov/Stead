@@ -276,6 +276,7 @@ const (
 	GoalReasonStepLimit   = "step_limit"  // the run reached its limit of model steps
 	GoalReasonBudget      = "budget"      // the token budget is used up, or its use is unknown
 	GoalReasonWaiting     = "waiting"     // the agent ended its turn without reaching the goal
+	GoalReasonScheduled   = "scheduled"   // the same, and a schedule, heartbeat or watch will wake it
 	GoalReasonFailed      = "failed"      // the last run failed
 	GoalReasonInterrupted = "interrupted" // the last run was cut off, for example by a restart
 	suspendedByOwner      = "paused by owner"
@@ -374,6 +375,13 @@ func (e *Engine) GoalView(ctx context.Context, id string) (*GoalView, error) {
 		switch run {
 		case "completed":
 			view.Reason = GoalReasonWaiting
+			if e.Tasks != nil {
+				if wakes, err := e.Tasks.HasEnabledJob(ctx, id); err != nil {
+					return nil, err
+				} else if wakes {
+					view.Reason = GoalReasonScheduled
+				}
+			}
 		case "failed":
 			view.Reason = GoalReasonFailed
 		default:

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nickspopov/stead/internal/harness"
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
@@ -92,5 +94,48 @@ func TestStoredGoalInputIsNotSetAgain(t *testing.T) {
 	}
 	if history, err := e.Store.Messages(ctx, id); err != nil || len(history) != 2 {
 		t.Fatal(history, err)
+	}
+}
+
+// Only the owner's Clear of the very goal that is accounted for is let through.
+func TestAccountingFailsForAnyOtherGoalChange(t *testing.T) {
+	ctx := context.Background()
+	usage := &provider.Usage{TotalTokens: 1}
+	for name, change := range map[string]func(e *Engine, id string, view *harness.View) error{
+		"cleared": func(e *Engine, id string, view *harness.View) error { _, err := view.GoalClear(ctx, true); return err },
+		"completed": func(e *Engine, id string, view *harness.View) error {
+			_, err := view.GoalComplete(ctx, true)
+			return err
+		},
+		"cleared and set anew": func(e *Engine, id string, view *harness.View) error {
+			if _, err := view.GoalClear(ctx, true); err != nil {
+				return err
+			}
+			_, err := view.GoalCreate(ctx, "another", 0, true)
+			return err
+		},
+		"gone": func(e *Engine, id string, view *harness.View) error {
+			_, err := e.Store.DeleteStatePrefix(ctx, "harness/")
+			return err
+		},
+	} {
+		e, id, _ := harnessTestEngine(t, nil)
+		view, err := e.Harness.View(id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = view.GoalCreate(ctx, "a goal", 0, true); err != nil {
+			t.Fatal(err)
+		}
+		target, err := e.GoalUsageTarget(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = change(e, id, view); err != nil {
+			t.Fatal(name, err)
+		}
+		if err = e.AccountGoalUsage(ctx, id, target, usage); (err == nil) != (name == "cleared") {
+			t.Fatal(name, err)
+		}
 	}
 }

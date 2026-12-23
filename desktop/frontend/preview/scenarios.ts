@@ -536,6 +536,7 @@ function goalsScenario(): Scenario {
   add("g-stopped", "Pricing: stopped", middle, goal({ state: "paused", reason: "stopped" }));
   add("g-budget", "Pricing: budget", middle, goal({ state: "paused", reason: "budget", set_by: "agent", token_budget: 1_400_000 }));
   add("g-idle", "Pricing: waiting", "Two recorded orders have no invoice, so I cannot tell which rounding is right. Which one should I follow?", goal({ state: "idle", reason: "waiting" }));
+  add("g-scheduled", "Pricing: scheduled", "The nightly comparison runs at 02:00. I look at its result then.", goal({ state: "idle", reason: "scheduled" }));
   add("g-reached", "Pricing: reached", "Every screen uses the new function. The 40 recorded orders give the same totals, and all 312 tests pass.", goal({ state: "reached", reached_at: minutes(9), set_at: minutes(143), elapsed_ms: 134 * 60_000, turns: 31, tokens: 2_310_000 }));
   add("g-long", "Pricing: a long goal", middle, goal({ text: long }));
   add("g-none", "Pricing: a question", "In `pricing/total.py`: one function for the cart and the checkout.");

@@ -16,6 +16,7 @@ import (
 	"github.com/nickspopov/stead/internal/harness"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/tasks"
 )
 
 func goalFixture(t *testing.T, p provider.Client, python string) *fixture {
@@ -150,6 +151,17 @@ func TestOwnerGoalFromMessageToClose(t *testing.T) {
 		}
 	}
 
+	// With a schedule the conversation does not wait for the owner; a paused one wakes nothing.
+	job, err := f.h.Tasks.Schedule(ctx, tasks.JobSpec{Name: "later", Timezone: "UTC", Prompt: "go on", ConversationID: conversation, Kind: "once", At: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.waitGoal(t, conversation, engine.GoalIdle, engine.GoalReasonScheduled)
+	if err = f.h.Tasks.PauseJob(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.waitGoal(t, conversation, engine.GoalIdle, engine.GoalReasonWaiting)
+
 	// Resume of an idle goal is one turn of the host; the agent reaches the goal in it.
 	close(done)
 	if err := f.act(host.CommandGoalResume, "resume", conversation, second.Goal.ID); err != nil {
@@ -209,7 +221,7 @@ func TestQueuedGoalExistsOnlyWithItsMessage(t *testing.T) {
 	if _, err = f.h.Stop(ctx, host.StopRequest{RequestID: "stop", ConversationID: conversation}); err != nil {
 		t.Fatal(err)
 	}
-	waitWork(t, f.h, "busy", "cancelled", "interrupted")
+	waitWork(t, f.h, "busy", "cancelled", "interrupted", "failed") // the run may end before its work is marked
 	if messages, goals := f.owned(t, conversation); messages != 1 || goals != 0 || f.goal(t, conversation) != nil {
 		t.Fatal(messages, goals, f.goal(t, conversation))
 	}

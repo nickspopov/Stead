@@ -200,3 +200,10 @@ type OpenInput struct {
 	ID, Status string
 	Source     store.Source
 }
+
+// HasEnabledJob reports a schedule, heartbeat or watch that will wake conversation.
+func (s *Service) HasEnabledJob(ctx context.Context, conversation string) (bool, error) {
+	var enabled bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE conversation_id=? AND enabled=1 AND cancelled=0)`, conversation).Scan(&enabled)
+	return enabled, err
+}

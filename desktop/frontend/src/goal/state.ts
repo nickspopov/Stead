@@ -88,7 +88,8 @@ export const reasons: Record<NonNullable<Goal["reason"]>, { short: string; long:
   stopped: { short: "stopped by you", long: "You stopped the agent. Resume lets it go on." },
   step_limit: { short: "step limit", long: "The agent reached the step limit of one turn. Resume lets it go on." },
   budget: { short: "token budget", long: "The token budget is used up, or its use is not known, so the agent cannot go on here. Clear the goal, then set it again without a budget." },
-  waiting: { short: "for your answer", long: "The agent ended its turn without reaching the goal. Read its last message; your answer or Resume lets it go on." },
+  waiting: { short: "for you", long: "The agent ended its turn without reaching the goal. Read its last message; your answer or Resume lets it go on." },
+  scheduled: { short: "for its schedule", long: "The agent ended its turn. A schedule, heartbeat or watch of this conversation wakes it; a message or Resume lets it go on now." },
   failed: { short: "last turn failed", long: "The last turn failed. Resume lets the agent try again." },
   interrupted: { short: "interrupted", long: "The last turn was cut off, for example by a restart. Resume lets the agent go on." },
 };

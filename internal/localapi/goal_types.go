@@ -68,6 +68,7 @@ const (
 	GoalReasonStepLimit   = "step_limit"  // paused: the turn reached its limit of model steps
 	GoalReasonBudget      = "budget"      // paused: the token budget is used up or its use unknown; goal.resume is refused
 	GoalReasonWaiting     = "waiting"     // idle: the agent ended its turn
+	GoalReasonScheduled   = "scheduled"   // idle: the agent ended its turn; a schedule, heartbeat or watch will wake it
 	GoalReasonFailed      = "failed"      // idle: the last turn failed
 	GoalReasonInterrupted = "interrupted" // idle: the last turn was cut off, for example by a restart
 )

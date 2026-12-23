@@ -172,7 +172,7 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
           <>
             <Button disabled={off} tip={block || undefined} onClick={() => (setText(goal.text), setFrom(goal), setError(""))}>Edit</Button>
             {resumable(goal) && <Button disabled={off} tip={block || undefined} onClick={() => act("resume")}>Resume</Button>}
-            {goal.state !== "paused" && <Button disabled={off} tip={block || undefined} onClick={() => act("pause")}>Pause</Button>}
+            {goal.state === "active" && <Button disabled={off} tip={block || undefined} onClick={() => act("pause")}>Pause</Button>}
             <Button disabled={off} tip={block || (conversation.active ? "The running turn goes on; Stop ends it" : undefined)} onClick={() => act("clear", onClose)}>Clear</Button>
           </>
         )}

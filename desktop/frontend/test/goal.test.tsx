@@ -149,6 +149,24 @@ test("an unfinished goal is replaced only after the question; Keep leaves the dr
   expect(sent[1]).toMatchObject({ text: "a third", goal: {} });
 });
 
+test("while the question is open, Return in the field confirms nothing and an edited draft is sent only as it reads then", async () => {
+  await show(goal());
+  await say("/goal another");
+  const enter = (el: Element) => act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await enter(area());
+  await enter(area());
+  expect(sent).toEqual([]);
+  expect(root.querySelector(".goal-ask")).toBeTruthy();
+  expect(document.activeElement).toBe(button("Keep the old one"));
+  // An edit takes the question back; the next one is about the new text.
+  await type("/goal another one");
+  expect(root.querySelector(".goal-ask")).toBeNull();
+  await enter(area());
+  expect(sent).toEqual([]);
+  await press("Replace");
+  expect(sent).toMatchObject([{ text: "another one", goal: { replaces: "g1" } }]);
+});
+
 test("a goal set elsewhere meanwhile brings the message back with the question", async () => {
   await show();
   answer = () => Promise.reject({ code: "conflict", message: "already has a goal", retryable: false, details: { reason: "goal_active", goal_id: "g9" } });
@@ -201,6 +219,13 @@ test("the line tells each state apart and offers what fits it", async () => {
   expect(button("Resume")).toBeTruthy();
   await show(goal({ state: "paused", reason: "budget", token_budget: 5 }));
   expect(button("Resume")).toBeUndefined();
+  await show(goal({ state: "idle", reason: "waiting" }));
+  expect(line()).toBe("Goal waitingShip itfor you");
+  await act(() => root.querySelector<HTMLButtonElement>(".goal-main")!.click());
+  expect([...card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Edit", "Resume", "Clear"]);
+  await act(() => root.querySelector<HTMLButtonElement>(".goal-main")!.click());
+  await show(goal({ state: "idle", reason: "scheduled" }));
+  expect(line()).toBe("Goal waitingShip itfor its schedule");
   await show(goal({ state: "idle", reason: "failed" }));
   expect(line()).toBe("Goal waitingShip itlast turn failed");
   await show(goal({ state: "reached", elapsed_ms: 134 * 60_000, turns: 31 }));
