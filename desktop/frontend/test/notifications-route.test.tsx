@@ -321,3 +321,57 @@ test("while the list loads, the owner's own navigation wins", async () => {
   expect(t.activeStore.value.selected.value).toBe("a1");
   expect(shownNotice()).toBeNull();
 });
+
+const last = (profile: string, id: string) => ({ [JSON.stringify(["/tmp/root", profile])]: id });
+const finished = (t: Awaited<ReturnType<typeof load>>, conversation_id: string) =>
+  t.onEnvelope({ generation: 1, profile_id: "juniper", event: { seq: 1, cursor: "1", profile_id: "juniper", conversation_id, kind: "run.finished", payload: { status: "failed" } } } as never);
+
+test.each([
+  ["j2", ""],
+  ["j1", "j2"],
+])("switching to an agent while its list is read again after a run of %s ended restores %j", async (ended, restored) => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify(last("juniper", "j2")));
+  const seen = vi.fn(() => Promise.resolve({ generation: 1, profile_id: "juniper", data: {} }));
+  const t = await load();
+  window.go.main.App.Seen = seen;
+  await until(() => t.profileStore("juniper").conversations.value.length);
+  let release!: () => void;
+  hold.juniper = new Promise((r) => (release = r));
+  finished(t, ended); // before the read it asks for
+  lists.juniper = lists.juniper.map((c) => (c.id === ended ? { ...c, attention: { failed_run: "r9" } } : c));
+  t.switchProfile("juniper");
+  expect(t.activeStore.value.selected.value ?? "").toBe(restored);
+  release();
+  await until(() => t.activeStore.value.conversations.value.some((c) => c.attention?.failed_run));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(t.activeStore.value.selected.value ?? "").toBe(restored);
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test("⌘N before the list is there opens the start screen, not the form, and the last conversation stays closed", async () => {
+  localStorage.setItem("stead.lastConversation.v1", JSON.stringify(last("atlas", "a2")));
+  let release!: () => void;
+  hold.atlas = new Promise((r) => (release = r));
+  const mounting = load();
+  const { startConversation } = await import("../src/shell/data");
+  const { connection, activeStore } = await import("../src/state/profile");
+  await until(() => connection.value === "connected");
+  await new Promise((r) => setTimeout(r, 20));
+  startConversation();
+  release();
+  const t = await mounting;
+  expect(t.createOpen.value).toBe(false);
+  expect(activeStore.value.selected.value).toBeNull();
+  expect(t.root.querySelector(".start-composer")).not.toBeNull();
+});
+
+test("on a phone the start screen of an empty agent does not cover the list of the next one", async () => {
+  const t = await load();
+  await until(() => t.profileStore("juniper").conversations.value.length);
+  window.innerWidth = 390;
+  window.dispatchEvent(new Event("resize"));
+  await until(() => t.phone.value);
+  t.startOpen.value = true;
+  t.switchProfile("juniper");
+  expect(t.startOpen.value).toBe(false);
+});

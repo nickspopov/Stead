@@ -53,6 +53,16 @@ interface Pass {
   next?: Promise<Pass>;
 }
 const passes = new WeakMap<ProfileStore, Pass>();
+/**
+ * The conversations whose row may be older than what has happened to them, "" for all: an event stays here
+ * until a read that began after it has succeeded.
+ */
+const outdated = new WeakMap<ProfileStore, Set<string>>();
+
+function markOutdated(store: ProfileStore, conversationId = ""): void {
+  outdated.set(store, new Set(outdated.get(store)).add(conversationId));
+}
+
 /** Listed conversations that the last read did not bring. */
 const missed = new WeakMap<ProfileStore, ReadonlySet<string>>();
 
@@ -71,6 +81,7 @@ const following = (store: ProfileStore, pass: Pass) => (pass.next ??= pass.outco
 
 /** invalidateList: a live event changed this conversation (runs: its run started or ended), or any when none is named; a read on its way may not know. */
 export function invalidateList(store: ProfileStore, conversationId = "", runs?: boolean): void {
+  markOutdated(store, conversationId);
   const pass = passes.get(store);
   if (pass) {
     pass.touched.set(conversationId, runs ?? pass.touched.get(conversationId));
@@ -137,6 +148,7 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     const earlier = missed.get(store);
     const missing = pages > 1 || touched.size ? before.filter((c) => !rows.has(c.id) && (touched.has(c.id) || !earlier?.has(c.id))) : [];
     missed.set(store, new Set(missing.map((c) => c.id)));
+    outdated.set(store, new Set(touched.keys()));
     const partial = overlap || touched.size > 0 || missing.length > 0;
     // What the events said of runs is newer than a row that stays, and than the read of a live one.
     const runs = running.value[store.profileId] ?? [];
@@ -149,14 +161,14 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     store.conversations.value = conversations;
     store.error.value = "";
     const listed = new Set(conversations.map((c) => c.id));
-    setRunningList(store.profileId, [...conversations.filter((c) => c.active).map((c) => c.id), ...(partial ? runs.filter((id) => !listed.has(id)) : [])]);
+    setRunningList(store.profileId, [...conversations.filter((c) => c.active).map((c) => c.id), ...(partial ? runs.filter((id) => !listed.has(id) && !known.has(id)) : [])]);
     const pass = passes.get(store);
     if (missing.length && pass) {
       void following(store, pass);
     } else if (overlap && !pass?.next) {
       retryLater(listRetries, store, (s) => void refreshList(s));
     }
-    restoreSelection(store, live);
+    restoreSelection(store);
     if (!listsLoaded.value.includes(listKey(store))) {
       listsLoaded.value = [...listsLoaded.value, listKey(store)];
     }
@@ -179,15 +191,16 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
  * for its attention only. A row that an event has overtaken is not restored: it may need
  * the owner, and selecting it would count as seen.
  */
-function restoreSelection(store: ProfileStore, live: (id: string) => boolean = () => false): void {
+function restoreSelection(store: ProfileStore): void {
   if (store !== activeStore.value || restored.has(listKey(store))) {
     return;
   }
   restored.add(listKey(store));
   const conversations = store.conversations.value;
   const last = lastSelected[homeScope(store.profileId)];
+  const old = outdated.get(store);
   // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
-  if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !live(last) && !unseen(store.profileId, last)) {
+  if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !old?.has("") && !old?.has(last) && !unseen(store.profileId, last)) {
     store.selected.value = last;
   }
   // An empty list has nothing to choose from.
@@ -199,7 +212,7 @@ function restoreSelection(store: ProfileStore, live: (id: string) => boolean = (
 /** restoreLoaded does so for an agent whose list was read before it came on screen. */
 function restoreLoaded(store: ProfileStore): void {
   if (listsLoaded.value.includes(listKey(store))) {
-    restoreSelection(store, (id) => !!passes.get(store)?.touched.has("") || !!passes.get(store)?.touched.has(id));
+    restoreSelection(store);
   }
 }
 
@@ -364,7 +377,7 @@ export const onStart = (store: ProfileStore) => section.value === "conversations
  */
 export function startConversation(): void {
   const store = activeStore.value;
-  if (onStart(store)) {
+  if (onStart(store) && listsLoaded.value.includes(listKey(store))) {
     createOpen.value = true;
     return;
   }
@@ -558,7 +571,10 @@ export function switchProfile(id: string): void {
     return;
   }
   activeProfileId.value = id;
-  restoreLoaded(activeStore.value);
+  const store = activeStore.value;
+  // On a phone the start screen was open for the agent before; this one shows its list, if it has one.
+  startOpen.value = phone.value && listsLoaded.value.includes(listKey(store)) && !store.conversations.value.length;
+  restoreLoaded(store);
   renameTarget.value = null;
   rememberProfile(id, from);
   void refreshList(activeStore.value);
@@ -605,6 +621,10 @@ export function onEnvelope(envelope: Envelope): void {
   const store = activeStore.value;
   if (envelope.generation !== store.generation) {
     return;
+  }
+  if (envelope.state === "connected" || envelope.event?.kind === "resync") {
+    // Events were missed; what was read before may be old for every agent.
+    profiles.value.forEach((p) => markOutdated(profileStore(p.id)));
   }
   if (envelope.state === "connected") {
     void loadHome();

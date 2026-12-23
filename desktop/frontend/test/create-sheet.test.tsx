@@ -337,3 +337,16 @@ test("a listed row that a paged read missed stays for one more read; a deleted o
   expect(ids()).toEqual(["a", "z"]);
   await settle();
 });
+
+test("a conversation that is gone does not go on running", async () => {
+  const store = profileStore("default");
+  store.conversations.value = [row("a"), row("gone", { active: true })];
+  running.value = { default: ["gone"] };
+  let left = 6;
+  reads([[row("a")], () => void (left-- > 0 && event("run.started", "a")), [row("z")]]);
+  await refreshList(store);
+  await refreshList(store);
+  expect(left).toBeGreaterThan(0);
+  expect(running.value.default).toEqual(["a"]);
+  await settle();
+});
