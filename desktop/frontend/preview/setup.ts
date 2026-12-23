@@ -59,7 +59,7 @@ const now = Date.now() * 1e6;
 const receipt = (requestID: string, conversationID: string, type: string) => ({ request_id: requestID, command_id: "cmd-" + requestID.slice(-6), type, conversation_id: conversationID, status: "accepted" as const });
 
 /** agents is the profile list: a host root's (scenario.profiles) or the single home's default. */
-const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead", model: "anthropic/claude-opus-5-5" }];
+const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead", model: scenario.defaultModel ? `${scenario.defaultModel.provider}/${scenario.defaultModel.model}` : "anthropic/claude-opus-5-5" }];
 /** attached is the home of the window; "" while a no-home scenario waits for a pick from scenario.known. */
 let attached = scenario.known ? "" : "/home/owner/.stead";
 const homeState = () =>
@@ -113,7 +113,7 @@ install(daemon, {
   Profiles: () => ({ profiles: agents }),
   Info: () => ({
     protocol_version: 2, daemon_instance: "preview", pid: 4242, state: "running", home: "/home/owner/.stead", product: "Stead",
-    default_model: { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" }, slack_enabled: true, memory_revision: "1bd7cdf", capabilities,
+    default_model: scenario.defaultModel ?? { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" }, slack_enabled: true, memory_revision: "1bd7cdf", capabilities,
     limits: { max_body_bytes: 1 << 20, max_input_bytes: 256 << 10, max_page_rows: 50, max_text_bytes: 64 << 10, max_code_bytes: 16 << 10, max_timing_runs: 50, max_shell_tail_lines: 400, max_shell_tail_bytes: 64 << 10, max_memory_bytes: 256 << 10, max_work_agents: 200, max_event_bytes: 64 << 10 },
   }),
   Models: () => ({ models }),
@@ -134,7 +134,7 @@ install(daemon, {
   Model: (_p, id: string) => ({ conversation_id: id, effective: conv(id).meta.model, default: conv(id).meta.model, applies: "next_run" }),
   Context: (_p, id: string) => ({
     conversation_id: id,
-    budget: { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: 121_400, estimate_basis: "usage", image_tokens_per_image: 1600, image_bytes: 0, image_bytes_limit: 20 << 20 },
+    budget: { context_tokens: 200_000, reserved_output_tokens: 32_000, safety_tokens: 8_000, input_limit: 160_000, estimated_input_tokens: scenario.contextTokens ?? 121_400, estimate_basis: "usage", image_tokens_per_image: 1600, image_bytes: 0, image_bytes_limit: 20 << 20 },
     current_manifest: { memory_sha: "1bd7cdfaf830e2", prompt_version: "14", history_count: conv(id).rows.length, summary_through: summaryThrough(id) },
     pending: false,
     status: "idle",
@@ -179,7 +179,7 @@ install(daemon, {
     }));
     const total = (n: number) => days.slice(-n).reduce((sum, d) => sum + d.reads, 0);
     const entries = Object.keys(memory.files).map((path) => {
-      const active = path === "deferred/search.md" || path === "projects/shop.md";
+      const active = path === "deferred/search.md" || path === "projects/shop.md" || path === "projects/payments.md";
       return { path, always_loaded: !path.includes("/"), reads: active ? total(30) + 10 : 0,
         reads_7d: active ? total(7) : 0, reads_30d: active ? total(30) : 0,
         last_read: active ? today : undefined, last_edited: today - 86400 };

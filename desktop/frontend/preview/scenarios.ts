@@ -45,6 +45,12 @@ export interface Scenario {
   resident?: ResidentFixture;
   /** Providers with a stored sign-in; absent = both. */
   signedIn?: string[];
+  /** The agent's default model; absent = claude-opus-5-5. */
+  defaultModel?: Conversation["model"];
+  /** Default for ?memory=. */
+  memoryFile?: string;
+  /** Estimated input tokens of every conversation, for the context gauge; absent = 121,400. */
+  contextTokens?: number;
   /** after runs once the preview is ready (e.g. drop the connection). */
   after?(): void;
 }
