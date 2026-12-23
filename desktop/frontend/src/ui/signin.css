@@ -1,0 +1,25 @@
+/* Signing in (src/signin): the panel is the same on the first screen, on the start screen, under a failed run and in Settings. */
+.signin{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.signin.large{flex-flow:column nowrap;align-items:stretch;width:min(100%,var(--signin-w));gap:var(--s3)}
+.btn.signin-option{flex-direction:column;align-items:flex-start;gap:0;height:auto;padding:var(--s2) var(--s4);border-radius:var(--r-md);white-space:normal;text-align:left}
+.signin-option>b{font:var(--t-body);font-weight:600}
+.signin-option>small{font:var(--t-small);opacity:.8}
+.signin-problem{flex:none;width:100%;margin:0;color:var(--err);text-wrap:pretty}
+.signin-note{max-width:var(--signin-w);margin:var(--s5) 0 0;font:var(--t-small);color:var(--text-3);text-wrap:pretty}
+.signin-running,.signin-ask{display:flex;flex-direction:column;gap:var(--s3);color:var(--text)}
+.signin-stage{display:flex;align-items:center;gap:var(--s2);margin:0}
+.signin-stage>.spin{color:var(--accent)}
+.signin-ask>p{margin:0;text-wrap:pretty}
+.signin-acts{display:flex;flex-wrap:wrap;gap:var(--s2)}
+.signin-code{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.signin-code>code{padding:var(--s1) var(--s2);border-radius:var(--r-sm);background:var(--bg-sunken);font:var(--t-title);font-variant-numeric:tabular-nums;letter-spacing:.06em;user-select:all;-webkit-user-select:all}
+.signin-done{display:flex;align-items:center;gap:var(--s1-5);margin:0;color:var(--ok)}
+/* first screen: the waiting panel and the question stand in the place of the buttons */
+.connect>:is(.signin-running,.signin-ask){align-items:center;width:min(100%,var(--signin-w));padding:var(--s4);border-radius:var(--r-lg);background:var(--bg-raised);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.connect :is(.signin-acts,.signin-code){justify-content:center}
+.signin-line{display:flex;flex-direction:column;gap:var(--s2);margin-top:var(--s3);padding:var(--s3);border-radius:var(--r-md);background:var(--fill-warn)}
+.signin-line>p{margin:0;color:var(--text)}
+.errc>.errc-act{grid-column:2/4;margin-top:var(--s2)}
+.signin-account{align-items:flex-start}
+.signin-account>.form-label{flex:none;color:var(--text)}
+.signin-account small{font:var(--t-small);color:var(--text-2)}

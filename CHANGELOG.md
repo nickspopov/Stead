@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- The app opens on a composer instead of a **New conversation** button. Write the first message and send it: that creates the conversation and names it after the message, no longer after an adjective and an animal. The working directory and the model are small choices below the text. A new agent offers three first messages; a click puts one into the field and does not send it. An agent with conversations offers the last three you used instead. An unsent text stays, also after a reload.
+- ⌘N, the pencil and `/new` open this screen with the working directory of the conversation you came from; Esc in the empty field goes back. The form with a name and a directory is behind **Set a name first**, a second ⌘N and `/new NAME`.
+- When the agent's model has no sign-in, the desktop app shows **Connect a model** with Claude and ChatGPT. After the sign-in the agent gets a model of that provider if its own cannot be used. A model that works is not changed.
+- Under a run that failed for its sign-in, the desktop app has a button to sign in again. Stead never sends the failed message again by itself.
+- The form for a new Resident shows the name and the model. Everything else is under **More**, with the same defaults.
+- The web page, also on a phone, has the new first screen but cannot start a sign-in; it still shows the command.
+
+### Added
+
+- Settings in the desktop app: **Model accounts** shows which sign-ins are stored, and signs in again, for example with another account. Replacing a stored sign-in asks first. All agents of a Mac share the sign-ins.
+- Local API: `/v1/signin` starts, shows and cancels the host's subscription login, one at a time, on the owner's Unix socket only; the web gateway answers 403. `provider/login.mjs --events` is the login behind it. It opens the browser itself: neither the address nor the credential reaches the host, the app, a log or the event history.
+- Local API: `details.reason` is `sign_in` when a command is refused because the model's provider has no usable sign-in.
+
 ## v0.2.31-alpha
 
 ### Changes by default

@@ -20,11 +20,11 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { Tooltip } from "../ui/Tooltip";
 import { reading, readingKey } from "../transcript/reading";
 import { newAgentOpen, ProfileNotice, stateHint, stateOf } from "./agents";
-import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, switchProfile } from "./data";
+import { conversationTitle, info, isArchive, listKey, listsLoaded, loadArchives, refreshList, runningTitles, selectConversation, showArchive, startConversation, switchProfile } from "./data";
 import { openResident } from "../resident/open";
 import { renameItems } from "./rename";
 import { slots, workingIn } from "./slots";
-import { agentOpen, announce, archivesOpen, createOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
+import { agentOpen, announce, archivesOpen, mutationBlock, phone, running, section, sections, settingsOpen } from "./state";
 import { stateSentence } from "./tile";
 import { fullDate, relative, sameLocalDay } from "./time";
 
@@ -556,7 +556,7 @@ export function Sidebar() {
         <button type="button" class="quick-search" aria-label="Search" onClick={() => openPalette("all")}>
           <Icon name="search" size={14} /><span>Search</span><kbd>⌘K</kbd>
         </button>
-        <IconButton icon="compose" label={block || "New conversation"} shortcut={block ? undefined : "⌘N"} disabled={!!block} onClick={() => (createOpen.value = true)} />
+        <IconButton icon="compose" label={block || "New conversation"} shortcut={block ? undefined : "⌘N"} disabled={!!block} onClick={startConversation} />
       </div>
       <AgentTile />
       <Nav />

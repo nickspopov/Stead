@@ -164,6 +164,9 @@ test("opening reads only and offers API-provider models without a preselection",
   const options = [...root.querySelectorAll<HTMLOptionElement>("#resident-model option")].map((o) => o.value);
   expect(options).toEqual(["", "anthropic/opus", "openai-codex/astra"]);
   expect(button("Create and turn on")!.disabled).toBe(true);
+  // Name and model are the form; the settings wait under More.
+  const more = $<HTMLDetailsElement>("details.rs-more")!;
+  expect([more.open, !!more.querySelector(".fields-stub"), !!more.querySelector("#resident-model")]).toEqual([false, true, false]);
   expect(root.textContent).toContain("Creating turns the Resident on");
 });
 

@@ -13,9 +13,10 @@ import { Sheet } from "../ui/Sheet";
 import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
+import { creator } from "./create";
 import { focusComposer } from "./keys";
 import { slots } from "./slots";
-import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen } from "./state";
+import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen, startFolder } from "./state";
 
 const disclosure: { value: Disclosure; label: string }[] = [
   { value: "collapsed", label: "Collapsed" },
@@ -105,6 +106,7 @@ export function SettingsSheet() {
           <Button onClick={() => void chooseHome()}>Choose Stead root or home…</Button>
         </div>
       )}
+      {slots.signIn && <slots.signIn.Accounts />}
       {!slots.connection && home.value?.home && (
         <>
           <h3 class="t-caption muted">Voice</h3>
@@ -152,12 +154,11 @@ export function CreateSheet() {
     createName.value = "";
     return initial;
   });
-  const [cwd, setCwd] = useState(current?.cwd ?? "");
-  // One request id per command: a retry after an unknown outcome cannot create twice, and an edited form is
-  // a new command. The offered name stays that of the first id.
-  const [firstID] = useState(bridge.requestID);
-  const requests = useRef(new Map<string, string>());
-  const fallback = defaultName(firstID);
+  const inherited = current ? (current.cwd ?? "") : startFolder.value;
+  const [cwd, setCwd] = useState(inherited);
+  // The offered name stays that of the first request id.
+  const [creation] = useState(() => creator(store));
+  const fallback = defaultName(creation.firstID);
   const [created, setCreated] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -188,16 +189,7 @@ export function CreateSheet() {
     try {
       let id = created;
       if (!id) {
-        const payload = { name: chosen, cwd: cwd.trim() || undefined };
-        const key = JSON.stringify(payload);
-        const request = requests.current.get(key) ?? (requests.current.size ? bridge.requestID() : firstID);
-        requests.current.set(key, request);
-        const receipt = await bridge.CreateConversation(store.profileId, request, payload);
-        if (receipt.status === "rejected" || !receipt.conversation_id) {
-          setError(receipt.detail || "The daemon did not confirm the conversation.");
-          return;
-        }
-        id = receipt.conversation_id;
+        id = await creation.create({ name: chosen, cwd: cwd.trim() || undefined });
         setCreated(id);
       }
       await refreshList(store);
@@ -243,7 +235,7 @@ export function CreateSheet() {
         {!created && (info.value?.capabilities ?? []).includes("resident.manage") && (
           <div class="resident-alternative">
             <span>{store.conversations.value.some((c) => c.resident) ? "Continue the ongoing conversation?" : "Looking for a single conversation that stays with you?"}</span>
-            <Button type="button" variant="ghost" disabled={busy || !!name || cwd !== (current?.cwd ?? "")} onClick={() => { close(); void openResident(); }}>Open Resident</Button>
+            <Button type="button" variant="ghost" disabled={busy || !!name || cwd !== inherited} onClick={() => { close(); void openResident(); }}>Open Resident</Button>
           </div>
         )}
         {(error || block) && <p class="error">{error || block}</p>}

@@ -9,7 +9,8 @@ import { palette } from "../src/palette/state";
 import { openPanel, panelStack } from "../src/panel/state";
 import { newAgentOpen } from "../src/shell/agents";
 import { installPhoneHistory, phoneBack, phoneDepth } from "../src/shell/phone";
-import { section, windowWidth } from "../src/shell/state";
+import { startConversation } from "../src/shell/data";
+import { section, startOpen, windowWidth } from "../src/shell/state";
 import { activeStore } from "../src/state/profile";
 
 const conversation: Conversation = { id: "c1", title: "One", origin: "local", writable: true, model: { provider: "p", model: "m" }, active: false };
@@ -83,6 +84,15 @@ test("two screens closed in the app at once go back two entries, not further", a
   await settled;
   expect(phoneDepth.value).toBe(1);
   expect(history.state.steadDepth).toBe(1);
+});
+
+test("the start screen is a screen over the list; Back returns to it", async () => {
+  startConversation();
+  expect(phoneDepth.value).toBe(2);
+  const back = popped();
+  history.back();
+  await back;
+  expect([startOpen.value, phoneDepth.value]).toEqual([false, 1]);
 });
 
 test("Memory on a phone: the file is a screen over the list", async () => {

@@ -624,8 +624,11 @@ function CreateResident(props: {
           </p>
         )}
         {fitError && <p class="error">{fitError}</p>}
-        {!fitting && !fitError && model && <p class="muted">Context sizes you have not changed are fitted to this model's context window.</p>}
-        <ResidentFields profileId={profileId} view={view} settings={draft} onChange={update} disabled={locked} />
+        <details class="rs-more" onInvalidCapture={(e) => (e.currentTarget.open = true)}>
+          <summary>More: prompt, voice calls, Slack, context</summary>
+          {!fitting && !fitError && model && <p class="muted">Context sizes you have not changed are fitted to this model's context window.</p>}
+          <ResidentFields profileId={profileId} view={view} settings={draft} onChange={update} disabled={locked} />
+        </details>
         <p class="resident-on">
           Creating turns the Resident on. It starts no run and writes no first message. While on, Stead folds its history in the background, which uses the chosen provider's
           quota. Heartbeats run only once you schedule one.

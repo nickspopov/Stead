@@ -32,14 +32,16 @@ Anthropic resolves credentials in this order: a stored subscription login in the
 Normally run `stead auth login [--provider codex|anthropic] --home PATH`. The underlying entry point is:
 
 ```sh
-node provider/login.mjs [--provider codex|anthropic] --auth-file /absolute/private/auth.json
+node provider/login.mjs [--provider codex|anthropic] --auth-file /absolute/private/auth.json [--events [--replace]]
 ```
 
 The directory must be owned by the current account with permissions 0700, outside this repository. Codex is the default and uses device-code OAuth: open the displayed official verification URL and enter the short code.
 
 Anthropic (Claude Pro/Max) uses Pi's browser PKCE flow. The command prints a `https://claude.ai/oauth/authorize?...` URL to stdout. Open it and sign in. The browser then redirects to a local callback on `127.0.0.1:53692` (a free port if that one is busy). If the browser runs on another machine, paste the final redirect URL (or the shown code) into the terminal and press Enter. Caveat: with a stored subscription login, pinned Pi sends Claude Code identity headers (`claude-cli` User-Agent, `x-app: cli`, OAuth/Claude Code beta flags) and prepends "You are Claude Code, Anthropic's official CLI for Claude." as a separate system block before Stead's system prompt. The model sees system blocks concatenated, so the bridge starts Stead's block with a newline. Stead adds no further masquerading. API-key mode has no such preamble. Login stops after **10 minutes** (`login_timeout`); `SIGINT` gives `auth_cancelled`. Both exit nonzero and save nothing.
 
-Login writes the 0600 auth file only after success and holds the auth lock only to save. It never opens a browser itself, reads other applications' tokens, or prints access/refresh tokens. Tests use synthetic credentials and a fake token endpoint; no real login was performed.
+Login writes the 0600 auth file only after success and holds the auth lock only to save. It never reads other applications' tokens or prints access/refresh tokens, and without `--events` it opens no browser. Tests use synthetic credentials and a fake token endpoint; no real login was performed.
+
+With `--events` the login is run by the host for the desktop app. Standard output is NDJSON with a closed vocabulary: `{"event":"waiting","code"?}`, `{"event":"saving"}`, then `{"event":"done"}` or `{"event":"failed","reason"}` with `cancelled`, `timeout`, `exists`, `busy`, `storage`, `browser` or `failed`. `code` is the short code that ChatGPT's owner enters in the browser. The process opens the browser itself with macOS `open`, so the one-time address is never written out; the input line `open` opens it again. The end of standard input or `SIGTERM` cancels. Both providers stop after 10 minutes. A stored login is refused with `exists` before the browser opens and again before saving, unless `--replace` is given. Nothing accepts a pasted code: the browser is on the same computer.
 
 The auth file is `{"version":1,"codex":{...},"anthropic":{...}}`; each key is optional. Older Codex-only files are read unchanged. Saving one provider keeps the other. Unknown keys or malformed credentials fail closed with `auth_storage`.
 

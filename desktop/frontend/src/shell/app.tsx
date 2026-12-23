@@ -21,7 +21,7 @@ import { AgentSheet, CreateSheet, SettingsSheet } from "./sheets";
 import { RenameSheet } from "./rename";
 import { Sidebar } from "./sidebar";
 import { slots } from "./slots";
-import { agentOpen, announcement, createOpen, panelMode, phone, renameTarget, section, settingsOpen, sidebarWidth, watchAttentive, windowWidth } from "./state";
+import { agentOpen, announcement, createOpen, panelMode, phone, renameTarget, section, settingsOpen, sidebarWidth, startOpen, watchAttentive, windowWidth } from "./state";
 
 export function App() {
   const onPhone = phone.value;
@@ -30,7 +30,7 @@ export function App() {
   const mode = shown && !isArchive(shown.id) ? panelMode.value : "closed";
   const Panel = slots.panel;
   // On a phone one screen shows: the list (sidebar) or the detail (main).
-  const screen = onPhone ? (section.value === "conversations" && !shown ? "list" : "detail") : undefined;
+  const screen = onPhone ? (section.value === "conversations" && !shown && !startOpen.value ? "list" : "detail") : undefined;
   return (
     <div class="shell" data-sidebar={collapsed ? "hidden" : "docked"} data-panel={mode} data-phone={screen} style={{ "--sidebar-w": `${sidebarWidth.value}px` }}>
       {!collapsed && (

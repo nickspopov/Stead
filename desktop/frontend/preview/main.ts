@@ -8,13 +8,14 @@
 // window.__preview holds the helpers probes drive.
 
 import { prefsStorageKey } from "./storage";
-import { daemon, params, resources, scenario } from "./setup";
+import { daemon, params, resources, scenario, signIn } from "./setup";
 import { boot } from "../src/main";
 import { selectConversation, switchProfile } from "../src/shell/data";
 import { newAgentOpen } from "../src/shell/agents";
 import type { Board } from "../src/board/api";
 import { boardDocument } from "../src/board/document";
 import { slots } from "../src/shell/slots";
+import { installSignIn } from "../src/signin";
 import { NotificationSettings } from "../src/notifications/settings";
 import { section, sections, settingsOpen } from "../src/shell/state";
 import { prefsKey } from "../src/state/prefs";
@@ -40,6 +41,9 @@ declare global {
 }
 
 slots.notifications = NotificationSettings;
+if (!location.pathname.endsWith("web.html")) {
+  installSignIn();
+}
 boot(document.getElementById("app")!);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -256,6 +260,13 @@ window.__preview = {
     await frames();
   },
   stopActivity,
+  /** signIn ends the running login: "done" or a failure reason. */
+  async signIn(outcome: string) {
+    signIn.finish(outcome);
+    await sleep(1100);
+    await quiet();
+    await frames();
+  },
   resources(phase: Phase) {
     resources.state.phase = phase;
   },

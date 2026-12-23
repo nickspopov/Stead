@@ -2,6 +2,7 @@
 // window.runtime in place before this module runs.
 import { installNotifications } from "./notifications";
 import { boot } from "./main";
+import { installSignIn } from "./signin";
 import { slots } from "./shell/slots";
 import { endVoice } from "./voice/controller";
 import { VoiceControls, VoicePanel } from "./voice/panel";
@@ -9,4 +10,5 @@ import { VoiceControls, VoicePanel } from "./voice/panel";
 slots.voice = { controls: VoiceControls, panel: VoicePanel, end: endVoice };
 
 installNotifications();
+installSignIn();
 boot(document.getElementById("app")!);

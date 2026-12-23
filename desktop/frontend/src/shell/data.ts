@@ -11,7 +11,7 @@ import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, p
 import { handOverPins } from "../state/pins";
 import { readLocal, writeLocal } from "../state/storage";
 import { applyProfileChange, rememberedProfile, rememberProfile, stateOf } from "./agents";
-import { announce, archivesOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section } from "./state";
+import { announce, archivesOpen, createOpen, handleEnvelope, onScreen, pageVisible, phone, renameTarget, running, seedRunning, section, startFolder, startOpen } from "./state";
 
 export const info = signal<Info | null>(null);
 /** Keys `${generation}/${profile}` whose conversation list has loaded once. */
@@ -93,6 +93,10 @@ async function readList(store: ProfileStore): Promise<void> {
       // The phone layout opens on the list; a conversation that needs the owner keeps its Needs-you start.
       if (!store.selected.value && !phone.value && conversations.some((c) => c.id === last) && !unseen(store.profileId, last)) {
         store.selected.value = last;
+      }
+      // An empty list has nothing to choose from.
+      if (phone.value && !conversations.length) {
+        startOpen.value = true;
       }
     }
     if (!listsLoaded.value.includes(listKey(store))) {
@@ -252,10 +256,35 @@ export function selectConversation(id: string): void {
   store.selected.value = id;
   store.childPath.value = [];
   section.value = "conversations";
+  startOpen.value = false;
   if (!isArchive(id)) {
     lastSelected[homeScope(store.profileId)] = id;
     writeLocal(lastKey, JSON.stringify(lastSelected));
   }
+}
+
+/** onStart: the start screen is on screen, not a conversation or, on a phone, the list. */
+export const onStart = (store: ProfileStore) => section.value === "conversations" && !shownConversation(store) && (!phone.value || startOpen.value);
+
+/**
+ * startConversation shows the start screen, with the working directory of the
+ * conversation it is called from. Called there, it opens the form with a name.
+ */
+export function startConversation(): void {
+  const store = activeStore.value;
+  if (onStart(store)) {
+    createOpen.value = true;
+    return;
+  }
+  const current = selectedRoot(store);
+  if (current && !isArchive(current.id)) {
+    previous = { profileId: store.profileId, id: current.id };
+  }
+  startFolder.value = current?.cwd ?? "";
+  store.selected.value = null;
+  store.childPath.value = [];
+  section.value = "conversations";
+  startOpen.value = true;
 }
 
 /** selectedRoot is the selected live conversation or the open archive. */
@@ -436,6 +465,7 @@ export function switchProfile(id: string): void {
     return;
   }
   activeProfileId.value = id;
+  startFolder.value = "";
   renameTarget.value = null;
   rememberProfile(id, from);
   void refreshList(activeStore.value);

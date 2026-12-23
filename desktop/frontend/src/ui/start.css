@@ -1,0 +1,28 @@
+/* The start screen (src/start) and "Connect a model" (src/signin), one column in the middle of the page. */
+.start{display:flex;flex-direction:column;align-items:center;width:min(var(--start-w),100%);margin:auto;padding:var(--s5);text-align:center;color:var(--text-2)}
+.start>.mk{margin-bottom:var(--s4)}
+.start>h2{max-width:100%;font:var(--t-display);color:var(--text)}
+.start-line{margin:var(--s1) 0 var(--s5);text-wrap:balance}
+.start>:is(.composer,.start-list,.start-recent,.signin-line){width:100%;text-align:left}
+.start-composer textarea{padding-top:var(--s3)}
+/* the picker opens below the card, over the rows: above it there may be no room */
+.start-composer .picker.pop{top:calc(100% + var(--s1));bottom:auto}
+.start-list{display:flex;flex-direction:column;gap:var(--s2);margin:0;padding:0;list-style:none}
+.start>.start-list{margin-top:var(--s3)}
+.start-recent{margin-top:var(--s5)}
+.start-recent>h3{padding:0 var(--s3) var(--s1);font-weight:600;color:var(--text-3)}
+.start-recent>.start-list{gap:0}
+.start-row{display:flex;align-items:center;gap:var(--s3);width:100%;min-height:var(--row-lg);padding:var(--s2) var(--s3);border:0;border-radius:var(--r-md);background:none;color:var(--text);text-align:left;transition:background-color var(--d-fast) var(--ease)}
+.start-row:hover:not(:disabled){background:var(--fill-hover)}
+.start-row>span{flex:1 1 0;min-width:0}
+.start-row>.icon,.start-row>small{flex:none;font:var(--t-small);color:var(--text-3)}
+.start>.start-list .start-row{box-shadow:inset 0 0 0 1px var(--line)}
+.start>.start-list .start-row:focus-visible{box-shadow:var(--focus)}
+.start-more{display:flex;flex-wrap:wrap;justify-content:center;gap:0 var(--s1-5);margin:var(--s5) 0 0;font:var(--t-small)}
+.link{padding:0;border:0;border-radius:var(--r-xs);background:none;font:inherit;color:var(--accent)}
+.link:hover{text-decoration:underline}
+.shell[data-phone] .start{padding:var(--s5) var(--s3)}
+.shell[data-phone] .start-row{min-height:var(--touch)}
+.shell[data-phone] .start-more{flex-direction:column;align-items:center}
+.shell[data-phone] .start-more .sep{display:none}
+.shell[data-phone] .start-more .link{min-height:var(--touch)}

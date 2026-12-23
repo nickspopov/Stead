@@ -166,7 +166,7 @@ test("commands come from the dispatcher; disabled ones explain why and are skipp
   type("new conv");
   await until(() => activeRow()?.textContent?.includes("New conversation"));
   press("Enter", { key: "Enter" });
-  await until(() => root.querySelector(".create"));
+  await until(() => root.querySelector(".start-composer"));
   expect(paletteInput()).toBeNull();
 });
 

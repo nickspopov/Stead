@@ -1,0 +1,181 @@
+// The start screen: the first message creates a conversation named after it and
+// is sent once by its composer; a ready phrase only fills the field.
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
+import type { Conversation } from "../src/bridge/types";
+import { titleOf } from "../src/shell/create";
+
+type Bound = (...args: any[]) => Promise<unknown>;
+const conversation = (id: string, over: Partial<Conversation> = {}): Conversation => ({
+  id, name: `My ${id}`, title: `My ${id}`, origin: "local", writable: true, model: { provider: "anthropic", model: "opus" }, active: false, last_activity_at: "2026-12-20T10:00:00Z", ...over,
+});
+const reply = (data: unknown, profile = "default") => Promise.resolve({ generation: 1, profile_id: profile, data: structuredClone(data) });
+const refuse = (error: object) => Promise.reject(JSON.stringify({ retryable: false, ...error }));
+
+let listed: Conversation[];
+let create: Mock<Bound>;
+let submit: Mock<Bound>;
+let dispose: (() => void) | null = null;
+
+beforeEach(() => {
+  vi.resetModules();
+  localStorage.clear();
+  window.innerWidth = 1280;
+  listed = [];
+  create = vi.fn<Bound>((_p, rid, payload) => {
+    listed.push(conversation("new", { name: payload.name, title: payload.name, cwd: payload.cwd }));
+    return reply({ request_id: rid, command_id: "c", type: "conversation.create", conversation_id: "new", status: "settled" });
+  });
+  submit = vi.fn<Bound>((_p, rid, id) => reply({ request_id: rid, command_id: "s", type: "input.submit", conversation_id: id, status: "accepted", work_id: "w" }));
+  window.runtime = { EventsOn: () => () => {} };
+  window.go = {
+    main: {
+      App: {
+        Home: () => Promise.resolve({ home: "/tmp/home", generation: 1, connection: "connected" }),
+        Profiles: () => reply({ profiles: [{ id: "default", name: "Stead", model: "anthropic/opus" }] }, ""),
+        Info: () => reply({ product: "Stead", protocol_version: 2, capabilities: ["conversation.create", "input.submit"], default_model: { provider: "anthropic", model: "opus" } }, ""),
+        Models: () => reply({ models: [{ provider: "anthropic", id: "opus", name: "Opus", context_window: 1, input: ["text"], reasoning: false }, { provider: "openai-codex", id: "astra", name: "Astra", context_window: 1, input: ["text"], reasoning: false }] }, ""),
+        Conversations: () => reply({ conversations: listed }),
+        CreateConversation: create,
+        Submit: submit,
+      },
+    },
+  };
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = null;
+  document.body.innerHTML = "";
+});
+
+async function until<T>(fn: () => T | null | undefined | false): Promise<T> {
+  for (let i = 0; i < 300; i++) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("timed out");
+}
+const pause = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+
+async function mount(ready = ".start-composer") {
+  const { boot } = await import("../src/main");
+  const root = document.body.appendChild(document.createElement("div"));
+  dispose = boot(root);
+  await until(() => root.querySelector(ready));
+  await pause();
+  return root;
+}
+const field = (root: HTMLElement) => root.querySelector<HTMLTextAreaElement>(".start-composer textarea")!;
+const type = (root: HTMLElement, text: string) => {
+  field(root).value = text;
+  field(root).dispatchEvent(new Event("input", { bubbles: true }));
+};
+const press = (el: Element | Window, init: KeyboardEventInit) => el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+const click = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(text))!.click();
+
+const send = async (root: HTMLElement) => (await until(() => root.querySelector<HTMLButtonElement>(".start-composer .send:not(:disabled)"))).click();
+
+test("a phrase fills the field and sends nothing; Enter creates one conversation and sends the text once", async () => {
+  const root = await mount();
+  expect(document.activeElement).toBe(field(root));
+  click(root, "Remind me tomorrow");
+  expect(field(root).value).toBe("Remind me tomorrow at 9 to call the dentist.");
+  click(root, "What can you do");
+  expect(field(root).value).toBe("What can you do for me, and what should I try first?");
+  await pause();
+  expect(create).not.toHaveBeenCalled();
+
+  type(root, "/tidy my desk. Then rest.");
+  press(field(root), { key: "Enter" });
+  press(field(root), { key: "Enter" });
+  await until(() => submit.mock.calls.length);
+  await pause();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0][2]).toEqual({ name: "/tidy my desk" });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0].slice(2, 5)).toEqual(["new", "/tidy my desk. Then rest.", "follow_up"]);
+  expect(root.querySelector(".conversation-pane")).not.toBeNull();
+  // The next start screen is empty.
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  expect(field(root).value).toBe("");
+});
+
+test("a lost answer is retried under the same request; a refused creation keeps the text", async () => {
+  create.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
+  const root = await mount();
+  type(root, "Hello");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error")?.textContent === "Connection lost.");
+  expect(field(root).value).toBe("Hello");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create.mock.calls[1]).toEqual(create.mock.calls[0]);
+});
+
+test("a name taken elsewhere gets another one, and a retry after it stays one conversation", async () => {
+  create.mockImplementationOnce(() => refuse({ code: "conflict", message: "sessions: name already exists" })).mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost." }));
+  const root = await mount();
+  type(root, "Hello");
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  const [first, second, third] = create.mock.calls;
+  expect(second[2].name).toMatch(/^Hello [0-9a-f]{4}$/);
+  expect(second[1]).not.toBe(first[1]);
+  expect(third).toEqual(second);
+});
+
+test("⌘N keeps the folder, the chosen model goes with the message, Escape returns; again ⌘N opens the form", async () => {
+  listed = [conversation("c1", { cwd: "/home/owner/shop" })];
+  const root = await mount(".conv-row");
+  root.querySelector<HTMLButtonElement>(".conv-row")!.click();
+  await until(() => root.querySelector(".conversation-pane"));
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  expect(root.querySelector(".start-composer .chip")!.textContent).toBe("shop");
+  press(field(root), { key: "Escape" });
+  await until(() => root.querySelector(".conversation-pane"));
+
+  press(window, { code: "KeyN", metaKey: true });
+  await until(() => field(root));
+  root.querySelector<HTMLButtonElement>(".chip-model")!.click();
+  (await until(() => [...root.querySelectorAll<HTMLElement>(".picker-row")].find((r) => r.textContent?.includes("Astra")))).click();
+  await until(() => root.querySelector(".chip-model")!.textContent === "astra");
+  press(window, { code: "KeyN", metaKey: true });
+  const form = await until(() => root.querySelector<HTMLElement>(".create"));
+  expect(form.querySelector<HTMLInputElement>("#create-cwd")!.value).toBe("/home/owner/shop");
+  click(form, "Cancel");
+  type(root, "Hello");
+  await send(root);
+  await until(() => create.mock.calls.length);
+  expect(create.mock.calls[0][2]).toEqual({ name: "Hello", cwd: "/home/owner/shop", provider: "openai-codex", model: "astra" });
+});
+
+test("an owner with conversations gets the last three of his own, not the phrases; the draft survives a reload", async () => {
+  listed = [
+    conversation("old", { last_activity_at: "2026-12-01T10:00:00Z" }), conversation("b", { last_activity_at: "2026-12-19T10:00:00Z" }),
+    conversation("a", { last_activity_at: "2026-12-21T10:00:00Z" }), conversation("c", { last_activity_at: "2026-12-18T10:00:00Z" }),
+    conversation("slack", { origin: "slack", last_activity_at: "2026-12-22T10:00:00Z" }), conversation("bg", { background: true, last_activity_at: "2026-12-22T10:00:00Z" }),
+  ];
+  let root = await mount();
+  expect([...root.querySelectorAll(".start-recent .start-row span")].map((e) => e.textContent)).toEqual(["My a", "My b", "My c"]);
+  expect(root.textContent).not.toContain("call the dentist");
+  type(root, "half a thought");
+  dispose!();
+  document.body.innerHTML = "";
+  vi.resetModules();
+  root = await mount();
+  expect(field(root).value).toBe("half a thought");
+});
+
+test("titleOf: the first sentence, cut at a word, unlike the taken names", () => {
+  expect(titleOf("What can you do for me, and what should I try first?", new Set())).toBe("What can you do for me, and what should I try first?");
+  expect(titleOf("\n  Fix\tthe v2.4 build. Then test.", new Set())).toBe("Fix the v2.4 build");
+  const long = titleOf("one two three four five six seven eight nine ten eleven twelve thirteen", new Set());
+  expect(long).toBe("one two three four five six seven eight nine ten eleven…");
+  expect(titleOf("Hello", new Set(["Hello", "Hello 2"]))).toBe("Hello 3");
+  expect(titleOf("...", new Set())).toBe("New conversation");
+});

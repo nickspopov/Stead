@@ -146,6 +146,8 @@ test("⌘1–⌘4 switch pages; ⌘, ⌘N ⌘⌥S ⌘I ⌘K act; no nav leads to
   await until(() => !document.querySelector(".agent-sheet"));
 
   key("KeyN");
+  await until(() => root.querySelector(".start") && current() === "Conversations");
+  key("KeyN");
   await until(() => document.querySelector(".sheet.create"));
   const { createOpen } = await import("../src/shell/state");
   createOpen.value = false;

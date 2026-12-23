@@ -1,22 +1,19 @@
 // Main column: the conversation page, the Now and Memory pages, and the
-// empty states (spec §3.7): rest, first run, no home / daemon not running.
+// empty states (spec §3.7): the start screen (src/start), no home / daemon not running.
 import type { ComponentChildren } from "preact";
 import type { HomeState } from "../bridge/types";
 import { useEffect } from "preact/hooks";
 import { ConversationPane } from "../conversation/pane";
-import { attention } from "../state/attention";
 import { prefs } from "../state/prefs";
-import { activeProfileId, activeStore, connection, home, profiles, type ProfileStore } from "../state/profile";
+import { activeStore, home } from "../state/profile";
 import { Button, IconButton } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
-import { attachHome, chooseHome, conversationTitle, info, knownHomes, listKey, listsLoaded, loadHome, loadKnownHomes, runningTitles, selectConversation, shownConversation } from "./data";
+import { attachHome, chooseHome, knownHomes, listKey, listsLoaded, loadHome, loadKnownHomes, shownConversation } from "./data";
 import { toggleSidebar } from "./keys";
-import { openResident } from "../resident/open";
+import { Start } from "../start";
 import { PhoneBack } from "./phone";
 import { slots } from "./slots";
-import { announce, createOpen, section, sections } from "./state";
-import { stateSentence } from "./tile";
-import { hhmm } from "./time";
+import { announce, section, sections } from "./state";
 
 /** A page without a conversation: the bar (drag region, sidebar button, title) over a body. */
 function Page({ title, children }: { title?: string; children: ComponentChildren }) {
@@ -82,52 +79,6 @@ function NoHome() {
   );
 }
 
-const clip = (s: string) => (s.length > 32 ? `${s.slice(0, 31)}…` : s);
-
-/** Rest state (no conversation selected) and first run (no conversations). */
-function Rest({ store }: { store: ProfileStore }) {
-  const list = store.conversations.value;
-  const name = profiles.value.find((p) => p.id === activeProfileId.value)?.name ?? "Stead";
-  const recent = list.filter((c) => c.origin !== "slack").sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""))[0];
-  if (!list.length) {
-    return (
-      <div class="rest">
-        <EmptyState title="What should we work on?" line={`Start a conversation with ${name} for a specific task or project.`}
-          primary={{ label: "New conversation", shortcut: "⌘N", onClick: () => (createOpen.value = true) }} />
-        {info.value?.capabilities?.includes("resident.manage") && (
-          <div class="resident-invite">
-            <h3>One conversation to come back to</h3>
-            <p>Resident keeps one ongoing conversation with {name} across days and projects. You decide when to turn it on.</p>
-            <Button onClick={() => void openResident()}>Explore Resident</Button>
-          </div>
-        )}
-      </div>
-    );
-  }
-  const titles = runningTitles(store);
-  const needYou = list.filter((c) => attention(store.profileId, c.id)).length;
-  const s = stateSentence({ online: connection.value === "connected", running: titles, subagents: slots.counts.subagents?.() ?? 0, needYou: 0 });
-  const last = list.reduce((t, c) => Math.max(t, Date.parse(c.last_activity_at ?? "") || 0), 0);
-  const parts = [s.word === "Idle" && last ? `Idle since ${hhmm(last)}` : s.word + s.rest];
-  if (info.value?.memory_revision) {
-    parts.push(`memory ${info.value.memory_revision.slice(0, 7)}`);
-  }
-  if (needYou) {
-    parts.push(`${needYou} ${needYou === 1 ? "conversation needs" : "conversations need"} you`);
-  }
-  return (
-    <div class="rest">
-      <EmptyState
-        title={name}
-        state={titles.length ? "running" : "idle"}
-        line={parts.join(" · ")}
-        primary={recent ? { label: `Continue "${clip(conversationTitle(recent))}"`, onClick: () => selectConversation(recent.id) } : undefined}
-        suggestions={[{ label: "New conversation", shortcut: "⌘N", onClick: () => (createOpen.value = true) }]}
-      />
-    </div>
-  );
-}
-
 export function Detail() {
   const state = home.value;
   if (state && (!state.home || state.error)) {
@@ -144,5 +95,5 @@ export function Detail() {
   if (conversation) {
     return <ConversationPane key={`${store.profileId}/${conversation.id}`} store={store} conversation={conversation} />;
   }
-  return <Page>{listsLoaded.value.includes(listKey(store)) && <Rest store={store} />}</Page>;
+  return <Page>{listsLoaded.value.includes(listKey(store)) && <Start key={`${store.generation}/${store.profileId}`} store={store} />}</Page>;
 }

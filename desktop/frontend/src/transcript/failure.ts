@@ -9,20 +9,24 @@ const signIn: Record<string, { account: string; command: string }> = {
   agy: { account: "the agy CLI", command: "agy (it asks you to sign in)" },
 };
 
-function signInText(provider: string): string {
+function signInText(provider: string, here: boolean): string {
   const known = signIn[provider];
   if (!known) {
     return `The provider${provider && ` ${provider}`} did not accept Stead's sign-in or API key. Check it, then send your message again.`;
   }
+  const what = `Stead could not use the sign-in to ${known.account}: it is missing, expired or revoked, or there was no connection to renew it.`;
+  if (here) {
+    return `${what} Sign in again, then send your message again.`;
+  }
   const where = known.command.startsWith("stead ") ? " (if the command is not found: ~/.local/bin/stead)" : "";
-  return `Stead could not use the sign-in to ${known.account}: it is missing, expired or revoked, or there was no connection to renew it. If the computer is online, run this there in a terminal: ${known.command}${where}. Then send your message again.`;
+  return `${what} If the computer is online, run this there in a terminal: ${known.command}${where}. Then send your message again.`;
 }
 
-/** failureText is the sentence of a Failure label, "" for a label that has none. model is provider/model. */
-export function failureText(label: string | undefined, model = ""): string {
+/** failureText is the sentence of a Failure label, "" for a label that has none. model is provider/model; signInHere: a button to sign in is below. */
+export function failureText(label: string | undefined, model = "", signInHere = false): string {
   switch (label) {
     case "model/sign-in":
-      return signInText(model.split("/")[0]);
+      return signInText(model.split("/")[0], signInHere);
     case "model/limit":
       return "The provider refused the request: too many requests, or the usage limit of your plan is reached. Try again later or choose another model.";
     case "model/provider":

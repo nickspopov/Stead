@@ -4,6 +4,8 @@ import { mkdtemp, rm, chmod, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { withAuthFile } from "../auth.mjs";
 import { loginEvents, parseLoginArgs } from "../login.mjs";
@@ -107,6 +109,14 @@ test("the end of the input, a cancel, the time limit, a missing browser and bad 
   await assert.rejects(readFile(path), { code: "ENOENT" });
   await chmod(join(path, ".."), 0o755);
   assert.deepEqual((await run(path)).events, [{ event: "failed", reason: "storage" }]);
+});
+
+test("the program prints only events and ends with its outcome", async (t) => {
+  const path = await fixture(t, older);
+  // A stored login ends it before any browser or network.
+  const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../login.mjs", import.meta.url)),
+    "--provider", "anthropic", "--auth-file", path, "--events"], { encoding: "utf8", timeout: 20_000 });
+  assert.deepEqual([status, stdout, stderr], [1, '{"event":"failed","reason":"exists"}\n', ""]);
 });
 
 test("--replace belongs to --events", () => {

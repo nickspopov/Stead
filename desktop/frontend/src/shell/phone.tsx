@@ -13,7 +13,7 @@ import { activeStore } from "../state/profile";
 import { IconButton } from "../ui/Button";
 import { newAgentOpen } from "./agents";
 import { shownConversation } from "./data";
-import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen } from "./state";
+import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen, startOpen } from "./state";
 
 /** Overlays over any screen, topmost first: Back dismisses the first one open. */
 const overlays: { open: () => boolean; close: () => void }[] = [
@@ -43,6 +43,8 @@ export const phoneDepth = computed(() => {
     depth += 1;
   } else if (shownConversation(store)) {
     depth += 1 + store.childPath.value.length + panelStack.value.length;
+  } else if (startOpen.value) {
+    depth += 1;
   }
   return depth;
 });
@@ -66,6 +68,7 @@ export function phoneBack(): void {
   } else {
     section.value = "conversations";
     store.selected.value = "";
+    startOpen.value = false;
   }
 }
 

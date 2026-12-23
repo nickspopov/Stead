@@ -2,7 +2,7 @@
 // (src/main.tsx) fills them. An empty slot renders nothing.
 
 import type { ComponentType } from "preact";
-import type { Conversation } from "../bridge/types";
+import type { Conversation, RunState } from "../bridge/types";
 import type { ProfileStore } from "../state/profile";
 
 export interface ConversationProps {
@@ -28,6 +28,17 @@ export interface Slots {
   /** Replaces the home chooser under Settings, Connection (the web page's sign-out). */
   connection?: ComponentType;
   notifications?: ComponentType;
+  /** Signing in to a model provider; the desktop app only. */
+  signIn?: {
+    /** The provider the active agent's model needs a sign-in to, "" for none, undefined while unknown. */
+    needed: () => string | undefined;
+    refresh: () => void;
+    can: (provider: string) => boolean;
+    Connect: ComponentType;
+    Line: ComponentType<{ provider: string; since?: string }>;
+    AfterRun: ComponentType<{ provider: string; run: RunState }>;
+    Accounts: ComponentType;
+  };
   /** Voice controls beside Send and the floating voice panel; available in desktop and web. */
   voice?: { controls: ComponentType<ConversationProps>; panel: ComponentType; end: () => Promise<void> | undefined };
   /** Always-mounted overlays (stop and cancel sheets). */

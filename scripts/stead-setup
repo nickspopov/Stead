@@ -375,11 +375,11 @@ def login(root, release, tty):
     provider = config.get("provider")
     if provider not in LOGINS or stored.get(LOGINS[provider]):
         return None
-    later = ("Your agent cannot answer before you sign in. Run one of these:\n"
+    later = ("Your agent cannot answer before you sign in. Do that in the Stead app, or run one of these:\n"
              f"  Claude   {stead_command()} auth login --provider anthropic\n"
              f"  ChatGPT  {stead_command()} auth login --provider codex && {stead_command()} model set openai-codex/{MODELS['openai-codex']}")
     if provider != "anthropic":
-        later = f"Your agent cannot answer before you sign in: {stead_command()} auth login --provider {LOGINS[provider]}"
+        later = f"Your agent cannot answer before you sign in. Do that in the Stead app, or run: {stead_command()} auth login --provider {LOGINS[provider]}"
     if tty is None:
         return later
     reader, writer = tty

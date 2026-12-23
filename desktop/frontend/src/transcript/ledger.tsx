@@ -6,6 +6,8 @@ import { Fragment, type JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { RunState } from "../bridge/types";
 import { openPanel } from "../panel/state";
+import { slots } from "../shell/slots";
+import { profileStore } from "../state/profile";
 import { Avatar, Button, Icon, IconButton, formatDuration } from "../ui";
 import { bashDone, Body, firstLine, noticeText, type Row, type RowContext } from "./body";
 import { failureText } from "./failure";
@@ -180,13 +182,22 @@ export function Rail({ block, ctx, durations, allRuns }: { block: Extract<Block,
   );
 }
 
+/** signInFor is the provider that a run failed to sign in to, when this page can start the login and no later run followed. */
+function signInFor(run: RunState, ctx: RowContext): string {
+  const provider = run.failed_model?.split("/")[0] ?? "";
+  const last = profileStore(ctx.profileId).conversations.value.find((c) => c.id === ctx.conversationId)?.last_run;
+  return run.failure === "model/sign-in" && slots.signIn?.can(provider) && (!last || last.id === run.id) ? provider : "";
+}
+
 /** RunEnd is the alert after a run that did not complete (spec §5.1 Alert). */
 export function RunEnd({ run, ctx }: { run: RunState; ctx: RowContext }) {
+  const provider = signInFor(run, ctx);
+  const AfterRun = slots.signIn?.AfterRun;
   const details = () => openPanel({ kind: "run", conversationId: ctx.conversationId, runId: run.id });
   const at = run.finished_at ? ` · ${hhmm(run.finished_at)}` : "";
   const [tone, head, detail] =
     run.status === "failed"
-      ? ["err", "Run failed", failureText(run.failure, run.failed_model) || `The run ended with an error${at}.`]
+      ? ["err", "Run failed", failureText(run.failure, run.failed_model, !!provider) || `The run ended with an error${at}.`]
       : run.status === "interrupted"
         ? ["warn", "Interrupted by daemon restart", `Effects may already have occurred${at}.`]
         : ["neutral", "Stopped", `The run was cancelled${at}.`];
@@ -198,6 +209,11 @@ export function RunEnd({ run, ctx }: { run: RunState; ctx: RowContext }) {
         Details
       </Button>
       <p>{detail}</p>
+      {provider && AfterRun && (
+        <div class="errc-act">
+          <AfterRun provider={provider} run={run} />
+        </div>
+      )}
     </div>
   );
 }

@@ -36,6 +36,8 @@ export interface PickerProps {
    * elsewhere (another surface, a newer picker): the parent must not take it back.
    */
   onClose: (refocus: boolean) => void;
+  /** onChoose takes the choice instead of the conversation, for one that does not exist yet; conversationID is "". */
+  onChoose?: (selection: ModelSelection) => void;
 }
 
 const same = (a: ModelSelection, m: CatalogModel) => a.provider === m.provider && a.model === m.id;
@@ -284,6 +286,11 @@ export function Picker(props: PickerProps) {
       }
       return;
     }
+    if (props.onChoose) {
+      props.onChoose({ provider: model.provider, model: model.id, thinking: decided.thinking });
+      finish();
+      return;
+    }
     if (!live && same(current, model) && (decided.thinking === "" || decided.thinking === currentEffort)) {
       finish(); // nothing changes, and no earlier change is unresolved
       return;
@@ -461,7 +468,7 @@ export function Picker(props: PickerProps) {
           {message}
         </p>
       )}
-      <p class="picker-footer">{footer}</p>
+      {!props.onChoose && <p class="picker-footer">{footer}</p>}
     </div>
   );
 }

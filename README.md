@@ -40,8 +40,8 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 
 ### First steps
 
-1. Open Stead from `~/Applications` (the installer does it the first time), choose **New conversation**, leave both fields empty and choose **Create**. The working directory is where the agent starts.
-2. Write what you want in your own words. Some first messages:
+1. Open Stead from `~/Applications` (the installer does it the first time). If you have not signed in yet, choose Claude or ChatGPT under **Connect a model** and finish in your browser.
+2. Write what you want in your own words and send it; that starts a conversation. Below the text you can choose another folder for the agent to start in, or another model. Some first messages:
    - *What can you do for me, and what should I try first?*
    - *Remember that I like short answers.*
    - *Look through my Downloads folder and suggest how to tidy it, but do not move anything yet.*
@@ -50,7 +50,7 @@ The command installs Stead for the current user, starts it, asks you to sign in 
 
 Use one conversation per task; all of them share the agent's memory. A *Resident* is optional: one long conversation that you come back to for everything.
 
-If a message ends with **Run failed**, the line below it says why if Stead knows, for example that you have to sign in again and how. `stead status` shows whether Stead runs, `stead logs` what the service wrote. If your terminal does not find `stead`, use `~/.local/bin/stead`.
+If a message ends with **Run failed**, the line below it says why if Stead knows, for example that you have to sign in again; the app then has a button for it. **Settings**, **Model accounts** changes the account. All agents on the Mac share these sign-ins, and you can sign in only in the app on the Mac or with `stead auth login` in a terminal, not from the web page. `stead status` shows whether Stead runs, `stead logs` what the service wrote. If your terminal does not find `stead`, use `~/.local/bin/stead`.
 
 To pause Stead, run `stead host stop`: it stays off, also after a login, until `stead host start`. Closing the app does not stop the agent.
 

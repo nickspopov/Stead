@@ -43,6 +43,8 @@ export interface Scenario {
   capabilities?: string[];
   /** The Resident behind the Resident bindings; absent = the bindings are not installed. */
   resident?: ResidentFixture;
+  /** Providers with a stored sign-in; absent = both. */
+  signedIn?: string[];
   /** after runs once the preview is ready (e.g. drop the connection). */
   after?(): void;
 }
@@ -219,7 +221,25 @@ function reconnectScenario(): Scenario {
 }
 
 function firstRunScenario(): Scenario {
-  return { daemon: new Daemon(), selected: "", interval: 0, tick: () => {}, work: [] };
+  return { daemon: new Daemon(), selected: "", interval: 0, tick: () => {}, work: [], capabilities: ["resident.manage"] };
+}
+
+/** signin: a new agent whose model has no sign-in yet. */
+function signInScenario(): Scenario {
+  return { ...firstRunScenario(), signedIn: [] };
+}
+
+/** signin-failed: the last run failed because the stored sign-in expired. */
+function signInFailedScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-expired";
+  const data = d.addConversation(conversation(id, "Tidy the Downloads folder", { last_activity_at: minutes(1), last_run: { id: "r-expired", status: "failed" } }), [
+    { id: "r-first", status: "completed", rows: [{ t: "owner", text: "Look through my Downloads folder and suggest how to tidy it. Do not move anything yet." }, { t: "assistant", text: "Most of it is old installers and screenshots. I would sort it into three folders and delete nothing." }] },
+    { id: "r-expired", status: "failed", rows: [{ t: "owner", text: "Good, do that." }] },
+  ], Date.now() - 120_000);
+  Object.assign(data.runs[1], { failure: "model/sign-in", failed_model: "anthropic/claude-opus-5-5", finished_at: minutes(0) });
+  sidebar(d);
+  return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [] };
 }
 
 /** no-home: first launch, nothing remembered; the launcher offers the homes it found. */
@@ -513,6 +533,8 @@ export const scenarios: Record<string, () => Scenario> = {
   "panel-subagent": panelScenario,
   reconnect: reconnectScenario,
   "first-run": firstRunScenario,
+  signin: signInScenario,
+  "signin-failed": signInFailedScenario,
   "no-home": noHomeScenario,
   "long-content": longContentScenario,
   resources: resourcesScenario,

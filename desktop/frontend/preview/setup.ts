@@ -7,6 +7,7 @@ import { hostResources, phases, type Phase } from "./host";
 import { memoryHistory, memoryVersion } from "./memory-history";
 import { residentBindings } from "./resident";
 import { jobs, scenarios } from "./scenarios";
+import { signInFixture } from "./signin";
 
 export const params = new URLSearchParams(location.search);
 const name = params.get("scenario") ?? "long-run";
@@ -54,7 +55,7 @@ const now = Date.now() * 1e6;
 const receipt = (requestID: string, conversationID: string, type: string) => ({ request_id: requestID, command_id: "cmd-" + requestID.slice(-6), type, conversation_id: conversationID, status: "accepted" as const });
 
 /** agents is the profile list: a host root's (scenario.profiles) or the single home's default. */
-const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead" }];
+const agents: Profile[] = scenario.profiles ?? [{ id: profileId, name: "Stead", model: "anthropic/claude-opus-5-5" }];
 /** attached is the home of the window; "" while a no-home scenario waits for a pick from scenario.known. */
 let attached = scenario.known ? "" : "/home/owner/.stead";
 const homeState = () =>
@@ -78,9 +79,17 @@ const available = (id: string) => {
   }
 };
 
+/** ?signin=anthropic|openai-codex starts that login at once. */
+export const signIn = signInFixture(scenario.signedIn ?? ["anthropic", "openai-codex"], (id, model) => (agent(id).model = model));
+const begun = params.get("signin");
+if (begun) {
+  signIn.start(begun);
+}
+
 let notify = false;
 let previews = true;
 install(daemon, {
+  ...signIn.bindings,
   VoiceSettings: () => ({ configured: false, voices: [], voice: "" }),
   NotificationStatus: () => ({ enabled: notify, status: notify ? "authorized" : "off", previews }),
   SetNotifications: (enabled: boolean) => ({ enabled: (notify = enabled), status: enabled ? "authorized" : "off", previews }),

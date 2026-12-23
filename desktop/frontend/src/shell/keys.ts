@@ -11,10 +11,10 @@ import { activeProfileId, activeStore, profiles } from "../state/profile";
 import { toggleResidentView } from "../transcript/resident-mode";
 import { voice } from "../voice/controller";
 import { previousProfile } from "./agents";
-import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation, switchProfile } from "./data";
+import { info, isArchive, previousConversation, selectConversation, selectedRoot, shownConversation, startConversation, switchProfile } from "./data";
 import { groupConversations, pinnable, togglePinned } from "./sidebar";
 import { workingIn } from "./slots";
-import { agentOpen, announce, createOpen, mutationBlock, section, sections } from "./state";
+import { agentOpen, announce, mutationBlock, section, sections } from "./state";
 
 /** togglePanel closes the side panel, or opens it on the conversation's last object, else its details. An archive has no panel. */
 export function togglePanel(): void {
@@ -164,7 +164,7 @@ function globalAction(e: KeyboardEvent): (() => void) | null {
     case e.code === "Comma" && plain:
       return () => (agentOpen.value = true);
     case e.code === "KeyN" && plain:
-      return () => (createOpen.value = true);
+      return startConversation;
     case e.code === "KeyL" && plain:
       return focusComposer;
     case e.code === "KeyI" && plain:

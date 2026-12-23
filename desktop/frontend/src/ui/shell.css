@@ -91,7 +91,6 @@
 .shell[data-sidebar="hidden"] .main-bar{padding-left:calc(var(--s7) + var(--s6))}
 .ctitle{flex:0 1 auto;min-width:3em;font-weight:600}
 .page-body{display:flex;flex-direction:column;min-height:0;overflow:auto}
-.rest{margin:auto}
 /* no home: roots and homes found on this machine, one click each */
 .known-homes{display:flex;flex-direction:column;align-items:center;gap:var(--s2);padding:0 var(--s5) var(--s5)}
 .known-home{max-width:100%}
@@ -193,7 +192,5 @@
 @media (max-width:980px){.outline-trigger span{display:none}}
 :root[data-phone] .outline-trigger{height:var(--touch);min-width:var(--touch);justify-content:center}
 
-.resident-invite{margin:var(--s6) auto;padding:var(--s4);max-width:var(--panel-w);border-top:1px solid var(--line);text-align:center}
-.resident-invite p{margin:var(--s2) 0 var(--s3);color:var(--text-2);line-height:1.55;text-wrap:pretty}
 .resident-alternative{display:flex;align-items:center;gap:var(--s2);justify-content:space-between;margin-top:var(--s4);padding:var(--s2) var(--s3);background:var(--fill-hover);border-radius:var(--r-md);font:var(--t-small);color:var(--text-2)}
 .resident-alternative .btn{flex:none;color:var(--accent)}

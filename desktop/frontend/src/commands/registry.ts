@@ -3,6 +3,7 @@
 
 import { signal } from "@preact/signals";
 import { openPanel } from "../panel/state";
+import { startConversation } from "../shell/data";
 import { createName } from "../shell/sheets";
 import { focusComposer, pinSelected, showResident, switchResidentView, switchToPrevious, togglePanel, toggleSidebar } from "../shell/keys";
 import { announce, createOpen, section } from "../shell/state";
@@ -30,8 +31,12 @@ export function registerCommands(): () => void {
       capability: "conversation.create",
       shortcut: "⌘N",
       run: (args) => {
-        createName.value = args;
-        createOpen.value = true;
+        if (args) {
+          createName.value = args;
+          createOpen.value = true;
+        } else {
+          startConversation();
+        }
       },
     }),
     register({

@@ -12,6 +12,12 @@ test.each([
   expect(text).toContain(`terminal: ${command}`);
 });
 
+test("with a button to sign in below, the sentence names no command", () => {
+  const text = failureText("model/sign-in", "anthropic/claude-opus-5-6", true);
+  expect(text).toContain("Sign in again, then send your message again.");
+  expect(text).not.toContain("stead auth");
+});
+
 test("other labels: a sentence when there is one, nothing for an unknown label", () => {
   expect(failureText("model/sign-in", "kimi-coding/k3")).toContain("kimi-coding");
   expect(failureText("model/sign-in")).toContain("The provider did not accept");

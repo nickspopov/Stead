@@ -21,6 +21,7 @@ import { reading, readingKey } from "../transcript/reading";
 import { chatStore, leaveChatJumps } from "../transcript/resident-chat";
 import { Icon, IconButton, Tooltip } from "../ui";
 import "../ui/composer.css";
+import { firstMessage } from "./first";
 import { ContextGauge } from "./gauge";
 import { insertNewline, keyAction, periodShortcut, textAttributes } from "./keys";
 import { LiveLine, runActive } from "./live";
@@ -314,6 +315,17 @@ export function Composer(props: ComposerProps) {
     follow();
     track(receipts.send(c, id, mode, submit, undefined, props.allowEmpty, epoch, quotes));
   };
+
+  const first = firstMessage.value;
+  useEffect(() => {
+    if (!first || first.profileId !== profileId || first.conversationId !== id) {
+      return;
+    }
+    firstMessage.value = null;
+    setText(first.text);
+    pasted.current = true; // a message, also when it starts with a slash
+    sendMode("follow_up");
+  }, [first]);
 
   const choose = (item: SlashCommand) => {
     const typed = query(area.current!.value);
