@@ -38,13 +38,13 @@ export function GoalLine({ store, conversation }: { store: ProfileStore; convers
   return (
     <>
       {edit && edit.from.id !== goal?.id && (
-        <div class="goal paused" role="status" data-probe="goal-lost-edit">
+        <div class="goal paused lost" role="status" data-probe="goal-lost-edit">
           <p class="goal-main">
             <Icon name="flag" size={14} />
             <b>The goal you edited is gone</b>
             <span class="goal-text">{edit.text}</span>
           </p>
-          <Button size="sm" variant="ghost" class="goal-resume" onClick={() => void navigator.clipboard.writeText(edit.text).then(() => announce("Text copied"))}>Copy text</Button>
+          <Button size="sm" variant="ghost" class="goal-resume" onClick={() => void navigator.clipboard?.writeText(edit.text).then(() => announce("Text copied"))}>Copy text</Button>
           <IconButton icon="x" dense label="Discard the text" onClick={() => setGoalEdit(key, null)} />
         </div>
       )}

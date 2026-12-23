@@ -615,7 +615,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if goalID != "" && goalID != countedGoal {
 			countedGoal = goalID
-			if err = e.countGoalTurn(ctx, id, goalID); err != nil {
+			if err = e.countGoalTurn(context.WithoutCancel(ctx), id, goalID); err != nil {
 				return "", started, err
 			}
 		}

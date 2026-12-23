@@ -9,6 +9,10 @@ p.goal-main{margin:0}
 .goal.paused .goal-main>.icon,.goal.idle .goal-main>.icon,.goal.paused b,.goal.idle b{color:var(--warn)}
 .goal.reached .goal-main>.icon,.goal.reached b{color:var(--ok)}
 .goal-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* The whole text can be read and selected: a page over plain http has no clipboard. */
+.goal.lost{height:auto;min-height:calc(var(--s6) + var(--s1))}
+.goal.lost .goal-main{flex-wrap:wrap;height:auto;padding-block:var(--s2)}
+.goal.lost .goal-text{flex-basis:100%;max-height:6lh;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .goal-meta{flex:none;color:var(--text-3)}
 .goal .goal-resume,.goal .goal-resume:hover:not(:disabled){color:var(--accent)}
 @container (max-width: 520px){.goal-meta{display:none}}
@@ -26,6 +30,6 @@ p.goal-main{margin:0}
 .goal-ask p{margin:0}
 .goal-old{max-height:6lh;overflow-y:auto;padding-left:var(--s2);border-left:var(--s0) solid var(--accent);color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .goal-mark{display:inline-flex;align-items:center;align-self:flex-start;height:1lh;gap:var(--s1);margin-right:var(--s1);color:var(--accent)}
-.shell[data-phone] .goal{height:var(--touch)}
+.shell[data-phone] .goal:not(.lost){height:var(--touch)}
 .shell[data-phone] .goal .ib,.shell[data-phone] .goal .btn{min-width:var(--touch);height:var(--touch)}
 .shell[data-phone] .goal-acts .btn{height:var(--row-lg)}
