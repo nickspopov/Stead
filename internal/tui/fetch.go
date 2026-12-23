@@ -280,7 +280,13 @@ func (m *Model) submitCmd(p *pending) tea.Cmd {
 			receipt, err = client.CreateConversation(ctx, p2.requestID, localapi.CreateConversationPayload{Name: p2.text, CWD: p2.cwd,
 				Provider: p2.model.Provider, Model: p2.model.Model, Thinking: p2.model.Thinking})
 		case localapi.CommandInputSubmit:
+			if p2.goal {
+				receipt, err = client.SubmitGoal(ctx, p2.requestID, p2.conversation, p2.text, p2.mode, 0, "")
+				break
+			}
 			receipt, err = client.Submit(ctx, p2.requestID, p2.conversation, p2.text, p2.mode)
+		case localapi.CommandGoalPause, localapi.CommandGoalResume, localapi.CommandGoalClear:
+			receipt, err = client.GoalCommand(ctx, p2.requestID, p2.kind, p2.conversation, p2.goalID)
 		case localapi.CommandConversationStop:
 			receipt, err = client.Stop(ctx, p2.requestID, p2.conversation, p2.runID)
 		case localapi.CommandModelSet:

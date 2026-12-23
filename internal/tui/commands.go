@@ -116,10 +116,14 @@ func (m *Model) reject(p *pending, why string) {
 	if p.kind != localapi.CommandInputSubmit {
 		return
 	}
+	text := p.text
+	if p.goal {
+		text = "/goal " + text
+	}
 	if current := m.composer.Value(); current != "" {
-		m.composer.SetValue(p.text + "\n" + current)
+		m.composer.SetValue(text + "\n" + current)
 	} else {
-		m.composer.SetValue(p.text)
+		m.composer.SetValue(text)
 	}
 	m.status += " Text restored to the input."
 }
@@ -155,6 +159,10 @@ func (m *Model) afterAccepted(p *pending) tea.Cmd {
 		}
 		m.status += "."
 		return tea.Batch(m.fetch(keySnapshot), m.fetch(keyConvs), m.fetch(keyWork))
+	case localapi.CommandGoalPause, localapi.CommandGoalResume, localapi.CommandGoalClear:
+		m.drop(p.requestID)
+		m.status = map[string]string{localapi.CommandGoalPause: "Goal paused.", localapi.CommandGoalResume: "Goal resumed.", localapi.CommandGoalClear: "Goal cleared."}[p.kind]
+		return tea.Batch(m.fetch(keySnapshot), m.fetch(keyConvs))
 	case localapi.CommandModelSet:
 		m.drop(p.requestID)
 		m.status = "Model set to " + modelText(p.model) + "; applies from the next run."
@@ -164,6 +172,9 @@ func (m *Model) afterAccepted(p *pending) tea.Cmd {
 		m.status = "Accepted: the agent will read this at the next safe point."
 	} else {
 		m.status = "Queued."
+	}
+	if p.goal {
+		m.status = "Goal set; the agent keeps working until it is reached. " + m.status
 	}
 	return m.fetch(keySnapshot)
 }

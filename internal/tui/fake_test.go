@@ -57,6 +57,7 @@ type fakeClient struct {
 
 	calls   map[string]int
 	submits []submitCall
+	goals   []string
 	stops   []submitCall
 	creates []localapi.CreateConversationPayload
 	models  []localapi.ModelSelection
@@ -197,6 +198,16 @@ func (f *fakeClient) Submit(_ context.Context, requestID, conv, text, mode strin
 	f.lookup[requestID] = r // the daemon bound this request ID
 	f.mu.Unlock()
 	return r, nil
+}
+
+func (f *fakeClient) SubmitGoal(ctx context.Context, requestID, conv, text, mode string, _ int64, replaces string) (localapi.Receipt, error) {
+	f.goals = append(f.goals, "set "+text+replaces)
+	return f.Submit(ctx, requestID, conv, text, mode)
+}
+
+func (f *fakeClient) GoalCommand(_ context.Context, requestID, kind, conv, goal string) (localapi.Receipt, error) {
+	f.goals = append(f.goals, kind+" "+goal)
+	return localapi.Receipt{RequestID: requestID, Type: kind, ConversationID: conv, Status: localapi.ReceiptSettled}, f.commandErr
 }
 
 func (f *fakeClient) Stop(_ context.Context, requestID, conv, run string) (localapi.Receipt, error) {

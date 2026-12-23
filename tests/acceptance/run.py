@@ -1055,6 +1055,19 @@ assert first['id'] == again['id'] and again['existing']"""
         wrong = stead("ask", "--conversation", conversation, "--cwd", str(self.root), json.dumps({"mode": "echo"}))
         self.assertEqual(wrong.returncode, 1)
         self.assertIn("works in", wrong.stderr)
+        # /goal goes through the daemon as a goal, never as text; its words act on it.
+        goal = stead("ask", "--name", "goal", "--follow", "/goal Ship it\nuntil the tests pass")
+        self.assertEqual(goal.returncode, 0, goal.stdout + goal.stderr)
+        shown = stead("ask", "--name", "goal", "/goal")
+        self.assertIn("the agent waits for you", shown.stdout, shown.stderr)
+        self.assertIn("Ship it\nuntil the tests pass", shown.stdout)
+        second = stead("ask", "--name", "goal", "/goal another")
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("/goal clear", second.stderr)
+        self.assertIn("paused by you", stead("ask", "--name", "goal", "/goal pause").stdout)
+        self.assertEqual(stead("ask", "--name", "goal", "/goal clear").stdout, "goal cleared\n")
+        self.assertIn("No goal here", stead("ask", "--name", "goal", "/goal").stdout)
+        self.assertEqual(stead("ask", "/goal").returncode, 2)
         # --stop of background work: an ordinary shell after the turn ended; a persistent one survives.
         code = "bash('sleep 30 # ordinary')\nbash('sleep 31 # persistent', persistent=True)"
         process, log = follow("background", {"mode": "tool", "code": code}, "-v")

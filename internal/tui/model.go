@@ -51,6 +51,8 @@ type pending struct {
 	text         string
 	mode         string
 	runID        string
+	goal         bool                    // input.submit: text is the goal
+	goalID       string                  // goal.*: the goal it is for
 	cwd          string                  // create only
 	model        localapi.ModelSelection // create (optional) and model.set
 	state        string

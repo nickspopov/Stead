@@ -430,6 +430,9 @@ func (m *Model) transcriptLines(w int) (lines []string, start, end int) {
 
 func pendingText(p *pending) string {
 	text := strings.Join(strings.Fields(p.text), " ")
+	if p.goal {
+		text = "goal: " + text
+	}
 	switch p.state {
 	case pendingSending:
 		return "⧗ sending: " + text

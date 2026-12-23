@@ -55,6 +55,7 @@ const (
 
 const askUsage = `Usage: stead ask [--name NAME | --conversation ID] [--cwd DIR] [--follow] [-v] [--json] MESSAGE|-
        stead ask --stop (--name NAME | --conversation ID)
+       stead ask (--name NAME | --conversation ID) "/goal [pause|resume|clear]"
 
 Sends MESSAGE (stdin with -) to a conversation of the running agent over its local socket.
 --name reuses the conversation with that name, else creates it (in --cwd). Without --name or
@@ -62,6 +63,8 @@ Sends MESSAGE (stdin with -) to a conversation of the running agent over its loc
 steered into the running work. Without --follow it prints a receipt and exits 0.
 --follow streams progress until the daemon reports the work of the conversation and all its
 subagents finished; exit 0 DONE, 1 FAILED.
+A MESSAGE that starts with /goal sets the rest as the goal: the agent keeps working until it is
+reached. /goal alone shows the goal of a conversation; /goal pause, resume and clear act on it.
 --stop stops the conversation (run, queued input, ordinary shells) and all its subagents.
 See docs/agent-api.md.`
 
@@ -135,6 +138,16 @@ func askCommand(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	if strings.TrimSpace(text) == "" {
 		return usageError(errors.New("empty message"))
 	}
+	goal, word, isGoal := localclient.ParseGoal(text)
+	if isGoal && goal == "" {
+		if s.name == s.conversation || s.follow {
+			return usageError(errors.New("/goal without a text takes --name or --conversation of an existing conversation and no --follow"))
+		}
+		return goalCommandLine(ctx, *home, s, word, out)
+	}
+	if isGoal {
+		text = goal
+	}
 	if *cwd != "" {
 		if *cwd, err = filepath.Abs(*cwd); err != nil {
 			return err
@@ -143,6 +156,7 @@ func askCommand(ctx context.Context, args []string, stdin io.Reader, out io.Writ
 	ctx, cancel := followContext(ctx)
 	defer cancel()
 	f := &follower{home: *home, view: newView(out, "", s.verbose, s.json)}
+	f.goal = isGoal
 	o, err := f.ask(ctx, s, *cwd, text)
 	switch {
 	case err != nil && !s.follow:
@@ -195,7 +209,19 @@ func (f *follower) ask(ctx context.Context, s streamFlags, cwd, text string) (ou
 	f.view.cursor = newest.NewestID
 	// Steer: a running run reads it at its next tool boundary; with no run it
 	// runs as the next turn, and a Slack root takes it as a follow-up.
-	receipt, err := client.Submit(ctx, f.request, conv.ID, text, localapi.ModeSteer)
+	submit := func() (localapi.Receipt, error) {
+		return client.Submit(ctx, f.request, conv.ID, text, localapi.ModeSteer)
+	}
+	if f.goal {
+		submit = func() (localapi.Receipt, error) {
+			return client.SubmitGoal(ctx, f.request, conv.ID, text, localapi.ModeSteer, 0, "")
+		}
+	}
+	receipt, err := submit()
+	var apiErr *localclient.Error
+	if errors.As(err, &apiErr) && apiErr.Details["reason"] == localapi.ReasonGoalActive {
+		return outcome{}, fmt.Errorf("%w; clear it first: stead ask --conversation %s \"/goal clear\"", err, conv.ID)
+	}
 	if err != nil {
 		return outcome{}, fmt.Errorf("submit (request %s): %w", f.request, err)
 	}
@@ -210,6 +236,58 @@ func (f *follower) ask(ctx context.Context, s streamFlags, cwd, text string) (ou
 	return f.follow(ctx)
 }
 
+// goalCommandLine shows the goal of an existing conversation, or acts on it.
+func goalCommandLine(ctx context.Context, home string, s streamFlags, word localclient.GoalWord, out io.Writer) error {
+	client, _, err := profileAPI(ctx, home)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	id, err := existingConversation(ctx, client, s)
+	if err != nil {
+		return err
+	}
+	snapshot, err := client.Snapshot(ctx, id, 1)
+	if err != nil {
+		return err
+	}
+	if goal := snapshot.Conversation.Goal; word != localclient.GoalShow {
+		if goal == nil || goal.State == localapi.GoalReached {
+			return fmt.Errorf("there is no goal to %s in this conversation", word)
+		}
+		if _, err = client.GoalCommand(ctx, requestID("goal"), word.Command(), id, goal.ID); err != nil {
+			return err
+		}
+		if snapshot, err = client.Snapshot(ctx, id, 1); err != nil {
+			return err
+		}
+	}
+	goal := snapshot.Conversation.Goal
+	if s.json {
+		return json.NewEncoder(out).Encode(struct {
+			ConversationID string         `json:"conversation_id"`
+			Goal           *localapi.Goal `json:"goal"`
+		}{id, goal})
+	}
+	if word == localclient.GoalClear {
+		_, err = fmt.Fprintln(out, "goal cleared")
+	} else {
+		_, err = fmt.Fprintln(out, localclient.DescribeGoal(goal))
+	}
+	return err
+}
+
+func existingConversation(ctx context.Context, client *localclient.Client, s streamFlags) (string, error) {
+	if s.conversation != "" {
+		return s.conversation, nil
+	}
+	found, ok, err := conversationByName(ctx, client, s.name)
+	if err == nil && !ok {
+		err = fmt.Errorf("no conversation named %q", s.name)
+	}
+	return found.ID, err
+}
+
 // stopCommand stops the conversation's unfinished work and that of its
 // subagents at any depth in one daemon operation (conversation.stop with
 // scope subtree). A settled task is left unchanged: "nothing to stop".
@@ -220,16 +298,9 @@ func stopCommand(ctx context.Context, home string, s streamFlags, out io.Writer)
 		return err
 	}
 	defer client.Close()
-	conv := s.conversation
-	if conv == "" {
-		found, ok, err := conversationByName(ctx, client, s.name)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("no conversation named %q", s.name)
-		}
-		conv = found.ID
+	conv, err := existingConversation(ctx, client, s)
+	if err != nil {
+		return err
 	}
 	receipt, err := client.StopSubtree(ctx, requestID("stop"), conv)
 	var apiErr *localclient.Error
@@ -404,6 +475,7 @@ type follower struct {
 	children map[string]string // child id -> last printed phase
 	shells   map[string]bool   // shell id -> running
 	state    string
+	goal     bool // the message sets the goal of the conversation
 }
 
 // follow streams until the subtree is settled and returns the outcome.

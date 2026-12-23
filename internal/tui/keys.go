@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/localclient"
 )
 
 // loadKeyAliases reads "tui.keyAliases" (key -> command key) from the home's
@@ -382,9 +383,39 @@ func (m *Model) submit(mode string) tea.Cmd {
 		m.status = "Message is too large for the daemon; shorten it."
 		return nil
 	}
+	if goal, word, ok := localclient.ParseGoal(text); ok {
+		return m.goalCommand(goal, word, mode)
+	}
 	m.composer.Reset()
 	m.follow = true
 	return m.send(&pending{kind: localapi.CommandInputSubmit, conversation: m.open, text: text, mode: mode})
+}
+
+// goalCommand is "/goal" in the input. It answers in the status line and is
+// never sent as a message; a goal that is refused stays in the input.
+func (m *Model) goalCommand(goal string, word localclient.GoalWord, mode string) tea.Cmd {
+	c, _ := m.openConv()
+	unfinished := c.Goal != nil && c.Goal.State != localapi.GoalReached
+	switch {
+	case !m.can("goal"):
+		m.status = "This daemon cannot set goals; nothing was sent."
+	case goal != "" && unfinished:
+		m.status = "There is a goal that is not reached; /goal clear first. Nothing was sent. " + line(localclient.DescribeGoal(c.Goal), 200)
+	case goal != "":
+		m.composer.Reset()
+		m.follow = true
+		return m.send(&pending{kind: localapi.CommandInputSubmit, conversation: m.open, text: goal, mode: mode, goal: true})
+	case word == localclient.GoalShow:
+		m.composer.Reset()
+		m.status = line(localclient.DescribeGoal(c.Goal), 400)
+	case !unfinished:
+		m.composer.Reset()
+		m.status = "There is no goal to " + string(word) + " here."
+	default:
+		m.composer.Reset()
+		return m.send(&pending{kind: word.Command(), conversation: m.open, goalID: c.Goal.ID})
+	}
+	return nil
 }
 
 func (m *Model) askStop() tea.Cmd {

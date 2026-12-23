@@ -77,4 +77,6 @@ var helpLines = []string{
 	"Input: Enter sends (steers the run while one is active),",
 	"       Ctrl+F queues it after the current work,",
 	"       Alt+Enter or Ctrl+J inserts a newline, Esc leaves the input.",
+	"       /goal and what must be true sets a goal; /goal shows it,",
+	"       /goal pause, /goal resume and /goal clear act on it.",
 }

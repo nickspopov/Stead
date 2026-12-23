@@ -16,6 +16,8 @@ type Client interface {
 	Snapshot(ctx context.Context, conversation string, limit int) (localapi.Snapshot, error)
 	History(ctx context.Context, conversation string, before int64, limit int) (localapi.HistoryPage, error)
 	Submit(ctx context.Context, requestID, conversation, text, mode string) (localapi.Receipt, error)
+	SubmitGoal(ctx context.Context, requestID, conversation, text, mode string, epoch int64, replaces string) (localapi.Receipt, error)
+	GoalCommand(ctx context.Context, requestID, kind, conversation, goal string) (localapi.Receipt, error)
 	Stop(ctx context.Context, requestID, conversation, expectedRunID string) (localapi.Receipt, error)
 	SetModel(ctx context.Context, requestID, conversation, provider, model, thinking string) (localapi.Receipt, error)
 	Models(ctx context.Context) (localapi.ModelCatalog, error)

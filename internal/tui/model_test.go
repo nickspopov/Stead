@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -857,5 +858,59 @@ func TestHomeNowListsUnsettledSubagents(t *testing.T) {
 	}
 	if strings.Contains(home, "subagent done") {
 		t.Errorf("home lists a completed subagent:\n%s", home)
+	}
+}
+
+// "/goal" acts through the API and is never sent as a message.
+func TestGoalCommand(t *testing.T) {
+	m, f := newTestModel(t)
+	openLocalComposer(t, m)
+	say := func(text string) {
+		t.Helper()
+		m.composer.SetValue(text)
+		press(m, "enter")
+	}
+	say("/goal ship it")
+	if len(f.goals)+len(f.submits) != 0 || !strings.Contains(m.status, "cannot set goals") || m.composer.Value() == "" {
+		t.Fatalf("goals %v submits %v status %q", f.goals, f.submits, m.status)
+	}
+	m.info.Capabilities = append(m.info.Capabilities, "goal")
+	say("/goal")
+	if !strings.Contains(m.status, "No goal here") {
+		t.Fatal(m.status)
+	}
+	say("/goal pause")
+	if !strings.Contains(m.status, "no goal to pause") {
+		t.Fatal(m.status)
+	}
+	say("/goal ship it\nuntil all tests pass")
+	if !slices.Equal(f.goals, []string{"set ship it\nuntil all tests pass"}) || !strings.Contains(m.status, "Goal set") {
+		t.Fatal(f.goals, m.status)
+	}
+	s := f.snapshots[localID]
+	s.Conversation.Goal = &localapi.Goal{ID: "goal-1", Text: "ship it", State: localapi.GoalActive}
+	f.snapshots[localID] = s
+	drive(m, m.fetch(keySnapshot))
+	say("/goal another")
+	if len(f.goals) != 1 || !strings.Contains(m.status, "/goal clear first") || m.composer.Value() != "/goal another" {
+		t.Fatal(f.goals, m.status)
+	}
+	say("/goal")
+	if !strings.Contains(m.status, "working on it") {
+		t.Fatal(m.status)
+	}
+	for _, word := range []string{"pause", "resume", "clear"} {
+		say("/goal " + word)
+	}
+	if !slices.Equal(f.goals[1:], []string{"goal.pause goal-1", "goal.resume goal-1", "goal.clear goal-1"}) || m.status != "Goal cleared." || len(m.pending) != 1 {
+		t.Fatal(f.goals, m.status, len(m.pending))
+	}
+	f.commandErr = &localclient.Error{Status: 409, Code: localapi.CodeConflict, Message: "another goal is already waiting to start here"}
+	s.Conversation.Goal = nil
+	f.snapshots[localID] = s
+	drive(m, m.fetch(keySnapshot))
+	say("/goal later")
+	if m.composer.Value() != "/goal later" {
+		t.Fatalf("a refused goal comes back as it was typed: %q", m.composer.Value())
 	}
 }
