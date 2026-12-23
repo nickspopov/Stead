@@ -228,6 +228,9 @@ export function Composer(props: ComposerProps) {
 
   actions.set(key, {
     refused: (s, goal, error) => {
+      if (!area.current) {
+        return; // a Resident that is Off has no field; the draft waits
+      }
       setText(receipts.draft(c, id));
       setQuoted((n) => n + 1);
       if (goal) {
