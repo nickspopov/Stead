@@ -406,7 +406,7 @@ func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bo
 	if n, err := updated.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status IN ('running','interrupted')`, w.conv); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending',error='' WHERE id=? AND status IN ('running','interrupted')`, w.conv); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
