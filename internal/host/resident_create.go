@@ -83,7 +83,7 @@ func (h *Host) CreateResident(ctx context.Context, req ResidentCreateRequest) (R
 		} else if errors.Is(err, sessions.ErrNameTaken) {
 			err = fmt.Errorf("%w: %v", ErrConflict, err)
 		} else {
-			err = fmt.Errorf("%w: %v", ErrInvalid, err)
+			err = invalidModel(err)
 		}
 		return Receipt{}, h.reject(durable, *r, err)
 	}

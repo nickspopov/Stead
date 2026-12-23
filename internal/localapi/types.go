@@ -211,6 +211,11 @@ type RunState struct {
 	Status         string     `json:"status"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	// Failure is a store Failure label ("model/sign-in") and FailedModel the
+	// provider/model of the last model call; only in transcript run summaries of
+	// failed runs, when recorded.
+	Failure     string `json:"failure,omitempty"`
+	FailedModel string `json:"failed_model,omitempty"`
 }
 
 // Conversation is one row of GET /v1/conversations and the header of a snapshot.

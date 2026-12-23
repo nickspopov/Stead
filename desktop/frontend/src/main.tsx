@@ -4,7 +4,6 @@
 import { installAgent } from "./agent";
 import { installBoard } from "./board";
 import { onUpdate } from "./bridge/events";
-import { unsettled } from "./bridge/types";
 import * as bridge from "./bridge/wails";
 import { registerCommands } from "./commands/registry";
 import { installJobs } from "./jobs";
@@ -27,7 +26,7 @@ import { ResidentChat } from "./transcript/resident";
 import { Transcript } from "./transcript/rows";
 import { installWork } from "./work";
 import { WorkSheets } from "./work/sheets";
-import { workData, workingRootsOf } from "./work/state";
+import { runningSubagents, workingRootsOf } from "./work/state";
 import { activeStore } from "./state/profile";
 import { readLocal } from "./state/storage";
 import { configureTranscriptAPI, transcriptEnvelope } from "./state/transcript";
@@ -87,7 +86,7 @@ export function boot(root: HTMLElement): () => void {
   slots.sections.now = () => <NowPage />;
   slots.overlays = slots.voice ? [WorkSheets, slots.voice.panel] : [WorkSheets];
   slots.counts = {
-    subagents: () => workData(activeStore.value).value.trees.reduce((n, t) => n + t.agents.filter(unsettled).length, 0),
+    subagents: () => runningSubagents(activeStore.value),
     // Conversations that run, have running subagents or shells, or have queued input (spec §3.3 Running + Waiting).
     now: () => {
       const store = activeStore.value;

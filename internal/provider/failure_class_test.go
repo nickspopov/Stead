@@ -55,3 +55,29 @@ func TestRefusalRequiresStructuredFailure(t *testing.T) {
 		t.Fatal("classified an unstructured error as a refusal")
 	}
 }
+
+func TestSignInAndLimitFailures(t *testing.T) {
+	failed := func(detail string) error {
+		return &bridgeFailure{"provider_failed", "Provider request failed or was cancelled (" + detail + ")", ""}
+	}
+	for _, c := range []struct {
+		err           error
+		signIn, limit bool
+		message       string
+	}{
+		{fmt.Errorf("create: %w", &bridgeFailure{"auth_required", "Not signed in.", ""}), true, false, "Not signed in."},
+		{&bridgeFailure{"auth_refresh", "Not renewed.", ""}, true, false, "Not renewed."},
+		{failed("HTTP 401, authentication_error"), true, false, ""},
+		{errors.New("provider failed (claude_cli_logged_out): run claude auth login"), true, false, ""},
+		{failed("HTTP 429, rate_limit_error"), false, true, ""},
+		{failed("HTTP 500, api_error"), false, false, ""},
+		// Only the bridge's own status counts, never upstream or foreign text.
+		{&bridgeFailure{"provider_failed", "Provider request failed or was cancelled (HTTP 400, invalid_request_error)", "HTTP 401"}, false, false, ""},
+		{errors.New("provider failed (provider_failed): text (HTTP 401)"), false, false, ""},
+		{nil, false, false, ""},
+	} {
+		if SignInFailure(c.err) != c.signIn || LimitFailure(c.err) != c.limit || SignInMessage(c.err) != c.message {
+			t.Errorf("%v: sign-in %v, limit %v, message %q", c.err, SignInFailure(c.err), LimitFailure(c.err), SignInMessage(c.err))
+		}
+	}
+}

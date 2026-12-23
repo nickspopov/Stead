@@ -171,6 +171,21 @@ test("run: a first-output timeout is explained without displaying upstream text"
   expect(root.textContent).not.toContain("private error");
 });
 
+test("run: a failed model call counts as one, not as a failed tool", async () => {
+  const runId = "a11ce000000000000000000000000010";
+  const timings = (await app.Timings("default", id, 50)) as { data: { runs: { run_id: string; model_calls: number; tool_calls: number; failed_calls: number }[] } };
+  app.Timings.mockImplementationOnce(() => reply({ runs: [{ ...timings.data.runs.find((r) => r.run_id === runId)!, model_calls: 1, tool_calls: 0, failed_calls: 1 }] }));
+  app.RunEvents.mockImplementationOnce(() => reply({ events: [
+    { kind: "model", detail: "anthropic/m error: private error", status: "error", started_ns: 0, finished_ns: 1 },
+    { kind: "host", detail: "failure: model/sign-in", status: "ok" },
+  ] }));
+  await show({ kind: "run", conversationId: id, runId });
+  const facts = Array.from(root.querySelectorAll("dd")).map((d) => d.textContent);
+  expect(facts[0]).toMatch(/1 call · 1 failed$/);
+  expect(facts[1]).toMatch(/0 calls$/);
+  expect(root.textContent).toContain("stead auth login --provider anthropic");
+});
+
 test("context: one big number, the window bar with its parts, the basis, and the compaction request", async () => {
   await show({ kind: "context", conversationId: id });
   expect(root.querySelector(".pbig")?.textContent).toMatch(/^\S+ of \S+ input · \d+%$/);

@@ -13,6 +13,12 @@ export function Sheet({ title, onClose, children, class: cls }: { title: string;
     (focusables(panel.current!)[1] ?? panel.current!).focus();
     return () => opener?.focus();
   }, []);
+  // A control that is disabled while it has the focus drops it to the page, where neither Esc nor Tab reach the sheet.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) {
+      panel.current!.focus();
+    }
+  });
   useLayoutEffect(() => {
     const scrim = panel.current!.parentElement;
     // A layout cleanup: Preact 11 runs passive cleanups after the node is gone.

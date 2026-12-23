@@ -517,7 +517,7 @@ func (s *server) transcript(ctx context.Context, conv string, messages []store.M
 	}
 	runs := []localapi.RunState{}
 	for _, run := range summaries {
-		state := localapi.RunState{FinalMessageID: run.FinalMessageID, ID: run.ID, Status: run.Status, StartedAt: nsTime(run.StartedNS), FinishedAt: nsTime(run.FinishedNS)}
+		state := localapi.RunState{FinalMessageID: run.FinalMessageID, ID: run.ID, Status: run.Status, StartedAt: nsTime(run.StartedNS), FinishedAt: nsTime(run.FinishedNS), Failure: run.Failure, FailedModel: run.Model}
 		if run.Status == "running" {
 			state.FinishedAt = nil
 		}

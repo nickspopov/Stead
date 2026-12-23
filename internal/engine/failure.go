@@ -32,6 +32,10 @@ func newRunFailure(ctx context.Context, label string, err error) *RunFailure {
 		label = store.FailureModelTimeout
 	case label == store.FailureModelProvider && provider.IsRefusal(err):
 		label = store.FailureModelRefusal
+	case label == store.FailureModelProvider && provider.SignInFailure(err):
+		label = store.FailureModelSignIn
+	case label == store.FailureModelProvider && provider.LimitFailure(err):
+		label = store.FailureModelLimit
 	case label == "":
 		label = store.FailureHostInternal
 	}

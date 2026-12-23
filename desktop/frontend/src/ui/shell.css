@@ -173,10 +173,9 @@
 /* no keyboard hints on a phone */
 :root[data-phone] .palette-foot{display:none}
 :root[data-phone] .pop:focus-visible{box-shadow:var(--shadow-pop)}
-/* sheets: the home path wraps instead of pushing the connection state out; the directory field takes the row */
+/* sheets: the home path wraps instead of pushing the connection state out */
 :root[data-phone] .connection-home{min-width:0;overflow-wrap:anywhere}
 :root[data-phone] .conn{flex:none}
-:root[data-phone] .create .form-row>input{flex:1 1 0;min-width:0}
 
 /* Conversation outline */
 .view-kind{color:var(--text-2);font:var(--t-ui)}

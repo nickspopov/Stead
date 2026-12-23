@@ -85,6 +85,21 @@ func TestProviderFailureRecordsOneSafeEvent(t *testing.T) {
 	}
 }
 
+func TestRefusedSignInIsLabelledAndSummarized(t *testing.T) {
+	ctx := context.Background()
+	e, id := reviewEngine(t, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) {
+		return provider.Result{}, errors.New("provider failed (auth_required): " + upstreamMarker)
+	}))
+	if _, err := e.RespondInput(ctx, id, "input-1", "hello"); err == nil {
+		t.Fatal("failure ignored")
+	}
+	run := requireOneFailure(t, ctx, e, id, store.FailureModelSignIn)
+	summaries, err := e.Store.RunSummaries(ctx, id, []string{run.RunID})
+	if err != nil || len(summaries) != 1 || summaries[0].Failure != store.FailureModelSignIn || strings.Count(summaries[0].Model, "/") != 1 || strings.Contains(summaries[0].Model, " ") {
+		t.Fatalf("summary %+v %v", summaries, err)
+	}
+}
+
 func TestCancelledRunRecordsNoFailure(t *testing.T) {
 	for name, result := range map[string]func(context.Context) error{
 		"context error":   func(ctx context.Context) error { return ctx.Err() },

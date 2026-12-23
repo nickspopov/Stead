@@ -4,7 +4,7 @@
 // fetches start at most once per workThrottleMs.
 
 import { computed, effect, signal, untracked, type ReadonlySignal, type Signal } from "@preact/signals";
-import type { ApiError, Envelope, Shell, WorkTree } from "../bridge/types";
+import { unsettled, type ApiError, type Envelope, type Shell, type WorkTree } from "../bridge/types";
 import { isStale } from "../bridge/wails";
 import { workingRoots } from "../now/model";
 import { stateOf } from "../shell/agents";
@@ -37,17 +37,17 @@ export const workThrottleMs = 1500;
 const entries = new WeakMap<ProfileStore, Entry>();
 const retries = new Set<ProfileStore>();
 
-/**
- * liveRoots derives the conversations whose subagents or shells run from data. After a failed read or
- * while the agent is not running nobody knows, so none is claimed. The set is replaced only when it changes.
- */
+/** known: after a failed read or while the agent is not running nobody knows what still runs, so nothing is claimed. */
+function known(store: ProfileStore, data: WorkData): boolean {
+  const profile = profiles.value.find((p) => p.id === store.profileId);
+  return !data.error && (!profile || stateOf(profile) === "running");
+}
+
+/** liveRoots derives the conversations whose subagents or shells run from data. The set is replaced only when it changes. */
 function liveRoots(store: ProfileStore, data: Signal<WorkData>): ReadonlySignal<ReadonlySet<string>> {
   let last: ReadonlySet<string> = new Set();
   return computed(() => {
-    const { trees, shells, error } = data.value;
-    const profile = profiles.value.find((p) => p.id === store.profileId);
-    const known = !error && (!profile || stateOf(profile) === "running");
-    const next = known ? workingRoots(trees, shells) : new Set<string>();
+    const next = known(store, data.value) ? workingRoots(data.value.trees, data.value.shells) : new Set<string>();
     if (next.size !== last.size || [...next].some((id) => !last.has(id))) {
       last = next;
     }
@@ -71,6 +71,12 @@ export function workData(store: ProfileStore): Signal<WorkData> {
 
 /** workingRootsOf are the conversations with a subagent or shell still running, as far as the last read knows. */
 export const workingRootsOf = (store: ProfileStore): ReadonlySet<string> => entry(store).working.value;
+
+/** runningSubagents counts the subagents still running, as far as the last read knows. */
+export function runningSubagents(store: ProfileStore): number {
+  const data = workData(store).value;
+  return known(store, data) ? data.trees.reduce((n, t) => n + t.agents.filter(unsettled).length, 0) : 0;
+}
 
 export const capabilities = () => info.value?.capabilities ?? [];
 

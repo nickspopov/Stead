@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -169,6 +170,24 @@ func TestCreateResidentRejectsWithoutCreating(t *testing.T) {
 	}
 	if list, err := f.e.Sessions.List(ctx, false); err != nil || len(list) != 1 {
 		t.Fatalf("sessions %+v %v", list, err)
+	}
+}
+
+func TestMissingSignInReadsAsOneSentence(t *testing.T) {
+	ctx := context.Background()
+	f, _ := residentFixture(t)
+	script := filepath.Join(t.TempDir(), "bridge.sh")
+	const message = "Not signed in to Claude. Run: stead auth login"
+	if err := os.WriteFile(script, []byte(`read -r request; echo '{"id":"request-1","ok":false,"error":{"code":"auth_required","message":"`+message+`"}}'`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.e.ValidateModel = (&provider.Bridge{Node: "/bin/sh", Script: script}).ValidateAuthorization
+	_, conversation := f.h.CreateLocalConversation(ctx, host.CreateRequest{RequestID: "c", Name: "First"})
+	_, resident := f.h.CreateResident(ctx, residentRequest("r"))
+	for name, err := range map[string]error{"conversation": conversation, "resident": resident} {
+		if !errors.Is(err, host.ErrInvalid) || err.Error() != message {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

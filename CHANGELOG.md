@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- A failed run now says why when Stead knows it, under **Run failed** and in its details: a missing, expired or revoked sign-in with the command to sign in again, a usage or rate limit, a refusal, an error of the model provider, or a Python process that did not start. Before, an expired login and most other failures only said "The run ended with an error." Slack and subagent reports name the two new classes `model/sign-in` and `model/limit` instead of `model/provider`. Runs that failed before the update keep their old class.
+- Creating a conversation or choosing a model without a sign-in shows one sentence with the command, without the internal error prefixes.
+- The composer has the focus after you create a conversation, except on a phone.
+- The installer no longer calls Stead "ready" when you are not signed in: it says so and ends with the commands to do it, also with `--no-login`. After a sign-in it names the first step. It also shows how to stop Stead.
+
+### Added
+
+- Local API: `failure` and `failed_model` in the run summaries of a transcript, for failed runs.
+- README: first steps, what the agent may do on your Mac, how to pause Stead, and that the macOS service does not see API keys from your terminal.
+
+### Fixed
+
+- New conversation: after a refused attempt, changing the name or directory and trying again failed with "request_id already used for a different command" until the sheet was reopened. An edited form is now a new request; an unchanged one is still the same, so it cannot create twice.
+- Esc did not close a sheet after its focused button had been disabled, for example after a refused creation.
+- New conversation: the directory field fills its row, and the rows no longer touch.
+- The run details counted a failed model call as a failed tool call.
+- The agent tile kept an old number of subagents after a failed read or for a stopped agent.
+- `stead ask`, `stead tui` and the other commands that need a running Stead say that it is not running and how to start it, instead of naming a missing socket file. `stead chat` says that Stead already runs instead of "agent home already has an owner".
+- The web sign-in page and `stead web token create` say where to run the command and where to paste the token.
+
 ## v0.2.30-alpha
 
 ### Changes by default

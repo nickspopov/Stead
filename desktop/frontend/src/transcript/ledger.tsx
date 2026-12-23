@@ -8,6 +8,7 @@ import type { RunState } from "../bridge/types";
 import { openPanel } from "../panel/state";
 import { Avatar, Button, Icon, IconButton, formatDuration } from "../ui";
 import { bashDone, Body, firstLine, noticeText, type Row, type RowContext } from "./body";
+import { failureText } from "./failure";
 import { hhmm } from "./markers";
 import type { Block, Entry, Header } from "./runs";
 import { PreviewStep, StepRow } from "./step";
@@ -185,7 +186,7 @@ export function RunEnd({ run, ctx }: { run: RunState; ctx: RowContext }) {
   const at = run.finished_at ? ` · ${hhmm(run.finished_at)}` : "";
   const [tone, head, detail] =
     run.status === "failed"
-      ? ["err", "Run failed", `The run ended with an error${at}.`]
+      ? ["err", "Run failed", failureText(run.failure, run.failed_model) || `The run ended with an error${at}.`]
       : run.status === "interrupted"
         ? ["warn", "Interrupted by daemon restart", `Effects may already have occurred${at}.`]
         : ["neutral", "Stopped", `The run was cancelled${at}.`];

@@ -93,6 +93,53 @@ test("a failed later page keeps the old list and retries opening without creatin
   expect(shownConversation(store)?.id).toBe("c2");
 });
 
+test("a refused creation is retried under its id, and under a new one after an edit", async () => {
+  create.mockRejectedValue(JSON.stringify({ code: "invalid_request", message: "Not signed in to Claude.", retryable: false }));
+  const input = await submit("");
+  expect(root.querySelector(".error")?.textContent).toBe("Not signed in to Claude.");
+  const again = () =>
+    act(async () => {
+      root.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  await again();
+  const offered = input.placeholder;
+  await act(() => {
+    input.value = "First steps";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await again();
+  const ids = create.mock.calls.map((c) => c[1]);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+  expect(input.placeholder).toBe(offered);
+});
+
+test("the sheet takes the focus back when a disabled control dropped it, so Esc still closes", async () => {
+  create.mockRejectedValue(JSON.stringify({ code: "invalid_request", message: "no", retryable: false }));
+  await act(() => render(<CreateSheet />, root));
+  const button = root.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  button.focus();
+  await act(async () => {
+    button.click();
+    button.blur(); // what a browser does when the focused button becomes disabled
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(document.activeElement).toBe(root.querySelector("[role=dialog]"));
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(createOpen.value).toBe(false);
+});
+
+test("the composer has the focus after a creation", async () => {
+  const composer = document.body.appendChild(document.createElement("div"));
+  composer.className = "composer";
+  const field = composer.appendChild(document.createElement("textarea"));
+  await submit("New project");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(document.activeElement).toBe(field);
+  composer.remove();
+});
+
 test("events during a paged refresh share a single trailing pass", async () => {
   const store = profileStore("default");
   list.mockResolvedValueOnce(await reply({ conversations: [conv], next_cursor: "older" }))

@@ -6,6 +6,7 @@ import { modelOf, notReported, percent, readShare } from "../agent/usage";
 import * as cap from "../bridge/capabilities";
 import * as bridge from "../bridge/wails";
 import { hhmm } from "../shell/time";
+import { failureText } from "../transcript/failure";
 import { formatDuration, formatTokens } from "../ui/format";
 import { Icon } from "../ui/icons";
 import { Pill } from "../ui/labels";
@@ -39,10 +40,16 @@ export function RunView({ conversationId, runId }: { conversationId: string; run
   const calls = d.events.filter((e) => e.kind === "model");
   const models = [...new Set(calls.map(modelOf).filter(Boolean))];
   const u = run?.usage;
+  const label = d.events.find((e) => e.kind === "host" && e.detail.startsWith("failure: "))?.detail.slice("failure: ".length);
+  const last = calls.length ? modelOf(calls[calls.length - 1]) : "";
+  const failure = failureText(label, last);
+  // The run counts failed model and tool calls together.
+  const failedCalls = calls.filter((c) => c.status !== "ok").length;
+  const failed = (n: number) => (n > 0 ? ` · ${n} failed` : "");
   const facts: KV[] = run
     ? [
-        { key: "Model", value: <span class="t1 num">{`${formatDuration(ms(run.model_ns))} · ${run.model_calls} call${run.model_calls === 1 ? "" : "s"}`}</span> },
-        { key: "Tools", value: <span class="t1 num">{`${formatDuration(ms(run.tool_ns))} · ${run.tool_calls} call${run.tool_calls === 1 ? "" : "s"}${run.failed_calls ? ` · ${run.failed_calls} failed` : ""}`}</span> },
+        { key: "Model", value: <span class="t1 num">{`${formatDuration(ms(run.model_ns))} · ${run.model_calls} call${run.model_calls === 1 ? "" : "s"}${failed(failedCalls)}`}</span> },
+        { key: "Tools", value: <span class="t1 num">{`${formatDuration(ms(run.tool_ns))} · ${run.tool_calls} call${run.tool_calls === 1 ? "" : "s"}${failed((run.failed_calls ?? 0) - failedCalls)}`}</span> },
         { key: "Idle", value: <span class="num">{formatDuration(ms(run.idle_ns))}</span> },
         { key: "Tokens", value: <span class="t1 num">{u?.reported_calls ? `${formatTokens(u.input)} in · ${formatTokens(u.output)} out` : notReported}</span> },
         { key: "Cache hit", value: <span class="t1 num">{percent(readShare(calls.map((c) => c.usage)))}</span> },
@@ -68,9 +75,7 @@ export function RunView({ conversationId, runId }: { conversationId: string; run
           <KeyValue items={facts} />
         </section>
       )}
-      {d.events.some((e) => e.kind === "host" && e.detail === "failure: model/first-output-timeout") && (
-        <p class="pnote err">Timed out waiting for the first model output. Stead did not retry the timed-out request.</p>
-      )}
+      {failure && <p class="pnote err">{failure}</p>}
       <section class="sec pcalls">
         <div class="sec-h">
           <b>Model calls</b>

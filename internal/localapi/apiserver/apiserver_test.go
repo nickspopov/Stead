@@ -256,6 +256,12 @@ func TestDelayedModelCanBeSeenOnReconnectAndReleasesQueue(t *testing.T) {
 			}) {
 				t.Fatalf("missing timeout failure: %+v %v", details, err)
 			}
+			snap, err := c.Snapshot(ctx, id, 10)
+			if err != nil || !slices.ContainsFunc(snap.Runs, func(run localapi.RunState) bool {
+				return run.ID == end.RunID && run.Failure == store.FailureModelTimeout && strings.Contains(run.FailedModel, "/")
+			}) {
+				t.Fatalf("snapshot runs do not name the failure: %+v %v", snap.Runs, err)
+			}
 		}
 	}
 	if p.calls.Load() != 2 {

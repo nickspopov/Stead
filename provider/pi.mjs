@@ -5,7 +5,7 @@ import { lstat } from "node:fs/promises";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { BridgeError, mediaModel, providerFailure } from "./core.mjs";
-import { oauthKey, withAuthFile } from "./auth.mjs";
+import { oauthKey, signInNeeded, withAuthFile } from "./auth.mjs";
 import { viewVideo } from "./video.mjs";
 // Inspect protocol fields before the SDK turns refusals into text, length stops or generic errors.
 // Only fixed labels may reach diagnostics, never the explanation or arbitrary category strings.
@@ -215,18 +215,18 @@ export function createAdapter({ authFile, env = process.env, signal = new AbortC
         }
         return apiKey;
       }
-      throw new BridgeError("auth_required", "Anthropic needs stead auth login --provider anthropic or ANTHROPIC_API_KEY in bridge environment");
+      throw signInNeeded("anthropic");
     }
     if (model.provider === "kimi-coding") {
       const apiKey = env.KIMI_API_KEY;
       if (typeof apiKey !== "string" || !apiKey.trim()) {
-        throw new BridgeError("auth_required", "Kimi needs KIMI_API_KEY in bridge environment");
+        throw new BridgeError("auth_required", "Kimi needs an API key: start Stead with KIMI_API_KEY set");
       }
       return apiKey;
     }
-    if (!authFile) throw new BridgeError("auth_required", "Codex needs explicit login and --auth-file");
+    if (!authFile) throw signInNeeded("codex");
     const key = await oauthKey(authFile, "codex", providers.get(model.provider).auth.oauth, signal);
-    if (!key) throw new BridgeError("auth_required", "Run explicit Codex login first");
+    if (!key) throw signInNeeded("codex");
     return key;
   };
   return {

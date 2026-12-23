@@ -237,3 +237,49 @@ func TestFailRunRollsBackWithItsStatus(t *testing.T) {
 		t.Fatalf("interrupted run failure note %q %v", note, err)
 	}
 }
+
+func TestRunSummariesNameTheFailure(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, err := s.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []string
+	for _, input := range []string{"one", "two", "three"} {
+		run, err := s.StartRunWithInput(ctx, id, input, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, run)
+		if err = s.RecordRunEvent(ctx, RunEvent{RunID: run, ConversationID: id, Kind: "model", Status: "error", StartedNS: 1, FinishedNS: 2, Detail: "p/m→served error: private text"}); err != nil {
+			t.Fatal(err)
+		}
+		switch input {
+		case "one":
+			err = s.FailRun(ctx, run, FailureModelLimit)
+		case "two":
+			err = s.FinishRun(ctx, run, "completed", &Message{Role: "assistant", Text: "ok"})
+		case "three": // a label of a newer version
+			if err = s.RecordRunEvent(ctx, RunEvent{RunID: run, ConversationID: id, Kind: "host", Status: "ok", StartedNS: 3, FinishedNS: 3, Detail: FailurePrefix + "model/unknown"}); err == nil {
+				err = s.FinishRun(ctx, run, "failed", nil)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RunSummaries(ctx, id, runs)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for i, want := range [][2]string{{FailureModelLimit, "p/m"}, {"", ""}, {"", "p/m"}} {
+		if got[i].Failure != want[0] || got[i].Model != want[1] {
+			t.Fatalf("run %d: %+v, want %q", i, got[i], want)
+		}
+	}
+}

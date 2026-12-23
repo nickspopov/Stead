@@ -1,0 +1,37 @@
+// What a failed run says to its owner. The daemon records only a closed set of
+// labels ("<stage>/<class>"), never the provider's text.
+
+/** Terminal commands that sign in again, by provider. */
+const signIn: Record<string, { account: string; command: string }> = {
+  anthropic: { account: "Claude", command: "stead auth login --provider anthropic" },
+  "openai-codex": { account: "ChatGPT", command: "stead auth login --provider codex" },
+  "claude-cli": { account: "the claude CLI", command: "claude auth login" },
+};
+
+function signInText(provider: string): string {
+  const known = signIn[provider];
+  if (!known) {
+    return `The provider${provider && ` ${provider}`} did not accept Stead's sign-in or API key. Check it, then send your message again.`;
+  }
+  const where = known.command.startsWith("stead ") ? " (if the command is not found: ~/.local/bin/stead)" : "";
+  return `The sign-in to ${known.account} is missing, expired or revoked. In a terminal on the computer that runs Stead, run: ${known.command}${where}. Then send your message again.`;
+}
+
+/** failureText is the sentence of a Failure label, "" for a label that has none. model is provider/model. */
+export function failureText(label: string | undefined, model = ""): string {
+  switch (label) {
+    case "model/sign-in":
+      return signInText(model.split("/")[0]);
+    case "model/limit":
+      return "The provider refused the request: too many requests, or the usage limit of your plan is reached. Try again later or choose another model.";
+    case "model/provider":
+      return "The model provider returned an error. Send your message again; if it keeps failing, choose another model.";
+    case "model/refusal":
+      return "The model provider declined this request.";
+    case "model/first-output-timeout":
+      return "Timed out waiting for the first model output. Stead did not retry the timed-out request.";
+    case "tool/kernel-start":
+      return "The Python process of this conversation did not start.";
+  }
+  return "";
+}

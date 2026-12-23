@@ -407,6 +407,43 @@ func FailureClass(err error) string {
 	return ""
 }
 
+// SignInFailure reports that the provider has no usable credential for the
+// request: none is stored, its refresh failed or the provider refused it.
+func SignInFailure(err error) bool {
+	code, detail, _ := strings.Cut(FailureClass(err), ": ")
+	switch code {
+	case "auth_required", "auth_refresh", "claude_cli_logged_out", "agy_logged_out":
+		return true
+	}
+	return code == "provider_failed" && failureStatus(detail) == "401"
+}
+
+// LimitFailure reports that the provider refused the request for its rate or
+// the account's usage limit.
+func LimitFailure(err error) bool {
+	code, detail, _ := strings.Cut(FailureClass(err), ": ")
+	return code == "provider_failed" && failureStatus(detail) == "429"
+}
+
+var httpStatus = regexp.MustCompile(`\bHTTP (\d{3})\b`)
+
+func failureStatus(detail string) string {
+	if match := httpStatus.FindStringSubmatch(detail); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+// SignInMessage is the owner-facing sentence of a missing sign-in, without the
+// error's code, or "". It is the bridge's own text, never upstream text.
+func SignInMessage(err error) string {
+	var failure *bridgeFailure
+	if errors.As(err, &failure) && (failure.code == "auth_required" || failure.code == "auth_refresh") {
+		return failure.message
+	}
+	return ""
+}
+
 var errRefusal = errors.New("provider refusal")
 
 func (f *bridgeFailure) Is(target error) bool {

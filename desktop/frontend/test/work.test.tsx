@@ -17,7 +17,7 @@ import { openStop, stopSheet } from "../src/stop/sheet";
 import { queueSheet } from "../src/work/cancel-queued";
 import { installWork } from "../src/work/index";
 import { WorkSheets } from "../src/work/sheets";
-import { workData, workingRootsOf, workThrottleMs } from "../src/work/state";
+import { runningSubagents, workData, workingRootsOf, workThrottleMs } from "../src/work/state";
 import { ShellTailView } from "../src/work/tail";
 
 // The module name is a variable because the project carries no Node type declarations.
@@ -344,6 +344,7 @@ test("conversations with running subagents or shells: none is claimed after a fa
   await change();
   const before = workingRootsOf(store());
   expect(before.size).toBeGreaterThan(0);
+  expect(runningSubagents(store())).toBeGreaterThan(0);
   await change();
   expect(workingRootsOf(store())).toBe(before); // the same set, so nothing rerenders
   // The last shell ended, but the read its event asked for fails.
@@ -351,7 +352,8 @@ test("conversations with running subagents or shells: none is claimed after a fa
   app.ProfileShells.mockImplementationOnce(() => Promise.reject(JSON.stringify({ code: "unavailable", message: "busy", retryable: true })));
   app.ProfileShells.mockImplementation(() => reply({ shells: [{ ...fixture("shells").shells[0], running: true, conversation_id: slackID }] }));
   await change();
-  expect([workData(store()).value.error, workingRootsOf(store()).size]).toEqual(["busy", 0]);
+  expect(workData(store()).value.trees.length).toBeGreaterThan(0); // kept, but no longer claimed to run
+  expect([workData(store()).value.error, workingRootsOf(store()).size, runningSubagents(store())]).toEqual(["busy", 0, 0]);
   await vi.advanceTimersByTimeAsync(3000 + workThrottleMs);
   expect([workData(store()).value.error, [...workingRootsOf(store())]]).toEqual(["", [slackID]]);
   profiles.value = [{ id: "default", name: "Stead", state: "stopped" }];

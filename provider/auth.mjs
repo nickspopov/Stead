@@ -9,6 +9,11 @@ export const AUTH_LOCK_TIMEOUT_MS = 30_000;
 const fail = () => { throw new BridgeError("auth_storage", "Auth storage must be an explicit private path (directory 0700, file and lock 0600, current owner)"); };
 const cancelled = () => new BridgeError("auth_cancelled", "Auth operation cancelled");
 const checkSignal = (signal) => { if (signal?.aborted) throw cancelled(); };
+const signInCommand = (provider) => `In a terminal on the computer that runs Stead, run: stead auth login --provider ${provider}` +
+  " (if the command is not found: ~/.local/bin/stead). Then try again.";
+const ACCOUNTS = { codex: "ChatGPT", anthropic: "Claude" };
+export const signInNeeded = (provider) => new BridgeError("auth_required", `Not signed in to ${ACCOUNTS[provider]}. ${signInCommand(provider)}` +
+  (provider === "anthropic" ? " Or start Stead with ANTHROPIC_API_KEY set." : ""));
 const PROVIDERS = { codex: "Codex", anthropic: "Anthropic" };
 export const providerLabel = (provider) => {
   if (!Object.hasOwn(PROVIDERS, provider)) throw new BridgeError("invalid_config", "Auth provider must be codex or anthropic");
@@ -129,7 +134,7 @@ export async function oauthAuth(path, provider, oauth, signal) {
   return withAuthFile(path, async (credential, save) => {
     if (!credential) return undefined;
     if (credential.expires <= Date.now() + 60_000) {
-      const failed = () => new BridgeError("auth_refresh", `${providerLabel(provider)} token refresh failed; explicit login may be needed`);
+      const failed = () => new BridgeError("auth_refresh", `The sign-in to ${ACCOUNTS[provider]} could not be renewed. Check the internet connection; if it works, sign in again. ${signInCommand(provider)}`);
       try { credential = await oauth.refresh(credential, signal); }
       catch { checkSignal(signal); throw failed(); }
       if (!validCredential(credential, provider)) throw failed();

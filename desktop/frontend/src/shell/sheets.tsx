@@ -13,6 +13,7 @@ import { Sheet } from "../ui/Sheet";
 import { openResident } from "../resident/open";
 import { VoiceKey } from "../voice/settings";
 import { chooseHome, info, refreshList, selectConversation } from "./data";
+import { focusComposer } from "./keys";
 import { slots } from "./slots";
 import { agentOpen, announce, createOpen, mutationBlock, phone, settingsOpen } from "./state";
 
@@ -152,9 +153,11 @@ export function CreateSheet() {
     return initial;
   });
   const [cwd, setCwd] = useState(current?.cwd ?? "");
-  // One request id per sheet: a retry after an unknown outcome cannot create twice.
-  const [requestID] = useState(bridge.requestID);
-  const fallback = defaultName(requestID);
+  // One request id per command: a retry after an unknown outcome cannot create twice, and an edited form is
+  // a new command. The offered name stays that of the first id.
+  const [firstID] = useState(bridge.requestID);
+  const attempt = useRef({ key: "", requestID: firstID });
+  const fallback = defaultName(firstID);
   const [created, setCreated] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -185,7 +188,12 @@ export function CreateSheet() {
     try {
       let id = created;
       if (!id) {
-        const receipt = await bridge.CreateConversation(store.profileId, requestID, { name: chosen, cwd: cwd.trim() || undefined });
+        const payload = { name: chosen, cwd: cwd.trim() || undefined };
+        const key = JSON.stringify(payload);
+        if (attempt.current.key !== key) {
+          attempt.current = { key, requestID: attempt.current.key ? bridge.requestID() : firstID };
+        }
+        const receipt = await bridge.CreateConversation(store.profileId, attempt.current.requestID, payload);
         if (receipt.status === "rejected" || !receipt.conversation_id) {
           setError(receipt.detail || "The daemon did not confirm the conversation.");
           return;
@@ -202,6 +210,10 @@ export function CreateSheet() {
       close();
       selectConversation(id);
       announce(`Created ${chosen}`);
+      if (!phone.value) {
+        // After the next render: closing the sheet gives the focus back to its opener.
+        setTimeout(focusComposer);
+      }
     } catch (err) {
       setError((err as ApiError).message ?? String(err));
     } finally {

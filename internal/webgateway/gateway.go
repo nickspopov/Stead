@@ -243,7 +243,9 @@ button{background:#1d1d1b;color:#fff;border-color:#1d1d1b}
 <body>
 <form method="post" action="/login">
 <h1>Sign in to Stead</h1>
-<p>Paste a device token from <code>stead web token create NAME</code>.</p>
+<p>On the computer that runs Stead, run this in a terminal and paste the token it prints:</p>
+<p><code>stead web token create my-browser</code></p>
+<p>If the command is not found, use <code>~/.local/bin/stead</code>.</p>
 {{if .}}<p class="err" role="alert">{{.}}</p>{{end}}
 <input name="token" type="password" autocomplete="current-password" placeholder="steadw_…" required autofocus aria-label="Device token">
 <button type="submit">Sign in</button>

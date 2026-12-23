@@ -158,6 +158,9 @@ export interface RunState {
   status: RunStatus;
   started_at?: string;
   finished_at?: string;
+  /** Why a failed run ended ("model/sign-in"), and provider/model of its last model call; only when recorded. */
+  failure?: string;
+  failed_model?: string;
 }
 
 export type Origin = "slack" | "local" | "child" | "archive";

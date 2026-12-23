@@ -28,6 +28,7 @@ import (
 	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/processes"
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/sessions"
 	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
@@ -437,6 +438,21 @@ func (h *Host) reject(ctx context.Context, r Receipt, cause error) error {
 	return errors.Join(cause, h.writeReceipt(ctx, r))
 }
 
+// signInError is an invalid request whose text is only the owner's next step.
+type signInError string
+
+func (e signInError) Error() string        { return string(e) }
+func (e signInError) Is(target error) bool { return target == ErrInvalid }
+
+// invalidModel is the ErrInvalid of a refused model selection. A missing
+// sign-in reads as the sentence it is, without error prefixes.
+func invalidModel(err error) error {
+	if message := provider.SignInMessage(err); message != "" {
+		return signInError(message)
+	}
+	return fmt.Errorf("%w: %v", ErrInvalid, err)
+}
+
 func (h *Host) emit(conversation string, sections ...string) {
 	if h.Engine.Observer != nil {
 		h.Engine.Observer.Observe(engine.Event{Kind: EventSnapshotInvalidate, ConversationID: conversation, Sections: sections, At: time.Now().UTC()})
@@ -510,7 +526,7 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 		if errors.Is(err, sessions.ErrNameTaken) {
 			err = fmt.Errorf("%w: %v", ErrConflict, err)
 		} else {
-			err = fmt.Errorf("%w: %v", ErrInvalid, err)
+			err = invalidModel(err)
 		}
 		return Receipt{}, h.reject(durable, *r, err)
 	}
@@ -1012,7 +1028,7 @@ func (h *Host) SetModel(ctx context.Context, req ModelRequest) (Receipt, error) 
 		if ctx.Err() != nil || errors.Is(err, store.ErrResidentNotOn) || errors.Is(err, engine.ErrResidentOff) {
 			return Receipt{}, err
 		}
-		return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return Receipt{}, invalidModel(err)
 	}
 	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandModel, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
 	// Selection is idempotent: a lost receipt write is repaired by a same-ID retry.

@@ -75,7 +75,8 @@ test("Anthropic catalog and exact thinking validation need no credentials or HTT
     ["claude-sonnet-5-5", "minimal", "unsupported_thinking"], [req.model, "off", "unsupported_thinking"]]) {
     await assert.rejects(complete({ ...req, model, thinking }, adapter), { code });
   }
-  await assert.rejects(validateAuthorization({ ...req, method: "validateAuthorization" }, adapter), { code: "auth_required" });
+  await assert.rejects(validateAuthorization({ ...req, method: "validateAuthorization" }, adapter),
+    { code: "auth_required", message: /^Not signed in to Claude\. .*run: stead auth login --provider anthropic / });
   await assert.rejects(complete(req, adapter), { code: "auth_required" });
   assert.equal(calls.length, 0);
 });

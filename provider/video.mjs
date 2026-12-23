@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { BridgeError, publicError, MAX_IMAGE_BYTES as MAX_MEDIA_BYTES, MAX_VIDEO_FRAMES as MAX_FRAMES } from "./core.mjs";
-import { oauthAuth } from "./auth.mjs";
+import { oauthAuth, signInNeeded } from "./auth.mjs";
 
 const API = "https://chatgpt.com/backend-api";
 const STORAGE_DOMAIN = ".oaiusercontent.com";
@@ -202,9 +202,9 @@ async function inspect(context, ref, args) {
 export async function viewVideo(video, { authFile, oauth, fetch = globalThis.fetch, signal }) {
   const { path, ref, args } = parseVideo(video);
   const bytes = path === undefined ? undefined : await readVideo(path);
-  if (!authFile) throw new BridgeError("auth_required", "Codex needs explicit login and --auth-file");
+  if (!authFile) throw signInNeeded("codex");
   const auth = await oauthAuth(authFile, "codex", oauth, signal);
-  if (!auth) throw new BridgeError("auth_required", "Run explicit Codex login first");
+  if (!auth) throw signInNeeded("codex");
   const context = { fetch, signal, headers: { authorization: `Bearer ${auth.apiKey}`, "chatgpt-account-id": auth.accountId,
     "content-type": "application/json", accept: "application/json, text/event-stream" } };
   if (bytes === undefined) return inspect(context, ref, args);
