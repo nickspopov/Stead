@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.37-alpha
 
 ### Changes by default
 

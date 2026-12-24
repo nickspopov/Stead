@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestChangesAtListsNetPathsOfManyExternalEdits(t *testing.T) {
@@ -125,9 +124,6 @@ func TestChangesAtNamesTheNewestWriterAndDiffAtShowsHunks(t *testing.T) {
 	}
 	if !slices.Equal(changes.Files[0].Writers, []Writer{{Conversation: "conv-b"}, {Conversation: "conv-a"}}) || len(changes.Files[1].Writers) != 1 {
 		t.Fatalf("writers %+v", changes.Files)
-	}
-	if age := time.Since(time.Unix(0, changes.Files[0].CommittedNS)); age < 0 || age > time.Minute {
-		t.Fatalf("committed %v ago", age)
 	}
 	diff, err := m.DiffAt(ctx, base.Revision, current.Revision, "persona.md")
 	if err != nil || !strings.HasPrefix(diff, "@@") || !strings.Contains(diff, "+SECOND\n") || strings.Contains(diff, "diff --git") {

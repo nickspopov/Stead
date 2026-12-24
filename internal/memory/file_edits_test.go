@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,6 +67,18 @@ func TestFileEditsAt(t *testing.T) {
 				t.Fatalf("%s: %s edited at %d (present %v), want %d", revision, path, edit, ok, want[path])
 			}
 		}
+	}
+	// Each path keeps the time of its own last commit, not of the newest one.
+	changes, err := m.ChangesAt(ctx, first, latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := map[string]int64{}
+	for _, change := range changes.Files {
+		last[change.Path] = change.CommittedNS / 1e9
+	}
+	if want := map[string]int64{"notes/a.md": 1000000200, "notes/b.md": 1000000300, "notes/c.md": 1000000200}; !maps.Equal(last, want) {
+		t.Fatalf("last edits %v, want %v", last, want)
 	}
 	if _, err := m.FileEditsAt(ctx, "main"); err == nil {
 		t.Fatal("a branch name must not be accepted as a revision")
