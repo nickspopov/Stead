@@ -719,3 +719,27 @@ test("a daemon without native tools is not sent any", async () => {
   await until(() => submit.mock.calls.length);
   expect(create.mock.calls[0][2]).toEqual({ name: "Draw it" });
 });
+
+test("another choice of tools after a creation without an answer is a new creation", async () => {
+  const app = window.go.main.App as Record<string, unknown>;
+  app.Info = () => reply({ product: "Stead", protocol_version: 2, capabilities: ["conversation.create", "input.submit", "native_tools.set"], default_model: { provider: "claude-cli", model: "opus" } }, "");
+  app.Profiles = () => reply({ profiles: [{ id: "default", name: "Stead", model: "claude-cli/opus" }] }, "");
+  app.NativeTools = () => reply({ tools: [{ name: "Artifact" }, { name: "WebSearch" }] });
+  app.NativeConnectors = () => reply({ tools: [] });
+  const root = await mount();
+  const choose = async (tool: string, label: string) => {
+    if (!root.querySelector(".native-pop")) (await until(() => root.querySelector<HTMLButtonElement>(".chip-native"))).click();
+    (await until(() => root.querySelector<HTMLButtonElement>(`[data-tool=${tool}]`))).click();
+    await until(() => root.querySelector(".chip-native")?.textContent === label);
+  };
+  type(root, "Draw it");
+  await choose("Artifact", "Tools · 1");
+  create.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  await choose("WebSearch", "Tools · 2");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create.mock.calls[1][1]).not.toBe(create.mock.calls[0][1]);
+  expect(create.mock.calls[1][2].native_tools).toEqual(["Artifact", "WebSearch"]);
+});

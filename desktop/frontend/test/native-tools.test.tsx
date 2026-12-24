@@ -457,15 +457,27 @@ test("on the start screen the choice is local", async () => {
 
 test("the menu gives up height, never the message field", async () => {
   const { innerWidth, innerHeight } = window;
+  let composer = new DOMRect(12, 384, 366, 84);
   const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    return (this.classList.contains("composer") ? new DOMRect(12, 384, 366, 84) : new DOMRect(120, 430, 76, 24)) as DOMRect;
+    return (this.classList.contains("composer") ? composer : new DOMRect(120, 430, 76, 24)) as DOMRect;
   });
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(374);
   Object.assign(window, { innerWidth: 390, innerHeight: 480 });
   await show();
   await click(chip());
   // Below the window's own buttons (48 px and a margin) and above the composer.
-  expect([pop()!.style.top, pop()!.style.height]).toEqual(["56px", "324px"]);
+  const box = () => [pop()!.style.top, pop()!.style.height];
+  expect(box()).toEqual(["56px", "324px"]);
+  // The page scrolls under the open menu; its own list does not move it.
+  composer = new DOMRect(12, 116, 366, 84);
+  await act(() => void root.querySelector(".native-list")!.dispatchEvent(new Event("scroll")));
+  expect(box()).toEqual(["56px", "324px"]);
+  await act(() => void root.dispatchEvent(new Event("scroll")));
+  expect(box()).toEqual(["204px", "268px"]);
+  // Opened on a page that has scrolled already.
+  await click(chip());
+  await click(chip());
+  expect(box()).toEqual(["204px", "268px"]);
   Object.assign(window, { innerWidth, innerHeight });
   rect.mockRestore();
   width.mockRestore();

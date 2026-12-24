@@ -46,9 +46,10 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
     const put = () => place(ar, { w: r.width, h: r.height }, view, { side, align, gap });
     let p = put();
     if (fixed) {
-      const over = p.side === "top" ? p.y + r.height + gap - ar.y : ar.y + ar.h + gap - p.y;
-      if (over > 0) {
-        r.height = Math.max(0, r.height - over);
+      const over = () => (p.side === "top" ? p.y + r.height + gap - ar.y : ar.y + ar.h + gap - p.y);
+      // A lower box can be placed elsewhere, so look again; a rest below 1 px is rounding.
+      while (r.height > 0 && over() >= 1) {
+        r.height = Math.max(0, r.height - over());
         p = put();
       }
       panel.current.style.height = panel.current.style.maxHeight = `${r.height}px`;
@@ -84,6 +85,13 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
     document.addEventListener("mousedown", outside);
     document.addEventListener("keydown", esc);
     window.addEventListener("resize", reposition);
+    // The surface can scroll away from under the box; the box's own list can scroll too.
+    const scrolled = (e: Event) => {
+      if (fixed && !panel.current?.contains(e.target as Node)) {
+        reposition();
+      }
+    };
+    document.addEventListener("scroll", scrolled, true);
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(reposition) : null; // jsdom has none
     ro?.observe(panel.current!);
     if (fixed) {
@@ -99,6 +107,7 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
       document.removeEventListener("mousedown", outside);
       document.removeEventListener("keydown", esc);
       window.removeEventListener("resize", reposition);
+      document.removeEventListener("scroll", scrolled, true);
     };
   }, []);
   const style = pos ? { left: `${pos.x}px`, top: `${pos.y}px`, right: "auto", bottom: "auto", transformOrigin: pos.origin } : { left: "0px", top: "0px", opacity: "0" }; // not visibility:hidden, which refuses focus
