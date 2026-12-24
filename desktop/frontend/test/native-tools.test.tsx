@@ -8,7 +8,7 @@ import { adopt } from "../src/bridge/events";
 import type { Conversation, Envelope, Info, ModelSelection, NativeTool } from "../src/bridge/types";
 import { NativeTools, StartTools } from "../src/picker/native-tools";
 import { answerMs } from "../src/picker/state";
-import { toolsOf } from "../src/picker/tools";
+import { lookForConnectors, lookMs, offersOf, toolsOf } from "../src/picker/tools";
 import { home, connection, profileStore } from "../src/state/profile";
 import { info } from "../src/shell/data";
 
@@ -23,6 +23,7 @@ const handlers: ((e: Envelope) => void)[] = [];
 let root: HTMLElement;
 /** The list the daemon has. */
 let stored: string[];
+const apply = (tool: string, on: boolean) => (stored = on ? [...stored.filter((n) => n !== tool), tool] : stored.filter((n) => n !== tool));
 
 const conversation = (over: Partial<Conversation> = {}): Conversation => ({ id: "c1", title: "c1", origin: "local", writable: true, model: cli, active: false, ...over });
 const store = () => profileStore("default");
@@ -45,11 +46,11 @@ beforeEach(() => {
   stored = [];
   for (const f of [snapshot, set, builtins, accounts]) f.mockReset();
   snapshot.mockImplementation(async () => list(stored));
-  set.mockImplementation(async (_p, rid: string, _c, tools: string[]) => ((stored = tools), receipt(rid)));
+  set.mockImplementation(async (_p, rid: string, _c, tool: string, on: boolean) => (apply(tool, on), receipt(rid)));
   builtins.mockImplementation(async () => offered("Artifact", "Bash", "Read", "WebSearch"));
   accounts.mockImplementation(async () => offered("claude.ai Gmail", { name: "claude.ai Slack", sign_in: true }, { name: "claude.ai Down", unavailable: true }));
   window.runtime = { EventsOn: (_name, fn) => (handlers.push(fn), () => handlers.splice(handlers.indexOf(fn), 1)) };
-  window.go = { main: { App: { Snapshot: snapshot, SetNativeTools: set, NativeTools: builtins, NativeConnectors: accounts } } };
+  window.go = { main: { App: { Snapshot: snapshot, SetNativeTool: set, NativeTools: builtins, NativeConnectors: accounts } } };
   info.value = { capabilities: ["native_tools.set"] } as unknown as Info;
   home.value = { home: "/tmp/home", generation } as typeof home.value;
   connection.value = "connected";
@@ -121,7 +122,15 @@ test("tools show at once; connectors come later below them, and nothing moves", 
   expect(pop()!.style.height).toBe(height);
   // The next opening shows them at once and looks again.
   await click(chip());
+  const again = later<unknown>();
+  accounts.mockImplementationOnce(() => again.promise);
   await click(chip());
+  expect(rows()).toEqual(["Artifact", "WebSearch", "2 more", "claude.ai Slack", "claude.ai Down", "claude.ai Gmail", "Looking for changes…"]);
+  expect(root.querySelector("[role=status]")!.textContent).toBe("Looking for connectors");
+  again.resolve(offered("claude.ai Down", "claude.ai Slack", "claude.ai Gmail"));
+  await flush();
+  expect(root.querySelector("[role=status]")!.textContent).toBe("3 connectors found");
+  expect(row("claude.ai Slack").textContent).toBe("Slack");
   expect(accounts).toHaveBeenCalledTimes(2);
   expect(builtins).toHaveBeenCalledTimes(1);
 });
@@ -142,7 +151,7 @@ test("a sign-in is asked for only where it is missing; the real name stands only
   await event("snapshot.invalidate", { sections: ["model"] });
   await flush();
   await click(row("claude.ai Slack"));
-  expect(set.mock.calls[0][3]).toEqual([]);
+  expect(set.mock.calls[0].slice(2)).toEqual(["c1", "claude.ai Slack", false]);
 });
 
 test("a look that failed says so and is repeated", async () => {
@@ -151,7 +160,12 @@ test("a look that failed says so and is repeated", async () => {
   await click(chip());
   const failed = root.querySelector<HTMLButtonElement>(".native-failed")!;
   expect(failed.textContent).toContain("Connectors not read: no answer in 1m0s");
+  // The row goes away while it looks; the keyboard stays in the menu.
+  failed.focus();
   await click(failed);
+  expect(document.activeElement).toBe(pop());
+  await key("ArrowDown");
+  expect((document.activeElement as HTMLElement).dataset.tool).toBe("Artifact");
   expect(root.querySelector(".native-failed")).toBeNull();
   expect(row("claude.ai Gmail")).not.toBeNull();
 });
@@ -164,6 +178,7 @@ test("a tool shows as on only once it is read, and others wait for it", async ()
   expect(root.querySelector(".native-f")!.textContent).toBe("Applies from the next run; this one keeps its tools");
   await click(row("Artifact"));
   expect(row("Artifact").getAttribute("aria-busy")).toBe("true");
+  expect(row("WebSearch").getAttribute("aria-disabled")).toBe("true");
   expect(checked()).toEqual([]);
   await click(row("WebSearch"));
   expect(set).toHaveBeenCalledTimes(1);
@@ -174,7 +189,7 @@ test("a tool shows as on only once it is read, and others wait for it", async ()
   expect(pop()).not.toBeNull();
   expect(chip().classList).toContain("pending");
   await click(row("WebSearch"));
-  expect(set.mock.calls[1][3]).toEqual(["Artifact", "WebSearch"]);
+  expect(set.mock.calls[1].slice(3)).toEqual(["WebSearch", true]);
   expect(set.mock.calls[1][1]).not.toBe(set.mock.calls[0][1]);
   await event("run.started");
   expect(chip().classList).not.toContain("pending");
@@ -200,9 +215,15 @@ test("an older read never replaces a newer one, nor what a change left", async (
   await click(row("Artifact"));
   await event("snapshot.invalidate", { sections: ["model"] });
   stored = ["Read", "Artifact"];
+  const after = later<unknown>();
+  snapshot.mockImplementationOnce(() => after.promise);
   answer.resolve(receipt("x"));
   await flush();
-  during.resolve(list(["Read"]));
+  during.resolve(list(["Bash"]));
+  await flush();
+  expect(chip().textContent).toBe("Tools · 1");
+  expect(toolsOf(store(), "c1").tools.value).toEqual(["Read"]);
+  after.resolve(list(stored));
   await flush();
   expect(checked()).toEqual(["Artifact", "Read"]);
   // Another device; other conversations and sections do not matter.
@@ -212,6 +233,22 @@ test("an older read never replaces a newer one, nor what a change left", async (
   expect(snapshot).toHaveBeenCalledTimes(reads);
   stored = [];
   await event("resync");
+  await flush();
+  expect(checked()).toEqual([]);
+  stored = ["WebSearch"];
+  await act(() => handlers.forEach((h) => h({ generation, profile_id: "", state: "connected" } as Envelope)));
+  await flush();
+  expect(checked()).toEqual(["WebSearch"]);
+  // An old read that fails says nothing while a newer one is on its way.
+  const bad = later<unknown>();
+  const good = later<unknown>();
+  snapshot.mockImplementationOnce(() => bad.promise).mockImplementationOnce(() => good.promise);
+  await event("resync");
+  await event("resync");
+  bad.reject(lost);
+  await flush();
+  expect(root.querySelector(".native-note")).toBeNull();
+  good.resolve(list([]));
   await flush();
   expect(checked()).toEqual([]);
 });
@@ -235,7 +272,7 @@ test("an unknown outcome is not shown as done, locks the list and repeats the sa
   expect(root.querySelector(".native-note")).toBeNull();
 
   // Only the answer was lost: the read says so.
-  set.mockImplementationOnce(async (_p, _rid, _c, tools: string[]) => ((stored = tools), Promise.reject(lost)));
+  set.mockImplementationOnce(async (_p, _rid, _c, tool: string, on: boolean) => (apply(tool, on), Promise.reject(lost)));
   await click(row("WebSearch"));
   expect(checked()).toEqual(["Artifact", "WebSearch"]);
   expect(root.querySelector(".native-note")).toBeNull();
@@ -266,6 +303,71 @@ test("no answer in time is an unknown outcome; a refusal is shown with its reaso
   await click(row("WebSearch"));
   expect(checked()).toEqual(["WebSearch"]);
   expect(root.querySelector(".native-note")).toBeNull();
+  // Seen once the menu closes.
+  set.mockImplementationOnce(async (_p, rid: string) => receipt(rid, { status: "rejected", detail: "busy" }));
+  await click(row("Artifact"));
+  expect(root.querySelector("[role=alert]")!.textContent).toBe("Not done: Artifacts and Claude Design on. busy");
+  await click(chip());
+  expect(chip().classList).not.toContain("unresolved");
+  await click(chip());
+  expect(root.querySelector(".native-note")).toBeNull();
+});
+
+test("a receipt that stays pending is an unknown outcome", async () => {
+  await show();
+  await click(chip());
+  set.mockImplementation(async (_p, rid: string) => receipt(rid, { status: "pending" }));
+  vi.useFakeTimers();
+  await act(() => row("Artifact").click());
+  await act(async () => void (await vi.advanceTimersByTimeAsync(answerMs + 1)));
+  vi.useRealTimers();
+  await flush();
+  expect(toolsOf(store(), "c1").change.value).toMatchObject({ status: "unknown" });
+});
+
+test("a look without an end gives up, so that it can be repeated", async () => {
+  vi.useFakeTimers();
+  accounts.mockImplementationOnce(() => new Promise(() => {}));
+  void lookForConnectors(store());
+  void lookForConnectors(store());
+  expect(accounts).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(lookMs + 1);
+  expect(offersOf(store()).connectors.error.value).toContain("did not answer");
+  await lookForConnectors(store());
+  expect(offersOf(store()).connectors.tools.value).toHaveLength(3);
+});
+
+test("an answer that breaks off is not a refusal", async () => {
+  set.mockImplementationOnce((_p, _rid, _c, tool: string, on: boolean) => (apply(tool, on), Promise.reject(new TypeError("network error"))));
+  await show();
+  await click(chip());
+  await click(row("Artifact"));
+  expect(checked()).toEqual(["Artifact"]);
+  expect(root.querySelector(".native-note")).toBeNull();
+  set.mockImplementationOnce(() => Promise.reject(new TypeError("network error")));
+  await click(row("WebSearch"));
+  expect(root.querySelector("[role=alert]")!.textContent).toContain("Not known whether this was done: Web search on.");
+});
+
+test("Try again keeps what another device has changed meanwhile", async () => {
+  stored = ["WebSearch"];
+  await show();
+  await click(chip());
+  set.mockImplementationOnce(() => Promise.reject(lost));
+  await click(row("Artifact"));
+  stored = ["Read"];
+  await event("snapshot.invalidate", { sections: ["model"] });
+  await flush();
+  await click(button("Try again"));
+  expect(document.activeElement).toBe(pop());
+  expect(stored).toEqual(["Read", "Artifact"]);
+  // Given up, and then done after all: turning another one off leaves it.
+  set.mockImplementationOnce(() => Promise.reject(lost));
+  await click(row("WebSearch"));
+  await click(button("Leave it"));
+  apply("WebSearch", true);
+  await click(row("Artifact"));
+  expect(stored).toEqual(["Read", "WebSearch"]);
 });
 
 test("a list that cannot be read cannot be changed, and says so", async () => {
@@ -277,12 +379,29 @@ test("a list that cannot be read cannot be changed, and says so", async () => {
   expect(set).not.toHaveBeenCalled();
   snapshot.mockImplementation(async () => list(["Read"]));
   await click(button("Retry"));
+  expect(checked()).toEqual(["Read"]);
+  // Neither settings that the daemon could not read nor another model are an empty list.
+  for (const model of [{ provider: "", model: "" }, { provider: "anthropic", model: "opus" }]) {
+    snapshot.mockImplementationOnce(async () => reply({ conversation: { ...conversation(), model } }));
+    await event("resync");
+    await flush();
+    expect(checked()).toEqual(["Read"]);
+    expect(row("Artifact").getAttribute("aria-disabled")).toBe("true");
+    await click(button("Retry"));
+  }
   await click(row("Artifact"));
-  expect(set.mock.calls[0][3]).toEqual(["Read", "Artifact"]);
+  expect(set.mock.calls[0].slice(3)).toEqual(["Artifact", true]);
+  // A refusal does not hide that the list could not be read.
+  set.mockImplementationOnce(() => Promise.reject(failure("invalid_request", "no", false)));
+  snapshot.mockImplementationOnce(() => Promise.reject(lost));
+  await click(row("WebSearch"));
+  expect(root.querySelector("[role=alert]")!.textContent).toContain("Not done: Web search on. no");
+  expect(root.querySelector("[role=alert]")!.textContent).toContain("could not be read");
+  await click(button("Retry"));
   await act(() => void (connection.value = "reconnecting" as typeof connection.value));
   expect(root.querySelector(".native-note")!.textContent).toContain("paused");
   await click(row("WebSearch"));
-  expect(set).toHaveBeenCalledTimes(1);
+  expect(set).toHaveBeenCalledTimes(2);
 });
 
 test("other tools unfold; one that was turned on stays when they fold, in its place", async () => {
@@ -334,4 +453,20 @@ test("on the start screen the choice is local", async () => {
   expect(snapshot).not.toHaveBeenCalled();
   await start(["Read"], "anthropic");
   expect(chip()).toBeNull();
+});
+
+test("the menu gives up height, never the message field", async () => {
+  const { innerWidth, innerHeight } = window;
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return (this.classList.contains("composer") ? new DOMRect(12, 384, 366, 84) : new DOMRect(120, 430, 76, 24)) as DOMRect;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(374);
+  Object.assign(window, { innerWidth: 390, innerHeight: 480 });
+  await show();
+  await click(chip());
+  // Below the window's own buttons (48 px and a margin) and above the composer.
+  expect([pop()!.style.top, pop()!.style.height]).toEqual(["56px", "324px"]);
+  Object.assign(window, { innerWidth, innerHeight });
+  rect.mockRestore();
+  width.mockRestore();
 });

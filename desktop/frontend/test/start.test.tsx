@@ -642,7 +642,7 @@ test("tools chosen before the first message are in the creation; an API model hi
   app.Profiles = () => reply({ profiles: [{ id: "default", name: "Stead", model: "claude-cli/opus" }] }, "");
   app.NativeTools = () => reply({ tools: [{ name: "Artifact" }, { name: "WebSearch" }] });
   app.NativeConnectors = () => reply({ tools: [{ name: "claude.ai Notes" }] });
-  app.SetNativeTools = vi.fn();
+  app.SetNativeTool = vi.fn();
   app.Models = () => reply({ models: [{ provider: "claude-cli", id: "opus", name: "CLI Opus", context_window: 1, input: ["text"], reasoning: false }, { provider: "openai-codex", id: "astra", name: "Astra", context_window: 1, input: ["text"], reasoning: false }] }, "");
   const root = await mount();
   type(root, "Draw it");
@@ -670,5 +670,52 @@ test("tools chosen before the first message are in the creation; an API model hi
   await until(() => submit.mock.calls.length);
   expect(create.mock.calls[1][2]).toEqual({ name: "Draw it", provider: "claude-cli", model: "opus", native_tools: ["Artifact", "claude.ai Notes"] });
   expect(create.mock.invocationCallOrder[1]).toBeLessThan(submit.mock.invocationCallOrder[0]);
-  expect(app.SetNativeTools).not.toHaveBeenCalled();
+  expect(app.SetNativeTool).not.toHaveBeenCalled();
+});
+
+test("a creation without an answer stays the same one when the default model changes; one that is refused is made anew", async () => {
+  const app = window.go.main.App as Record<string, unknown>;
+  let model = "claude-cli/opus";
+  app.Info = () => reply({ product: "Stead", protocol_version: 2, capabilities: ["conversation.create", "input.submit", "native_tools.set"], default_model: { provider: "claude-cli", model: "opus" } }, "");
+  app.Profiles = () => reply({ profiles: [{ id: "default", name: "Stead", model }] }, "");
+  app.NativeTools = () => reply({ tools: [{ name: "Artifact" }] });
+  app.NativeConnectors = () => reply({ tools: [] });
+  let root = await mount();
+  type(root, "Draw it");
+  (await until(() => root.querySelector<HTMLButtonElement>(".chip-native"))).click();
+  (await until(() => root.querySelector<HTMLButtonElement>("[data-tool=Artifact]"))).click();
+  await until(() => root.querySelector(".chip-native")?.textContent === "Tools · 1");
+  create.mockImplementationOnce(() => refuse({ code: "unavailable", message: "Connection lost.", retryable: true }));
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  // A reload, and another device has chosen an API model as the default.
+  dispose!();
+  document.body.innerHTML = "";
+  vi.resetModules();
+  model = "anthropic/opus";
+  root = await mount();
+  expect(field(root).value).toBe("Draw it");
+  create.mockImplementationOnce(() => refuse({ code: "invalid_request", message: "native_tools need a conversation on claude-cli" }));
+  await send(root);
+  await until(() => create.mock.calls.length === 2 && root.querySelector(".composer-hint.error"));
+  expect(create.mock.calls[1]).toEqual(create.mock.calls[0]);
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create.mock.calls[2][1]).not.toBe(create.mock.calls[0][1]);
+  expect(create.mock.calls[2][2]).toEqual({ name: "Draw it" });
+});
+
+test("a daemon without native tools is not sent any", async () => {
+  const app = window.go.main.App as Record<string, unknown>;
+  app.Profiles = () => reply({ profiles: [{ id: "default", name: "Stead", model: "claude-cli/opus" }] }, "");
+  localStorage.clear();
+  const root = await mount();
+  const { startScope, updateStart } = await import("../src/start/draft");
+  const { activeStore } = await import("../src/state/profile");
+  updateStart(startScope(activeStore.value), { tools: ["Artifact"] });
+  type(root, "Draw it");
+  expect(root.querySelector(".chip-native")).toBeNull();
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create.mock.calls[0][2]).toEqual({ name: "Draw it" });
 });

@@ -79,7 +79,7 @@ const commands: Record<string, [string, (p: string, c: any) => unknown[]]> = {
   "goal.close": ["GoalCommand", (p, c) => [p, c.request_id, c.conversation_id, c.type, c.payload.goal_id]],
   "input.submit": ["Submit", (p, c) => [p, c.request_id, c.conversation_id, c.payload.text, c.payload.mode, c.payload.attachment_ids ?? [], c.payload.reply_to ?? ""]],
   "conversation.stop": ["Stop", (p, c) => [p, c.request_id, c.conversation_id, c.payload.expected_run_id]],
-  "native_tools.set": ["SetNativeTools", (p, c) => [p, c.request_id, c.conversation_id, c.payload.tools]],
+  "native_tools.set": ["SetNativeTool", (p, c) => [p, c.request_id, c.conversation_id, c.payload.tool, c.payload.on]],
   "model.set": ["SetModel", (p, c) => [p, c.request_id, c.conversation_id, c.payload.provider, c.payload.model, c.payload.thinking]],
   "context.compact": ["RequestCompaction", (p, c) => [p, c.request_id, c.conversation_id, c.payload.instructions]],
   "agent.cancel": ["CancelAgent", (p, c) => [p, c.request_id, c.conversation_id, c.payload.child_id]],

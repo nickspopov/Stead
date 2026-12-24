@@ -29,7 +29,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"Model", "Models", "NativeConnectors", "NativeTools", "NotificationStatus", "Occurrences", "OpenBoardURL", "OpenFile", "OpenSignIn", "OpenURL", "PinConversation", "PreviewVoice", "ProfileLifecycle", "ProfileShells", "ProfileWork", "Profiles",
 		"ReadingChat", "Receipt", "ReminderDone", "ReminderKickOff", "ReminderSnooze", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
-		"Search", "Seen", "SetBoardState", "SetContextSize", "SetConversationBackground", "SetDefaultModel", "SetModel", "SetNativeTools", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "SignIn", "Skill", "Skills", "Snapshot",
+		"Search", "Seen", "SetBoardState", "SetContextSize", "SetConversationBackground", "SetDefaultModel", "SetModel", "SetNativeTool", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "SignIn", "Skill", "Skills", "Snapshot",
 		"StageClipboardFile", "StageDropped", "StartSignIn", "Stop", "Submit", "SubmitGoal", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}
 	var bound []string

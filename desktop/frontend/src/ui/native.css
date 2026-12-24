@@ -19,7 +19,8 @@
 .native-retry{flex:none;margin-left:auto;padding-left:var(--s2);color:var(--accent)}
 .native-wait{margin:0;color:var(--text-3)}
 .native-note{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);flex:none;padding:var(--s2);border-top:1px solid var(--line);font:var(--t-small);color:var(--err)}
-.native-note p{flex:1 1 100%;margin:0;white-space:normal;overflow-wrap:anywhere}
+.native-note>:is(p,div){flex:1 1 100%}
+.native-note p{margin:0;white-space:normal;overflow-wrap:anywhere}
 .native-note [role=status]{color:var(--text-2)}
 .native-f{flex:none;margin:0;padding:var(--s2);border-top:1px solid var(--line);font:var(--t-caption);color:var(--text-3)}
 .readonly .chip-native{margin-left:auto}

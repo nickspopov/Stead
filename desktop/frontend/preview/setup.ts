@@ -273,9 +273,10 @@ install(daemon, {
     if (native.includes("failed")) throw JSON.stringify({ code: "internal", message: "the claude CLI did not answer within 1m0s", retryable: true });
     return { tools: [{ name: "claude.ai Canva", sign_in: true }, { name: "claude.ai Claude Docs" }, { name: "claude.ai Gmail" }, { name: "claude.ai Google Calendar" }, { name: "claude.ai Google Drive" }, { name: "claude.ai Linear", unavailable: true }, { name: "claude.ai Slack", sign_in: true }] };
   },
-  SetNativeTools: (_p, requestID: string, id: string, tools: string[]) => {
+  SetNativeTool: (_p, requestID: string, id: string, tool: string, on: boolean) => {
     if (native.includes("unknown")) throw JSON.stringify({ code: "unavailable", message: "The connection was lost.", retryable: true });
-    conv(id).meta.native_tools = tools;
+    const others = (conv(id).meta.native_tools ?? []).filter((n) => n !== tool);
+    conv(id).meta.native_tools = on ? [...others, tool] : others;
     daemon.emit(id, "snapshot.invalidate", { sections: ["model"] });
     return { ...receipt(requestID, id, "native_tools.set"), status: "settled" };
   },

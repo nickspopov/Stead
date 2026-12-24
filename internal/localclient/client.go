@@ -367,9 +367,9 @@ func (c *Client) NativeTools(ctx context.Context) (localapi.NativeToolList, erro
 	return get[localapi.NativeToolList](c, ctx, c.scoped("/native-tools"), nil)
 }
 
-// SetNativeTools replaces the native tools of a claude-cli conversation.
-func (c *Client) SetNativeTools(ctx context.Context, requestID, conv string, tools []string) (localapi.Receipt, error) {
-	return c.command(ctx, requestID, localapi.CommandNativeToolsSet, conv, localapi.NativeToolsPayload{Tools: tools})
+// SetNativeTool turns a native tool of a claude-cli conversation on or off.
+func (c *Client) SetNativeTool(ctx context.Context, requestID, conv, tool string, on bool) (localapi.Receipt, error) {
+	return c.command(ctx, requestID, localapi.CommandNativeToolsSet, conv, localapi.NativeToolPayload{Tool: tool, On: &on})
 }
 
 // SetDefaultModel changes the home default (model.set_default).

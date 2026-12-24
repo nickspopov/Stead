@@ -192,9 +192,9 @@ func (a *App) NativeConnectors(profile string) (Reply[localapi.NativeToolList], 
 	})
 }
 
-func (a *App) SetNativeTools(profile, requestID, conversationID string, tools []string) (Reply[localapi.Receipt], error) {
+func (a *App) SetNativeTool(profile, requestID, conversationID, tool string, on bool) (Reply[localapi.Receipt], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
-		return c.SetNativeTools(ctx, requestID, conversationID, tools)
+		return c.SetNativeTool(ctx, requestID, conversationID, tool, on)
 	})
 }
 

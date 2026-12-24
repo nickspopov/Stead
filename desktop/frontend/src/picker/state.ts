@@ -95,10 +95,10 @@ function publish(known: Sizes, models: ContextSize[]): void {
 export const answerMs = 15_000;
 
 /** answered is the request's result, or an error when there is none in time; a later one is ignored. */
-export function answered<T>(request: Promise<T>): Promise<T> {
+export function answered<T>(request: Promise<T>, ms = answerMs): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject({ code: "unavailable", message: "Stead did not answer in time.", retryable: true }), answerMs);
+    timer = setTimeout(() => reject({ code: "unavailable", message: "Stead did not answer in time.", retryable: true }), ms);
   });
   return Promise.race([request, late]).finally(() => clearTimeout(timer));
 }

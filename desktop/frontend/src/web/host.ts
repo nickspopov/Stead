@@ -238,7 +238,7 @@ export function createWebHost(deps: WebDeps) {
     SetContextSize: (p, provider: string, model: string, size: string) => json(`${P(p)}/models/context`, { provider, model, size }),
     NativeTools: (p) => get(`${P(p)}/native-tools`),
     NativeConnectors: (p) => get(`${P(p)}/native-tools/connectors`),
-    SetNativeTools: (p, rid: string, c: string, tools: string[]) => command(p, rid, "native_tools.set", c, { tools }),
+    SetNativeTool: (p, rid: string, c: string, tool: string, on: boolean) => command(p, rid, "native_tools.set", c, { tool, on }),
     RequestCompaction: (p, rid: string, c: string, focus: string) => command(p, rid, "context.compact", c, { instructions: focus }),
     JobControl: (p, rid: string, job: string, action: string) => command(p, rid, `job.${action}`, "", { job_id: job }),
     CancelAgent: (p, rid: string, c: string, child: string) => command(p, rid, "agent.cancel", c, { child_id: child }),

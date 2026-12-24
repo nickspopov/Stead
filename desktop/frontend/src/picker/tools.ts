@@ -7,7 +7,7 @@ import { signal, type Signal } from "@preact/signals";
 import { onUpdate } from "../bridge/events";
 import type { ApiError, NativeTool, Receipt } from "../bridge/types";
 import * as bridge from "../bridge/wails";
-import { keepRequestID, settle } from "../composer/receipts";
+import { settle } from "../composer/receipts";
 import { isCurrent, targets, type ProfileStore } from "../state/profile";
 import { answered, keyed, type ByConversation } from "./state";
 
@@ -18,17 +18,15 @@ export const connectorPrefix = "claude.ai ";
 /** ToolChange is one tool turned on or off that is not confirmed yet. */
 export interface ToolChange {
   name: string;
-  /** The whole list as sent. */
-  tools: string[];
+  on: boolean;
   status: "sending" | "unknown" | "failed";
   message: string;
   requestID: string;
 }
 
 interface Known {
-  /** As last read; null while it is not known. */
+  /** As last read, null before the first read; error says why a newer one is missing. */
   tools: Signal<string[] | null>;
-  /** Why it is not known. */
   error: Signal<string>;
   change: Signal<ToolChange | null>;
   /** The run in progress still has the tools from before a change. */
@@ -45,8 +43,6 @@ export function toolsOf(store: ProfileStore, id: string): Known {
   return keyed(conversations, store, id, () => ({ tools: signal(null), error: signal(""), change: signal(null), pending: signal(false), last: 0, oldest: 0 }));
 }
 
-const same = (a: string[], b: string[]) => a.length === b.length && a.every((name) => b.includes(name));
-
 /** readTools shows the list that the next run has now. */
 export async function readTools(store: ProfileStore, id: string): Promise<void> {
   if (!isCurrent(store)) {
@@ -57,7 +53,13 @@ export async function readTools(store: ProfileStore, id: string): Promise<void> 
   let tools: string[] | null = null;
   let error = "";
   try {
-    tools = (await answered(bridge.Snapshot(store.profileId, id, 1))).conversation.native_tools ?? [];
+    const { model, native_tools } = (await answered(bridge.Snapshot(store.profileId, id, 1))).conversation;
+    // Without the provider the daemon could not read the settings, and a missing list does not mean an empty one.
+    if (model.provider === nativeProvider) {
+      tools = native_tools ?? [];
+    } else {
+      error = model.provider ? "The conversation is on another model now." : "Stead could not read its settings.";
+    }
   } catch (err) {
     error = (err as ApiError).message || "Stead did not answer.";
   }
@@ -65,10 +67,13 @@ export async function readTools(store: ProfileStore, id: string): Promise<void> 
     return; // a failure says nothing when a newer read is on its way
   }
   known.oldest = number;
-  known.tools.value = tools;
   known.error.value = error;
+  if (!tools) {
+    return;
+  }
+  known.tools.value = tools;
   const change = known.change.peek();
-  if (tools && change?.status === "unknown" && same(change.tools, tools)) {
+  if (change?.status === "unknown" && tools.includes(change.name) === change.on) {
     known.change.value = null; // only its answer was lost
   }
 }
@@ -90,16 +95,14 @@ export function watchTools(store: ProfileStore, id: string): () => void {
   });
 }
 
-/** toggleTool turns one tool on or off, one change at a time, in the list last read. */
-export function toggleTool(store: ProfileStore, id: string, name: string, running: boolean): Promise<void> {
-  const known = toolsOf(store, id);
-  const now = known.tools.peek();
-  const change = known.change.peek();
-  if (!now || (change && change.status !== "failed")) {
-    return Promise.resolve();
-  }
-  const tools = now.includes(name) ? now.filter((n) => n !== name) : [...now, name];
-  return send(store, id, { name, tools, requestID: bridge.requestID() }, running);
+/**
+ * setTool turns one tool on or off, one change at a time. It names the tool and
+ * what the owner wants, never the whole list, so it cannot undo what another
+ * device has changed since the last read.
+ */
+export function setTool(store: ProfileStore, id: string, name: string, on: boolean, running: boolean): Promise<void> {
+  const change = toolsOf(store, id).change.peek();
+  return change && change.status !== "failed" ? Promise.resolve() : send(store, id, { name, on, requestID: bridge.requestID() }, running);
 }
 
 /** retryTool repeats the change of unknown outcome under its request id, so it cannot apply twice. */
@@ -116,23 +119,35 @@ export function dropTool(store: ProfileStore, id: string): void {
   void readTools(store, id);
 }
 
-async function send(store: ProfileStore, id: string, { name, tools, requestID }: Pick<ToolChange, "name" | "tools" | "requestID">, running: boolean): Promise<void> {
+/** seenToolFailure forgets a refusal that the owner has seen. */
+export function seenToolFailure(store: ProfileStore, id: string): void {
+  const { change } = toolsOf(store, id);
+  if (change.peek()?.status === "failed") {
+    change.value = null;
+  }
+}
+
+/** The answers with which the daemon says that it did not do it; after any other failure it may have. */
+const refusals = new Set(["invalid_request", "unauthorized", "forbidden", "read_only", "not_found", "conflict", "too_large", "unsupported"]);
+
+async function send(store: ProfileStore, id: string, { name, on, requestID }: Pick<ToolChange, "name" | "on" | "requestID">, running: boolean): Promise<void> {
   if (!isCurrent(store)) {
     return;
   }
   const known = toolsOf(store, id);
-  known.change.value = { name, tools, requestID, status: "sending", message: "" };
+  const still = (status: ToolChange["status"], message = "") => ({ name, on, requestID, status, message });
+  known.change.value = still("sending");
   let left: ToolChange | null = null;
   try {
-    const receipt: Receipt = await answered(settle(() => bridge.SetNativeTools(store.profileId, requestID, id, tools)));
-    if (receipt.status === "pending") {
-      left = { name, tools, requestID, status: "unknown", message: "Stead has not confirmed it." };
-    } else if (receipt.status === "rejected") {
-      left = { name, tools, requestID, status: "failed", message: receipt.detail || "Stead refused it." };
+    const receipt: Receipt = await answered(settle(() => bridge.SetNativeTool(store.profileId, requestID, id, name, on)));
+    if (receipt.status === "rejected") {
+      left = still("failed", receipt.detail || "Stead refused it.");
+    } else if (receipt.status !== "settled") {
+      left = still("unknown", "Stead has not confirmed it.");
     }
   } catch (err) {
     const error = err as ApiError;
-    left = { name, tools, requestID, status: keepRequestID(error) ? "unknown" : "failed", message: error.message };
+    left = still(refusals.has(error.code) ? "failed" : "unknown", error.message);
   }
   if (!isCurrent(store)) {
     return;
@@ -143,9 +158,6 @@ async function send(store: ProfileStore, id: string, { name, tools, requestID }:
     known.change.value = left;
   } else if (running) {
     known.pending.value = true;
-  }
-  if (left?.status === "unknown") {
-    known.tools.value = null;
   }
   await readTools(store, id);
   if (!left && known.change.peek()?.requestID === requestID) {
@@ -181,6 +193,9 @@ export function offersOf(store: ProfileStore): Offers {
   return value;
 }
 
+/** The daemon itself gives up after a minute. */
+export const lookMs = 75_000;
+
 /** look reads one offer, one read at a time; a failure keeps what an earlier one found. */
 async function look(store: ProfileStore, offer: Offer, read: (p: string) => Promise<{ tools: NativeTool[] }>): Promise<void> {
   if (offer.looking.peek() || !isCurrent(store)) {
@@ -189,7 +204,7 @@ async function look(store: ProfileStore, offer: Offer, read: (p: string) => Prom
   offer.looking.value = true;
   offer.error.value = "";
   try {
-    offer.tools.value = (await read(store.profileId)).tools;
+    offer.tools.value = (await answered(read(store.profileId), lookMs)).tools;
   } catch (err) {
     offer.error.value = (err as ApiError).message || "No answer.";
   }

@@ -175,15 +175,17 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
     }
     setRefused(null);
     const { folder, model, tools, files } = draft;
-    const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}), ...(tools.length && (model ?? byDefault).provider === nativeProvider && nativeToolsOn() ? { native_tools: [...tools] } : {}) };
-    const choice = JSON.stringify(chosen);
+    const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
+    // What the owner chose, whatever the default model is by now: a repeat must stay the same creation.
+    const choice = JSON.stringify({ ...chosen, ...(tools.length ? { tools } : {}) });
+    const native = tools.length && (model ?? byDefault).provider === nativeProvider && nativeToolsOn() ? { native_tools: [...tools] } : {};
     const about = text || files[0]?.name || draft.attempt!.about;
     const posted = draft.attempt?.input;
     let attempt = draft.attempt;
     // The same message again is the same creation; a changed one still belongs into the conversation it already has.
     if (!attempt || (!posted && (attempt.choice !== choice || (!attempt.created && attempt.about !== about)))) {
       const taken = new Set(store.conversations.value.map((c) => c.name ?? c.title));
-      attempt = { about, choice, request: bridge.requestID(), payload: { name: titleOf(about, taken), ...chosen } };
+      attempt = { about, choice, request: bridge.requestID(), payload: { name: titleOf(about, taken), ...chosen, ...native } };
     }
     const keep = (change: Partial<Attempt>) => updateStart(scope, { attempt: { ...startDraft(scope).attempt!, ...change } });
     updateStart(scope, { busy: true, error: "", fileError: "" });
@@ -245,6 +247,8 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       } else if (now?.input && !posted && refusals.has(e.code)) {
         release(scope, now);
         text = `The message was not sent: ${text}`;
+      } else if (now?.payload.native_tools && !now.created && e.code === "invalid_request") {
+        release(scope, null); // refused with these tools, as after a change of the default model: the next one is made anew
       }
       if (e.details?.reason === "sign_in" && slots.signIn?.can(needs)) {
         slots.signIn.refresh();

@@ -68,7 +68,7 @@ const (
 	CommandModelSet           = "model.set"
 	// CommandModelSetDefault changes the home default; it takes no conversation_id.
 	CommandModelSetDefault = "model.set_default"
-	// CommandNativeToolsSet replaces the native tools of a claude-cli conversation.
+	// CommandNativeToolsSet turns a native tool of a claude-cli conversation on or off.
 	CommandNativeToolsSet = "native_tools.set"
 )
 
@@ -449,7 +449,7 @@ type CreateConversationPayload struct {
 	Model      string `json:"model,omitempty"`
 	Thinking   string `json:"thinking,omitempty"`
 	Background bool   `json:"background,omitempty"`
-	// NativeTools is the list of native_tools.set, for the first run on
+	// NativeTools are the tools that are on (native_tools.set), for the first run on
 	// (capability native_tools.set).
 	NativeTools []string `json:"native_tools,omitempty"`
 }
@@ -517,10 +517,12 @@ type StopPayload struct {
 // current level.
 type ModelSetPayload = ModelSelection
 
-// NativeToolsPayload is native_tools.set: the whole list, which applies from
-// the conversation's next run. It works for roots and subagents on claude-cli.
-type NativeToolsPayload struct {
-	Tools []string `json:"tools"`
+// NativeToolPayload is native_tools.set: one tool on or off from the
+// conversation's next run, for roots and subagents on claude-cli. Naming one
+// tool, not the list, keeps what another client has changed meanwhile.
+type NativeToolPayload struct {
+	Tool string `json:"tool"`
+	On   *bool  `json:"on"`
 }
 
 // NativeToolList is GET /native-tools, the claude CLI's built-in tools (about

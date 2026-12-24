@@ -60,7 +60,7 @@ func nativeEngine(t *testing.T, p *nativeProvider) (*Engine, string) {
 	e.Config.Provider, e.Config.Model = provider.ClaudeCLIProvider, "sonnet"
 	id, err := e.StartConversation(context.Background())
 	if err == nil {
-		err = e.SetNativeTools(context.Background(), id, []string{"Artifact"}, nil)
+		err = e.SetNativeTool(context.Background(), id, "Artifact", true, nil)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestNativeToolsStayDuringARun(t *testing.T) {
 	p := &nativeProvider{}
 	e, id := nativeEngine(t, p)
 	p.between = func() {
-		if err := e.SetNativeTools(context.Background(), id, []string{}, nil); err != nil {
+		if err := e.SetNativeTool(context.Background(), id, "Artifact", false, nil); err != nil {
 			t.Error(err)
 		}
 	}
@@ -326,5 +326,25 @@ func TestNativeToolsOfAChild(t *testing.T) {
 	}
 	if _, err = e.Respond(ctx, child.ID, "go"); err != nil || p.requests[len(p.requests)-1].Native == nil {
 		t.Fatalf("native tools lost by a model switch: %v", err)
+	}
+}
+
+// A stored tool that is refused since does not keep the others from changing.
+func TestNativeToolRefusedSinceCanBeTurnedOff(t *testing.T) {
+	ctx := context.Background()
+	e, id := nativeEngine(t, &nativeProvider{})
+	if _, err := e.Store.AppendBatchStates(ctx, id, nil, map[string]json.RawMessage{nativeToolsKey + id: json.RawMessage(`["Task","Read"]`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Read", "Task"} {
+		if err := e.SetNativeTool(ctx, id, name, false, nil); err != nil {
+			t.Fatalf("%s off: %v", name, err)
+		}
+	}
+	if names, err := e.loadNativeTools(ctx, id); err != nil || len(names) != 0 {
+		t.Fatalf("left %q, %v", names, err)
+	}
+	if err := e.SetNativeTool(ctx, id, "Task", true, nil); !errors.Is(err, ErrNativeTools) {
+		t.Fatalf("Task on: %v", err)
 	}
 }

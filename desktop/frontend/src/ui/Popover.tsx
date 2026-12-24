@@ -17,7 +17,7 @@ export type PopoverProps = {
   anchor?: HTMLElement | null;
   side?: Side;
   align?: Align;
-  /** Fixed: a height that the content cannot change, above or below a surface that stays uncovered. */
+  /** Fixed: a height that the content cannot change, less where it would cover clear, the surface it stands above or below. */
   fixed?: { height: number; clear: HTMLElement };
   search?: { value: string; onInput: (v: string) => void; placeholder: string };
   onKeyDown?: (e: KeyboardEvent) => void;
@@ -39,12 +39,20 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
       const c = rectOf(fixed.clear);
       ar.y = c.y;
       ar.h = c.h;
-      const room = Math.max(c.y, view.h - c.y - c.h) - 12; // place's gap and margin
-      panel.current.style.height = panel.current.style.maxHeight = `${Math.max(120, Math.min(fixed.height, room))}px`;
     }
+    const gap = 4;
     // Its layout size: the open animation still scales the box on screen.
-    const r = { width: panel.current.offsetWidth, height: panel.current.offsetHeight };
-    const p = place(ar, { w: r.width, h: r.height }, view, { side, align, gap: 4 });
+    const r = { width: panel.current.offsetWidth, height: fixed?.height ?? panel.current.offsetHeight };
+    const put = () => place(ar, { w: r.width, h: r.height }, view, { side, align, gap });
+    let p = put();
+    if (fixed) {
+      const over = p.side === "top" ? p.y + r.height + gap - ar.y : ar.y + ar.h + gap - p.y;
+      if (over > 0) {
+        r.height = Math.max(0, r.height - over);
+        p = put();
+      }
+      panel.current.style.height = panel.current.style.maxHeight = `${r.height}px`;
+    }
     // The open animation scales from the edge that faces the anchor.
     const ox = Math.max(0, Math.min(r.width, ar.x + ar.w / 2 - p.x));
     const oy = Math.max(0, Math.min(r.height, ar.y + ar.h / 2 - p.y));
@@ -78,6 +86,9 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
     window.addEventListener("resize", reposition);
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(reposition) : null; // jsdom has none
     ro?.observe(panel.current!);
+    if (fixed) {
+      ro?.observe(fixed.clear);
+    }
     const el = panel.current!;
     return () => {
       const a = document.activeElement;

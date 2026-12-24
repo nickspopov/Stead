@@ -474,7 +474,7 @@ type CreateRequest struct {
 	RequestID, Name, CWD, Provider, Model, Thinking string
 	Background                                      bool
 	// NativeTools is the list the conversation is created with, so that its
-	// first run already has it (see SetNativeTools).
+	// first run already has it (see SetNativeTool).
 	NativeTools []string
 }
 
@@ -1039,15 +1039,15 @@ func (h *Host) Settlement(ctx context.Context, conversation string) (Settlement,
 	return out, nil
 }
 
-type NativeToolsRequest struct {
-	RequestID, ConversationID string
-	Tools                     []string
+type NativeToolRequest struct {
+	RequestID, ConversationID, Tool string
+	On                              bool
 }
 
-// SetNativeTools replaces the native tools of a root or a subagent from its
-// next run on.
-func (h *Host) SetNativeTools(ctx context.Context, req NativeToolsRequest) (Receipt, error) {
-	sum := digest(append([]string{CommandNativeTools, req.ConversationID}, req.Tools...)...)
+// SetNativeTool turns one native tool of a root or a subagent on or off from
+// its next run on.
+func (h *Host) SetNativeTool(ctx context.Context, req NativeToolRequest) (Receipt, error) {
+	sum := digest(CommandNativeTools, req.ConversationID, req.Tool, strconv.FormatBool(req.On))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r, err := h.prior(ctx, req.RequestID, CommandNativeTools, sum)
@@ -1074,7 +1074,7 @@ func (h *Host) SetNativeTools(ctx context.Context, req NativeToolsRequest) (Rece
 	}
 	// Together: a retry after a crash in between would turn tools on again
 	// that a later command has turned off.
-	if err = h.Engine.SetNativeTools(ctx, req.ConversationID, req.Tools, map[string]json.RawMessage{requestKey(req.RequestID): raw}); err != nil {
+	if err = h.Engine.SetNativeTool(ctx, req.ConversationID, req.Tool, req.On, map[string]json.RawMessage{requestKey(req.RequestID): raw}); err != nil {
 		if errors.Is(err, engine.ErrNativeTools) {
 			return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}

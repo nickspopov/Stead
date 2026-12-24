@@ -11,7 +11,7 @@ import { mutationBlock } from "../shell/state";
 import type { ProfileStore } from "../state/profile";
 import { Chip, Icon, Popover } from "../ui";
 import "../ui/native.css";
-import { connectorPrefix, dropTool, lookForConnectors, lookForTools, nativeProvider, offersOf, readTools, retryTool, toggleTool, toolsOf, watchTools } from "./tools";
+import { connectorPrefix, dropTool, lookForConnectors, lookForTools, nativeProvider, offersOf, readTools, retryTool, seenToolFailure, setTool, toolsOf, watchTools } from "./tools";
 import { shownSelection } from "./picker";
 import { pendingSelection } from "./state";
 
@@ -33,7 +33,13 @@ interface MenuProps {
   footer: string;
   /** What to say above the footer, with its actions. */
   notice?: ComponentChildren;
-  onToggle: (name: string) => void;
+  onSet: (name: string, on: boolean) => void;
+}
+
+/** act runs what a button that goes away stands for; the menu keeps the focus, and with it the arrow keys. */
+function act(e: Event, run: () => void) {
+  (e.currentTarget as HTMLElement).closest<HTMLElement>(".native-pop")?.focus();
+  run();
 }
 
 /** useKept is the names seen since the menu opened, in the order in which they came. */
@@ -47,7 +53,7 @@ function useKept(names: string[]): string[] {
   return kept.current;
 }
 
-function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProps) {
+function Rows({ store, tools, locked, busy, footer, notice, onSet }: MenuProps) {
   const { builtins, connectors } = offersOf(store);
   const [all, setAll] = useState(false);
   useEffect(() => {
@@ -74,7 +80,7 @@ function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProp
     const tool = list?.find((t) => t.name === name);
     const missing = !list ? "" : !tool ? "Not offered now" : tool.sign_in ? "Sign in on claude.ai" : tool.unavailable ? "Not available now" : "";
     // A tool that is on can always be turned off.
-    const off = locked || (!!missing && !on);
+    const off = locked || (!!busy && busy !== name) || (!!missing && !on);
     const label = labelOf(name);
     return (
       <button
@@ -87,7 +93,7 @@ function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProp
         tabIndex={-1}
         class="mi native-row"
         data-tool={name}
-        onClick={() => !off && !busy && onToggle(name)}
+        onClick={() => !off && !busy && onSet(name, !on)}
       >
         <span class="chk">{on && <Icon name="check" size={14} />}</span>
         <span class="native-l">{label}</span>
@@ -97,7 +103,7 @@ function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProp
   };
   /** A list that could not be read, in one row. */
   const failed = (text: string, error: string, retry: () => void) => (
-    <button type="button" role="menuitem" tabIndex={-1} class="mi native-failed" aria-label={`${text}: ${error}. Retry`} onClick={retry}>
+    <button type="button" role="menuitem" tabIndex={-1} class="mi native-failed" aria-label={`${text}: ${error}. Retry`} onClick={(e) => act(e, retry)}>
       <span class="chk" />
       <span class="native-l">
         {text}: {error}
@@ -106,15 +112,19 @@ function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProp
     </button>
   );
   const looking = (text: string) => (
-    <p class="mi native-wait" role="status">
+    <p class="mi native-wait">
       <span class="chk" />
       {text}
     </p>
   );
+  const reading = connectors.looking.value;
   return (
     <>
-      <div class="native-list" role="menu" aria-label="Claude’s own tools">
-        <div role="group" aria-label="Claude’s own tools">
+      <p class="sr-only" role="status">
+        {reading ? "Looking for connectors" : connectors.error.value ? "Connectors not read" : found ? `${found.length} connectors found` : ""}
+      </p>
+      <div class="native-list" role="menu" aria-label="Tools">
+        <div role="group" aria-label="Tools of the claude CLI">
           <div class="native-h" aria-hidden="true">
             Claude’s own tools
           </div>
@@ -141,9 +151,9 @@ function Rows({ store, tools, locked, busy, footer, notice, onToggle }: MenuProp
           </div>
           {accounts.map(row)}
           {connectors.error.value
-            ? failed("Connectors not read", connectors.error.value, () => void lookForConnectors(store))
-            : !found
-              ? looking("Looking for connectors…")
+            ? failed(found ? "Connectors not read again" : "Connectors not read", connectors.error.value, () => void lookForConnectors(store))
+            : reading || !found
+              ? looking(found ? "Looking for changes…" : "Looking for connectors…")
               : !accounts.length && <p class="mi native-wait">None. Add them on claude.ai.</p>}
         </div>
       </div>
@@ -158,6 +168,7 @@ interface ToolsProps extends MenuProps {
   status?: { text: string; icon: boolean };
   pending?: boolean;
   disabled?: boolean;
+  onClose?: () => void;
 }
 
 function Tools(props: ToolsProps) {
@@ -172,6 +183,7 @@ function Tools(props: ToolsProps) {
       (chip?.closest(".composer")?.querySelector<HTMLElement>("textarea") ?? chip)?.focus();
     }
     setChip(null);
+    props.onClose?.();
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const root = e.currentTarget as HTMLElement;
@@ -218,46 +230,49 @@ function Live({ store, conversation }: { store: ProfileStore; conversation: Conv
   const { id, active } = conversation;
   const state = toolsOf(store, id);
   useEffect(() => {
-    state.tools.value = null; // read when it was last on screen
+    state.tools.value = null; // read when it was last on screen; the list of conversations is newer
     return watchTools(store, id);
   }, [store, id]);
   const change = state.change.value;
   const read = state.tools.value;
   const error = state.error.value;
-  const verb = change && `${labelOf(change.name)} ${change.tools.includes(change.name) ? "on" : "off"}`;
-  const text =
-    change?.status === "sending" ? `Turning ${verb}…`
-    : change?.status === "unknown" ? `Not known whether this was done: ${verb}. ${change.message}`
-    : change ? `Not done: ${verb}. ${change.message}`
-    : error ? `The tools of this conversation could not be read: ${error}`
-    : "";
+  const verb = change && `${labelOf(change.name)} ${change.on ? "on" : "off"}`;
+  const told = [
+    change?.status === "unknown" ? `Not known whether this was done: ${verb}. ${change.message}` : change?.status === "failed" ? `Not done: ${verb}. ${change.message}` : "",
+    error && `The tools of this conversation could not be read: ${error}`,
+  ].filter(Boolean);
   const paused = mutationBlock.value;
-  const act = (label: string, run: () => void) => (
-    <button type="button" class="btn sm" disabled={!!paused} onClick={run}>
+  const button = (label: string, run: () => void) => (
+    <button type="button" class="btn sm" disabled={!!paused} onClick={(e) => act(e, run)}>
       {label}
     </button>
   );
   const notice = paused ? (
     <p role="status">{paused}</p>
-  ) : text && change?.status !== "sending" ? (
+  ) : told.length ? (
     <>
-      <p role="alert">{text}</p>
-      {change?.status === "unknown" && act("Try again", () => void retryTool(store, id, active))}
-      {change?.status === "unknown" && act("Leave it", () => dropTool(store, id))}
-      {!change && act("Retry", () => void readTools(store, id))}
+      <div role="alert">
+        {told.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </div>
+      {change?.status === "unknown" && button("Try again", () => void retryTool(store, id, active))}
+      {change?.status === "unknown" && button("Leave it", () => dropTool(store, id))}
+      {error && change?.status !== "unknown" && button("Retry", () => void readTools(store, id))}
     </>
   ) : undefined;
   return (
     <Tools
       store={store}
       tools={read ?? conversation.native_tools ?? []}
-      locked={!!paused || change?.status === "unknown" || !read}
+      locked={!!paused || change?.status === "unknown" || !!error || !read}
       busy={change?.status === "sending" ? change.name : undefined}
-      status={text ? { text, icon: change?.status !== "sending" } : undefined}
+      status={told.length ? { text: told.join(" "), icon: true } : change ? { text: `Turning ${verb}…`, icon: false } : undefined}
       pending={state.pending.value && active}
       footer={active ? "Applies from the next run; this one keeps its tools" : "Applies from the next message"}
       notice={notice}
-      onToggle={(name) => void toggleTool(store, id, name, active)}
+      onSet={(name, on) => void setTool(store, id, name, on, active)}
+      onClose={() => seenToolFailure(store, id)}
     />
   );
 }
@@ -268,6 +283,6 @@ export function StartTools({ store, provider, tools, disabled, onChange }: { sto
     return null;
   }
   return (
-    <Tools store={store} tools={tools} disabled={disabled} footer="Applies from the next message" onToggle={(name) => onChange(tools.includes(name) ? tools.filter((n) => n !== name) : [...tools, name])} />
+    <Tools store={store} tools={tools} disabled={disabled} footer="Applies from the next message" onSet={(name, on) => onChange(on ? [...tools, name] : tools.filter((n) => n !== name))} />
   );
 }

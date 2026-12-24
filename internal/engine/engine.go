@@ -36,7 +36,7 @@ type Config struct {
 	KernelIdleTimeout                                                         time.Duration
 	// CacheRetention is the home default prompt-cache retention; empty means long.
 	CacheRetention string
-	// NativeTools are the claude CLI's own tools this conversation may use (SetNativeTools).
+	// NativeTools are the claude CLI's own tools this conversation may use (SetNativeTool).
 	NativeTools []string
 	// ChildSystem replaces System for subagent conversations.
 	ChildSystem string
@@ -73,7 +73,7 @@ type Engine struct {
 	Provider      provider.Client
 	ResolveModel  func(context.Context, string) (string, string, error)
 	ValidateModel func(context.Context, string, string, string) error
-	// OfferedTools and OfferedConnectors list what SetNativeTools can name; nil without the claude CLI.
+	// OfferedTools and OfferedConnectors list what SetNativeTool can name; nil without the claude CLI.
 	OfferedTools      func(context.Context) ([]string, error)
 	OfferedConnectors func(context.Context) ([]provider.NativeConnector, error)
 	Models            []provider.Model
