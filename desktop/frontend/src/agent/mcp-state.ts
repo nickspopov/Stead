@@ -91,9 +91,12 @@ export async function readMCP(store: ProfileStore, all = false): Promise<void> {
   settleChange(known);
   const due = connections.filter((c) => c.status !== "disabled" && (all || known.looked.peek()[c.id]?.of !== c.revision));
   const next = async (): Promise<void> => {
-    const c = due.shift();
-    if (c) {
-      await lookAt(store, c);
+    const id = due.shift()?.id;
+    if (id) {
+      const c = known.connections.peek()?.find((x) => x.id === id); // as it is by now
+      if (c && c.status !== "disabled") {
+        await lookAt(store, c);
+      }
       await next();
     }
   };
@@ -174,7 +177,7 @@ export function switchMCP(store: ProfileStore, target: cap.MCPTarget, on: boolea
 export async function retryMCP(store: ProfileStore): Promise<void> {
   const change = mcpOf(store).change.peek();
   if (change?.status === "unknown") {
-    await send(store, change);
+    await send(store, change, true);
   }
 }
 
@@ -184,7 +187,7 @@ export function dropMCP(store: ProfileStore): void {
   void readMCP(store);
 }
 
-async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChange, "target" | "on" | "revision">): Promise<void> {
+async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChange, "target" | "on" | "revision">, again = false): Promise<void> {
   if (!isCurrent(store)) {
     return;
   }
@@ -195,7 +198,9 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   try {
     await answered(cap.SwitchMCP(store.profileId, { ...target, on, revision }));
   } catch (err) {
-    left = still(refusals.has((err as ApiError).code) ? "failed" : "unknown", messageOf(err));
+    // A conflict of the repeated request may come from the first one: it says nothing about that.
+    const { code } = err as ApiError;
+    left = still(refusals.has(code) && !(again && code === "conflict") ? "failed" : "unknown", messageOf(err));
   }
   if (!isCurrent(store)) {
     return;

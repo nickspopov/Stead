@@ -322,7 +322,7 @@ func TestSwitchToolsGroupsAndNewTools(t *testing.T) {
 	_, e := m.CallTool(context.Background(), "x", "a.three", nil)
 	kind(t, e, "PermissionError")
 	rows, e := m.ListConnections(context.Background(), false)
-	if e != nil || rows[0].ToolCount != 2 || rows[0].ToolTotal != 5 {
+	if e != nil || rows[0].ToolCount != 2 {
 		t.Fatalf("counts %+v %v", rows, e)
 	}
 	// The next choice on the server settles it.
@@ -569,5 +569,147 @@ func TestToolEffects(t *testing.T) {
 	}
 	if want := map[string]string{"silent": "", "reads": "reads", "deletes": "changes", "adds": "changes", "titled": ""}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("effects %v", got)
+	}
+}
+
+// onList runs f while the server answers tools/list, once armed.
+func onList(s *sdk.Server, f func(*sdk.ListToolsResult)) (arm func()) {
+	var armed atomic.Bool
+	s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, r sdk.Request) (sdk.Result, error) {
+			result, e := next(ctx, method, r)
+			if method == "tools/list" && e == nil && armed.CompareAndSwap(true, false) {
+				f(result.(*sdk.ListToolsResult))
+			}
+			return result, e
+		}
+	})
+	return func() { armed.Store(true) }
+}
+
+// The owner points a connection at another service. Nothing meant for the one
+// reaches the other: no call, no list of tools, no switch.
+func TestReplacedConnection(t *testing.T) {
+	s, url := groupServer(t, "a", "b")
+	var calls atomic.Int32
+	s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, r sdk.Request) (sdk.Result, error) {
+			if method == "tools/call" {
+				calls.Add(1)
+			}
+			return next(ctx, method, r)
+		}
+	})
+	_, other := groupServer(t, "a", "b")
+	m, home := newManager(t)
+	at := func(url string) { writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: url}}) }
+	arm := onList(s, func(*sdk.ListToolsResult) { at(other) })
+	ctx := context.Background()
+
+	at(url)
+	seen := Switch{Connection: "x", Tool: "a", Revision: ownerTools(t, m, "x").Revision}
+	server := Switch{Connection: "x", Revision: connectionRevision(t, m, "x")}
+	arm()
+	_, e := m.CallTool(ctx, "x", "a", nil)
+	kind(t, e, "McpConnectionError")
+	if calls.Load() != 0 {
+		t.Fatal("the call went to the server that was replaced")
+	}
+	_ = ownerTools(t, m, "x")
+	kind(t, m.Switch(seen), "McpConflict")
+	kind(t, m.Switch(server), "McpConflict")
+
+	at(url)
+	arm()
+	_, e = m.OwnerTools(ctx, "x")
+	kind(t, e, "McpConnectionError")
+	at(url)
+	arm()
+	_, e = m.ListTools(ctx, "x")
+	kind(t, e, "McpConnectionError")
+}
+
+func TestListingLeavesOutWhatIsSwitchedOffMeanwhile(t *testing.T) {
+	s, url := groupServer(t, "a", "b")
+	m, home := newManager(t)
+	writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: url}})
+	revision := ownerTools(t, m, "x").Revision
+	arm := onList(s, func(*sdk.ListToolsResult) {
+		if e := m.Switch(Switch{Connection: "x", Tool: "a", Revision: revision}); e != nil {
+			t.Error(e)
+		}
+	})
+	arm()
+	_, e := m.DescribeTool(context.Background(), "x", "a")
+	kind(t, e, "KeyError")
+}
+
+func TestToolNameWithACredentialIsNotListed(t *testing.T) {
+	_, url := groupServer(t, "ok", "private-marker.write")
+	m, home := newManager(t)
+	if e := m.SaveCredential("x", Credential{Headers: map[string]string{"X-Key": "private-marker"}}); e != nil {
+		t.Fatal(e)
+	}
+	writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: url, CredentialRef: "x"}})
+	inventory := ownerTools(t, m, "x")
+	if inventory.states() != "+ok" {
+		t.Fatalf("tools %q", inventory.states())
+	}
+	if e := m.Switch(Switch{Connection: "x", Tool: "ok", Revision: inventory.Revision}); e != nil {
+		t.Fatal(e)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "mcp.json")); strings.Contains(string(b), "private-marker") {
+		t.Fatalf("credential in %s", b)
+	}
+}
+
+// A tool that the server describes wrongly makes a listing fail when it is on.
+// It cannot be turned on, so the owner cannot lose the list that way.
+func TestBrokenToolStaysOff(t *testing.T) {
+	s, url := groupServer(t, "g.good", "g.broken")
+	s.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, r sdk.Request) (sdk.Result, error) {
+			if method == "tools/list" {
+				return &sdk.ListToolsResult{Tools: []*sdk.Tool{{Name: "g.good", InputSchema: map[string]any{"type": "object"}}, {Name: "g.broken"}}}, nil
+			}
+			return next(ctx, method, r)
+		}
+	})
+	m, home := newManager(t)
+	writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: url, DisabledTools: []string{"*"}}})
+	w := Switch{Connection: "x", Tool: "g.broken", On: true, Revision: ownerTools(t, m, "x").Revision}
+	kind(t, m.Switch(w), "McpDiscoveryError")
+	w.Tool, w.Group = "", "g"
+	if e := m.Switch(w); e != nil {
+		t.Fatal(e)
+	}
+	if got := ownerTools(t, m, "x").states(); got != "+g.good -g.broken" {
+		t.Fatalf("tools %q", got)
+	}
+}
+
+func TestGroupOffHoldsForAToolThatIsAway(t *testing.T) {
+	s, url := groupServer(t, "g.a", "g.b", "h.a")
+	m, home := newManager(t)
+	writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: url, EnabledTools: []string{"g.a", "g.b", "h.a"}}})
+	s.RemoveTools("g.b", "h.a")
+	if e := m.Switch(Switch{Connection: "x", Group: "g", Revision: ownerTools(t, m, "x").Revision}); e != nil {
+		t.Fatal(e)
+	}
+	addNamed(s, "g.b", nil)
+	addNamed(s, "h.a", nil)
+	if got := ownerTools(t, m, "x").states(); got != "+h.a -g.a -g.b" {
+		t.Fatalf("tools %q", got)
+	}
+}
+
+func TestNoSwitchAfterClose(t *testing.T) {
+	m, home := newManager(t)
+	writeConfig(t, home, map[string]ServerConfig{"x": {Transport: "http", URL: "http://127.0.0.1:1/mcp"}})
+	w := Switch{Connection: "x", Revision: connectionRevision(t, m, "x")}
+	_ = m.Close()
+	kind(t, m.Switch(w), "McpUnavailable")
+	if b, _ := os.ReadFile(filepath.Join(home, "mcp.json")); strings.Contains(string(b), "disabled") {
+		t.Fatalf("written: %s", b)
 	}
 }

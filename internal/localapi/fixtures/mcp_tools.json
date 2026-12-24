@@ -17,9 +17,7 @@
     },
     {
       "name": "admin.delete_team",
-      "input_schema": {
-        "type": "object"
-      },
+      "input_schema": null,
       "group": "admin",
       "effect": "changes",
       "on": false,

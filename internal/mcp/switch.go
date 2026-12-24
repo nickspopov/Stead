@@ -43,15 +43,14 @@ func Group(tool string) string {
 	return group
 }
 
-// counts returns how many of the listed tools cfg lets through, and all of them.
-func (s *connection) counts(cfg ServerConfig) (on, total int) {
-	tools := s.listed()
-	for _, t := range tools {
+// countOn is how many of the listed tools cfg lets through.
+func (s *connection) countOn(cfg ServerConfig) (on int) {
+	for _, t := range s.listed() {
 		if allowed(cfg, t.Name) {
 			on++
 		}
 	}
-	return on, len(tools)
+	return on
 }
 
 // OwnerTool is a tool as the owner sees it, also when it is off.
@@ -91,11 +90,9 @@ func (m *Manager) OwnerTools(ctx context.Context, id string) (Inventory, error) 
 	}
 	m.configMu.Lock()
 	defer m.configMu.Unlock()
-	c, e := m.load()
-	if e != nil {
+	if cfg, e = m.current(s, id); e != nil {
 		return Inventory{}, e
 	}
-	cfg = c.MCPServers[id]
 	tools := s.listed()
 	out := Inventory{Tools: []OwnerTool{}, Revision: m.revision(id, cfg, tools)}
 	for _, t := range tools {
@@ -112,14 +109,15 @@ func (c ServerConfig) isNew(tool string) bool {
 }
 
 // revision changes with every switch of the server, with a change of its
-// choices by hand and, when tools are given, with their names. It needs configMu.
+// choices or connection by hand and, when tools are given, with their names. It
+// needs configMu.
 func (m *Manager) revision(id string, cfg ServerConfig, tools []Tool) string {
 	names := []string{}
 	for _, t := range tools {
 		names = append(names, t.Name)
 	}
 	slices.Sort(names)
-	b, _ := json.Marshal([]any{m.nonce, m.switched[id], cfg.Disabled, cfg.EnabledTools, cfg.DisabledTools, names})
+	b, _ := json.Marshal([]any{m.nonce, id, m.switched[id], cfg.fingerprint(), cfg.Disabled, cfg.EnabledTools, cfg.DisabledTools, names})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:16])
 }
@@ -138,6 +136,12 @@ type Switch struct {
 func (m *Manager) Switch(w Switch) error {
 	m.configMu.Lock()
 	defer m.configMu.Unlock()
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return failure("McpUnavailable", "MCP manager is closed")
+	}
 	before, e := os.ReadFile(m.configPath())
 	if e != nil {
 		return failure("McpConfigError", "cannot read MCP configuration")
@@ -168,8 +172,11 @@ func (m *Manager) Switch(w Switch) error {
 		want.Disabled = !w.On
 		fields = []member{{"disabled", encode(want.Disabled)}}
 	} else {
-		if !slices.ContainsFunc(tools, w.names) {
+		if !slices.ContainsFunc(tools, func(t Tool) bool { return w.names(t.Name) }) {
 			return failure("KeyError", "unknown tool or group")
+		}
+		if w.On && !slices.ContainsFunc(tools, func(t Tool) bool { return w.names(t.Name) && !t.broken }) {
+			return failure("McpDiscoveryError", "the server describes this tool wrongly; it cannot be used")
 		}
 		want.EnabledTools, want.DisabledTools = cfg.choose(tools, w)
 		fields = []member{{"enabledTools", encode(want.EnabledTools)}, {"disabledTools", encode(want.DisabledTools)}}
@@ -191,12 +198,13 @@ func (m *Manager) Switch(w Switch) error {
 	return e
 }
 
-func (w Switch) names(t Tool) bool {
-	return t.Name == w.Tool || (w.Group != "" && Group(t.Name) == w.Group)
+func (w Switch) names(tool string) bool {
+	return tool == w.Tool || (w.Group != "" && Group(tool) == w.Group)
 }
 
 // choose puts every known tool in one of the two lists, so that a tool on
-// neither appeared later. Names that the server does not have now stay chosen.
+// neither appeared later. Names that the server does not have now stay chosen,
+// unless their group is turned off.
 func (c ServerConfig) choose(tools []Tool, w Switch) (enabled, disabled []string) {
 	enabled, disabled = []string{}, []string{}
 	add := func(name string, on bool) {
@@ -209,14 +217,14 @@ func (c ServerConfig) choose(tools []Tool, w Switch) (enabled, disabled []string
 		}
 	}
 	for _, t := range tools {
-		if w.names(t) {
-			add(t.Name, w.On)
+		if w.names(t.Name) {
+			add(t.Name, w.On && !t.broken)
 		} else {
 			add(t.Name, allowed(c, t.Name))
 		}
 	}
 	for _, name := range slices.Concat(c.EnabledTools, c.DisabledTools) {
-		add(name, allowed(c, name))
+		add(name, allowed(c, name) && (w.On || !w.names(name)))
 	}
 	return enabled, disabled
 }

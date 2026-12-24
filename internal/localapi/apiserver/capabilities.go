@@ -142,7 +142,7 @@ func (s *server) mcpConnections(w http.ResponseWriter, r *http.Request) error {
 	}
 	list := localapi.MCPConnectionList{Connections: []localapi.MCPConnection{}}
 	for _, c := range connections {
-		item := localapi.MCPConnection{ID: c.ConnectionID, Name: c.Name, Status: c.Status, VerifiedAt: c.VerifiedAt, ToolCount: c.ToolCount, ToolTotal: c.ToolTotal, Revision: c.Revision}
+		item := localapi.MCPConnection{ID: c.ConnectionID, Name: c.Name, Status: c.Status, VerifiedAt: c.VerifiedAt, ToolCount: c.ToolCount, Revision: c.Revision}
 		if c.Error != nil {
 			item.Error = &localapi.MCPError{Kind: c.Error.Kind, Message: c.Error.Message}
 		}
@@ -159,21 +159,27 @@ func (s *server) mcpTools(w http.ResponseWriter, r *http.Request) error {
 	}
 	list := localapi.MCPToolList{ConnectionID: connection, Tools: []localapi.MCPTool{}, Revision: inventory.Revision}
 	for _, t := range inventory.Tools {
-		list.Tools = append(list.Tools, localapi.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Annotations: t.Annotations,
-			Group: t.Group, Effect: t.Effect, On: t.On, New: t.New})
+		tool := localapi.MCPTool{Name: t.Name, Description: t.Description, Group: t.Group, Effect: t.Effect, On: t.On, New: t.New}
+		if t.On {
+			tool.InputSchema, tool.OutputSchema, tool.Annotations = t.InputSchema, t.OutputSchema, t.Annotations
+		}
+		list.Tools = append(list.Tools, tool)
 	}
 	return writeJSON(w, http.StatusOK, list)
 }
 
 func (s *server) mcpSwitch(w http.ResponseWriter, r *http.Request) error {
-	var p localapi.MCPSwitch
+	var p struct {
+		localapi.MCPSwitch
+		On *bool `json:"on"` // a missing one is not "off"
+	}
 	if err := decodeStrict(r.Body, &p); err != nil {
 		return err
 	}
-	if p.Connection == "" || p.Revision == "" || p.Tool != "" && p.Group != "" {
-		return invalid("name a connection, its revision and at most one of tool and group")
+	if p.On == nil || p.Connection == "" || p.Revision == "" || p.Tool != "" && p.Group != "" {
+		return invalid("name a connection, its revision, on or off, and at most one of tool and group")
 	}
-	if err := s.Engine.SwitchMCP(mcp.Switch{Connection: p.Connection, Tool: p.Tool, Group: p.Group, On: p.On, Revision: p.Revision}); err != nil {
+	if err := s.Engine.SwitchMCP(mcp.Switch{Connection: p.Connection, Tool: p.Tool, Group: p.Group, On: *p.On, Revision: p.Revision}); err != nil {
 		return engineError(err)
 	}
 	return writeJSON(w, http.StatusOK, struct{}{})

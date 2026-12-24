@@ -32,7 +32,7 @@ const refuse = (code: string, message: string) => {
 };
 
 export const mcpBindings = {
-  MCPConnections: () => ({ connections: Object.entries(servers).map(([id, s]) => ({ id, name: s.name, status: s.off ? "disabled" : "pending", tool_count: 0, tool_total: 0, revision: `${changes}` })) }),
+  MCPConnections: () => ({ connections: Object.entries(servers).map(([id, s]) => ({ id, name: s.name, status: s.off ? "disabled" : "pending", tool_count: 0, revision: `${changes}` })) }),
   MCPTools: (_p: string, id: string) => {
     const { error, tools } = servers[id];
     if (error) refuse("unsupported", error);

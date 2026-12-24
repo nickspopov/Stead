@@ -68,9 +68,8 @@ export interface MCPConnection {
   name: string;
   status: "connected" | "pending" | "disabled" | "error" | string;
   verified_at?: string;
-  /** Tools that are on, and all of them; 0 until the server has answered. */
+  /** Tools that are on; 0 until the server has answered. */
   tool_count: number;
-  tool_total: number;
   revision: string;
   error?: { kind: string; message: string };
 }
@@ -82,6 +81,7 @@ export interface MCPConnectionList {
 export interface MCPTool {
   name: string;
   description?: string;
+  /** null when the tool is off. */
   input_schema: unknown;
   /** The part of the name before its first dot. */
   group?: string;

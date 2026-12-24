@@ -301,8 +301,12 @@ func TestMCPSwitchRoute(t *testing.T) {
 			break
 		}
 	}
+	after, err := d.client.MCPTools(ctx, "x")
+	if err != nil || after.Tools[0].On || after.Tools[0].InputSchema != nil || after.Tools[0].Effect != "reads" || !after.Tools[2].On || after.Tools[2].InputSchema == nil {
+		t.Fatalf("tools %+v err=%v", after, err)
+	}
 	list, err := d.client.MCPConnections(ctx)
-	if err != nil || list.Connections[0].ToolCount != 1 || list.Connections[0].ToolTotal != 3 {
+	if err != nil || list.Connections[0].ToolCount != 1 {
 		t.Fatalf("connections %+v err=%v", list, err)
 	}
 	if err = d.client.SwitchMCP(ctx, change); apiCode(err) != localapi.CodeConflict {
@@ -317,7 +321,7 @@ func TestMCPSwitchRoute(t *testing.T) {
 	if err = d.client.SwitchMCP(ctx, localapi.MCPSwitch{Connection: "y", Revision: "r"}); apiCode(err) != localapi.CodeNotFound {
 		t.Fatalf("unknown connection err=%v", err)
 	}
-	for _, bad := range []string{`{"connection":"x","on":true}`, `{"connection":"x","tool":"a","group":"b","revision":"r"}`, `{"connection":"x","revision":"r","tools":[]}`} {
+	for _, bad := range []string{`{"connection":"x","on":true}`, `{"connection":"x","revision":"r"}`, `{"connection":"x","on":null,"revision":"r"}`, `{"connection":"x","tool":"a","group":"b","revision":"r"}`, `{"connection":"x","revision":"r","tools":[]}`} {
 		if status, body := raw(t, d, http.MethodPost, "/v1/profiles/default/mcp/switch", bad); status != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", bad, status, body)
 		}

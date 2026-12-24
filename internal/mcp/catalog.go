@@ -34,7 +34,6 @@ type Connection struct {
 	Name         string `json:"name"`
 	VerifiedAt   string `json:"verifiedAt"`
 	ToolCount    int    `json:"toolCount"`
-	ToolTotal    int    `json:"-"` // with the tools that are off; for the owner only
 	Revision     string `json:"-"` // see Switch
 	Status       string `json:"status"`
 	Error        *Error `json:"error,omitempty"`
@@ -74,7 +73,7 @@ func (m *Manager) plugins(ctx context.Context) ([]Plugin, error) {
 					p.ConnectionStatus = "connected"
 					p.ConnectionIDs = []string{id}
 					p.VerifiedAt = meta.VerifiedAt
-					p.ToolCount, _ = s.counts(c)
+					p.ToolCount = s.countOn(c)
 					p.SetupHint = ""
 				} else if meta.Error != nil {
 					p.ConnectionStatus = "error"
@@ -151,9 +150,11 @@ func (m *Manager) connectionRow(ctx context.Context, id string, c ServerConfig, 
 		select {
 		case <-s.gate:
 			// Verify with the inventory Stead depends on; ping is not universally implemented.
-			bounded, cancel := bounded(ctx, server)
-			_, _ = m.tools(bounded, s, server)
-			cancel()
+			if now, _, e := m.stateRef(id); e == nil && now == s { // not switched off meanwhile
+				bounded, cancel := bounded(ctx, server)
+				_, _ = m.tools(bounded, s, server)
+				cancel()
+			}
 			release(s)
 		default: // a running call: say what is known
 		}
@@ -162,7 +163,7 @@ func (m *Manager) connectionRow(ctx context.Context, id string, c ServerConfig, 
 	row.VerifiedAt, row.Error = meta.VerifiedAt, meta.Error
 	if meta.VerifiedAt != "" {
 		row.Status = "connected"
-		row.ToolCount, row.ToolTotal = s.counts(server)
+		row.ToolCount = s.countOn(server)
 	} else if meta.Error != nil {
 		row.Status = "error"
 	}

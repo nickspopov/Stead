@@ -57,7 +57,7 @@ function Tools({ connection, tools, ...switches }: Switches & { connection: stri
   const row = (t: MCPTool) => <ToolRow key={t.name} {...switches} connection={connection} tool={t} name={t.group ? t.name.slice(t.group.length + 1) : t.name} />;
   return (
     <div class="mcp-tools">
-      {tools.length >= searchFrom && (
+      {(tools.length >= searchFrom || !!term) && (
         <label class="field mcp-search">
           <input type="search" aria-label="Search tools" placeholder={`Search ${tools.length} tools`} value={query} onInput={(e) => setQuery(e.currentTarget.value)} />
         </label>

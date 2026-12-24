@@ -35,7 +35,7 @@ const lost = failure("unavailable", "Connection lost.");
 const revision = (id: string) => `${id}${writes[id] ?? 0}`;
 const listRevision = (id: string) => `${revision(id)}:${servers[id].tools.map((t) => t.name)}`;
 const tool = (name: string, over: Partial<MCPTool> = {}): MCPTool => ({ name, input_schema: {}, on: true, ...(name.includes(".") ? { group: name.split(".")[0] } : {}), ...over });
-const row = (id: string): MCPConnection => ({ id, name: id, status: servers[id].off ? "disabled" : "pending", tool_count: 0, tool_total: 0, revision: revision(id) });
+const row = (id: string): MCPConnection => ({ id, name: id, status: servers[id].off ? "disabled" : "pending", tool_count: 0, revision: revision(id) });
 /** apply is what the daemon does with a change. */
 function apply({ connection: id, tool: name, group, on, revision: seen }: MCPTarget & { on: boolean; revision: string }) {
   if (seen !== (name || group ? listRevision(id) : revision(id))) {
@@ -233,6 +233,36 @@ test("a repeated change that was done after all is not reported as refused", asy
   expect(root.querySelector("[role=alert]")).toBeNull();
 });
 
+test("a refused repeat does not say that the first request was not done", async () => {
+  await show();
+  await open("apps");
+  // Done; its answer is lost, and the server does not answer a look.
+  change.mockImplementationOnce(async (_p, c) => (apply(c), Promise.reject(lost)));
+  servers.apps.error = "No answer.";
+  await click(sw("plain"));
+  await click(button("Try again"));
+  expect(alert()).toBe("Not known whether this was done: plain off. the choices or the tools have changed meanwhile");
+  delete servers.apps.error;
+  await click(button("Retry"));
+  expect(state("plain")).toBe("false");
+  expect(root.querySelector("[role=alert]")).toBeNull();
+});
+
+test("a look that waited in an earlier read leaves the switches usable", async () => {
+  servers = { a: { tools: [] }, b: { tools: [] }, c: { tools: [] }, ...servers };
+  await show();
+  await open("apps");
+  const wait = later<void>();
+  for (const id of ["a", "b", "c"]) servers[id].wait = wait.promise;
+  await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh MCP connections"]')!);
+  apply({ connection: "apps", tool: "plain", on: false, revision: listRevision("apps") });
+  await invalidate();
+  expect(state("plain")).toBe("false");
+  wait.resolve();
+  await flush();
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
+});
+
 test("no answer in time is an unknown outcome", async () => {
   await show();
   vi.useFakeTimers();
@@ -298,6 +328,13 @@ test("a long list has a search, which hides the switches of whole groups", async
   expect(server("apps").textContent).toContain("1 found");
   await type("none of them");
   expect(server("apps").textContent).toContain("No matching tools.");
+  // A shorter list does not take away the field that hides everything.
+  servers.apps.tools.pop();
+  writes.apps = 1;
+  await invalidate();
+  expect(server("apps").textContent).toContain("No matching tools.");
+  await type("");
+  expect(sw("All of g0")).not.toBeNull();
 });
 
 test("while the connection is down nothing can be changed", async () => {

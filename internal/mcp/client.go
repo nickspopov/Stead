@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -108,11 +109,13 @@ func New(home string) *Manager {
 	return &Manager{home: home, nonce: rand.Text(), switched: map[string]int{}, states: map[string]*connection{}}
 }
 func (m *Manager) Close() error {
+	m.configMu.Lock() // a switch that has begun is written whole, and none begins later
 	m.mu.Lock()
 	m.closed = true
 	states := m.states
 	m.states = map[string]*connection{}
 	m.mu.Unlock()
+	m.configMu.Unlock()
 	// Interrupt live stdio I/O before waiting for its operation gate.
 	for _, s := range states {
 		s.stopStdio()
@@ -156,27 +159,41 @@ func (m *Manager) state(ctx context.Context, id string) (*connection, ServerConf
 }
 
 // permit refuses what the owner has switched off by now.
-func (m *Manager) permit(id, tool string) error {
-	c, e := m.readConfig()
+func (m *Manager) permit(s *connection, id, tool string) error {
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	cfg, e := m.current(s, id)
+	if e == nil && !allowed(cfg, tool) {
+		e = failure("PermissionError", "tool is excluded by owner policy")
+	}
+	return e
+}
+
+// current is the server's configuration now, if s is still what it describes.
+// It needs configMu.
+func (m *Manager) current(s *connection, id string) (ServerConfig, error) {
+	c, e := m.load()
 	if e != nil {
-		return e
+		return ServerConfig{}, e
 	}
 	cfg, ok := c.MCPServers[id]
 	switch {
 	case !ok:
-		return failure("KeyError", "unknown connection")
+		return cfg, failure("KeyError", "unknown connection")
 	case cfg.Disabled:
-		return failure("PermissionError", "connection is disabled")
-	case !allowed(cfg, tool):
-		return failure("PermissionError", "tool is excluded by owner policy")
+		return cfg, failure("PermissionError", "connection is disabled")
+	case cfg.fingerprint() != s.configFingerprint:
+		return cfg, failure("McpConnectionError", "the connection was configured anew meanwhile; nothing was called")
 	}
-	return nil
+	return cfg, nil
 }
 
 // stateRef reloads owner configuration and credentials without acquiring the
 // network-operation gate. Callers must acquire before touching the session.
 func (m *Manager) stateRef(id string) (*connection, ServerConfig, error) {
-	c, e := m.readConfig()
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	c, e := m.load()
 	if e != nil {
 		return nil, ServerConfig{}, e
 	}
@@ -370,6 +387,7 @@ type Tool struct {
 	OutputSchema any    `json:"outputSchema,omitempty"`
 	Annotations  any    `json:"annotations,omitempty"`
 	Effect       string `json:"-"` // see effect; for the owner only
+	broken       bool   // its schema is invalid, so it cannot be on
 }
 
 func allowed(cfg ServerConfig, name string) bool {
@@ -449,6 +467,9 @@ func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) (_
 				return nil, failure("McpDiscoveryError", "invalid or duplicate tool in inventory")
 			}
 			names[t.Name] = true
+			if scrub(t.Name, s.credentials()) != t.Name {
+				continue // it would carry a credential to clients and to mcp.json
+			}
 			on := allowed(cfg, t.Name)
 			tool, e := cleanTool(t, s.credentials())
 			if e != nil && on {
@@ -458,7 +479,7 @@ func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) (_
 				out = append(out, tool)
 			}
 			// A broken tool that is off stays listed by name and breaks nothing.
-			tool.Name, tool.Effect = t.Name, effect(t.Annotations)
+			tool.Name, tool.Effect, tool.broken = t.Name, effect(t.Annotations), e != nil
 			all = append(all, tool)
 		}
 		if res.NextCursor == "" {
@@ -482,7 +503,17 @@ func (m *Manager) ListTools(ctx context.Context, id string) ([]Tool, error) {
 	defer release(s)
 	ctx, cancel := bounded(ctx, cfg)
 	defer cancel()
-	return m.tools(ctx, s, cfg)
+	tools, e := m.tools(ctx, s, cfg)
+	if e != nil {
+		return nil, e
+	}
+	// What was switched off during the listing is not in it.
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	if cfg, e = m.current(s, id); e != nil {
+		return nil, e
+	}
+	return slices.DeleteFunc(tools, func(t Tool) bool { return !allowed(cfg, t.Name) }), nil
 }
 func (m *Manager) DescribeTool(ctx context.Context, id, name string) (Tool, error) {
 	ts, e := m.ListTools(ctx, id)
@@ -502,7 +533,7 @@ func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string
 		return nil, e
 	}
 	defer release(s)
-	if e = m.permit(id, name); e != nil {
+	if e = m.permit(s, id, name); e != nil {
 		return nil, e
 	}
 	ctx, cancel := bounded(ctx, cfg)
@@ -522,7 +553,7 @@ func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string
 		return nil, failure("KeyError", "unknown tool")
 	}
 	// From here the call runs, and a switch no longer stops it.
-	if e = m.permit(id, name); e != nil {
+	if e = m.permit(s, id, name); e != nil {
 		return nil, e
 	}
 	res, e := s.session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})

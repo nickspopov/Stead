@@ -85,7 +85,6 @@ type MCPConnection struct {
 	Status     string    `json:"status"`
 	VerifiedAt string    `json:"verified_at,omitempty"`
 	ToolCount  int       `json:"tool_count"` // tools that are on
-	ToolTotal  int       `json:"tool_total"` // all listed tools
 	Revision   string    `json:"revision"`   // for a switch of the connection
 	Error      *MCPError `json:"error,omitempty"`
 }
@@ -97,7 +96,8 @@ type MCPConnectionList struct {
 }
 
 // MCPTool mirrors mcp.OwnerTool. Effect is "reads", "changes" or "", when the
-// server does not say; New means that the owner has not chosen about it.
+// server does not say; New means that the owner has not chosen about it. A tool
+// that is off comes without its schemas.
 type MCPTool struct {
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
