@@ -16,8 +16,11 @@ import (
 // nativeFixture builds the stream of a CLI that runs tools itself. Frame order
 // and fields follow Claude Code 2.1.355.
 type nativeFixture struct {
-	lines []string
-	n     int
+	lines   []string
+	n       int
+	message string
+	due     bool // the last message had tool calls: the CLI asks before the next one
+	hasty   bool // a CLI that does not know that question
 }
 
 func (f *nativeFixture) add(format string, args ...any) *nativeFixture {
@@ -30,6 +33,15 @@ func (f *nativeFixture) init(tools string) *nativeFixture {
 }
 
 func (f *nativeFixture) say(message, block string) *nativeFixture {
+	if message != f.message {
+		if f.due && !f.hasty {
+			f.ask(`{"subtype":"hook_callback","callback_id":"PostToolBatch","input":{"hook_event_name":"PostToolBatch","tool_calls":[]}}`).wait()
+		}
+		f.message, f.due = message, false
+		f.add(`{"type":"system","subtype":"status","status":"requesting"}`)
+		f.add(`{"type":"stream_event","event":{"type":"message_start"}}`)
+	}
+	f.due = f.due || strings.Contains(block, `"tool_use"`)
 	return f.add(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":%q,"model":"claude-haiku-5-5","content":[%s]}}`, message, block)
 }
 
@@ -105,6 +117,7 @@ type nativeRun struct {
 	cli     *ClaudeCLI
 	ctx     context.Context
 	names   []string
+	system  string
 	history []Message
 	// recordErr fails the write of a row whose state it names.
 	recordErr string
@@ -116,6 +129,7 @@ func (r *nativeRun) step() (Result, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 	r.t.Cleanup(cancel)
 	req := conversationRequest(slices.Clone(r.history))
+	req.System += r.system
 	req.Native = &NativeTools{Names: r.names, Record: func(m Message) error {
 		state := nativeStates([]Message{m})[0]
 		if state == r.recordErr {
@@ -163,6 +177,16 @@ func (r *nativeRun) expect(want ...string) {
 func newNativeRun(t *testing.T, f *nativeFixture, names ...string) (*nativeRun, func() []fakeLog) {
 	cli, logs := fakeClaudeCLI(t, f.write(t))
 	return &nativeRun{t: t, cli: cli, ctx: context.Background(), names: names, history: []Message{{Role: "user", Text: "Do it."}}}, logs
+}
+
+// goneOn counts the answers to the CLI's question before its next request.
+func goneOn(rows []fakeLog) (n int) {
+	for _, raw := range logged(rows, "frame") {
+		if strings.Contains(string(raw), "PostToolBatch") && strings.Contains(string(raw), "control_response") {
+			n++
+		}
+	}
+	return n
 }
 
 func processes(rows []fakeLog) int { return len(logged(rows, "argv")) }
@@ -238,6 +262,8 @@ func TestClaudeCLINativeCallTakesTwoSteps(t *testing.T) {
 	f.say("m4", `{"type":"text","text":"Done."}`).stop("end_turn").result()
 	f.add(`{"_await_user":true}`).init(`["Artifact","Read"]`).say("m5", `{"type":"text","text":"Bye."}`).stop("end_turn").result()
 	r, logs := newNativeRun(t, f, "Artifact", "Read")
+	run, end := context.WithCancel(context.Background())
+	r.ctx = run
 	first := r.must()
 	if len(first.ToolCalls) != 0 || first.Usage == nil || first.Usage.CacheRead != 100 || first.ProviderData != nil {
 		t.Fatalf("first = %+v", first)
@@ -264,13 +290,15 @@ func TestClaudeCLINativeCallTakesTwoSteps(t *testing.T) {
 	if fourth := r.must(); fourth.Text != "Done." || len(fourth.NativeRows) != 0 {
 		t.Fatalf("fourth = %+v", fourth)
 	}
+	end() // the next run keeps the process: nothing waits in it
+	r.ctx = context.Background()
 	r.history = append(r.history, Message{Role: "user", Text: "Thanks."})
 	if fifth := r.must(); fifth.Text != "Bye." {
 		t.Fatalf("fifth = %+v", fifth)
 	}
 	rows := logs()
 	argv := argvOf(rows)
-	if processes(rows) != 1 || flag(argv, "--tools") != "Artifact,Read" || flag(argv, "--disallowedTools") != "ArtifactComments,ArtifactData" || !slices.Contains(argv, "--safe-mode") {
+	if processes(rows) != 1 || flag(argv, "--tools") != "Artifact,Read" || !strings.Contains(string(logged(rows, "env")[0]), "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") || !strings.Contains(string(logged(rows, "env")[0]), "CLAUDE_CODE_ARTIFACT") || flag(argv, "--disallowedTools") != "ArtifactComments,ArtifactData" || flag(argv, "--settings") != `{"crossSessionInbound":"refuse"}` || !slices.Contains(argv, "--safe-mode") {
 		t.Fatalf("%d processes, argv = %q", processes(rows), argv)
 	}
 	if got := hookDecisions(rows); !slices.Equal(got, []string{"allow", "allow"}) {
@@ -365,6 +393,11 @@ func TestClaudeCLINativeMixedResponse(t *testing.T) {
 			if result := r.must(); result.Text != "Done." || processes(logs()) != 1 {
 				t.Fatalf("result = %+v, %d processes", result, processes(logs()))
 			}
+			if !slices.ContainsFunc(logged(logs(), "frame"), func(raw json.RawMessage) bool {
+				return strings.Contains(string(raw), "permissionDecisionReason") && strings.Contains(string(raw), "did not run") && strings.Contains(string(raw), "one response with python_repl")
+			}) {
+				t.Fatal("the live model does not read why the call did not run")
+			}
 			if got := hookDecisions(logs()); !slices.Equal(got, []string{"deny"}) || slices.Contains(r.states(), "allowed") {
 				t.Fatalf("decisions %q, history %q", got, r.states())
 			}
@@ -372,45 +405,117 @@ func TestClaudeCLINativeMixedResponse(t *testing.T) {
 	}
 }
 
-// The CLI refuses an invalid call without asking and goes on at once: both
-// the call and the step boundary stay.
-func TestClaudeCLINativeCallRefusedByTheCLI(t *testing.T) {
-	f := (&nativeFixture{}).init(`["Artifact"]`)
-	f.say("m1", nativeUse("toolu_a", "Artifact", `{"url":"bad"}`)).answer("toolu_a", true, `"not an artifact URL"`).stop("tool_use")
-	f.say("m2", nativeUse("toolu_b", "Artifact", `{}`)).hook("PreToolUse", "Artifact", "toolu_b", read).stop("tool_use").wait()
-	f.answer("toolu_b", false, `"ok"`).say("m3", `{"type":"text","text":"Done."}`).stop("end_turn").result()
-	r, logs := newNativeRun(t, f, "Artifact")
-	if first := r.must(); first.Usage == nil {
-		t.Fatal("usage of the first response lost")
+// Several of each in one response: every python_repl call runs, no native one.
+func TestClaudeCLINativeSeveralMixedCalls(t *testing.T) {
+	second := func(s string) string { return strings.ReplaceAll(s, "toolu_py", "toolu_p2") }
+	f := (&nativeFixture{}).init(`["Read"]`).say("m1", nativeUse("toolu_a", "Read", `{}`)).hook("PreToolUse", "Read", "toolu_a", read)
+	f.say("m1", pythonUse).say("m1", nativeUse("toolu_b", "Read", `{}`)).say("m1", second(pythonUse)).stop("tool_use").wait().answer("toolu_a", true, `"refused"`)
+	f.ask(pythonAsk).wait().ask(pythonCall).wait().answer("toolu_py", false, `"42"`)
+	f.hook("PreToolUse", "Read", "toolu_b", read).wait().answer("toolu_b", true, `"refused"`)
+	f.ask(second(pythonAsk)).wait().ask(second(pythonCall)).wait().answer("toolu_p2", false, `"42"`)
+	f.say("m2", `{"type":"text","text":"Done."}`).stop("end_turn").result()
+	r, logs := newNativeRun(t, f, "Read")
+	if result := r.must(); len(result.ToolCalls) != 2 || !slices.Equal(r.states()[:2], []string{"refused", "refused"}) {
+		t.Fatalf("result = %+v, history %q", result, r.states())
 	}
-	r.expect("requested", "failed")
-	if second := r.must(); second.Usage == nil || len(hookDecisions(logs())) != 0 {
-		t.Fatalf("second = %+v, decisions %q", second, hookDecisions(logs()))
-	}
-	r.expect("requested", "failed", "requested")
-	r.must()
-	r.expect("requested", "failed", "requested", "allowed", "finished", "Done.")
-	if processes(logs()) != 1 {
-		t.Fatal("the refusal cost the process")
+	if result := r.must(); result.Text != "Done." || processes(logs()) != 1 || !slices.Equal(hookDecisions(logs()), []string{"deny", "deny"}) {
+		t.Fatalf("result = %+v, decisions %q", result, hookDecisions(logs()))
 	}
 }
 
-func TestClaudeCLINativeRefusals(t *testing.T) {
+// The CLI refuses invalid calls without asking. It asks the model again only
+// in the next step, each time.
+func selfRefused() *nativeFixture {
 	f := (&nativeFixture{}).init(`["Artifact"]`)
-	f.say("m1", nativeUse("toolu_d", "Artifact", `{"action":"delete","url":"u"}`)).hook("PreToolUse", "Artifact", "toolu_d", read).stop("tool_use").wait()
-	f.answer("toolu_d", true, `"refused"`)
-	// A call that no response of the model has would wait for ever.
-	f.ask(`{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Artifact","tool_use_id":"toolu_inner","agent_id":"a1","tool_input":{}}}`).wait()
-	f.say("m2", nativeUse("toolu_x", "Bash", `{"command":"ls"}`))
+	f.say("m1", nativeUse("toolu_a", "Artifact", `{"url":"bad"}`)).answer("toolu_a", true, `"not an artifact URL"`).stop("tool_use")
+	return f.say("m2", nativeUse("toolu_b", "Artifact", `{"url":"bad"}`)).stop("tool_use").answer("toolu_b", true, `"not an artifact URL"`)
+}
+
+func TestClaudeCLINativeCallsRefusedByTheCLI(t *testing.T) {
+	f := selfRefused()
+	f.say("m3", nativeUse("toolu_c", "Artifact", `{}`)).hook("PreToolUse", "Artifact", "toolu_c", read).stop("tool_use").wait()
+	f.answer("toolu_c", false, `"ok"`).say("m4", `{"type":"text","text":"Done."}`).stop("end_turn").result()
 	r, logs := newNativeRun(t, f, "Artifact")
-	r.must()
-	r.expect("refused")
-	if _, err := r.step(); err == nil || !strings.Contains(err.Error(), "unsupported_tool_call") {
-		t.Fatalf("a tool that was not named: %v", err)
+	want := []string{}
+	for n, states := range [][]string{{"requested", "failed"}, {"requested", "failed"}, {"requested"}, {"allowed", "finished", "Done."}} {
+		if result := r.must(); result.Usage == nil {
+			t.Fatalf("usage of response %d lost", n+1)
+		}
+		if want = append(want, states...); goneOn(logs()) != n {
+			t.Fatalf("after response %d the CLI may ask the model again %d times", n+1, goneOn(logs()))
+		}
+		r.expect(want...)
 	}
-	r.expect("refused")
-	if got := hookDecisions(logs()); !slices.Equal(got, []string{"deny", "deny"}) {
-		t.Fatalf("decisions = %q", got)
+	if processes(logs()) != 1 {
+		t.Fatal("the refusals cost the process")
+	}
+}
+
+// A CLI that asks the model again on its own stops at once, whatever the calls
+// of the response were.
+func TestClaudeCLINativeFailsClosed(t *testing.T) {
+	native := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`))
+	native.hook("PreToolUse", "Artifact", "toolu_a", read).stop("tool_use").wait().answer("toolu_a", false, `"ok"`)
+	python := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", pythonUse).ask(pythonAsk).stop("tool_use").wait().ask(pythonCall).wait().answer("toolu_py", false, `"42"`)
+	refused := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`)).answer("toolu_a", true, `"no"`).stop("tool_use")
+	for name, c := range map[string]struct {
+		f     *nativeFixture
+		steps int
+	}{"native call": {native, 2}, "python_repl": {python, 2}, "refused by the CLI": {refused, 1}} {
+		t.Run(name, func(t *testing.T) {
+			r, logs := newNativeRun(t, c.f.say("m2", `{"type":"text","text":"Done."}`).stop("end_turn").result(), "Artifact")
+			for range c.steps - 1 {
+				r.must()
+			}
+			if _, err := r.step(); err == nil || !strings.Contains(err.Error(), "without waiting for Stead") {
+				t.Fatalf("err = %v", err)
+			}
+			assertGone(t, logs())
+		})
+	}
+	// Without a list nobody waits for that question.
+	cli, logs := fakeClaudeCLI(t, python.write(t))
+	first, err := cli.Complete(context.Background(), conversationRequest([]Message{{Role: "user", Text: "Do it."}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cli.Complete(context.Background(), conversationRequest(recordStep([]Message{{Role: "user", Text: "Do it."}}, first, kernelOutput)))
+	if err != nil || second.Text != "Done." || processes(logs()) != 1 {
+		t.Fatalf("second = %+v, %v", second, err)
+	}
+}
+
+// A result without permission is never an ordinary one.
+func TestClaudeCLINativeResultWithoutPermission(t *testing.T) {
+	f := (&nativeFixture{}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`)).answer("toolu_a", false, `"done"`).stop("tool_use")
+	r, logs := newNativeRun(t, f, "Artifact")
+	if _, err := r.step(); err == nil || !strings.Contains(err.Error(), "without permission") {
+		t.Fatalf("err = %v", err)
+	}
+	r.expect("ran")
+	assertGone(t, logs())
+}
+
+func TestClaudeCLINativeRefusals(t *testing.T) {
+	refused := func() *nativeFixture {
+		f := (&nativeFixture{}).init(`["Artifact"]`)
+		f.say("m1", nativeUse("toolu_d", "Artifact", `{"action":"delete","url":"u"}`)).hook("PreToolUse", "Artifact", "toolu_d", read).stop("tool_use").wait()
+		return f.answer("toolu_d", true, `"refused"`)
+	}
+	unnamed := refused().say("m2", nativeUse("toolu_x", "Bash", `{"command":"ls"}`))
+	agent := refused().ask(`{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Artifact","tool_use_id":"toolu_inner","agent_id":"a1","tool_input":{}}}`)
+	for want, f := range map[string]*nativeFixture{"unsupported_tool_call": unnamed, "agent of its own": agent} {
+		r, logs := newNativeRun(t, f, "Artifact")
+		r.must()
+		r.expect("refused")
+		if _, err := r.step(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %s", err, want)
+		}
+		r.expect("refused")
+		if got := hookDecisions(logs()); !slices.Equal(got, []string{"deny"}) {
+			t.Fatalf("decisions = %q", got)
+		}
+		assertGone(t, logs())
 	}
 }
 
@@ -432,51 +537,126 @@ func TestClaudeCLINativeQuestionEndsWithItsProcess(t *testing.T) {
 			r.history = slices.Insert(r.history, 1, Message{Role: "assistant", Text: "[Summary]"})
 		},
 		"changed history": func(r *nativeRun, _ func()) { r.history[0].Text = "[Summary] Do it." },
-		"changed list":    func(r *nativeRun, _ func()) { r.names = []string{"Artifact", "claude.ai Notes"} },
+		"changed prompt":  func(r *nativeRun, _ func()) { r.system = " Never publish." },
+		"changed list":    func(r *nativeRun, _ func()) { r.names = []string{"Artifact", "Read"} },
 		"idle limit": func(r *nativeRun, _ func()) {
 			r.cli.IdleTimeout = time.Nanosecond
 			r.cli.EvictIdle()
 		},
+		"other conversation": func(r *nativeRun, _ func()) {
+			r.cli.MaxParked = 1
+			req := conversationRequest([]Message{{Role: "user", Text: "Hi."}})
+			req.Conversation, req.Native = "c2", &NativeTools{Names: r.names, Record: func(Message) error { return nil }}
+			if _, err := r.cli.Complete(context.Background(), req); err != nil {
+				r.t.Error(err)
+			}
+		},
 		"end of the run": func(r *nativeRun, cancel func()) {
 			cancel()
 			r.ctx = context.Background()
+			// No later step is needed to end it.
+			for deadline := time.Now().Add(5 * time.Second); len(r.cli.Parked()) > 0 && time.Now().Before(deadline); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			r.cli.ending.Wait()
 		},
 		"daemon stop": func(r *nativeRun, _ func()) { r.cli.Close() },
 	}
-	for name, between := range cases {
-		t.Run(name, func(t *testing.T) {
-			r, logs := newNativeRun(t, waiting(), "Artifact")
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			r.ctx = ctx
-			r.must()
-			before := logs()
-			between(r, cancel)
-			if name == "end of the run" {
-				// No later step is needed to end it.
-				for deadline := time.Now().Add(5 * time.Second); len(r.cli.Parked()) > 0 && time.Now().Before(deadline); {
-					time.Sleep(5 * time.Millisecond)
+	for question, f := range map[string]func() *nativeFixture{"call": waiting, "next request": selfRefused} {
+		for name, between := range cases {
+			t.Run(question+"/"+name, func(t *testing.T) {
+				r, logs := newNativeRun(t, f(), "Artifact")
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				r.ctx = ctx
+				r.must()
+				before := logs()
+				between(r, cancel)
+				if name == "end of the run" || name == "daemon stop" {
+					assertGone(t, before)
 				}
-				r.cli.ending.Wait()
+				_, _ = r.step() // a new process: its fixture asks again
 				assertGone(t, before)
-			}
-			if name == "changed list" {
-				r.names = []string{"Artifact"}
-				r.history = append(r.history, Message{Role: "user", Text: "Go on."})
-			}
-			_, _ = r.step() // a new process: its fixture asks again
-			assertGone(t, before)
-			rows := logs()
-			if processes(rows) != 2 || len(hookDecisions(rows)) != 0 || slices.Contains(r.states(), "allowed") {
-				t.Fatalf("%d processes, decisions %q, history %q", processes(rows), hookDecisions(rows), r.states())
-			}
-			if !slices.ContainsFunc(logged(rows, "frame"), func(raw json.RawMessage) bool {
-				return strings.Contains(string(raw), "toolu_a") && strings.Contains(string(raw), "it has NOT run")
-			}) {
-				t.Fatal("the new process does not know that the call did not run")
-			}
-		})
+				rows, want := logs(), 2
+				if name == "other conversation" {
+					want = 3
+				}
+				if processes(rows) != want || len(hookDecisions(rows)) != 0 || goneOn(rows) != 0 || slices.Contains(r.states(), "allowed") {
+					t.Fatalf("%d processes, decisions %q, %d went on, history %q", processes(rows), hookDecisions(rows), goneOn(rows), r.states())
+				}
+				if !slices.ContainsFunc(logged(rows, "frame"), func(raw json.RawMessage) bool {
+					return strings.Contains(string(raw), "toolu_a") && strings.Contains(string(raw), "it has NOT run")
+				}) {
+					t.Fatal("the new process does not know that the call did not run")
+				}
+			})
+		}
 	}
+}
+
+// A step after the end of the run cannot use the process, even before its end
+// was noticed, and Close waits for one that is already ending.
+func TestClaudeCLINativeRunIsOver(t *testing.T) {
+	r, _ := newNativeRun(t, waiting(), "Artifact")
+	run, end := context.WithCancel(context.Background())
+	r.ctx = run
+	r.must()
+	p := r.cli.take("c1") // stops the watcher
+	end()
+	req := conversationRequest(r.history)
+	req.Native = &NativeTools{Names: r.names}
+	history, err := claudeHistory(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.resume(history, claudeConfigOf(req)); ok {
+		t.Fatal("a later run may answer")
+	}
+	p.reap()
+
+	cli, logs := fakeClaudeCLI(t, waiting().write(t), "FAKE_CLAUDE_GRANDCHILD=1") // ends slowly
+	run, end = context.WithCancel(context.Background())
+	req = conversationRequest([]Message{{Role: "user", Text: "Do it."}})
+	req.Native = &NativeTools{Names: []string{"Artifact"}}
+	if _, err := cli.Complete(run, req); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	for len(cli.Parked()) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	cli.Close()
+	assertGone(t, logs())
+}
+
+// The session of a process that ended with an open question is not resumed.
+func TestClaudeCLINativeOpenQuestionIsNotResumed(t *testing.T) {
+	r, _ := newNativeRun(t, waiting(), "Artifact")
+	db, conversation := sessionStore(t)
+	r.cli.Home, r.cli.Sessions = t.TempDir(), db
+	req := conversationRequest(r.history)
+	req.Conversation, req.Native = conversation, &NativeTools{Names: r.names}
+	if _, err := r.cli.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	r.cli.Close()
+	if record, found, err := db.CLISession(context.Background(), conversation, ClaudeCLIProvider); err != nil || !found || record.Fingerprint != "" {
+		t.Fatalf("record = %+v, %v, %v", record, found, err)
+	}
+}
+
+// Stop between two answers: the second call is not allowed any more.
+func TestClaudeCLINativeStopBetweenAnswers(t *testing.T) {
+	f := (&nativeFixture{}).init(`["Read"]`).say("m1", nativeUse("toolu_a", "Read", `{}`)).hook("PreToolUse", "Read", "toolu_a", read)
+	f.say("m1", nativeUse("toolu_b", "Read", `{}`)).hook("PreToolUse", "Read", "toolu_b", read).stop("tool_use").wait()
+	r, _ := newNativeRun(t, f, "Read")
+	r.must()
+	ctx, cancel := context.WithCancel(context.Background())
+	r.ctx, r.recorded = ctx, func(string) { cancel() }
+	if _, err := r.step(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	r.expect("requested", "requested", "allowed")
 }
 
 // Stop while the call runs: unknown, and nothing runs it again.
@@ -503,18 +683,22 @@ func TestClaudeCLINativeStopWhileItRuns(t *testing.T) {
 }
 
 // A goal status on the newest row does not cost the process and reaches the
-// model with the answer.
+// model with the leave to go on, also when no call was left to allow.
 func TestClaudeCLINativeKeepsHostNotes(t *testing.T) {
-	r, logs := newNativeRun(t, waiting(), "Artifact")
-	r.must()
-	r.history[len(r.history)-1].Text += goalNotice
-	if result := r.must(); result.Text != "Done." || processes(logs()) != 1 {
-		t.Fatalf("result = %+v, %d processes", result, processes(logs()))
-	}
-	if !slices.ContainsFunc(logged(logs(), "frame"), func(raw json.RawMessage) bool {
-		return strings.Contains(string(raw), "additionalContext") && strings.Contains(string(raw), "finish the sum")
-	}) {
-		t.Fatal("the note did not reach the model")
+	for _, f := range []*nativeFixture{waiting(), selfRefused().say("m3", `{"type":"text","text":"Done."}`).stop("end_turn").result()} {
+		r, logs := newNativeRun(t, f, "Artifact")
+		r.must()
+		r.history[len(r.history)-1].Text += goalNotice
+		r.must()
+		n := 0
+		for _, raw := range logged(logs(), "frame") {
+			if strings.Contains(string(raw), "additionalContext") && strings.Contains(string(raw), "finish the sum") {
+				n++
+			}
+		}
+		if n != 1 || processes(logs()) != 1 {
+			t.Fatalf("the model got the note %d times, %d processes", n, processes(logs()))
+		}
 	}
 }
 
@@ -567,7 +751,7 @@ func TestClaudeCLINativeToolMissing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `no tool "Artefact"`) {
 		t.Fatalf("err = %v", err)
 	}
-	for _, name := range []string{"", "default", "Bash(ls)", "Read,Write", "mcp__x", "claude.ai ", "claude.ai", "claude.ai A\nBash", "Task", "Agent"} {
+	for _, name := range []string{"", "default", "Bash(ls)", "Read,Write", "mcp__x", "claude.ai ", "claude.ai", "claude.ai A\nBash", "Task", "Agent", "Workflow", "SendMessage", "SendToProject", "RemoteTrigger", "Monitor", "ScheduleWakeup", "CronCreate"} {
 		if ValidateNativeTools([]string{name}) == nil {
 			t.Errorf("accepted %q", name)
 		}

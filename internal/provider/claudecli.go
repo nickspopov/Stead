@@ -32,7 +32,9 @@ const (
 	// ClaudeCLITestedVersion is the CLI version whose stream-json history replay
 	// (shouldQuery:false frames, assistant frames, SDK MCP, can_use_tool) and
 	// native session resume were verified. That replay path is not a documented
-	// CLI interface.
+	// CLI interface. Native tools (claudenative.go) were verified with 2.1.355:
+	// with another version, check that PostToolBatch still holds the next model
+	// request, and add new tools that work outside their call to selfRunning.
 	ClaudeCLITestedVersion = "2.1.332"
 	claudeToolName         = "mcp__stead__python_repl"
 	claudeAPI              = "claude-cli-stream-json"
@@ -435,6 +437,7 @@ type claudeUsage struct {
 type claudeEvent struct {
 	Type      string          `json:"type"`
 	Subtype   string          `json:"subtype"`
+	Status    string          `json:"status"`
 	RequestID string          `json:"request_id"`
 	Request   json.RawMessage `json:"request"`
 	Message   json.RawMessage `json:"message"`
@@ -483,11 +486,12 @@ type claudeSession struct {
 	window        int
 	offered       []string // tools the CLI has
 	native        *NativeTools
-	unread        [][]byte      // what the process wrote while it was parked
 	open          []*nativeCall // native calls of the last response, answered in this step
 	natives       []*nativeCall // native calls of this response
 	hooks         []claudeEvent // unanswered questions about natives
-	note          string        // host text for the model, sent with the next answer
+	batch         *claudeEvent  // unanswered question before the next model request
+	unasked       bool          // the CLI has yet to ask it about the last response
+	note          string        // host text for the model, sent with the answer to it
 	rows          []Message     // rows recorded during this step
 }
 
@@ -505,14 +509,11 @@ func (s *claudeSession) send(v any) error {
 	return nil
 }
 
+var errClaudeExited = errors.New("provider failed (claude_cli_exited): claude CLI exited without a result")
+
 func (s *claudeSession) next() (claudeEvent, error) {
 	if s.ctx.Err() != nil {
 		return claudeEvent{}, s.ctx.Err()
-	}
-	if len(s.unread) > 0 {
-		line := s.unread[0]
-		s.unread = s.unread[1:]
-		return parseClaudeEvent(line)
 	}
 	select {
 	case <-s.ctx.Done():
@@ -522,18 +523,14 @@ func (s *claudeSession) next() (claudeEvent, error) {
 			if s.ctx.Err() != nil {
 				return claudeEvent{}, s.ctx.Err()
 			}
-			return claudeEvent{}, errors.New("provider failed (claude_cli_exited): claude CLI exited without a result")
+			return claudeEvent{}, errClaudeExited
 		}
-		return parseClaudeEvent(line)
+		var ev claudeEvent
+		if json.Unmarshal(line, &ev) != nil {
+			return claudeEvent{}, errors.New("provider failed (claude_cli_protocol): claude CLI returned malformed stream-json")
+		}
+		return ev, nil
 	}
-}
-
-func parseClaudeEvent(line []byte) (claudeEvent, error) {
-	var ev claudeEvent
-	if json.Unmarshal(line, &ev) != nil {
-		return claudeEvent{}, errors.New("provider failed (claude_cli_protocol): claude CLI returned malformed stream-json")
-	}
-	return ev, nil
 }
 
 func (s *claudeSession) fail(code, message string) {
@@ -748,6 +745,7 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 // await reads events until a result, or until a model response that stops for
 // tool use is complete, answering control requests on the way.
 func (s *claudeSession) await() (claudeEvent, error) {
+	ended := false // the response, with tool calls
 	for {
 		ev, err := s.next()
 		if err != nil {
@@ -773,26 +771,23 @@ func (s *claudeSession) await() (claudeEvent, error) {
 				return ev, errors.New("provider failed (claude_cli_protocol): malformed stream event")
 			}
 			switch stream.Type {
+			case "message_start":
+				err = s.requesting()
 			case "message_delta":
 				if err := stream.Delta.refusal(); err != nil {
 					return ev, err
 				}
 				s.stopReason, s.usage = stream.Delta.StopReason, stream.Usage
 			case "message_stop":
-				if s.stopReason == "tool_use" {
-					// One response is one step, also when it has only native calls. A
-					// call that the CLI refuses by itself has no open question: the CLI
-					// asks the model again at once, so that one request can start before
-					// the engine has checked budget, step limit and new messages. Its
-					// answer is the next step, and calls in it wait like any other.
-					return ev, nil
-				}
+				ended = s.stopReason == "tool_use"
 			}
 		case "system":
 			if ev.Subtype == "init" {
 				s.version = ev.Version
 				s.offered = ev.Tools
 				err = s.native.hasTools(s.offered)
+			} else if ev.Subtype == "status" && ev.Status == "requesting" {
+				err = s.requesting()
 			}
 		case "rate_limit_event":
 			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
@@ -801,7 +796,9 @@ func (s *claudeSession) await() (claudeEvent, error) {
 		case "result":
 			return ev, ev.refusal()
 		}
-		if err != nil {
+		// One response is one step, also when it has only native calls: the step
+		// ends when the CLI cannot go on without an answer.
+		if err != nil || ended && s.holds() {
 			return ev, err
 		}
 	}
@@ -959,12 +956,13 @@ type claudeProc struct {
 	held    map[string]claudeHeld
 	// connectors are added before the first step.
 	connectors map[string]any
-	// natives are the native calls of the last response, hooks the open
-	// questions about them and unread what the process wrote since. run is
-	// done when their run has ended; release stops watching it.
+	// natives are the native calls of the last response; hooks and batch are
+	// the open questions about them. What the process writes while it waits
+	// stays in lines for the next step. run is done when their run has ended;
+	// release stops watching it.
 	natives []*nativeCall
 	hooks   []claudeEvent
-	unread  [][]byte
+	batch   *claudeEvent
 	run     context.Context
 	release func() bool
 	// rows were recorded during the last step.
@@ -1157,13 +1155,18 @@ func awaitExit(pid int) {
 // anything else, or an exited process, means it diverged from Stead's history,
 // and so did its native session.
 func (p *claudeProc) drain() bool {
+	if p.config.native != "" && p.waits() {
+		// The next step reads the output: it may hold further questions.
+		select {
+		case <-p.exited:
+			return false
+		default:
+			return true
+		}
+	}
 	for !p.diverged {
 		select {
 		case line, ok := <-p.lines:
-			if ok && p.config.native != "" && p.waits() {
-				p.unread = append(p.unread, line) // the next step reads it
-				continue
-			}
 			p.diverged = !ok || !p.expected(line)
 		default:
 			return true
@@ -1198,8 +1201,11 @@ func (p *claudeProc) expected(line []byte) bool {
 		return false
 	}
 	switch ev.Type {
-	case "rate_limit_event", "system":
+	case "rate_limit_event":
 		return true
+	case "system":
+		// With native tools, a request that no step has asked for.
+		return p.config.native == "" || ev.Status != "requesting"
 	case "control_request":
 		var req struct {
 			Subtype   string          `json:"subtype"`
@@ -1220,8 +1226,9 @@ func (p *claudeProc) expected(line []byte) bool {
 // plus results for its pending calls, or plus one user message after a turn.
 func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMessage, bool) {
 	// The CLI turn of pending calls keeps its system prompt; a change (a memory
-	// write by the call, say) applies from the next turn on.
-	if p.waits() {
+	// write by the call, say) applies from the next turn on. Native calls have
+	// not run yet: with another prompt the model decides again.
+	if len(p.pending) > 0 {
 		cfg.system = p.config.system
 	}
 	if !p.drain() || cfg != p.config || p.run != nil && p.run.Err() != nil {
@@ -1261,7 +1268,9 @@ func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMe
 // the process; the caller reaps it.
 func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMessage, tail *claudeMessage) (Result, error) {
 	stopped := context.AfterFunc(ctx, p.stop)
-	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines, toolsDisabled: req.ToolsDisabled, version: p.version, held: map[string]claudeHeld{}, native: req.Native, open: p.natives, unread: p.unread}
+	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines, toolsDisabled: req.ToolsDisabled, version: p.version, held: map[string]claudeHeld{}, native: req.Native, open: p.natives, unasked: p.waits()}
+	hooks, batch := p.hooks, p.batch
+	p.hooks, p.batch = nil, nil
 	err := s.connect(p.connectors)
 	p.connectors = nil
 	switch {
@@ -1283,7 +1292,10 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 				err = s.allow(held)
 			}
 		}
-		for _, ev := range p.hooks {
+		if batch != nil {
+			hooks = append(hooks, *batch)
+		}
+		for _, ev := range hooks {
 			if err == nil {
 				err = s.hook(ev)
 			}
@@ -1302,7 +1314,7 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 	if err != nil {
 		return Result{}, err
 	}
-	p.window, p.held, p.pending, p.natives, p.hooks, p.unread = s.window, s.held, nil, s.natives, s.hooks, s.unread
+	p.window, p.held, p.pending, p.natives, p.hooks, p.batch = s.window, s.held, nil, s.natives, s.hooks, s.batch
 	for _, call := range s.calls {
 		p.pending = append(p.pending, call.ID)
 	}
@@ -1392,7 +1404,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	result, err := p.step(ctx, req, history, tail)
-	if err != nil && p.resumed && p.version == "" && len(p.rows) == 0 && !errors.Is(err, errNativeUnavailable) && ctx.Err() == nil {
+	if err != nil && p.resumed && p.version == "" && !errors.Is(err, errNativeUnavailable) && ctx.Err() == nil {
 		// The CLI could not resume its session (an update, a transcript
 		// cleanup): it exits before it initializes. A new session replays.
 		p.reap()
@@ -1412,7 +1424,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		p.reap()
 		return result, err
 	}
-	if rows := append(p.rows, result.NativeRows...); len(rows) > 0 {
+	if len(p.rows)+len(result.NativeRows) > 0 {
 		// The next request has them too, in the order the engine keeps them:
 		// refused calls before a python_repl response, requested ones after the text.
 		req.Messages = append(slices.Clone(req.Messages), p.rows...)
@@ -1573,9 +1585,8 @@ func (c *ClaudeCLI) evictLocked(conversation string) func() {
 // the record, so a later process may resume the session. Any other process is
 // killed, its record stays unresumable, and a replay follows.
 func (c *ClaudeCLI) retire(conversation string, p *claudeProc) {
-	// With an open question or unread output the session is not what the
-	// history says.
-	idle := p.drain() && len(p.pending) == 0 && len(p.natives) == 0 && len(p.unread) == 0
+	// With an open question the session is not what the history says.
+	idle := p.drain() && len(p.pending) == 0 && len(p.natives) == 0
 	resumable := idle && c.Sessions != nil && p.session != "" && p.finish()
 	p.reap()
 	if !resumable {

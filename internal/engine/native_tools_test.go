@@ -152,6 +152,34 @@ func TestMessageBeforeANativeCall(t *testing.T) {
 	}
 }
 
+// The same for a message of a subagent, which comes through the task queue.
+func TestTaskMessageBeforeANativeCall(t *testing.T) {
+	ctx := context.Background()
+	p := &nativeProvider{}
+	e, id := nativeEngine(t, p)
+	child, err := e.Tasks.Spawn(ctx, id, "sender", "do not dispatch fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := false
+	next := func(context.Context, bool) ([]slack.SteeringInput, error) {
+		messages, err := e.Store.Messages(ctx, id)
+		if err != nil || sent || messages[len(messages)-1].Source.Event != "native-tool" {
+			return nil, err
+		}
+		// The queue was read just before this, so only the last check sees it.
+		sent = true
+		_, err = e.Tasks.Send(ctx, child.ID, id, "stop", "do not publish")
+		return nil, err
+	}
+	if _, err = e.RespondSteered(ctx, id, "root", "go", nil, next); err != nil || !sent {
+		t.Fatalf("err = %v, sent %v", err, sent)
+	}
+	if got := storedStates(t, e, id); !strings.HasPrefix(got[3], "do not publish") {
+		t.Fatalf("history = %q", got)
+	}
+}
+
 // A change during a run applies from the next one.
 func TestNativeToolsStayDuringARun(t *testing.T) {
 	p := &nativeProvider{}

@@ -34,8 +34,8 @@ var builtinTool = regexp.MustCompile(`^[A-Z][A-Za-z]*$`)
 // is known only when it runs.
 func ValidateNativeTools(names []string) error {
 	for _, name := range names {
-		if slices.Contains(agentTools, name) {
-			return fmt.Errorf("%q starts agents inside the claude CLI, whose calls Stead cannot hold or record; use agents.spawn", name)
+		if slices.Contains(selfRunning, name) {
+			return fmt.Errorf("%q works outside its call: it starts agents or wakes the model later, past Stead's budgets and history; use agents.spawn or jobs.schedule", name)
 		}
 		if len(name) > 200 || strings.ContainsFunc(name, unicode.IsControl) || !builtinTool.MatchString(name) && (!strings.HasPrefix(name, connectorPrefix) || strings.TrimSpace(name) != name) {
 			return fmt.Errorf("%q is neither a claude CLI tool such as \"Artifact\" nor a connector such as \"claude.ai Gmail\"", name)
@@ -44,8 +44,10 @@ func ValidateNativeTools(names []string) error {
 	return nil
 }
 
-// agentTools run agents of the CLI's own.
-var agentTools = []string{"Task", "Agent", "Workflow"}
+// selfRunning tools are known to work outside their call: they start agents,
+// here or in the cloud, or wake the model later. No step of Stead has checked
+// the model requests that follow.
+var selfRunning = []string{"Task", "Agent", "Workflow", "SendMessage", "SendToProject", "RemoteTrigger", "Monitor", "ScheduleWakeup", "CronCreate"}
 
 func splitNativeTools(names []string) (builtins, connectors []string) {
 	for _, name := range names {
@@ -67,9 +69,6 @@ func (n *NativeTools) allows(tool string) bool {
 // refuses returns why a call must not run, or "". Naming a tool allows all of
 // it, except the one action for which the CLI wants a person.
 func (n *NativeTools) refuses(tool string, input json.RawMessage) string {
-	if !n.allows(tool) {
-		return "Stead: this tool is not among the native_tools of this conversation."
-	}
 	var args struct {
 		Action string `json:"action"`
 	}
@@ -83,6 +82,9 @@ func (n *NativeTools) refuses(tool string, input json.RawMessage) string {
 // without native tools; tools is the value of --tools.
 func nativeArgs(names []string) (tools string, args, env []string) {
 	builtins, _ := splitNativeTools(names)
+	// A background command that ends would make the CLI ask the model outside
+	// every step.
+	env = []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}
 	if slices.ContainsFunc(builtins, func(name string) bool { return strings.HasPrefix(name, "Artifact") }) {
 		// The CLI adds the companions of Artifact by itself.
 		var extra []string
@@ -94,15 +96,36 @@ func nativeArgs(names []string) (tools string, args, env []string) {
 		if len(extra) > 0 {
 			args = []string{"--disallowedTools", strings.Join(extra, ",")}
 		}
-		env = []string{"CLAUDE_CODE_ARTIFACT=1"}
+		env = append(env, "CLAUDE_CODE_ARTIFACT=1")
 	}
 	return strings.Join(builtins, ","), args, env
 }
 
 // nativeHooks make the CLI ask Stead before every tool call, also those that
-// need no permission. The question can stay open as long as python_repl runs.
+// need no permission (PreToolUse), and once after all calls of a response,
+// before it asks the model again (PostToolBatch). An open question holds it.
 func nativeHooks() map[string]any {
-	return map[string]any{"PreToolUse": []any{map[string]any{"matcher": nil, "hookCallbackIds": []string{"PreToolUse"}, "timeout": 86400}}}
+	hooks := map[string]any{}
+	for _, event := range []string{"PreToolUse", "PostToolBatch"} {
+		hooks[event] = []any{map[string]any{"matcher": nil, "hookCallbackIds": []string{event}, "timeout": 86400}}
+	}
+	return hooks
+}
+
+// requesting is the start of a model request. A step has one; after tool calls
+// it needs the answered PostToolBatch. The CLI accepts a hook that it does not
+// know without a word, so this is where a version without it shows.
+func (s *claudeSession) requesting() error {
+	if s.native != nil && (s.unasked || s.messageID != "") {
+		return fmt.Errorf("%w: the claude CLI (version %s) asked the model again without waiting for Stead; turn off the native tools of this conversation or use another claude CLI version", errNativeUnavailable, s.version)
+	}
+	return nil
+}
+
+// holds reports that the CLI waits for an answer before it can ask the model
+// again. A python_repl call always waits for its result.
+func (s *claudeSession) holds() bool {
+	return s.native == nil || len(s.calls) > 0 || len(s.hooks) > 0 || s.batch != nil
 }
 
 // nativeRowBytes bounds the input and the result kept per call; the live CLI
@@ -117,6 +140,7 @@ const (
 	nativeAllowed   = `allowed (without a "finished" or "failed" line for this call its outcome is UNKNOWN: check before repeating it)`
 	nativeFinished  = "finished"
 	nativeFailed    = "failed"
+	nativeUnasked   = "ran WITHOUT permission"
 
 	nativeMixed = "it was in one response with python_repl. Call it again in a response without python_repl if you still need it."
 )
@@ -195,11 +219,27 @@ func (s *claudeSession) hook(ev claudeEvent) error {
 			AgentID   string `json:"agent_id"`
 		} `json:"input"`
 	}
-	if s.native == nil || json.Unmarshal(ev.Request, &req) != nil || req.Input.Event != "PreToolUse" {
+	if s.native == nil || json.Unmarshal(ev.Request, &req) != nil {
 		return errors.New("provider failed (claude_cli_protocol): malformed hook request")
 	}
 	in := req.Input
-	if in.Tool == claudeToolName && in.AgentID == "" {
+	if in.AgentID != "" {
+		return errors.New("provider failed (claude_cli_protocol): claude CLI runs an agent of its own")
+	}
+	switch {
+	case in.Event == "PostToolBatch" && len(s.calls)+len(s.natives) > 0:
+		s.batch = &ev // about this response: the next step answers
+		return nil
+	case in.Event == "PostToolBatch":
+		output := map[string]string{"hookEventName": in.Event}
+		if s.note != "" {
+			output["additionalContext"] = s.note
+		}
+		s.unasked, s.note = false, ""
+		return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": output})
+	case in.Event != "PreToolUse":
+		return errors.New("provider failed (claude_cli_protocol): unexpected hook " + in.Event)
+	case in.Tool == claudeToolName:
 		return s.reply(ev.RequestID, map[string]any{}) // can_use_tool follows
 	}
 	if nativeCallByID(s.natives, in.ToolUseID) != nil {
@@ -225,11 +265,7 @@ func (s *claudeSession) hook(ev claudeEvent) error {
 }
 
 func (s *claudeSession) decide(ev claudeEvent, decision, reason string) error {
-	output := map[string]string{"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}
-	if s.note != "" {
-		output["additionalContext"], s.note = s.note, ""
-	}
-	return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": output})
+	return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}})
 }
 
 // nativeResults takes the outcome of native calls from a user event of the CLI,
@@ -256,9 +292,20 @@ func (s *claudeSession) nativeResults(ev claudeEvent) error {
 		if block.Type != "tool_result" {
 			continue
 		}
-		if call := nativeCallByID(s.natives, block.ToolUseID); call != nil {
+		call := nativeCallByID(s.natives, block.ToolUseID)
+		current := call != nil
+		if !current {
+			call = nativeCallByID(s.open, block.ToolUseID)
+		}
+		switch {
+		case call == nil:
+		case !call.allowed && !block.IsError:
+			// The CLI did not keep to its own protocol. The line keeps the call.
+			return errors.Join(s.record(nativeRow(nativeUnasked, call, "result", resultText(block.Content))),
+				fmt.Errorf("provider failed (claude_cli_protocol): claude CLI ran %s without permission", call.tool))
+		case current:
 			call.state, call.result = state, resultText(block.Content)
-		} else if call := nativeCallByID(s.open, block.ToolUseID); call != nil && call.refused == "" && call.state == "" {
+		case call.refused == "" && call.state == "":
 			call.state = state
 			if err := s.record(nativeRow(state, call, "result", resultText(block.Content))); err != nil {
 				return err
@@ -390,12 +437,16 @@ func connectorContext(ctx context.Context) (context.Context, context.CancelFunc)
 	return context.WithTimeout(ctx, connectorTimeout)
 }
 
-// connectorFailure names the wait that ran out.
+// connectorFailure tells a failure about tools and connectors from a CLI that
+// exited, as one does that cannot resume its session.
 func connectorFailure(ctx context.Context, err error) error {
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	switch {
+	case err == nil || errors.Is(err, errNativeUnavailable) || errors.Is(err, errClaudeExited) || errors.Is(ctx.Err(), context.Canceled):
+		return err
+	case ctx.Err() != nil:
 		return fmt.Errorf("%w: the claude CLI did not answer about its tools and connectors within %v", errNativeUnavailable, connectorTimeout)
 	}
-	return err
+	return fmt.Errorf("%w: %v", errNativeUnavailable, err)
 }
 
 // discover runs fn on a short-lived CLI that makes no model request.
@@ -584,7 +635,14 @@ func (s *claudeSession) addConnectors(connectors map[string]any) error {
 		return err
 	}
 	if name := missing(status); name != "" {
-		return fmt.Errorf("%w: connector %q is not connected; the owner signs in to it on claude.ai or with /mcp in claude", errNativeUnavailable, name)
+		state := "missing"
+		if i := slices.IndexFunc(status, func(server claudeServer) bool { return server.Name == name }); i >= 0 {
+			state = status[i].Status
+		}
+		if state == "needs-auth" {
+			state = "needs a sign-in, on claude.ai or with /mcp in claude"
+		}
+		return fmt.Errorf("%w: connector %q is not connected: %s", errNativeUnavailable, name, state)
 	}
 	return nil
 }
@@ -595,7 +653,7 @@ func (p *claudeProc) waits() bool { return len(p.pending) > 0 || len(p.natives) 
 
 // asked reports a history that is exactly what the process has seen: nothing
 // came between the native calls it waits with and this step. Only the newest
-// row may have grown by a host note, which goes with the first answer.
+// row may have grown by a host note, which goes with the answer to the CLI.
 func (p *claudeProc) asked(history []claudeMessage) (note string, ok bool) {
 	last := len(p.seen) - 1
 	if len(history) != len(p.seen) {
