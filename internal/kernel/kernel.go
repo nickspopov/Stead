@@ -499,8 +499,10 @@ func (k *Kernel) serveHostCall(ctx context.Context, call wireResponse) ([]byte, 
 		if len(result) == 0 {
 			result = json.RawMessage("null")
 		}
-		if len(result) > hostBound(call.Method) || !json.Valid(result) {
-			handlerErr = errors.New("host result is invalid JSON or exceeds size bound")
+		if bound := hostBound(call.Method); len(result) > bound {
+			handlerErr = fmt.Errorf("%s: the result is too large (%d bytes, limit %d)", call.Method, len(result), bound)
+		} else if !json.Valid(result) {
+			handlerErr = fmt.Errorf("%s: the host result is invalid JSON", call.Method)
 		}
 	}
 	reply := struct {

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/nickspopov/stead/internal/kernel"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
@@ -79,7 +81,10 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 			value, err = e.Tasks.SpawnWithOptions(ctx, conversation, a.Name, prompt, options)
 		}
 	case "agents.list":
-		value, err = e.Tasks.Collect(ctx, conversation)
+		var children []tasks.Agent
+		if children, err = e.Tasks.Collect(ctx, conversation); err == nil {
+			value, err = e.listedAgents(ctx, conversation, children)
+		}
 	case "agents.collect":
 		if a.TimeoutMS < 0 || a.TimeoutMS > 30000 {
 			return nil, errors.New("agents.collect: timeout_ms must be 0..30000")
@@ -93,7 +98,10 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 	case "agents.broadcast":
 		value, err = e.broadcast(ctx, conversation, a.DedupKey, a.Text)
 	case "agents.family":
-		value, err = e.Tasks.Family(ctx, conversation)
+		var family []tasks.Agent
+		if family, err = e.Tasks.Family(ctx, conversation); err == nil {
+			value, err = e.listedAgents(ctx, conversation, family)
+		}
 	case "agents.observe":
 		value, err = e.Tasks.Observe(ctx, conversation, a.Target)
 	case "agents.recent_messages":
@@ -206,5 +214,9 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		}
 		value = result
 	}
-	return json.Marshal(value)
+	raw, err := json.Marshal(value)
+	if err == nil && method == "agents.collect" && len(a.Targets) != 1 && len(raw) > kernel.MaxHostBytes {
+		return nil, fmt.Errorf("agents.collect: the full results are too large together (%d bytes, limit %d); name fewer children in targets, by ID or name; agents.list shows them", len(raw), kernel.MaxHostBytes)
+	}
+	return raw, err
 }

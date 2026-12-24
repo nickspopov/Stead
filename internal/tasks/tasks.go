@@ -103,6 +103,8 @@ type Agent struct {
 	ElapsedSeconds float64 `json:"elapsed_seconds"`
 	// WaitingOn lists what a waiting child waits on: its running commands and children.
 	WaitingOn []string `json:"waiting_on,omitempty"`
+	// FinishedNS is when the agent's newest work ended, zero when none did; only Collect fills it.
+	FinishedNS int64 `json:"-"`
 }
 
 type AgentOptions struct {
@@ -761,7 +763,8 @@ func (s *Service) Send(ctx context.Context, senderID, recipientID, dedupKey, tex
 }
 
 func (s *Service) Collect(ctx context.Context, parentID string) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,`+agentStatus+`,result,error,model,thinking,memory,progress FROM agents WHERE parent_id=? ORDER BY name`, parentID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,parent_id,name,`+agentStatus+`,result,error,model,thinking,memory,progress,
+ COALESCE((SELECT MAX(finished_ns) FROM work WHERE conversation_id=agents.id),0) FROM agents WHERE parent_id=? ORDER BY name`, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -769,7 +772,7 @@ func (s *Service) Collect(ctx context.Context, parentID string) ([]Agent, error)
 	out := []Agent{}
 	for rows.Next() {
 		var a Agent
-		if err = rows.Scan(&a.ID, &a.ParentID, &a.Name, &a.Status, &a.Result, &a.Error, &a.Model, &a.Thinking, &a.Memory, &a.Progress); err != nil {
+		if err = rows.Scan(&a.ID, &a.ParentID, &a.Name, &a.Status, &a.Result, &a.Error, &a.Model, &a.Thinking, &a.Memory, &a.Progress, &a.FinishedNS); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

@@ -275,7 +275,7 @@ values = await asyncio.gather(*(stead.acall('bounded') for _ in range(129)), ret
 		return json.RawMessage(`"` + strings.Repeat("x", MaxHostBytes) + `"`), nil
 	})
 	result = run(t, k, "await stead.acall('large')")
-	if !strings.Contains(result.Error, "host result is invalid JSON or exceeds size bound") {
+	if !strings.Contains(result.Error, "result is too large") {
 		t.Fatal(result)
 	}
 }
@@ -379,7 +379,7 @@ func TestHostUnicodeResultOverBoundIsRPCErrorNotKernelDeath(t *testing.T) {
 	}
 	k.SetHandler(func(context.Context, string, json.RawMessage) (json.RawMessage, error) { return payload, nil })
 	result := run(t, k, "await stead.acall('over-bound')")
-	if !strings.Contains(result.Error, "host result is invalid JSON or exceeds size bound") {
+	if !strings.Contains(result.Error, "result is too large") {
 		t.Fatal(result)
 	}
 	if result := run(t, k, "42"); result.Error != "" || result.Value != "42" {
