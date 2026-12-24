@@ -2,7 +2,10 @@ package apiserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -102,5 +105,113 @@ func TestGoalOverTheAPI(t *testing.T) {
 	}
 	if _, err = d.client.SubmitGoal(ctx, "long", conv, strings.Repeat("g", localapi.MaxGoalChars+1), localapi.ModeFollowUp, 0, ""); apiCode(err) != localapi.CodeInvalidRequest || !strings.Contains(err.Error(), "8001") || localapi.MaxGoalChars != harness.MaxEntryChars {
 		t.Fatal(err)
+	}
+}
+
+// A record from a newer release must not make unrelated conversations disappear.
+// Reads never repair it, and actions on that goal still fail closed.
+func TestConversationListIsolatesUnreadableGoals(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, raw string }{
+		{"future record", "continual/v1/goal-view/", `{"goalID":"%s","futureField":true}`},
+		{"invalid record", "continual/v1/goal-view/", `{"goalID":"%s","turns":"invalid"}`},
+		{"future runtime", "continual/v1/goal/", `{"goalID":"%s","futureField":true}`},
+		{"future harness", "harness/v1/session/", `{"schema":2,"entries":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := startDaemonWithProvider(t, askingProvider{})
+			ctx := context.Background()
+			e := d.host.Engine
+			if err := e.ConfigureHarness(); err != nil {
+				t.Fatal(err)
+			}
+			bad := createLocal(t, d, "unreadable", "")
+			healthy := createLocal(t, d, "healthy", "")
+			empty := createLocal(t, d, "empty", "")
+			goals := map[string]*harness.Goal{}
+			for _, id := range []string{bad, healthy} {
+				v, err := e.Harness.View(id, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g, err := v.GoalCreate(ctx, "Synthetic test goal", 0, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				goals[id] = g
+			}
+			sum := sha256.Sum256([]byte(bad))
+			key := fmt.Sprintf("%s%x", tc.prefix, sum)
+			raw := json.RawMessage(strings.ReplaceAll(tc.raw, "%s", goals[bad].ID))
+			if err := e.Store.PutState(ctx, key, raw); err != nil {
+				t.Fatal(err)
+			}
+			for _, limit := range []int{1, 50} {
+				// Page through all rows, including the unreadable one.
+				rows := map[string]localapi.Conversation{}
+				cursor := ""
+				for {
+					list, err := d.client.Conversations(ctx, "", limit, cursor)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, c := range list.Conversations {
+						if _, exists := rows[c.ID]; exists {
+							t.Fatal("duplicate row", c.ID)
+						}
+						rows[c.ID] = c
+					}
+					cursor = list.NextCursor
+					if cursor == "" {
+						break
+					}
+				}
+				if len(rows) != 3 {
+					t.Fatalf("rows: %+v", rows)
+				}
+				if c := rows[bad]; !c.GoalUnavailable || c.Goal != nil {
+					t.Fatalf("unreadable: %+v", c)
+				}
+				if c := rows[healthy]; c.GoalUnavailable || c.Goal == nil || c.Goal.ID != goals[healthy].ID {
+					t.Fatalf("healthy: %+v", c)
+				}
+				if c := rows[empty]; c.GoalUnavailable || c.Goal != nil {
+					t.Fatalf("empty: %+v", c)
+				}
+			}
+			if _, err := d.client.Snapshot(ctx, bad, 10); err == nil {
+				t.Fatal("unreadable snapshot succeeded")
+			}
+			if _, err := d.client.Snapshot(ctx, healthy, 10); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.client.GoalCommand(ctx, "pause-bad", localapi.CommandGoalPause, bad, goals[bad].ID); err == nil {
+				t.Fatal("unreadable goal mutated")
+			}
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			srv := &server{Config: Config{Host: d.host}}
+			if err := srv.withListedGoals(cancelled, &localapi.Conversation{ID: bad}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation swallowed: %v", err)
+			}
+			if got, err := e.Store.GetState(ctx, key); err != nil || string(got) != string(raw) {
+				t.Fatalf("record changed: %s, %v", got, err)
+			}
+		})
+	}
+}
+
+// The list is read often: a lasting error is logged once, and again only when
+// it changes or comes back.
+func TestGoalReadErrorIsLoggedOnce(t *testing.T) {
+	s := &server{}
+	broken, other := errors.New("broken"), errors.New("other")
+	for i, step := range []struct {
+		id   string
+		err  error
+		want bool
+	}{{"a", broken, true}, {"a", broken, false}, {"b", broken, true}, {"a", other, true}, {"a", nil, false}, {"a", other, true}, {"a", other, false}} {
+		if got := s.newGoalError(step.id, step.err); got != step.want {
+			t.Fatalf("step %d: %v", i, got)
+		}
 	}
 }

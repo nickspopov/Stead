@@ -915,6 +915,50 @@ func TestGoalCommand(t *testing.T) {
 	}
 }
 
+// A goal that the daemon cannot read is unknown: nothing says that there is
+// none, no new one is sent, and one that was read before can still be cleared.
+func TestUnavailableGoal(t *testing.T) {
+	m, f := newTestModel(t)
+	openLocalComposer(t, m)
+	m.info.Capabilities = append(m.info.Capabilities, "goal")
+	say := func(text string) {
+		t.Helper()
+		m.composer.SetValue(text)
+		press(m, "enter")
+	}
+	list := func(unavailable bool) {
+		t.Helper()
+		for i := range f.roots {
+			if f.roots[i].ID == localID {
+				f.roots[i].GoalUnavailable = unavailable
+			}
+		}
+		drive(m, m.fetch(keyConvs))
+	}
+	list(true)
+	for _, text := range []string{"/goal", "/goal pause", "/goal ship it"} {
+		say(text)
+		if len(f.goals) != 0 || !strings.Contains(m.status, "cannot be read now") || m.composer.Value() != text {
+			t.Fatalf("%s: goals %v status %q draft %q", text, f.goals, m.status, m.composer.Value())
+		}
+	}
+	m.snap.Conversation.Goal = &localapi.Goal{ID: "goal-1", Text: "ship it", State: localapi.GoalActive}
+	say("/goal")
+	if !strings.Contains(m.status, "as last read: Goal (working on it") {
+		t.Fatal(m.status)
+	}
+	say("/goal clear")
+	if !slices.Equal(f.goals, []string{"goal.clear goal-1"}) {
+		t.Fatal(f.goals, m.status)
+	}
+	m.snap.Conversation.Goal = nil
+	list(false)
+	say("/goal")
+	if !strings.Contains(m.status, "No goal here") {
+		t.Fatal(m.status)
+	}
+}
+
 // Refused text is never joined with another draft when one of them is a goal.
 func TestRefusedGoalIsKeptApart(t *testing.T) {
 	m, _ := newTestModel(t)

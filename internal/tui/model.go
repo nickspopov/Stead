@@ -566,6 +566,14 @@ func (m *Model) openConv() (localapi.Conversation, bool) {
 	return localapi.Conversation{}, false
 }
 
+// goalUnavailable reports whether the list could not read the goal of the open
+// conversation. The snapshot is then an older one or missing.
+func (m *Model) goalUnavailable() bool {
+	return slices.ContainsFunc(append(slices.Clone(m.roots), m.children...), func(c localapi.Conversation) bool {
+		return c.ID == m.open && c.GoalUnavailable
+	})
+}
+
 func (m *Model) writable() bool {
 	c, ok := m.openConv()
 	return ok && c.Writable && m.can(localapi.CommandInputSubmit)

@@ -13,7 +13,7 @@ import { Button, IconButton } from "../ui/Button";
 import { formatTokens } from "../ui/format";
 import { Icon } from "../ui/icons";
 import { Popover } from "../ui/Popover";
-import { actOnGoal, editGoal, editKey, goalCard, goalEdits, maxGoalChars, measures, reasons, resumable, setGoalEdit, type GoalAct } from "./state";
+import { actOnGoal, editGoal, editKey, goalCard, goalEdits, goalUnread, maxGoalChars, measures, reasons, resumable, setGoalEdit, type GoalAct } from "./state";
 import "../ui/goal.css";
 
 const titles = { active: "", paused: "Goal paused", idle: "Goal waiting", reached: "Goal reached" };
@@ -35,17 +35,27 @@ export function GoalLine({ store, conversation }: { store: ProfileStore; convers
   const goal = conversation.goal;
   const key = editKey(store, conversation.id);
   const edit = goalEdits.value[key];
+  const unknown = conversation.goal_unavailable && !goal;
   return (
     <>
       {edit && edit.from.id !== goal?.id && (
         <div class="goal paused lost" role="status" data-probe="goal-lost-edit">
           <p class="goal-main">
             <Icon name="flag" size={14} />
-            <b>The goal you edited is gone</b>
+            <b>{unknown ? "The goal you edited cannot be read now" : "The goal you edited is gone"}</b>
             <span class="goal-text">{edit.text}</span>
           </p>
           <Button size="sm" variant="ghost" class="goal-resume" onClick={() => void navigator.clipboard?.writeText(edit.text).then(() => announce("Text copied"))}>Copy text</Button>
           <IconButton icon="x" dense label="Discard the text" onClick={() => setGoalEdit(key, null)} />
+        </div>
+      )}
+      {unknown && (
+        <div class="goal paused" role="status" data-probe="goal-unavailable">
+          <p class="goal-main">
+            <Icon name="flag" size={14} />
+            <b>Goal unavailable</b>
+            <span class="goal-text">{goalUnread}</span>
+          </p>
         </div>
       )}
       {goal && <Line key={goal.id} store={store} conversation={conversation} goal={goal} />}
@@ -56,7 +66,9 @@ export function GoalLine({ store, conversation }: { store: ProfileStore; convers
 function Line({ store, conversation, goal }: { store: ProfileStore; conversation: Conversation; goal: Goal }) {
   const line = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const now = useNow(goal);
+  const unavailable = conversation.goal_unavailable;
+  const clock = useNow(goal);
+  const now = unavailable ? Date.parse(goal.as_of) : clock;
   const block = mutationBlock.value;
   const at = goalCard.value;
   const open = at?.profileId === store.profileId && at.conversationId === conversation.id;
@@ -70,7 +82,7 @@ function Line({ store, conversation, goal }: { store: ProfileStore; conversation
     setBusy(false);
     if (error) notice.value = { text: `Goal: ${error}` };
   };
-  const title = titles[goal.state];
+  const title = unavailable ? "Goal unavailable" : titles[goal.state];
   const icon = goal.state === "reached" ? "check" : "flag";
   return (
     <div ref={line} class={`goal ${goal.state}`} data-probe="goal-line">
@@ -79,7 +91,7 @@ function Line({ store, conversation, goal }: { store: ProfileStore; conversation
         <Icon name={icon} size={14} />
         {title && <b>{title}</b>}
         <span class="goal-text">{goal.text}</span>
-        <span class="goal-meta num">{goal.reason ? reasons[goal.reason].short : measures(goal, now)}</span>
+        <span class="goal-meta num">{unavailable ? "as last read" : goal.reason ? reasons[goal.reason].short : measures(goal, now)}</span>
       </button>
       {goal.state === "active" && <IconButton icon="pause" dense label={block || "Pause the goal"} disabled={busy || !!block} onClick={() => void act("pause")} />}
       {resumable(goal) && (
@@ -175,9 +187,10 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
         <>
           <p class="goal-whole">{goal.text}</p>
           <p class="goal-facts num">{facts(goal, now)}</p>
-          <p class="goal-note">{explain(goal, conversation.active)}</p>
+          {!conversation.goal_unavailable && <p class="goal-note">{explain(goal, conversation.active)}</p>}
         </>
       )}
+      {conversation.goal_unavailable && <p class="goal-note warn">{goalUnread} This is what was last read.</p>}
       {error && <p class="goal-note err" role="alert">{error}</p>}
       <div class="goal-acts">
         {from ? (

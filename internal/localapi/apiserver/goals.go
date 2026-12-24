@@ -2,8 +2,10 @@ package apiserver
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/nickspopov/stead/internal/engine"
@@ -46,8 +48,35 @@ func goalError(err error, reason, goal string) error {
 	return e
 }
 
-// withGoals sets the goals of listed conversations; an error fails the read,
-// so a client keeps what it has instead of losing a goal.
+// withListedGoals sets the goals of listed conversations. A goal that cannot
+// be read is unknown in its own row and does not fail the list.
+func (s *server) withListedGoals(ctx context.Context, list ...*localapi.Conversation) error {
+	for _, c := range list {
+		err := s.withGoals(ctx, c)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c.GoalUnavailable = err != nil
+		if s.newGoalError(c.ID, err) {
+			fmt.Fprintf(os.Stderr, "local API: the goal of conversation %s cannot be read: %v\n", c.ID, err)
+		}
+	}
+	return nil
+}
+
+// newGoalError reports whether err differs from the last read of this goal, so
+// that a list, which is read often, logs a lasting error once.
+func (s *server) newGoalError(id string, err error) bool {
+	if err == nil {
+		s.goalErrors.Delete(id)
+		return false
+	}
+	last, _ := s.goalErrors.Swap(id, err.Error())
+	return last != err.Error()
+}
+
+// withGoals sets the goals of conversations; an error fails the read, so a
+// client keeps the snapshot it has.
 func (s *server) withGoals(ctx context.Context, list ...*localapi.Conversation) error {
 	for _, c := range list {
 		if store.IsArchive(c.ID) {

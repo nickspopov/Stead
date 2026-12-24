@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nickspopov/stead/internal/boardfiles"
@@ -64,6 +65,8 @@ type server struct {
 	// hostTitles caches owner titles for host samples by conversation id. Only
 	// hostRegistry touches it, which runs under the sampler's lock.
 	hostTitles map[string]hostTitle
+	// goalErrors holds the last read error of a goal by conversation id.
+	goalErrors sync.Map
 }
 
 type hostTitle struct {

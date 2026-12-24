@@ -26,6 +26,8 @@ export const goalsOn = (capabilities: readonly string[]) => capabilities.include
 export const goalsOff = "This Stead cannot set goals yet. Update it, or write the message without /goal.";
 export const goalHint = "Sets a goal: the agent keeps working until it is reached.";
 
+export const goalUnread = "Stead cannot read the goal of this conversation now. Its log has the reason.";
+
 /** unfinished is the goal a new one would replace. */
 export const unfinished = (c: Conversation): Goal | undefined => (c.goal && c.goal.state !== "reached" ? c.goal : undefined);
 

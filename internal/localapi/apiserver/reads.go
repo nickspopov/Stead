@@ -375,7 +375,7 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) error {
 	if err = s.withReminders(ctx, "", listed...); err != nil {
 		return err
 	}
-	if err = s.withGoals(ctx, listed...); err != nil {
+	if err = s.withListedGoals(ctx, listed...); err != nil {
 		return err
 	}
 	if err = s.withAttention(ctx, "", listed...); err != nil {

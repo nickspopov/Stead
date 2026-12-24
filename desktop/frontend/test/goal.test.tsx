@@ -339,6 +339,57 @@ test("an unsaved edit survives a closed card and a goal that is gone, and is fix
   expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
 });
 
+test("a goal that cannot be read is unknown, not gone: the shown one, its edit and a draft stay", async () => {
+  const { refreshList } = await import("../src/shell/data");
+  const read = async (c: Conversation) => {
+    listed = [c];
+    await act(async () => void (await refreshList(store())));
+    await flush();
+  };
+  const unread: Conversation = { ...conversation(), goal_unavailable: true };
+  // Never read here.
+  await show();
+  await read(unread);
+  expect(root.querySelector("[data-probe=goal-unavailable]")!.textContent).toContain("Goal unavailable");
+  for (const text of ["/goal", "/goal pause", "/goal another", "/queue /goal another"]) {
+    await say(text);
+    expect(root.querySelector(".composer-hint.error")!.textContent).toContain("cannot read the goal");
+    expect(area().value).toBe(text.replace("/queue ", ""));
+  }
+  expect(root.textContent).not.toContain("There is no goal");
+  expect([sent, calls]).toEqual([[], []]);
+  // Shown before, with an edit.
+  await read(conversation(goal()));
+  await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());
+  await press("Edit", card()!);
+  const edit = () => card()!.querySelector("textarea")!;
+  await act(() => ((edit().value = "Ship it twice"), void edit().dispatchEvent(new Event("input", { bubbles: true }))));
+  await read(unread);
+  await read(unread);
+  expect(line()).toBe("Goal unavailableShip itas last read");
+  expect(edit().value).toBe("Ship it twice");
+  expect(card()!.textContent).toContain("cannot read the goal");
+  expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
+  await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click()); // its field comes before the composer's
+  await say("/goal another");
+  expect(area().value).toBe("/goal another");
+  expect(root.querySelector(".goal-ask")).toBeNull();
+  expect([sent, calls]).toEqual([[], []]);
+  await say("/goal clear"); // the host checks the id, so a known goal can still go
+  expect(calls).toEqual([["c", "goal.clear", "g1"]]);
+  // An edit whose goal is not in the list any more is not called gone either.
+  await show();
+  await act(() => void (store().conversations.value = [unread]));
+  expect(root.querySelector("[data-probe=goal-lost-edit]")!.textContent).toContain("cannot be read now");
+  // Read again.
+  await read(conversation(goal()));
+  expect(line()).toBe("Ship it1h 12m · 18 turns");
+  if (!card()) await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());
+  expect(edit().value).toBe("Ship it twice");
+  await read(conversation());
+  expect(root.querySelector("[data-probe=goal-lost-edit]")!.textContent).toContain("is gone");
+});
+
 test("a save that ends after the card was opened again leaves the newer text", async () => {
   await show(goal());
   const open = () => act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());

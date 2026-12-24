@@ -193,6 +193,8 @@ export interface Conversation {
   reminders?: Reminder[];
   /** The unfinished goal, or the reached one until it is closed (capability goal). */
   goal?: Goal;
+  /** The goal could not be read: goal is the one last read here, or unknown when it is missing. */
+  goal_unavailable?: boolean;
 }
 
 /** The goal of a conversation (localapi.Goal). */

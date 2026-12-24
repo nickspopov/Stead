@@ -396,9 +396,14 @@ func (m *Model) submit(mode string) tea.Cmd {
 func (m *Model) goalCommand(goal string, word localclient.GoalWord, mode string) tea.Cmd {
 	c, _ := m.openConv()
 	unfinished := c.Goal != nil && c.Goal.State != localapi.GoalReached
+	unavailable := m.goalUnavailable()
 	switch {
 	case !m.can("goal"):
 		m.status = "This daemon cannot set goals; nothing was sent."
+	case unavailable && (goal != "" || !unfinished):
+		// Whether there is a goal is unknown; a known one can still be acted on.
+		m.status = "The goal of this conversation cannot be read now; nothing was sent."
+		return m.fetch(keyConvs)
 	case goal != "" && unfinished:
 		m.status = "There is a goal that is not reached; /goal clear first. Nothing was sent. " + line(localclient.DescribeGoal(c.Goal), 200)
 	case goal != "":
@@ -408,6 +413,10 @@ func (m *Model) goalCommand(goal string, word localclient.GoalWord, mode string)
 	case word == localclient.GoalShow:
 		m.composer.Reset()
 		m.status = line(localclient.DescribeGoal(c.Goal), 400)
+		if unavailable {
+			m.status = "Cannot be read now; as last read: " + m.status
+			return m.fetch(keyConvs)
+		}
 	case !unfinished:
 		m.composer.Reset()
 		m.status = "There is no goal to " + string(word) + " here."

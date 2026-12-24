@@ -263,6 +263,9 @@ type Conversation struct {
 	Reminders []Reminder `json:"reminders,omitempty"`
 	// Goal is the unfinished goal, or the reached one until it is closed.
 	Goal *Goal `json:"goal,omitempty"`
+	// GoalUnavailable is set only in lists when the goal could not be read.
+	// Goal is then unknown, not absent. A snapshot returns the read error.
+	GoalUnavailable bool `json:"goal_unavailable,omitempty"`
 }
 
 // ConversationList is GET /v1/conversations?origin=&limit=&cursor=.

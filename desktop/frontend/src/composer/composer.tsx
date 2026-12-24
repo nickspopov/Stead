@@ -29,7 +29,7 @@ import * as receipts from "./receipts";
 import { replyRequest, type ReplyTo } from "./reply";
 import { filter, goalWord, parse, parseGoal, query, slashCommands, type SlashCommand } from "./slash";
 import { GoalLine, ReplaceGoal } from "../goal";
-import { actOnGoal, goalCard, goalHint, goalsOff, goalsOn, unfinished } from "../goal/state";
+import { actOnGoal, goalCard, goalHint, goalsOff, goalsOn, goalUnread, unfinished } from "../goal/state";
 import { refreshList } from "../shell/data";
 
 const FADE_MS = 5000;
@@ -345,8 +345,18 @@ export function Composer(props: ComposerProps) {
     return !!block;
   };
 
+  /** unread refuses what needs to know the goal, and asks for it again. */
+  const unread = () => {
+    show({ tone: "error", text: goalUnread });
+    void refreshList(profileStore(profileId));
+  };
+
   /** setGoal sends the draft as the goal; replaces is the unfinished one the owner agreed to give up. */
   const setGoal = (text: string, mode: InputMode, replaces?: string) => {
+    if (conversation.goal_unavailable) {
+      unread();
+      return;
+    }
     const old = unfinished(conversation);
     if (old && !replaces) {
       setAsked({ goal: old.id, mode });
@@ -363,6 +373,8 @@ export function Composer(props: ComposerProps) {
       show({ tone: "error", text: goalsOff });
     } else if (args && !word) {
       if (!paused()) setGoal(args, mode);
+    } else if (conversation.goal_unavailable && (!goal || (word && goal.state === "reached"))) {
+      unread();
     } else if (!goal || (word && goal.state === "reached")) {
       if (!word) setText("/goal ");
       show({ tone: "error", text: word ? `There is no goal to ${word} here.` : "There is no goal here yet. Write what must be true after /goal." });

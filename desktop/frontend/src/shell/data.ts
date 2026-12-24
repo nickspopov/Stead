@@ -142,6 +142,8 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     const before = store.conversations.value;
     const known = new Map(before.map((c) => [c.id, c]));
     const live = (id: string) => touched.has("") || touched.has(id);
+    // A goal that the daemon cannot read now stays as it was shown.
+    const read = (c: Conversation) => (c.goal_unavailable ? { ...c, goal: known.get(c.id)?.goal } : c);
     // A run or a deletion between two pages can move a row past the read. A listed one that is missing stays
     // for one more read, with its open pane; missing again without an event of its own, it is gone.
     const earlier = missed.get(store);
@@ -155,7 +157,7 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     const kept = (c: Conversation) => now(c, touched.get(c.id) ?? runs.includes(c.id));
     const conversations = [
       ...missing.map(kept),
-      ...[...rows.values()].map((c) => (!live(c.id) ? c : known.has(c.id) ? kept(known.get(c.id)!) : now(c, touched.get(c.id) ?? c.active))),
+      ...[...rows.values()].map((c) => (!live(c.id) ? read(c) : known.has(c.id) ? kept(known.get(c.id)!) : now(c, touched.get(c.id) ?? c.active))),
     ];
     store.conversations.value = conversations;
     store.error.value = "";
