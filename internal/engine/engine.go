@@ -114,7 +114,6 @@ type Engine struct {
 	residentControl     residentControl
 	residentStopMu      sync.Mutex // excludes schedule admission and competing routing backups during BeginResidentStop
 	residentChangedMu   sync.Mutex // order the state read and publication of resident.changed
-	memoryEventsMu      sync.Mutex // the Resident's memory cursor and its rows, resident_memory_events.go
 	memorySeen          memorySeen // what each conversation last read or wrote, memory_change.go
 	// residentVoice holds the cancel funcs of in-flight Resident voice session
 	// requests by conversation; guarded by residentStopMu.
@@ -282,10 +281,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		e.mu.Unlock()
-		if prepared != nil {
-			// A commit during the final step found the run busy; tell it now.
-			e.noteMemoryChange(context.WithoutCancel(ctx))
-		}
 	}()
 	incomingEpoch := input.ResidentEpoch(ctx)
 	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
@@ -342,6 +337,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	if text, err = e.withEventNote(ctx, text, route, source); err != nil {
 		return "", started, err
+	}
+	if resident != nil && e.Memory != nil {
+		// What changed while idle stands before the input. The first step
+		// reconciles again, so it retries and reports a failure here.
+		_ = e.reconcileMemory(ctx, id, "", nil)
 	}
 	message := store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}
 	var run string
@@ -1216,7 +1216,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 			return nil, err
 		}
 		_, err = pinnedCommit(ctx, func() (string, error) {
-			revision, err := e.Memory.DeleteAt(ctx, "", a.Path, withWriter(a.Message, id))
+			revision, err := e.Memory.DeleteAt(ctx, "", a.Path, e.withWriter(ctx, a.Message, id))
 			if err == nil {
 				e.sawMemory(id, a.Path, nil)
 			}
@@ -1269,9 +1269,7 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		return raw, nil
 	case "session.notes.write":
 		if e.Context != nil {
-			if err = e.Context.SetNotes(ctx, id, a.Content); err == nil {
-				e.noteMemoryChange(context.WithoutCancel(ctx))
-			}
+			err = e.Context.SetNotes(ctx, id, a.Content)
 			value = "saved"
 			break
 		}

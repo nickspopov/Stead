@@ -297,7 +297,7 @@ func attribution(model string) string {
 // span renders a message reference with its source time when known.
 func span(times map[int64]int64, id int64) string {
 	if at := times[id]; at != 0 {
-		return fmt.Sprintf("[m%d] (%s)", id, clock(at))
+		return fmt.Sprintf("[m%d] (%s)", id, Clock(at))
 	}
 	return fmt.Sprintf("[m%d]", id)
 }
@@ -559,8 +559,8 @@ func FoldOutputLimit(ctx context.Context) int {
 	return call.limit
 }
 
-// clock renders a source time in the host's zone.
-func clock(ns int64) string {
+// Clock renders a source time in the host's zone.
+func Clock(ns int64) string {
 	return time.Unix(0, ns).Local().Format("Mon 2006-01-02 15:04 MST (UTC-07:00)")
 }
 
@@ -587,7 +587,7 @@ func withEventTimes(history []store.Message, before carry) []store.Message {
 	for i, msg := range history {
 		if msg.Role == "user" && msg.CreatedNS != 0 {
 			at := time.Unix(0, msg.CreatedNS)
-			line := "\n[host time] " + clock(msg.CreatedNS)
+			line := "\n[host time] " + Clock(msg.CreatedNS)
 			if before.owner != 0 {
 				line += "; " + since(at.Sub(time.Unix(0, before.owner))) + " after the owner's previous message here"
 			}

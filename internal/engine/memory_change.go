@@ -160,7 +160,7 @@ func (e *Engine) memoryChangeCapability(ctx context.Context, id, method string, 
 	var content string
 	revision, err := pinnedCommit(ctx, func() (string, error) {
 		var unseen error
-		revision, text, err := e.Memory.Update(ctx, path, withWriter(message, id), func(head string, current *string) (string, error) {
+		revision, text, err := e.Memory.Update(ctx, path, e.withWriter(ctx, message, id), func(head string, current *string) (string, error) {
 			unseen = e.checkMemorySeen(ctx, id, path, head, current)
 			return change(current, unseen)
 		})
@@ -214,6 +214,5 @@ func withNewline(text string) string {
 // memoryCommitted follows every memory commit of conversation id.
 func (e *Engine) memoryCommitted(ctx context.Context, id string) error {
 	e.observe(Event{Kind: EventMemoryCommitted})
-	e.noteMemoryChange(context.WithoutCancel(ctx))
 	return e.noteReflectorCommit(ctx, id)
 }

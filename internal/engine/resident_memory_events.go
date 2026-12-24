@@ -87,48 +87,17 @@ func memoryRebase(cursor contextmanager.MemoryCursor, found bool, epoch int64, s
 	return ""
 }
 
-// noteMemoryChange runs after a committed memory write or a notes write. An
-// idle Resident gets its memory-update row at once, without a run; a
-// running one gets it at its next step, where a row lost here is also
-// recovered. The commit is already the truth, so a failure here does not
-// fail the write.
-func (e *Engine) noteMemoryChange(ctx context.Context) {
-	if e.Context == nil || e.Memory == nil || e.Store == nil {
-		return
-	}
-	id, err := e.Store.ResidentID(ctx)
-	if err != nil {
-		return
-	}
-	_ = e.reconcileMemory(ctx, id, "", nil)
-}
-
 // reconcileMemory brings the Resident's memory cursor up to the committed
 // memory and its notes, appending at most one memory-update row together
-// with the cursor. run is empty outside a run; start is set only at a run's
+// with the cursor: however many commits came in between, the row holds their
+// net change. Only a run calls it, holding the conversation's gate. run is
+// empty before the run's input is stored; start is set only at the run's
 // first step, the one place the snapshot may be rebased.
 func (e *Engine) reconcileMemory(ctx context.Context, id, run string, start *memoryStart) error {
-	e.memoryEventsMu.Lock()
-	defer e.memoryEventsMu.Unlock()
 	state, err := e.Store.Resident(ctx, id)
 	if err != nil || state.Mode != store.ResidentOn {
 		// Off is read-only; the next On rebases.
 		return err
-	}
-	if run == "" {
-		// A row may not land inside a tool exchange: a running Resident takes
-		// it at its next step, a crashed one after its calls are repaired.
-		e.mu.Lock()
-		s := e.sessions[id]
-		busy := s != nil && s.cancel != nil && !s.prep
-		e.mu.Unlock()
-		if busy {
-			return nil
-		}
-		pending, err := e.Store.PendingToolCalls(ctx, id)
-		if err != nil || len(pending) > 0 {
-			return err
-		}
 	}
 	cursor, found, err := e.Context.MemoryCursor(ctx, id)
 	if err != nil {
@@ -231,8 +200,6 @@ func (e *Engine) writeCumulativeMemoryUpdate(ctx context.Context, id, run string
 // the new layout represents current changes accurately. Nothing is written
 // unless the Resident is On at epoch.
 func (e *Engine) reconcileBuiltMemory(ctx context.Context, id, run string, epoch int64, assembly contextmanager.Assembly, allowWrite bool) (bool, error) {
-	e.memoryEventsMu.Lock()
-	defer e.memoryEventsMu.Unlock()
 	cursor, found, err := e.Context.MemoryCursor(ctx, id)
 	if err != nil {
 		return false, err
@@ -289,8 +256,29 @@ func (e *Engine) writeMemoryUpdate(ctx context.Context, id, run, text string, ne
 
 func short(revision string) string { return revision[:min(len(revision), 12)] }
 
-// writerClass names who wrote a commit by the conversation in its trailer,
-// as a class only.
+// writerNames names who wrote the commits of a path, as classes only.
+func (e *Engine) writerNames(ctx context.Context, resident string, writers []memory.Writer) string {
+	var names []string
+	for _, w := range writers {
+		name := w.Kind
+		if name == "" {
+			name = e.writerClass(ctx, resident, w.Conversation)
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "an unknown writer"
+	}
+	last := len(names) - 1
+	if last == 0 {
+		return names[0]
+	}
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// writerClass names a writer by the conversation in the commit's trailer.
 func (e *Engine) writerClass(ctx context.Context, resident, conversation string) string {
 	if conversation == "" {
 		return "an unknown writer"
@@ -331,7 +319,7 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 	}
 	// Reserve room for the path lines still to come so content never
 	// crowds them out.
-	room := func(rest int) int { return memoryUpdateLimit - used - overflowLine - rest*120 }
+	room := func(rest int) int { return memoryUpdateLimit - used - overflowLine - rest*180 }
 	if notesChanged {
 		write("\n- session notes — replaced by you")
 		if own && content && notesText == "" {
@@ -349,15 +337,14 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 		write("\n- Comparison unavailable: the earlier memory revision is no longer in the repository. Read the files you rely on with stead.memory.read(path).")
 	}
 	for i, f := range changes.Files {
-		writer := e.writerClass(ctx, id, f.Conversation)
-		mine := writer == "you" && !f.Others
-		if writer == "you" && f.Others {
-			writer = "you and another writer"
-		}
+		writer := e.writerNames(ctx, id, f.Writers)
 		line := fmt.Sprintf("\n- %s — %s by %s", f.Path, f.Status, writer)
 		if f.Subject != "" {
 			subject, _ := json.Marshal(clipText(f.Subject, 80))
 			line += " (" + string(subject) + ")"
+		}
+		if f.CommittedNS != 0 {
+			line += ", last edit " + contextmanager.Clock(f.CommittedNS)
 		}
 		// Room for this line, a deletion note and the closing overflow line.
 		if used+utf8.RuneCountInString(line)+overflowLine > memoryUpdateLimit {
@@ -369,7 +356,7 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 			write("; its text in the snapshot no longer applies")
 			continue
 		}
-		if !content || mine && !own || room(len(changes.Files)-i-1) < 64 {
+		if !content || writer == "you" && !own || room(len(changes.Files)-i-1) < 64 {
 			continue
 		}
 		body, err := e.Memory.ReadAt(ctx, to, f.Path)
@@ -396,8 +383,13 @@ func (e *Engine) memoryUpdateText(ctx context.Context, id, header, from, to, not
 	return out.String(), nil
 }
 
-// withWriter adds the trailer that names the conversation whose write makes
-// the commit.
-func withWriter(message, conversation string) string {
-	return message + "\n\n" + memory.ConversationTrailer + ": " + conversation
+// withWriter adds the trailers that name the conversation whose write makes
+// the commit. A successful reflector is deleted with its record, usually
+// before the Resident is told, so its commits say what it was.
+func (e *Engine) withWriter(ctx context.Context, message, conversation string) string {
+	message += "\n\n" + memory.ConversationTrailer + ": " + conversation
+	if _, ok, err := e.reflectorRun(ctx, conversation); err == nil && ok {
+		message += "\n" + memory.WriterTrailer + ": reflection"
+	}
+	return message
 }

@@ -189,7 +189,7 @@ func (w *writer) priorUnits(ctx context.Context, low, from int64) ([]priorUnit, 
 		if i < len(frontier) {
 			f := frontier[i]
 			units = append(units, priorUnit{text: fmt.Sprintf("\n## Fold [F%d] (level L%d), written by %s at %s, covers %s to %s\n%s\n",
-				f.ID, f.Level, attribution(f.Model), clock(f.CreatedNS), span(times, f.FromID), span(times, f.ThroughID), f.Text)})
+				f.ID, f.Level, attribution(f.Model), Clock(f.CreatedNS), span(times, f.FromID), span(times, f.ThroughID), f.Text)})
 		}
 	}
 	return units, nil

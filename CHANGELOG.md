@@ -5,6 +5,8 @@
 ### Changes by default
 
 - A conversation whose goal cannot be read, for example after a rollback to an earlier release, no longer makes the whole list of conversations fail. The list marks that goal as unavailable (`goal_unavailable` in the local API) and the reason is logged once, not with every read of the list.
+- Memory commits made while the Resident is idle reach it as one `[host memory-update]` message with the net change of each file, just before the next input, not as one message per commit. A change that was undone in between is not mentioned.
+- A memory-update message names every kind of writer of a path, not only the newest, and gives the time of its last edit with the time zone. Commits by reflection carry a `Stead-Writer: reflection` trailer, so they are still named after the reflector is deleted.
 
 ### Fixed
 

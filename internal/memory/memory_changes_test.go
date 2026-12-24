@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChangesAtListsNetPathsOfManyExternalEdits(t *testing.T) {
@@ -94,7 +96,7 @@ func TestChangesAtSaysWhenTheEarlierRevisionIsGone(t *testing.T) {
 func listed(c Changes) string {
 	var out strings.Builder
 	for _, f := range c.Files {
-		fmt.Fprintf(&out, "%s %s %s%s|", f.Path, f.Status, f.Conversation, f.Subject)
+		fmt.Fprintf(&out, "%s %s %s%s|", f.Path, f.Status, f.Writers[0].Conversation, f.Subject)
 	}
 	return out.String()
 }
@@ -121,8 +123,11 @@ func TestChangesAtNamesTheNewestWriterAndDiffAtShowsHunks(t *testing.T) {
 	if got := listed(changes); got != "persona.md changed conv-bsecond|notes/x.md new manual|" {
 		t.Fatalf("changes %s", got)
 	}
-	if !changes.Files[0].Others || changes.Files[1].Others {
-		t.Fatalf("other writers %+v", changes.Files)
+	if !slices.Equal(changes.Files[0].Writers, []Writer{{Conversation: "conv-b"}, {Conversation: "conv-a"}}) || len(changes.Files[1].Writers) != 1 {
+		t.Fatalf("writers %+v", changes.Files)
+	}
+	if age := time.Since(time.Unix(0, changes.Files[0].CommittedNS)); age < 0 || age > time.Minute {
+		t.Fatalf("committed %v ago", age)
 	}
 	diff, err := m.DiffAt(ctx, base.Revision, current.Revision, "persona.md")
 	if err != nil || !strings.HasPrefix(diff, "@@") || !strings.Contains(diff, "+SECOND\n") || strings.Contains(diff, "diff --git") {
