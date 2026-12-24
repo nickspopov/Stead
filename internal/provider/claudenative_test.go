@@ -485,6 +485,29 @@ func TestClaudeCLINativeFailsClosed(t *testing.T) {
 	}
 }
 
+// A model request that no step asked for ends the idle process: the next step
+// starts a new one.
+func TestClaudeCLINativeRequestWhileIdle(t *testing.T) {
+	f := (&nativeFixture{}).init(`["Read"]`).say("m1", `{"type":"text","text":"Ready."}`).stop("end_turn").result()
+	f.add(`{"type":"system","subtype":"status","status":"requesting"}`).add(`{"_await_user":true}`)
+	f.say("m2", `{"type":"text","text":"Done."}`).stop("end_turn").result()
+	r, logs := newNativeRun(t, f, "Read")
+	r.must()
+	r.cli.mu.Lock()
+	lines := r.cli.parked["c1"].lines
+	r.cli.mu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); len(lines) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the request never came")
+		}
+	}
+	r.history = append(r.history, Message{Role: "user", Text: "Go on."})
+	r.must()
+	if n := processes(logs()); n != 2 {
+		t.Fatalf("%d processes, want a new one", n)
+	}
+}
+
 // A result without permission is never an ordinary one.
 func TestClaudeCLINativeResultWithoutPermission(t *testing.T) {
 	f := (&nativeFixture{}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`)).answer("toolu_a", false, `"done"`).stop("tool_use")
