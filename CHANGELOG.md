@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Stop and `kill()` of a shell also end the processes that the shell started in other process groups, on macOS and Linux: SIGTERM first, SIGKILL after the same grace. Until now, a command under `timeout` inside a compound command went on running, and the shell could stay listed as running until that command ended. A process that has detached itself, with a new session and a parent that has ended, survives; when the processes cannot be listed, only the shell's own group is ended, as before. A shell that ends by itself leaves the same processes as before, and Stop still leaves persistent shells alone.
+
 ## v0.2.37-alpha
 
 ### Changes by default

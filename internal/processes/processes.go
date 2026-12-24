@@ -22,6 +22,9 @@ import (
 )
 
 const MaxYield = 300 * time.Second
+
+// stopMargin is how long a stop may take beyond its grace.
+const stopMargin = time.Second + 2*listTimeout
 const defaultMemory = 1024 * 1024
 const defaultDisk = 16 * 1024 * 1024
 
@@ -562,7 +565,7 @@ func (s *Service) Kill(ctx context.Context, owner, id string, grace time.Duratio
 		return Handle{}, err
 	}
 	// Grace can exceed a single user await; the actual cancellation continues.
-	wait := grace + time.Second
+	wait := grace + stopMargin
 	if wait > MaxYield {
 		wait = MaxYield
 	}
@@ -590,7 +593,7 @@ func (s *Service) CancelOwner(ctx context.Context, owner string) error {
 		if h.Persistent || !h.Running {
 			continue
 		}
-		h, err = s.Await(ctx, owner, h.ID, time.Second)
+		h, err = s.Await(ctx, owner, h.ID, stopMargin)
 		if err != nil {
 			return err
 		}
@@ -930,7 +933,8 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 	if err = cmd.Start(); err != nil {
 		return fail(err)
 	}
-	// Only this runner ever signals its own child group, never a PID from SQLite.
+	// Only this runner ever signals its own shell and what that started, never
+	// a PID from SQLite.
 	pid := cmd.Process.Pid
 	_, err = db.Exec(`UPDATE executions SET status='running',pid=? WHERE id=? AND status='starting'`, pid, id)
 	if err != nil {
@@ -942,6 +946,7 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 	go func() { exited <- observeExit(pid) }()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	started := tree{shell: pid}
 	var killAt time.Time
 	cancelled := false
 	escalated := false
@@ -950,12 +955,12 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 			return
 		}
 		cancelled = true
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		started.terminate()
 		killAt = time.Now().Add(grace)
 	}
 	for {
 		if cancelled && !escalated && !time.Now().Before(killAt) {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			started.kill()
 			escalated = true
 		}
 		select {
@@ -971,6 +976,7 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 			if cancelled && !escalated {
 				timer := time.NewTimer(time.Until(killAt))
 				<-timer.C
+				started.kill()
 			}
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			err = cmd.Wait()

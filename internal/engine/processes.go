@@ -174,7 +174,7 @@ func init() {
 		Capability{"shell.poll", "Read current process state without waiting.", map[string]string{"id": "process ID"}},
 		Capability{"shell.output", "Read bounded captured stdout/stderr and truncation flag.", map[string]string{"id": "process ID"}},
 		Capability{"shell.tail", "Read bounded last output lines.", map[string]string{"id": "process ID", "lines": "integer default50"}},
-		Capability{"shell.kill", "Terminate owned process group, escalate and reap.", map[string]string{"id": "process ID", "grace_seconds": "number default5"}},
+		Capability{"shell.kill", "Terminate owned process and its descendants, escalate and reap.", map[string]string{"id": "process ID", "grace_seconds": "number default5"}},
 		Capability{"shell.list", "List shell receipts owned by this conversation.", map[string]string{}},
 	)
 }

@@ -7,14 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/nickspopov/stead/internal/proctable"
 )
 
 // NativeTools are tools of the claude CLI that it runs itself beside
@@ -135,14 +135,14 @@ func killTree(cli int) bool {
 	// A process can fork or end while the list is made: look until a list has
 	// nothing new.
 	for {
-		table, err := listProcesses(ctx)
+		table, err := proctable.List(ctx)
 		if _, ok := table[cli]; err != nil || !ok {
 			return false
 		}
 		tree := []int{cli}
 		for pid, m := range known {
 			now, listed := table[pid]
-			if m.seen = listed && now.start == m.start; m.seen {
+			if m.seen = listed && now.Start == m.start; m.seen {
 				tree = append(tree, pid)
 				continue
 			}
@@ -156,11 +156,11 @@ func killTree(cli int) bool {
 		grown := false
 		for i := 0; i < len(tree); i++ {
 			for pid, process := range table {
-				if process.parent != tree[i] || slices.Contains(tree, pid) {
+				if process.Parent != tree[i] || slices.Contains(tree, pid) {
 					continue
 				}
 				frozen := syscall.Kill(pid, syscall.SIGSTOP) == nil
-				known[pid] = &member{start: process.start, frozen: frozen}
+				known[pid] = &member{start: process.Start, frozen: frozen}
 				tree, grown, complete = append(tree, pid), true, complete && frozen
 			}
 		}
@@ -172,28 +172,6 @@ func killTree(cli int) bool {
 
 // treeTimeout bounds how long a Stop looks for the commands of native tools.
 const treeTimeout = 5 * time.Second
-
-type listedProcess struct {
-	parent int
-	start  string
-}
-
-func listProcesses(ctx context.Context) (map[int]listedProcess, error) {
-	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,lstart=")
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	cmd.WaitDelay = 100 * time.Millisecond
-	out, err := cmd.Output()
-	table := map[int]listedProcess{}
-	for line := range strings.Lines(string(out)) {
-		var pid, parent int
-		if fields := strings.Fields(line); len(fields) > 2 {
-			if _, err := fmt.Sscan(line, &pid, &parent); err == nil {
-				table[pid] = listedProcess{parent, strings.Join(fields[2:], " ")}
-			}
-		}
-	}
-	return table, err
-}
 
 // recordLeft adds a row for each call that was running when the process ended
 // and whose commands could not be found. The process has been reaped.
