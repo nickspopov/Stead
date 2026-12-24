@@ -228,6 +228,9 @@ func TestClaudeCLIToolUseReturnedWithoutConversation(t *testing.T) {
 	if i := slices.Index(argv, "--tools"); i < 0 || argv[i+1] != "" {
 		t.Fatalf("built-in tools not disabled: %v", argv)
 	}
+	if i := slices.Index(argv, "--settings"); i < 0 || argv[i+1] != `{"crossSessionInbound":"refuse"}` {
+		t.Fatalf("messages of other claude sessions not refused: %v", argv)
+	}
 	if slices.Contains(argv, "--effort") {
 		t.Fatalf("unrequested effort: %v", argv)
 	}

@@ -10,6 +10,7 @@
 
 - The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress; until it can be read again, an unfinished one can only be cleared; `/goal` with a new text is refused and stays in the input. The history of such a conversation still cannot be loaded, and its turns can fail, until a release that can read the goal runs again or the goal is cleared.
 - A cancelled subagent could stay out of the finished ones in Now until something else happened: its run stops a moment after the cancel, and nothing told the clients that its end could be read. The host now says so.
+- Another Claude Code session on the same machine could send a message into a conversation on `claude-cli`. The model read it and could follow it in its answer, but the history did not show it, and a request that it caused while the conversation waited was not counted. Such messages are now refused. This applies only to the claude processes that Stead starts, not to your own Claude settings.
 
 ## v0.2.36-alpha
 

@@ -922,6 +922,9 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		"--model", cfg.model, "--system-prompt-file", systemFile, "--system-prompt-snapshot", "off", "--tools", "", "--safe-mode",
 		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
 		"--permission-prompt-tool", "stdio", "--mcp-config", `{"mcpServers":{"stead":{"type":"sdk","name":"stead"}}}`}
+	// Other claude sessions of the owner can write to this one by default: their
+	// text would reach the model, past Stead's history and budgets.
+	args = append(args, "--settings", `{"crossSessionInbound":"refuse"}`)
 	switch {
 	case temp:
 		args = append(args, "--no-session-persistence")
