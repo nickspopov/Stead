@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,21 +53,19 @@ func TestProfileNowReads(t *testing.T) {
 	if err = d.host.Tasks.Cancel(ctx, root, child.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The end is there once the run has stopped; the events say when to read again.
+	// The host says when the run has stopped; the end can be read then.
 	timeout := time.After(10 * time.Second)
-	for {
-		work, err = d.client.ProfileWork(ctx)
-		if err != nil || len(work.Trees) != 1 || work.Trees[0].Agents[0].Status != "cancelled" {
-			t.Fatalf("cancelled child %+v %v", work, err)
-		}
-		if work.Trees[0].Agents[0].FinishedAt != nil {
-			break
-		}
+	for stopped := false; !stopped; {
 		select {
-		case <-events.Events():
+		case event := <-events.Events():
+			stopped = event.Kind == localapi.EventSnapshotInvalidate && event.ConversationID == root && slices.Contains(event.Sections, "work")
 		case <-timeout:
-			t.Fatalf("no event after the end of a cancelled child: %+v", work)
+			t.Fatal("no event after the end of a cancelled child")
 		}
+	}
+	work, err = d.client.ProfileWork(ctx)
+	if err != nil || len(work.Trees) != 1 || work.Trees[0].Agents[0].Status != "cancelled" || work.Trees[0].Agents[0].FinishedAt == nil {
+		t.Fatalf("cancelled child %+v %v", work, err)
 	}
 	tree, err := d.client.Work(ctx, root)
 	if err != nil || len(tree.Agents) != 1 || tree.Agents[0].FinishedAt != nil {

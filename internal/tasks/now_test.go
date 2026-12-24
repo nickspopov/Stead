@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -140,11 +141,13 @@ func (e *stoppingEngine) Respond(ctx context.Context, conv, text string) (string
 func TestCancelledChildReportsItsEnd(t *testing.T) {
 	ctx := context.Background()
 	engine := &stoppingEngine{newFake(), make(chan struct{})}
+	release := sync.OnceFunc(func() { close(engine.release) })
 	stopped := make(chan [2]string, 2)
 	s := openTest(t, engine.fakeEngine, func(c *Config) {
 		c.Engine = engine
 		c.ChildStopped = func(parent, child string) { stopped <- [2]string{parent, child} }
 	})
+	t.Cleanup(release) // before the service closes, also after a failure
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +170,7 @@ func TestCancelledChildReportsItsEnd(t *testing.T) {
 	if a := read(); !a.Active || !a.FinishedAt.IsZero() || len(stopped) != 0 {
 		t.Fatalf("still stopping: %+v, %d reports", a, len(stopped))
 	}
-	close(engine.release)
+	release()
 	select {
 	case got := <-stopped:
 		if got != [2]string{"root", child.ID} {
