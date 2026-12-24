@@ -70,18 +70,18 @@ func TestEarlierReleaseReadsTheDocument(t *testing.T) {
 // setAll gives v and everything in it a value that is not zero.
 func setAll(t *testing.T, v reflect.Value) {
 	t.Helper()
-	switch v.Interface().(type) {
-	case time.Time:
+	switch v.Type() {
+	case reflect.TypeFor[time.Time]():
 		v.Set(reflect.ValueOf(time.Unix(1, 0).UTC()))
 		return
-	case json.RawMessage:
+	case reflect.TypeFor[json.RawMessage]():
 		v.SetBytes([]byte("[]"))
 		return
 	}
 	switch v.Kind() {
 	case reflect.Struct:
 		for i := range v.NumField() {
-			if field := v.Type().Field(i); field.IsExported() && field.Tag.Get("json") != "-" {
+			if field := v.Type().Field(i); (field.IsExported() || field.Anonymous) && field.Tag.Get("json") != "-" {
 				setAll(t, v.Field(i))
 			}
 		}

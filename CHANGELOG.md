@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress, and can only be cleared; `/goal` with a new text is refused and stays in the input. The history of such a conversation still cannot be loaded, and its turns can fail, until a release that can read the goal runs again or the goal is cleared.
+- The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress; until it can be read again, an unfinished one can only be cleared; `/goal` with a new text is refused and stays in the input. The history of such a conversation still cannot be loaded, and its turns can fail, until a release that can read the goal runs again or the goal is cleared.
 
 ## v0.2.36-alpha
 
