@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- A change of a server's tools, of `disabled` or of its name in `mcp.json`, by hand or with the new switches, no longer cuts off a call that is running there: it ends normally, and the next one is refused. A server that is turned off closes after its call. A change of the connection itself, such as its URL or command, still ends a stdio server at once; a call that waits is refused instead of going to the new one.
+- A tool whose name contains a value from the server's credential is not listed.
+- `GET mcp/connections` of the local API says what is known and no longer contacts every server in turn, so a server may be `pending` there until its tools are read. `mcp.list_connections` of the agent verifies as before.
+
+### Added
+
+- The MCP tab of the Agent window turns servers, groups of tools and single tools on and off, for all conversations of the agent from their next call. A group is the part of a tool name before its first dot; one that is partly on goes off first. The tab marks tools that read and tools that change something, as far as the server says so, and has a search for long lists. One server that does not answer no longer holds the tab; it can still be turned off. If the answer to a change is lost, the tab says that the outcome is not known and can repeat the same request, which does not apply twice.
+- Once you have chosen about a tool or a group of a server, a tool that appears there later is off and marked as new; turning a whole server off and on is not such a choice. The choices are in the lists `enabledTools` and `disabledTools` of `mcp.json`, which earlier releases read the same way. Unknown fields, the order of keys, the file mode and a symlink stay; the indentation becomes two spaces.
+- Known limits: the current choice decides, so a call that waited while its tool was off and is on again runs, and a server turned off and on again during a call is not restarted. An edit of `mcp.json` by hand in the instant of a switch can be lost. The switches guide the agent and are no security barrier: it can edit files that you can edit.
+- Local API (capability `mcp.switch`): `POST mcp/switch` names one tool, one group or the server and the `revision` that the client has read; with another one nothing changes and the answer is `conflict`. `GET mcp/connections/{id}/tools` lists the tools that are off too, with `on`, `new`, `group` and `effect`, without their schemas.
+
 ## v0.2.37-alpha
 
 ### Changes by default
