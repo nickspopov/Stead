@@ -682,6 +682,24 @@ func TestClaudeCLIEndsWithoutAnotherRequest(t *testing.T) {
 			cli.IdleTimeout = time.Nanosecond
 			cli.EvictIdle()
 		},
+		"stop while python runs": func(t *testing.T, cli *ClaudeCLI, req Request) {
+			run, stop := context.WithCancel(context.Background())
+			defer stop()
+			if result, err := cli.Complete(run, req); err != nil || len(result.ToolCalls) != 1 {
+				t.Fatalf("result = %+v, %v", result, err)
+			}
+			if len(cli.Parked()) != 1 {
+				t.Fatal("the process does not wait for the result")
+			}
+			stop()
+			// Neither a later step nor Close is needed.
+			for deadline := time.Now().Add(5 * time.Second); len(cli.Parked()) > 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the process outlives its run")
+				}
+			}
+			cli.ending.Wait()
+		},
 		"changed history": func(t *testing.T, cli *ClaudeCLI, req Request) {
 			pythonOpen(t, cli, req)
 			req.Messages = []Message{{Role: "user", Text: "Something else."}}

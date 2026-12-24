@@ -91,6 +91,7 @@ type ClaudeCLI struct {
 	parked  map[string]*claudeProc
 	closed  bool
 	windows map[string]int
+	ending  sync.WaitGroup // see endWithRun
 }
 
 // ClaudeCLIEnvironment selects the variables the CLI needs to find its own
@@ -892,6 +893,10 @@ type claudeProc struct {
 	seen    [][]byte
 	pending []string
 	held    map[string]claudeHeld
+	// run is done when the run of pending calls has ended; release stops
+	// watching it.
+	run     context.Context
+	release func() bool
 }
 
 // start runs claude in a throw-away directory without a native session when
@@ -989,8 +994,15 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		_ = stdin.Close()
 		timer := time.AfterFunc(5*time.Second, p.stop)
 		clean := p.settle()
+		if !timer.Stop() {
+			p.stop() // returns once the timer's kill is done
+		}
+		// The output has ended, the exit follows. Wait frees the process ID, so
+		// from here on only cmd.Process, which knows that, may signal it.
+		timer = time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
 		_ = cmd.Wait()
 		timer.Stop()
+		stopOnce.Do(func() {})
 		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		return clean && ok && !(status.Signaled() && status.Signal() == syscall.SIGKILL)
 	}
@@ -1100,7 +1112,7 @@ func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMe
 	if len(p.pending) > 0 {
 		cfg.system = p.config.system
 	}
-	if !p.drain() || cfg != p.config || len(history) != len(p.seen)+1 {
+	if !p.drain() || cfg != p.config || p.run != nil && p.run.Err() != nil || len(history) != len(p.seen)+1 {
 		return claudeMessage{}, false
 	}
 	for i, m := range history[:len(p.seen)] {
@@ -1293,7 +1305,11 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		_ = c.Sessions.PutCLISession(ctx, store.CLISession{Conversation: req.Conversation, Provider: ClaudeCLIProvider, SessionID: p.session, Dir: canonical,
 			SeenCount: len(p.seen), SeenHash: seenHash(p.seen...)})
 	}
+	p.run, p.release = nil, nil
 	c.park(req.Conversation, p)
+	if len(p.pending) > 0 {
+		c.endWithRun(ctx, req.Conversation, p)
+	}
 	return result, nil
 }
 
@@ -1335,7 +1351,33 @@ func (c *ClaudeCLI) take(conversation string) *claudeProc {
 	defer c.mu.Unlock()
 	p := c.parked[conversation]
 	delete(c.parked, conversation)
+	if p != nil && p.release != nil {
+		p.release()
+	}
 	return p
+}
+
+// endWithRun ends the parked process, which waits for the answer about its
+// calls, as soon as the run is over: only a later step of it may answer.
+func (c *ClaudeCLI) endWithRun(run context.Context, conversation string, p *claudeProc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.parked[conversation] != p {
+		return
+	}
+	p.run = run
+	p.release = context.AfterFunc(run, func() {
+		c.mu.Lock()
+		if c.parked[conversation] != p {
+			c.mu.Unlock()
+			return
+		}
+		end := c.evictLocked(conversation)
+		c.ending.Add(1)
+		c.mu.Unlock()
+		defer c.ending.Done()
+		end()
+	})
 }
 
 // park keeps p for the conversation, evicting the least recently used process
@@ -1373,6 +1415,9 @@ func (c *ClaudeCLI) park(conversation string, p *claudeProc) {
 func (c *ClaudeCLI) evictLocked(conversation string) func() {
 	p := c.parked[conversation]
 	delete(c.parked, conversation)
+	if p.release != nil {
+		p.release()
+	}
 	done := c.conversations.evicting(conversation)
 	return func() { c.retire(conversation, p); done() }
 }
@@ -1534,6 +1579,7 @@ func (c *ClaudeCLI) Close() {
 	}
 	c.mu.Unlock()
 	reapAll(evicted)
+	c.ending.Wait()
 }
 
 // ClaudeCLIParked describes one parked process for status output.
