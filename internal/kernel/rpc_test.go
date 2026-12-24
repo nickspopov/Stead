@@ -57,7 +57,7 @@ func TestHostCapabilityBoundsAndThreadRestriction(t *testing.T) {
 		t.Fatal(result.Error)
 	}
 	result = run(t, k, "stead.call('big')")
-	if !strings.Contains(result.Error, "host result is invalid JSON or exceeds size bound") {
+	if !strings.Contains(result.Error, "big: the result is too large") {
 		t.Fatal(result.Error)
 	}
 	result = run(t, k, `import threading

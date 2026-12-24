@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- `agents.list`, `agents.family` and `shell.list` are bounded: they return everything still at work, children with queued work or a completion notice still to come, and the 100 other entries that ended last. A finished child with a queued job shows as `pending` there. A child's result and a command over 300 characters are cut there, with a note that names the call that returns the whole text (`agents.collect` with `targets`, `agents.observe` or `shell.poll`).
+
+### Fixed
+
+- In a conversation with many children or commands these lists failed with "host result is invalid JSON or exceeds size bound", so an agent could no longer see its running children. `agents.collect` without `targets` still returns every full result; when they do not fit it says to name targets. Any other result that is too large now names the method and the size.
+
 ## v0.2.37-alpha
 
 ### Changes by default

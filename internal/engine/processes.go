@@ -95,7 +95,10 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		}
 		value, err = e.Processes.Kill(ctx, owner, a.ID, time.Duration(seconds*float64(time.Second)))
 	case "shell.list":
-		value, err = e.Processes.List(ctx, owner)
+		var handles []processes.Handle
+		if handles, err = e.Processes.List(ctx, owner); err == nil {
+			value = listedShells(handles)
+		}
 	default:
 		return nil, errors.New("unknown shell operation")
 	}
@@ -175,6 +178,6 @@ func init() {
 		Capability{"shell.output", "Read bounded captured stdout/stderr and truncation flag.", map[string]string{"id": "process ID"}},
 		Capability{"shell.tail", "Read bounded last output lines.", map[string]string{"id": "process ID", "lines": "integer default50"}},
 		Capability{"shell.kill", "Terminate owned process group, escalate and reap.", map[string]string{"id": "process ID", "grace_seconds": "number default5"}},
-		Capability{"shell.list", "List shell receipts owned by this conversation.", map[string]string{}},
+		Capability{"shell.list", "List shell receipts owned by this conversation: every running one and the 100 that ended last, so a list with 100 ended ones may leave older ones out. A command over 300 characters is cut and says so; shell.poll with its id returns it whole, also for one left out.", map[string]string{}},
 	)
 }
