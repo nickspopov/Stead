@@ -15,7 +15,9 @@ import { goalWord, parseGoal } from "../composer/slash";
 import { goalHint, goalsOff, goalsOn } from "../goal/state";
 import { homeOf } from "../conversation/pane";
 import { HeldTray, HoldButton, stageHeld } from "../media/attachments";
+import { nativeToolsOn, StartTools } from "../picker/native-tools";
 import { Picker } from "../picker/picker";
+import { nativeProvider } from "../picker/tools";
 import { openResident } from "../resident/open";
 import { createConversation, titleOf } from "../shell/create";
 import { conversationTitle, info, listCreated, previousConversation, refreshList, runningTitles, selectConversation } from "../shell/data";
@@ -172,8 +174,8 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
       return;
     }
     setRefused(null);
-    const { folder, model, files } = draft;
-    const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}) };
+    const { folder, model, tools, files } = draft;
+    const chosen = { ...(folder ? { cwd: folder } : {}), ...(model ? { provider: model.provider, model: model.model, thinking: model.thinking || undefined } : {}), ...(tools.length && (model ?? byDefault).provider === nativeProvider && nativeToolsOn() ? { native_tools: [...tools] } : {}) };
     const choice = JSON.stringify(chosen);
     const about = text || files[0]?.name || draft.attempt!.about;
     const posted = draft.attempt?.input;
@@ -303,6 +305,7 @@ function Compose({ store, scope, newcomer }: { store: ProfileStore; scope: strin
           <HoldButton scope={scope} disabled={fixed} />
           <Folder store={store} scope={scope} disabled={fixed} />
           <Chip class="chip-model" label={shown.model || "Default model"} tip={`Model: ${shown.provider}/${shown.model}`} on={picking} disabled={fixed} aria-haspopup="dialog" onClick={() => setPicking(true)} />
+          <StartTools store={store} provider={shown.provider} tools={[...draft.tools]} disabled={fixed} onChange={(tools) => editStart(scope, { tools })} />
           {prefs.value.keyHints && !softKeys.value && <span class="composer-keys">↵ Send · ⇧↵ New line</span>}
           <Tooltip text={block}>
             <button type="button" class="btn primary send" disabled={busy || !canSend(draft) || !!block} onClick={() => void send()}>

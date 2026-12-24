@@ -24,6 +24,7 @@ import { boardTick, boardUnseen, openBoardPanel } from "../board/state";
 import { closePanel, panelStack, openPanel } from "../panel/state";
 import { openResidentBoard, openResidentSettings } from "../resident/open";
 import { conversationTitle, info } from "../shell/data";
+import { NativeTools } from "../picker/native-tools";
 import { commandContext, openModelPicker, togglePanel, toggleSidebar } from "../shell/keys";
 import { fullDate } from "../shell/time";
 import { PhoneBack } from "../shell/phone";
@@ -122,7 +123,7 @@ function PageHeader({ store, conversation, titleRef }: { store: ProfileStore; co
   );
 }
 
-function ReadOnly({ store }: { store: ProfileStore }) {
+function ReadOnly({ store, conversation }: { store: ProfileStore; conversation: Conversation }) {
   const up = ancestors(store);
   const parent = up.at(-1);
   return (
@@ -136,6 +137,7 @@ function ReadOnly({ store }: { store: ProfileStore }) {
           </button>
         </>
       )}
+      <NativeTools store={store} conversation={conversation} />
     </p>
   );
 }
@@ -269,7 +271,7 @@ export function ConversationPane({ store, conversation }: { store: ProfileStore;
           ) : conversation.writable || conversation.resident ? (
             Composer && <Composer store={store} conversation={conversation} />
           ) : (
-            <ReadOnly store={store} />
+            <ReadOnly store={store} conversation={conversation} />
           )}
         </div>
       </div>

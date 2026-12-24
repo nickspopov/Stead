@@ -195,6 +195,17 @@ export interface Conversation {
   goal?: Goal;
   /** The goal could not be read: goal is the one last read here, or unknown when it is missing. */
   goal_unavailable?: boolean;
+  /** The claude CLI's own tools the next run may use; only on claude-cli (capability native_tools.set). */
+  native_tools?: string[];
+}
+
+/** NativeTool is a tool of the claude CLI or a connector of the owner's Claude account (localapi.NativeTool). */
+export interface NativeTool {
+  name: string;
+  /** A connector waits for the owner to sign in on claude.ai. */
+  sign_in?: boolean;
+  /** A connector does not connect for another reason. */
+  unavailable?: boolean;
 }
 
 /** The goal of a conversation (localapi.Goal). */
@@ -679,6 +690,8 @@ export interface CreateConversationPayload {
   model?: string;
   thinking?: string;
   background?: boolean;
+  /** Only on claude-cli; the first run already has them. */
+  native_tools?: string[];
 }
 
 export type InputMode = "follow_up" | "steer";

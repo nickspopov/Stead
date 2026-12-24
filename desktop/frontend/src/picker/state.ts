@@ -95,7 +95,7 @@ function publish(known: Sizes, models: ContextSize[]): void {
 export const answerMs = 15_000;
 
 /** answered is the request's result, or an error when there is none in time; a later one is ignored. */
-function answered<T>(request: Promise<T>): Promise<T> {
+export function answered<T>(request: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject({ code: "unavailable", message: "Stead did not answer in time.", retryable: true }), answerMs);
@@ -177,10 +177,10 @@ export async function chooseContextSize(store: ProfileStore, provider: string, m
   }
 }
 
-type ByConversation<T> = Map<ProfileStore, Map<string, T>>;
+export type ByConversation<T> = Map<ProfileStore, Map<string, T>>;
 
 /** keyed returns the value of (store, conversation), creating it; stores no longer current are dropped. */
-function keyed<T>(all: ByConversation<T>, store: ProfileStore, conversationID: string, make: () => T): T {
+export function keyed<T>(all: ByConversation<T>, store: ProfileStore, conversationID: string, make: () => T): T {
   for (const s of all.keys()) {
     if (!isCurrent(s)) {
       all.delete(s);

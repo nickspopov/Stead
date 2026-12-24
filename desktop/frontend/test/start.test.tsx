@@ -635,3 +635,40 @@ test("the last conversation is restored from a quiet first list", async () => {
   const root = await mount(".conversation-pane");
   expect(root.querySelector(".conversation-pane")!.textContent).toContain("My last");
 });
+
+test("tools chosen before the first message are in the creation; an API model hides and keeps them", async () => {
+  const app = window.go.main.App as Record<string, unknown>;
+  app.Info = () => reply({ product: "Stead", protocol_version: 2, capabilities: ["conversation.create", "input.submit", "native_tools.set"], default_model: { provider: "claude-cli", model: "opus" } }, "");
+  app.Profiles = () => reply({ profiles: [{ id: "default", name: "Stead", model: "claude-cli/opus" }] }, "");
+  app.NativeTools = () => reply({ tools: [{ name: "Artifact" }, { name: "WebSearch" }] });
+  app.NativeConnectors = () => reply({ tools: [{ name: "claude.ai Notes" }] });
+  app.SetNativeTools = vi.fn();
+  app.Models = () => reply({ models: [{ provider: "claude-cli", id: "opus", name: "CLI Opus", context_window: 1, input: ["text"], reasoning: false }, { provider: "openai-codex", id: "astra", name: "Astra", context_window: 1, input: ["text"], reasoning: false }] }, "");
+  const root = await mount();
+  type(root, "Draw it");
+  (await until(() => root.querySelector<HTMLButtonElement>(".chip-native"))).click();
+  (await until(() => root.querySelector<HTMLButtonElement>("[data-tool=Artifact]"))).click();
+  (await until(() => root.querySelector<HTMLButtonElement>("[data-tool='claude.ai Notes']"))).click();
+  await until(() => root.querySelector(".chip-native")?.textContent === "Tools · 2");
+  press(document.activeElement!, { key: "Escape" });
+  // To an API model: not shown, not sent.
+  const pick = async (name: string) => {
+    root.querySelector<HTMLButtonElement>(".chip-model")!.click();
+    (await until(() => [...root.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent!.includes(name)))).click();
+    await until(() => !root.querySelector(".picker"));
+  };
+  await pick("Astra");
+  await until(() => !root.querySelector(".chip-native"));
+  create.mockImplementationOnce(() => refuse({ code: "internal", message: "Not now." }));
+  await send(root);
+  await until(() => root.querySelector(".composer-hint.error"));
+  expect(create.mock.calls[0][2]).toEqual({ name: "Draw it", provider: "openai-codex", model: "astra" });
+  // And back: the same choice, in the creation, before the message.
+  await pick("CLI Opus");
+  await until(() => root.querySelector(".chip-native")?.textContent === "Tools · 2");
+  await send(root);
+  await until(() => submit.mock.calls.length);
+  expect(create.mock.calls[1][2]).toEqual({ name: "Draw it", provider: "claude-cli", model: "opus", native_tools: ["Artifact", "claude.ai Notes"] });
+  expect(create.mock.invocationCallOrder[1]).toBeLessThan(submit.mock.invocationCallOrder[0]);
+  expect(app.SetNativeTools).not.toHaveBeenCalled();
+});

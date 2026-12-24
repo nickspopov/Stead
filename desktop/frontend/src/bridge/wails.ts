@@ -187,6 +187,13 @@ export const ContextSizes = (p: string, refresh: boolean) => scoped<api.ContextS
 export const SetContextSize = (p: string, provider: string, model: string, size: "standard" | "maximum") =>
   scoped<api.ContextSizes>("SetContextSize", p, provider, model, size);
 
+/** NativeTools lists the claude CLI's own tools, in about a second; NativeConnectors the connectors of the owner's Claude account, in several. */
+export const NativeTools = (p: string) => scoped<{ tools: api.NativeTool[] }>("NativeTools", p);
+export const NativeConnectors = (p: string) => scoped<{ tools: api.NativeTool[] }>("NativeConnectors", p);
+/** SetNativeTools replaces the whole list of a claude-cli conversation or subagent from its next run. */
+export const SetNativeTools = (p: string, requestID: string, conversationID: string, tools: string[]) =>
+  scoped<api.Receipt>("SetNativeTools", p, requestID, conversationID, tools);
+
 /** Resident reads the profile's Resident; null when it has none. */
 export const Resident = (p: string) => scoped<api.Resident | null>("Resident", p);
 /** ResidentCreate runs resident.create; retry a lost reply with the same requestID. */

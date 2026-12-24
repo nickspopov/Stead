@@ -7,6 +7,7 @@
 //   node scripts/preview.mjs probe --list
 // Options: --scenario, --theme dark|light, --width, --height, --wait ms, --scroll top|bottom|N, --inspector 0|1,
 //   --stream ms, --appends n, --section id, --panel kind[:id], --select id|none, --resources phase, --page index|gallery|web (web = the web page's HTTP bridge over the fixture),
+//   --native cli|child[,late|,failed|,unknown] (claude-cli conversations with native tools; preview/setup.ts),
 //   --memory path (open a memory file), --signin anthropic|openai-codex (a login already running), --open palette|host|agent[,…] (named surfaces, after --panel),
 //   --eval 'JS' (evaluated after ready, then 400 ms; the shot or probe follows),
 //   --engine chrome|webkit (default chrome; webkit = WKWebView via scripts/webkit-probe.swift, macOS, offscreen, no focus).
@@ -25,7 +26,7 @@ import { webkitEngine } from "./webkit.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const chromePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const scenarioNames = ["agents", "long-run", "running", "empty", "many-convs", "now", "memory", "panel-subagent", "reconnect", "first-run", "signin", "signin-failed", "no-home", "long-content", "resources", "deep-anchor", "folded-history", "imported", "navigation", "attention", "background", "reminders", "goals"];
-const queryKeys = ["scenario", "theme", "inspector", "stream", "appends", "section", "panel", "select", "resources", "keep", "memory", "open", "signin"];
+const queryKeys = ["scenario", "theme", "inspector", "stream", "appends", "section", "panel", "select", "resources", "keep", "memory", "open", "signin", "native"];
 
 function usage(message) {
   console.error(`${message}\nusage: preview.mjs shot --out f.png | shots --outdir DIR | probe --expr 'JS' | probe --name NAME | probe --list  [options]`);

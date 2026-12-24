@@ -32,7 +32,21 @@ const capabilities = [
   ...(scenario.capabilities ?? []),
 ];
 
+// ?native=cli puts every conversation on the claude CLI, ?native=child only the subagents; ,late has the connectors
+// arrive after 1.5 s, ,failed fails them and ,unknown loses the answer to every change.
+const native = (params.get("native") ?? "").split(",");
+if (params.has("native")) {
+  capabilities.push("native_tools.set");
+  const cli = { provider: "claude-cli", model: "opus", thinking: "high" };
+  if (native.includes("cli")) scenario.defaultModel = cli;
+  daemon.conversations.forEach((c) => {
+    if (native.includes("cli")) Object.assign(c.meta, { model: cli, native_tools: ["WebSearch"] });
+    if (native.includes("child") && c.meta.origin === "child") Object.assign(c.meta, { model: { ...cli, model: "sonnet" }, native_tools: ["Artifact", "Read"] });
+  });
+}
+
 const models: CatalogModel[] = [
+  ...(params.has("native") ? [{ provider: "claude-cli", id: "opus", name: "Claude Opus (claude CLI alias)", context_window: 200_000, input: ["text", "image"], reasoning: true, thinking_levels: ["low", "medium", "high", "xhigh", "max"] }] : []),
   { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", context_window: 200_000, input: ["text", "image"], reasoning: true, thinking_levels: ["low", "medium", "high"] },
   { provider: "openai-codex", id: "gpt-6-astra", name: "Astra 6", context_window: 272_000, input: ["text", "image"], reasoning: true, thinking_levels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
 ];
@@ -253,6 +267,18 @@ install(daemon, {
   Stop: (_p, requestID: string, id: string) => receipt(requestID, id, "conversation.stop"),
   Receipt: (_p, requestID: string) => receipt(requestID, scenario.selected, "input.submit"),
   SetModel: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "model.set"), status: "settled" }),
+  NativeTools: () => ({ tools: ["Artifact", "ArtifactComments", "ArtifactData", "AskUserQuestion", "Bash", "CronDelete", "CronList", "Edit", "NotebookEdit", "PushNotification", "Read", "WebFetch", "WebSearch", "Write"].map((name) => ({ name })) }),
+  NativeConnectors: async () => {
+    if (native.includes("late")) await new Promise((r) => setTimeout(r, 1500));
+    if (native.includes("failed")) throw JSON.stringify({ code: "internal", message: "the claude CLI did not answer within 1m0s", retryable: true });
+    return { tools: [{ name: "claude.ai Canva", sign_in: true }, { name: "claude.ai Claude Docs" }, { name: "claude.ai Gmail" }, { name: "claude.ai Google Calendar" }, { name: "claude.ai Google Drive" }, { name: "claude.ai Linear", unavailable: true }, { name: "claude.ai Slack", sign_in: true }] };
+  },
+  SetNativeTools: (_p, requestID: string, id: string, tools: string[]) => {
+    if (native.includes("unknown")) throw JSON.stringify({ code: "unavailable", message: "The connection was lost.", retryable: true });
+    conv(id).meta.native_tools = tools;
+    daemon.emit(id, "snapshot.invalidate", { sections: ["model"] });
+    return { ...receipt(requestID, id, "native_tools.set"), status: "settled" };
+  },
   Boards: () =>
     Object.values(scenario.boards ?? {})
       .filter((b) => b.scope.startsWith("global"))
@@ -291,9 +317,9 @@ install(daemon, {
     return receipt(requestID, id, "reminder.kick_off");
   },
   ReminderSnooze: (_p, requestID: string, id: string, reminder: string) => (dropReminder(id, reminder), { ...receipt(requestID, id, "reminder.snooze"), status: "settled" }),
-  CreateConversation: (_p, requestID: string, { name, cwd }: { name: string; cwd?: string }) => {
+  CreateConversation: (_p, requestID: string, { name, cwd, native_tools }: { name: string; cwd?: string; native_tools?: string[] }) => {
     const id = `new-${requestID}`;
-    daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id } });
+    daemon.addConversation({ id, name, title: name, cwd, origin: "local", writable: true, active: false, model: { provider: models[0].provider, model: models[0].id }, native_tools });
     return { ...receipt(requestID, id, "conversation.create"), status: "settled" };
   },
   ...(scenario.resident ? residentBindings({ daemon, fixture: scenario.resident, jobs: scenario.jobs ?? jobs, receipt, models }) : {}),

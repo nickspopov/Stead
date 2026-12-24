@@ -17,11 +17,13 @@ export type PopoverProps = {
   anchor?: HTMLElement | null;
   side?: Side;
   align?: Align;
+  /** Fixed: a height that the content cannot change, above or below a surface that stays uncovered. */
+  fixed?: { height: number; clear: HTMLElement };
   search?: { value: string; onInput: (v: string) => void; placeholder: string };
   onKeyDown?: (e: KeyboardEvent) => void;
 };
 
-export function Popover({ label, onClose, children, class: cls, anchor, side = "bottom", align = "start", search, onKeyDown }: PopoverProps) {
+export function Popover({ label, onClose, children, class: cls, anchor, side = "bottom", align = "start", fixed, search, onKeyDown }: PopoverProps) {
   const panel = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number; origin: string } | null>(null);
@@ -31,9 +33,18 @@ export function Popover({ label, onClose, children, class: cls, anchor, side = "
     if (!a || !panel.current) {
       return;
     }
-    const r = panel.current.getBoundingClientRect();
+    const view = viewport();
     const ar = rectOf(a);
-    const p = place(ar, { w: r.width, h: r.height }, viewport(), { side, align, gap: 4 });
+    if (fixed) {
+      const c = rectOf(fixed.clear);
+      ar.y = c.y;
+      ar.h = c.h;
+      const room = Math.max(c.y, view.h - c.y - c.h) - 12; // place's gap and margin
+      panel.current.style.height = panel.current.style.maxHeight = `${Math.max(120, Math.min(fixed.height, room))}px`;
+    }
+    // Its layout size: the open animation still scales the box on screen.
+    const r = { width: panel.current.offsetWidth, height: panel.current.offsetHeight };
+    const p = place(ar, { w: r.width, h: r.height }, view, { side, align, gap: 4 });
     // The open animation scales from the edge that faces the anchor.
     const ox = Math.max(0, Math.min(r.width, ar.x + ar.w / 2 - p.x));
     const oy = Math.max(0, Math.min(r.height, ar.y + ar.h / 2 - p.y));

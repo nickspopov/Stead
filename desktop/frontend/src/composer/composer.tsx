@@ -13,6 +13,7 @@ import type { ApiError, Conversation, InputMode, ModelSelection } from "../bridg
 import { compactBlock } from "../conversation/compact";
 import { available, register } from "../commands/dispatcher";
 import { pickerRequest } from "../commands/registry";
+import { NativeTools } from "../picker/native-tools";
 import { ModelChips, Picker } from "../picker/picker";
 import { change, loadCatalog, pickerQuery } from "../picker/state";
 import { mutationBlock, softKeys } from "../shell/state";
@@ -687,6 +688,7 @@ export function ModelControls({ store, conversation, profileDefault, capabilitie
   return (
     <>
       <ModelChips store={store} conversationID={conversation.id} current={conversation.model} profileDefault={profileDefault} />
+      <NativeTools store={store} conversation={conversation} />
       {capabilities.includes("context") && <ContextGauge store={store} conversation={conversation} />}
       {query !== null && (
         <Picker

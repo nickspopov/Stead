@@ -26,7 +26,7 @@ export interface HeldFile {
 export interface Attempt {
   /** What the conversation is named after. */
   readonly about: string;
-  /** The folder and the model, as JSON. */
+  /** The folder, the model and the tools, as JSON. */
   readonly choice: string;
   readonly request: string;
   readonly payload: CreateConversationPayload;
@@ -42,6 +42,8 @@ interface Draft {
   readonly folder: string;
   /** null is the agent's default model. */
   readonly model: ModelSelection | null;
+  /** The claude CLI's own tools; they wait here while another provider is chosen. */
+  readonly tools: readonly string[];
   readonly files: readonly HeldFile[];
   /** Why a file was not taken. */
   readonly fileError: string;
@@ -54,9 +56,9 @@ interface Draft {
   readonly busy: boolean;
 }
 
-type Saved = Pick<Draft, "text" | "folder" | "model" | "attempt" | "lost">;
+type Saved = Pick<Draft, "text" | "folder" | "model" | "tools" | "attempt" | "lost">;
 
-const blank = { text: "", folder: "", model: null, files: [], fileError: "", error: "", attempt: null, lost: false };
+const blank = { text: "", folder: "", model: null, tools: [], files: [], fileError: "", error: "", attempt: null, lost: false };
 const drafts = signal<Record<string, Draft>>({});
 const loaded = new Map<string, Draft>();
 const storageKey = (scope: string) => `stead.start.v2/${scope}`;
@@ -80,13 +82,13 @@ export const startDraft = (scope: string): Draft => drafts.value[scope] ?? load(
 export function updateStart(scope: string, change: Partial<Draft>): boolean {
   const next = { ...startDraft(scope), ...change };
   drafts.value = { ...drafts.value, [scope]: next };
-  const { text, folder, model, attempt, files } = next;
+  const { text, folder, model, tools, attempt, files } = next;
   const lost = next.lost || files.length > 0;
   if (!text && !attempt && !lost) {
     removeLocal(storageKey(scope));
     return true;
   }
-  return writeLocal(storageKey(scope), JSON.stringify({ text, folder, model, attempt, lost } satisfies Saved));
+  return writeLocal(storageKey(scope), JSON.stringify({ text, folder, model, tools, attempt, lost } satisfies Saved));
 }
 
 /** editStart is a change by the owner's hand; a locked message takes none, whichever way it comes. Without text and files he has given the message up, and its attempt with it. */

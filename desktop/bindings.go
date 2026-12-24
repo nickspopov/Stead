@@ -177,6 +177,27 @@ func (a *App) SetModel(profile, requestID, conversationID, provider, model, thin
 	})
 }
 
+// NativeTools lists the claude CLI's own tools.
+func (a *App) NativeTools(profile string) (Reply[localapi.NativeToolList], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.NativeToolList, error) {
+		return c.NativeTools(ctx)
+	})
+}
+
+// NativeConnectors lists the connectors of the owner's Claude account, which
+// takes several seconds.
+func (a *App) NativeConnectors(profile string) (Reply[localapi.NativeToolList], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.NativeToolList, error) {
+		return c.NativeConnectors(ctx)
+	})
+}
+
+func (a *App) SetNativeTools(profile, requestID, conversationID string, tools []string) (Reply[localapi.Receipt], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+		return c.SetNativeTools(ctx, requestID, conversationID, tools)
+	})
+}
+
 // Capabilities (API-6): what a run started now would load, the context
 // budget, skills, MCP and per-call usage.
 

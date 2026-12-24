@@ -1,0 +1,25 @@
+/* The menu of the claude CLI's own tools: a fixed box whose list scrolls, with
+   what became of a change and the footer below it. */
+.native-pop{width:min(calc(var(--measure) / 2),calc(100vw - var(--s4)));max-width:none;overflow:hidden}
+.native-list{flex:1 1 0;min-height:0;overflow:hidden auto;overscroll-behavior:contain}
+.native-h{padding:var(--s2) var(--s2) var(--s1);font:var(--t-caption);color:var(--text-3)}
+.native-row:hover,.native-more:hover,.native-failed:hover{background:var(--fill-hover)}
+.native-row:focus-visible,.native-more:focus-visible,.native-failed:focus-visible{box-shadow:none;background:var(--fill-accent)}
+.native-row[aria-disabled=true]{color:var(--text-disabled)}
+.native-row[aria-disabled=true]:hover{background:none}
+.native-row[aria-busy=true]{color:var(--text-3)}
+.native-row[aria-busy=true]>.chk{opacity:.4}
+.native-l{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.native-n{flex:0 10 auto;min-width:0;margin-left:auto;padding-left:var(--s2);overflow:hidden;text-overflow:ellipsis;font:var(--t-small);color:var(--text-3)}
+.native-more,.native-failed{color:var(--text-2)}
+/* the last row has room for the whole reason */
+.native-list>:last-child>.native-failed{height:auto;min-height:var(--row);padding-top:var(--s1);padding-bottom:var(--s1)}
+.native-list>:last-child>.native-failed>.native-l{white-space:normal;overflow-wrap:anywhere}
+.native-failed>.native-l{flex:1 1 0}
+.native-retry{flex:none;margin-left:auto;padding-left:var(--s2);color:var(--accent)}
+.native-wait{margin:0;color:var(--text-3)}
+.native-note{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);flex:none;padding:var(--s2);border-top:1px solid var(--line);font:var(--t-small);color:var(--err)}
+.native-note p{flex:1 1 100%;margin:0;white-space:normal;overflow-wrap:anywhere}
+.native-note [role=status]{color:var(--text-2)}
+.native-f{flex:none;margin:0;padding:var(--s2);border-top:1px solid var(--line);font:var(--t-caption);color:var(--text-3)}
+.readonly .chip-native{margin-left:auto}
