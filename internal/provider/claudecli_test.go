@@ -68,6 +68,13 @@ def ended(how):
     # The real CLI settles an open call and asks the model again on its way out.
     fd = os.open(os.environ["FAKE_CLAUDE_LOG"], os.O_WRONLY | os.O_APPEND)
     os.write(fd, (json.dumps({"kind": "ended", "value": how}) + "\n").encode()); os.close(fd)
+if os.environ.get("FAKE_CLAUDE_COMMAND"):
+    # A tool's command and what that started, each in a session of its own.
+    import subprocess, threading
+    sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+    command = subprocess.Popen([sys.executable, "-c", "import subprocess, time; print(subprocess.Popen(%r, start_new_session=True).pid, flush=True); time.sleep(60)" % sleep], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+    record("pid", command.pid); record("pid", int(command.stdout.readline()))
+    threading.Thread(target=lambda: (command.wait(), ended("command")), daemon=True).start()
 if os.environ.get("FAKE_CLAUDE_SLOW_EXIT"):
     signal.signal(signal.SIGTERM, lambda *_: None)
 elif not os.environ.get("FAKE_CLAUDE_TERM_FLUSH"):
@@ -84,11 +91,12 @@ stdin = frames()
 for frame in stdin:
     if frame["type"] == "control_request":
         status = frame["request"]["subtype"] == "mcp_status"
-        emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": json.loads(os.environ["FAKE_CLAUDE_SERVERS"]) if status else {}}})
+        refused = os.environ.get("FAKE_CLAUDE_NO_HOOKS") and "hooks" in frame["request"]
+        emit({"type": "control_response", "response": {"subtype": "error" if refused else "success", "request_id": frame["request_id"], "response": json.loads(os.environ["FAKE_CLAUDE_SERVERS"]) if status else {}}})
     elif frame["type"] == "user" and frame.get("shouldQuery") is False:
         if os.environ.get("FAKE_CLAUDE_TOOLS"):
             emit({"type": "system", "subtype": "init", "tools": json.loads(os.environ["FAKE_CLAUDE_TOOLS"])})
-        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": int(os.environ.get("FAKE_CLAUDE_ACK_TURNS", "0")), "usage": {"input_tokens": 0, "output_tokens": 0}})
     elif frame["type"] == "user":
         break
 for line in open(os.environ["FAKE_CLAUDE_FIXTURE"]):

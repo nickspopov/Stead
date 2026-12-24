@@ -2,13 +2,16 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -101,9 +104,66 @@ func nativeArgs(names []string) (tools string, args, env []string) {
 	return strings.Join(builtins, ","), args, env
 }
 
+// killTree kills the processes that the CLI's tools started, which run in
+// groups of their own and outlive it. The CLI is frozen first: it would report
+// the end of a command to the model with one more request. A command that has
+// detached itself from its parents is not found. Only children of cli and
+// their children are touched, found by parent and never by name. It is false
+// when they could not be listed; the caller then kills the CLI's group.
+func killTree(cli int) bool {
+	_ = syscall.Kill(-cli, syscall.SIGSTOP)
+	tree, listed := []int{cli}, true
+	// A process can fork while the list is made: look until nothing is new.
+	for grown := true; grown; {
+		grown = false
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		table, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=").Output()
+		cancel()
+		seen := false
+		for line := range strings.Lines(string(table)) {
+			var pid, parent int
+			if _, err := fmt.Sscan(line, &pid, &parent); err != nil {
+				continue
+			}
+			seen = seen || pid == cli
+			if slices.Contains(tree, parent) && !slices.Contains(tree, pid) {
+				_ = syscall.Kill(pid, syscall.SIGSTOP) // starts nothing more
+				tree, grown = append(tree, pid), true
+			}
+		}
+		// Frozen and not yet waited for, the CLI is in every whole list.
+		if listed = err == nil && seen; !listed {
+			break
+		}
+	}
+	for _, pid := range tree[1:] {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	return listed
+}
+
+// recordLeft adds a row for each call that was running when the process ended
+// and whose commands could not be found. The process has been reaped.
+func (p *claudeProc) recordLeft(native *NativeTools) error {
+	if native == nil || !p.unlisted {
+		return nil
+	}
+	for _, call := range p.natives {
+		if call.allowed && call.state == "" {
+			if err := native.Record(nativeRow(nativeLeft, call, "", nil)); err != nil {
+				return fmt.Errorf("record native tool call: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // nativeHooks make the CLI ask Stead before every tool call, also those that
 // need no permission (PreToolUse), and once after all calls of a response,
 // before it asks the model again (PostToolBatch). An open question holds it.
+// The one gap: after a crash of the daemon the CLI can go on asking the model
+// until the model stops calling tools; nothing it asks for runs; Stead does not
+// count it. A call that was already allowed first runs to its end.
 func nativeHooks() map[string]any {
 	hooks := map[string]any{}
 	for _, event := range []string{"PreToolUse", "PostToolBatch"} {
@@ -120,6 +180,27 @@ func (s *claudeSession) requesting() error {
 		return fmt.Errorf("%w: the claude CLI (version %s) asked the model again without waiting for Stead; turn off the native tools of this conversation or use another claude CLI version", errNativeUnavailable, s.version)
 	}
 	return nil
+}
+
+// questionTimeout bounds the wait for the first question about a response
+// with tool calls, which the CLI asks at once.
+var questionTimeout = 60 * time.Second
+
+// initialized fails when the CLI refused the hooks: nothing would hold it.
+func (s *claudeSession) initialized(ev claudeEvent) error {
+	var r struct {
+		Subtype   string `json:"subtype"`
+		RequestID string `json:"request_id"`
+	}
+	if s.native == nil || ev.Type != "control_response" || json.Unmarshal(ev.Response, &r) != nil || r.RequestID != "stead-init" || r.Subtype == "success" {
+		return nil
+	}
+	return fmt.Errorf("%w: the claude CLI refused to ask Stead about its tool calls", errNativeUnavailable)
+}
+
+// known reports a call ID of this response or of the last one's native calls.
+func (s *claudeSession) known(id string) bool {
+	return nativeCallByID(s.natives, id) != nil || nativeCallByID(s.open, id) != nil || slices.ContainsFunc(s.calls, func(call ToolCall) bool { return call.ID == id })
 }
 
 // holds reports that the CLI waits for an answer before it can ask the model
@@ -141,6 +222,7 @@ const (
 	nativeFinished  = "finished"
 	nativeFailed    = "failed"
 	nativeUnasked   = "ran WITHOUT permission"
+	nativeLeft      = "stopped (Stead could not list the processes that it started: its work may STILL BE RUNNING)"
 
 	nativeMixed = "it was in one response with python_repl. Call it again in a response without python_repl if you still need it."
 )
@@ -242,11 +324,15 @@ func (s *claudeSession) hook(ev claudeEvent) error {
 	case in.Tool == claudeToolName:
 		return s.reply(ev.RequestID, map[string]any{}) // can_use_tool follows
 	}
-	if nativeCallByID(s.natives, in.ToolUseID) != nil {
+	current := nativeCallByID(s.natives, in.ToolUseID)
+	call := nativeCallByID(s.open, in.ToolUseID)
+	if asked := cmp.Or(current, call); asked != nil && (asked.tool != in.Tool || asked.allowed) {
+		return errors.New("provider failed (claude_cli_protocol): claude CLI asked about another call than the model's, or twice")
+	}
+	if current != nil {
 		s.hooks = append(s.hooks, ev)
 		return nil
 	}
-	call := nativeCallByID(s.open, in.ToolUseID)
 	switch {
 	case call == nil:
 		// Not a call of the model, so nobody would ever allow it.
@@ -539,8 +625,12 @@ func (c *ClaudeCLI) OfferedTools(ctx context.Context) ([]string, error) {
 		if err := s.send(claudeFrame{Type: "user", Message: claudeMessage{Role: "user", Content: []any{map[string]string{"type": "text", "text": "-"}}}, ShouldQuery: &noQuery}); err != nil {
 			return err
 		}
-		if _, err := s.await(); err != nil {
+		ack, err := s.await()
+		if err != nil {
 			return err
+		}
+		if !s.acknowledged(ack) {
+			return errors.New("provider failed (claude_cli_protocol): claude CLI did not list its tools without a model request")
 		}
 		names = slices.DeleteFunc(s.offered, func(name string) bool { return ValidateNativeTools([]string{name}) != nil })
 		if len(names) == 0 {

@@ -529,7 +529,7 @@ func (s *claudeSession) next() (claudeEvent, error) {
 		if json.Unmarshal(line, &ev) != nil {
 			return claudeEvent{}, errors.New("provider failed (claude_cli_protocol): claude CLI returned malformed stream-json")
 		}
-		return ev, nil
+		return ev, s.initialized(ev)
 	}
 }
 
@@ -714,6 +714,9 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 		case block.Type == "redacted_thinking" && block.Data != "":
 			kept = map[string]any{"type": "redacted_thinking", "data": block.Data}
 		case block.Type == "tool_use":
+			if s.native != nil && s.known(block.ID) {
+				return errors.New("provider failed (claude_cli_protocol): claude CLI used a tool call ID twice")
+			}
 			if s.native.allows(block.Name) && block.ID != "" {
 				// ProviderData never has it: a replay must not look like a call to run.
 				s.natives = append(s.natives, &nativeCall{id: block.ID, tool: block.Name, input: block.Input})
@@ -746,9 +749,14 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 // tool use is complete, answering control requests on the way.
 func (s *claudeSession) await() (claudeEvent, error) {
 	ended := false // the response, with tool calls
+	run := s.ctx
+	defer func() { s.ctx = run }()
 	for {
 		ev, err := s.next()
 		if err != nil {
+			if run.Err() == nil && s.ctx.Err() != nil {
+				err = fmt.Errorf("%w: the claude CLI (version %s) did not ask Stead about its tool calls within %v", errNativeUnavailable, s.version, questionTimeout)
+			}
 			return ev, err
 		}
 		if ev.ParentToolUseID != "" && (ev.Type == "assistant" || ev.Type == "stream_event") {
@@ -779,7 +787,15 @@ func (s *claudeSession) await() (claudeEvent, error) {
 				}
 				s.stopReason, s.usage = stream.Delta.StopReason, stream.Usage
 			case "message_stop":
-				ended = s.stopReason == "tool_use"
+				ended = s.stopReason == "tool_use" || len(s.calls)+len(s.natives) > 0
+				if ended && s.stopReason != "tool_use" {
+					return ev, nil // finish refuses it; nobody would answer the calls
+				}
+				if ended && !s.holds() {
+					var cancel context.CancelFunc
+					s.ctx, cancel = context.WithTimeout(run, questionTimeout)
+					defer cancel()
+				}
 			}
 		case "system":
 			if ev.Subtype == "init" {
@@ -804,6 +820,11 @@ func (s *claudeSession) await() (claudeEvent, error) {
 	}
 }
 
+// acknowledged reports that ack took a message without a model request.
+func (s *claudeSession) acknowledged(ack claudeEvent) bool {
+	return ack.Type == "result" && ack.NumTurns == 0 && !ack.IsError && s.messageID == ""
+}
+
 // replay sends canonical history to a fresh process. Every user message but
 // the last is acknowledged without a model turn; the last one queries.
 func (s *claudeSession) replay(history []claudeMessage) error {
@@ -823,7 +844,7 @@ func (s *claudeSession) replay(history []claudeMessage) error {
 		if err != nil {
 			return err
 		}
-		if ack.Type != "result" || ack.NumTurns != 0 || ack.IsError || s.messageID != "" {
+		if !s.acknowledged(ack) {
 			return errors.New("provider failed (claude_cli_replay): claude CLI did not acknowledge history replay")
 		}
 	}
@@ -856,6 +877,9 @@ func (s *claudeSession) finish(model string) (Result, error) {
 		}
 		if s.stopReason != "tool_use" {
 			return Result{}, fmt.Errorf("provider failed (claude_cli_failed): unexpected tool boundary (%s)", s.stopReason)
+		}
+		if final.Type == "result" {
+			return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI ended its turn without the results of its tool calls")
 		}
 	} else if s.stopReason == "max_tokens" {
 		return Result{}, errors.New("provider failed (output_limit): claude CLI stopped at the output token limit")
@@ -967,6 +991,9 @@ type claudeProc struct {
 	release func() bool
 	// rows were recorded during the last step.
 	rows []Message
+	// unlisted is set by stop when commands of native tools may have outlived
+	// the process; it is read after reap.
+	unlisted bool
 }
 
 // launch starts a process of a conversation with the connectors it names.
@@ -1078,6 +1105,9 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	// stdin then returns a blocked write.
 	p.stop = func() {
 		stopOnce.Do(func() {
+			if cfg.native != "" {
+				p.unlisted = !killTree(cmd.Process.Pid)
+			}
 			_ = syscall.Kill(group, syscall.SIGKILL)
 			_ = stdin.Close()
 		})
@@ -1153,7 +1183,8 @@ func awaitExit(pid int) {
 // drain reads what the parked process wrote between steps. Only rate-limit and
 // system notices and the permission requests of pending calls are expected;
 // anything else, or an exited process, means it diverged from Stead's history,
-// and so did its native session.
+// and so did its native session. A process with native tools that waits for an
+// answer is only checked to be alive: its output is for the next step.
 func (p *claudeProc) drain() bool {
 	if p.config.native != "" && p.waits() {
 		// The next step reads the output: it may hold further questions.
@@ -1331,6 +1362,12 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	if err := c.ValidateModel(ctx, req.Provider, req.Model, req.Thinking); err != nil {
 		return Result{}, err
 	}
+	if req.Native != nil {
+		// A list that an earlier release stored can name a tool refused since.
+		if err := ValidateNativeTools(req.Native.Names); err != nil {
+			return Result{}, fmt.Errorf("%w: %v", errNativeUnavailable, err)
+		}
+	}
 	history, err := claudeHistory(req)
 	if err != nil {
 		return Result{}, err
@@ -1422,7 +1459,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	}
 	if err != nil || req.Conversation == "" {
 		p.reap()
-		return result, err
+		return result, errors.Join(err, p.recordLeft(req.Native))
 	}
 	if len(p.rows)+len(result.NativeRows) > 0 {
 		// The next request has them too, in the order the engine keeps them:

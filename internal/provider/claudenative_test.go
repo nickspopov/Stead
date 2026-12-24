@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,8 +20,9 @@ type nativeFixture struct {
 	lines   []string
 	n       int
 	message string
-	due     bool // the last message had tool calls: the CLI asks before the next one
-	hasty   bool // a CLI that does not know that question
+	due     bool   // the last message had tool calls: the CLI asks before the next one
+	hasty   bool   // a CLI that does not know that question
+	sign    string // the only sign of a request it gives, if not both
 }
 
 func (f *nativeFixture) add(format string, args ...any) *nativeFixture {
@@ -29,7 +31,7 @@ func (f *nativeFixture) add(format string, args ...any) *nativeFixture {
 }
 
 func (f *nativeFixture) init(tools string) *nativeFixture {
-	return f.add(`{"type":"system","subtype":"init","claude_code_version":"2.1.332","tools":%s}`, tools)
+	return f.add(`{"type":"system","subtype":"init","claude_code_version":"2.1.355","tools":%s}`, tools)
 }
 
 func (f *nativeFixture) say(message, block string) *nativeFixture {
@@ -38,8 +40,12 @@ func (f *nativeFixture) say(message, block string) *nativeFixture {
 			f.ask(`{"subtype":"hook_callback","callback_id":"PostToolBatch","input":{"hook_event_name":"PostToolBatch","tool_calls":[]}}`).wait()
 		}
 		f.message, f.due = message, false
-		f.add(`{"type":"system","subtype":"status","status":"requesting"}`)
-		f.add(`{"type":"stream_event","event":{"type":"message_start"}}`)
+		if f.sign != "message_start" {
+			f.add(`{"type":"system","subtype":"status","status":"requesting"}`)
+		}
+		if f.sign != "requesting" {
+			f.add(`{"type":"stream_event","event":{"type":"message_start"}}`)
+		}
 	}
 	f.due = f.due || strings.Contains(block, `"tool_use"`)
 	return f.add(`{"type":"assistant","parent_tool_use_id":null,"message":{"id":%q,"model":"claude-haiku-5-5","content":[%s]}}`, message, block)
@@ -298,6 +304,12 @@ func TestClaudeCLINativeCallTakesTwoSteps(t *testing.T) {
 	}
 	rows := logs()
 	argv := argvOf(rows)
+	if first := string(logged(rows, "frame")[0]); !strings.Contains(first, `"PreToolUse"`) || !strings.Contains(first, `"PostToolBatch"`) {
+		t.Fatalf("hooks = %s", first)
+	}
+	if _, _, env := nativeArgs([]string{"Bash"}); !slices.Equal(env, []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}) {
+		t.Fatalf("env = %q", env)
+	}
 	if processes(rows) != 1 || flag(argv, "--tools") != "Artifact,Read" || !strings.Contains(string(logged(rows, "env")[0]), "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") || !strings.Contains(string(logged(rows, "env")[0]), "CLAUDE_CODE_ARTIFACT") || flag(argv, "--disallowedTools") != "ArtifactComments,ArtifactData" || flag(argv, "--settings") != `{"crossSessionInbound":"refuse"}` || !slices.Contains(argv, "--safe-mode") {
 		t.Fatalf("%d processes, argv = %q", processes(rows), argv)
 	}
@@ -454,10 +466,10 @@ func TestClaudeCLINativeCallsRefusedByTheCLI(t *testing.T) {
 // A CLI that asks the model again on its own stops at once, whatever the calls
 // of the response were.
 func TestClaudeCLINativeFailsClosed(t *testing.T) {
-	native := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`))
+	native := (&nativeFixture{hasty: true, sign: "requesting"}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`))
 	native.hook("PreToolUse", "Artifact", "toolu_a", read).stop("tool_use").wait().answer("toolu_a", false, `"ok"`)
 	python := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", pythonUse).ask(pythonAsk).stop("tool_use").wait().ask(pythonCall).wait().answer("toolu_py", false, `"42"`)
-	refused := (&nativeFixture{hasty: true}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`)).answer("toolu_a", true, `"no"`).stop("tool_use")
+	refused := (&nativeFixture{hasty: true, sign: "message_start"}).init(`["Artifact"]`).say("m1", nativeUse("toolu_a", "Artifact", `{}`)).answer("toolu_a", true, `"no"`).stop("tool_use")
 	for name, c := range map[string]struct {
 		f     *nativeFixture
 		steps int
@@ -485,8 +497,7 @@ func TestClaudeCLINativeFailsClosed(t *testing.T) {
 	}
 }
 
-// A model request that no step asked for ends the idle process: the next step
-// starts a new one.
+// A process that made a model request while idle is discarded on reuse.
 func TestClaudeCLINativeRequestWhileIdle(t *testing.T) {
 	f := (&nativeFixture{}).init(`["Read"]`).say("m1", `{"type":"text","text":"Ready."}`).stop("end_turn").result()
 	f.add(`{"type":"system","subtype":"status","status":"requesting"}`).add(`{"_await_user":true}`)
@@ -645,8 +656,10 @@ func TestClaudeCLINativeRunIsOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	end()
-	for len(cli.Parked()) > 0 {
-		time.Sleep(time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); len(cli.Parked()) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the process outlives its run")
+		}
 	}
 	cli.Close()
 	assertGone(t, logs())
@@ -795,9 +808,166 @@ func TestClaudeCLIOfferedNativeTools(t *testing.T) {
 	if err != nil || !slices.Equal(connectors, []NativeConnector{{Name: "claude.ai Notes"}, {Name: "claude.ai Mail", SignIn: true}, {Name: "claude.ai Down", Unavailable: true}}) {
 		t.Fatalf("connectors = %+v, %v", connectors, err)
 	}
+	users := 0
 	for _, raw := range logged(logs(), "frame") {
-		if strings.Contains(string(raw), `"type": "user"`) && !strings.Contains(string(raw), `"shouldQuery": false`) {
-			t.Fatalf("a list made a model request: %s", raw)
+		var frame struct {
+			Type        string `json:"type"`
+			ShouldQuery *bool  `json:"shouldQuery"`
 		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Type == "user" {
+			if users++; frame.ShouldQuery == nil || *frame.ShouldQuery {
+				t.Fatalf("a list made a model request: %s", raw)
+			}
+		}
+	}
+	if users != 1 {
+		t.Fatalf("%d user frames", users)
+	}
+	cli, _ = fakeClaudeCLI(t, "text", `FAKE_CLAUDE_TOOLS=["Read"]`, "FAKE_CLAUDE_ACK_TURNS=1")
+	if _, err := cli.OfferedTools(context.Background()); err == nil || !strings.Contains(err.Error(), "without a model request") {
+		t.Fatalf("a list that cost a request passed: %v", err)
+	}
+}
+
+// What a CLI does against its own protocol ends the step and the process.
+func TestClaudeCLINativeProtocol(t *testing.T) {
+	start := func() *nativeFixture {
+		return (&nativeFixture{}).init(`["Artifact","Read"]`).say("m1", nativeUse("toolu_a", "Read", `{}`))
+	}
+	asked := func() *nativeFixture {
+		return start().hook("PreToolUse", "Read", "toolu_a", read).stop("tool_use").wait()
+	}
+	for name, c := range map[string]struct {
+		f     *nativeFixture
+		steps int
+		want  string
+	}{
+		"same ID in a response":     {start().say("m1", nativeUse("toolu_a", "Read", `{}`)), 1, "ID twice"},
+		"same ID as python_repl":    {start().say("m1", strings.ReplaceAll(pythonUse, "toolu_py", "toolu_a")), 1, "ID twice"},
+		"same ID as the last call":  {asked().answer("toolu_a", false, `"x"`).say("m2", nativeUse("toolu_a", "Read", `{}`)), 2, "ID twice"},
+		"question names another":    {start().hook("PreToolUse", "Artifact", "toolu_a", read), 1, "another call"},
+		"later question too":        {start().say("m1", nativeUse("toolu_b", "Read", `{}`)).hook("PreToolUse", "Read", "toolu_a", read).stop("tool_use").wait().hook("PreToolUse", "Artifact", "toolu_b", read), 2, "another call"},
+		"question asked twice":      {asked().hook("PreToolUse", "Read", "toolu_a", read), 2, "twice"},
+		"permission not given":      {start().hook("PreToolUse", "Read", "toolu_a", read).ask(`{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"toolu_a","input":{}}`), 1, "other than python_repl"},
+		"turn ends after the call":  {start().stop("tool_use").result(), 1, "without the results"},
+		"output limit in a call":    {start().hook("PreToolUse", "Read", "toolu_a", read).stop("max_tokens"), 1, "max_tokens"},
+		"output limit, no question": {start().stop("max_tokens"), 1, "max_tokens"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, logs := newNativeRun(t, c.f, "Artifact", "Read")
+			for range c.steps - 1 {
+				r.must()
+			}
+			if _, err := r.step(); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v", err)
+			}
+			assertGone(t, logs())
+		})
+	}
+}
+
+// Without its questions the CLI gets no native tools.
+func TestClaudeCLINativeNeedsTheQuestions(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, waiting().write(t), "FAKE_CLAUDE_NO_HOOKS=1")
+	messages := []Message{{Role: "user", Text: "x"}}
+	if _, err := cli.Complete(context.Background(), (&nativeLog{}).request(messages, "Artifact")); !errors.Is(err, errNativeUnavailable) || !strings.Contains(err.Error(), "refused to ask") {
+		t.Fatalf("err = %v", err)
+	}
+	assertGone(t, logs())
+	if _, err := cli.Complete(context.Background(), (&nativeLog{}).request(messages, "Task")); !errors.Is(err, errNativeUnavailable) || processes(logs()) != 1 {
+		t.Fatalf("a stored list with a refused name: %v", err)
+	}
+
+	defer func(d time.Duration) { questionTimeout = d }(questionTimeout)
+	questionTimeout = 100 * time.Millisecond
+	r, logs := newNativeRun(t, (&nativeFixture{}).init(`["Read"]`).say("m1", nativeUse("toolu_a", "Read", `{}`)).stop("tool_use"), "Read")
+	if _, err := r.step(); !errors.Is(err, errNativeUnavailable) || !strings.Contains(err.Error(), "did not ask") {
+		t.Fatalf("err = %v", err)
+	}
+	assertGone(t, logs())
+}
+
+// A tool's command runs in a session of its own. It ends with the CLI, which
+// is frozen first and cannot tell the model about it.
+func TestClaudeCLINativeStopEndsCommands(t *testing.T) {
+	cli, logs := fakeClaudeCLI(t, waiting().write(t), "FAKE_CLAUDE_COMMAND=1")
+	dir := t.TempDir()
+	r := &nativeRun{t: t, cli: cli, ctx: context.Background(), names: []string{"Artifact"}, history: []Message{{Role: "user", Text: "Do it."}}}
+	r.must()
+	all := pids(logs())
+	if len(all) != 3 {
+		t.Fatalf("pids = %v", all)
+	}
+	// The first list lacks the last process, as if it had started just after.
+	ps := fmt.Sprintf(`#!/bin/sh
+cd '%s'
+/bin/ps -axo pid=,stat= >> states
+if [ -e later ]; then exec /bin/ps "$@"; fi
+touch later
+/bin/ps "$@" | awk '$1 != %d'
+`, dir, all[2])
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(ps), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cli.Close()
+	for _, pid := range all {
+		for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d of %v is left", pid, all)
+			}
+		}
+	}
+	if how := logged(logs(), "ended"); len(how) != 0 {
+		t.Fatalf("the CLI saw the end: %s", how)
+	}
+	states, _ := os.ReadFile(filepath.Join(dir, "states"))
+	first := map[int]string{}
+	for line := range strings.Lines(string(states)) {
+		var pid int
+		var state string
+		if _, err := fmt.Sscan(line, &pid, &state); err == nil && first[pid] == "" {
+			first[pid] = state
+		}
+	}
+	if !strings.HasPrefix(first[all[0]], "T") {
+		t.Fatalf("the CLI was %q while its commands were looked up", first[all[0]])
+	}
+}
+
+// Without a list of processes the CLI still ends, and the history says that
+// the work of the running call may not have.
+func TestClaudeCLINativeStopWithoutProcessList(t *testing.T) {
+	for name, script := range map[string]string{"fails": "exit 1", "is empty": "exit 0", "lacks the CLI": "echo 1 0", "fails after a list": `/bin/ps "$@"; exit 1`} {
+		t.Run(name, func(t *testing.T) {
+			f := (&nativeFixture{}).init(`["Bash"]`).say("m1", nativeUse("toolu_a", "Bash", `{}`))
+			f.hook("PreToolUse", "Bash", "toolu_a", read).stop("tool_use").wait().add(`{"_sleep":30}`)
+			r, logs := newNativeRun(t, f, "Bash")
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			r.must()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r.ctx = ctx
+			r.recorded = func(state string) {
+				if state == "allowed" {
+					cancel()
+				}
+			}
+			if _, err := r.step(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v", err)
+			}
+			r.expect("requested", "allowed", "stopped")
+			if text := r.history[3].Text; !strings.Contains(text, "STILL BE RUNNING") || !strings.Contains(text, "toolu_a") {
+				t.Fatalf("row = %q", text)
+			}
+			assertGone(t, logs())
+		})
 	}
 }
