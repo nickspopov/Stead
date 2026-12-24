@@ -356,6 +356,22 @@ func (c *Client) SetModel(ctx context.Context, requestID, conv, provider, model,
 	return c.command(ctx, requestID, localapi.CommandModelSet, conv, localapi.ModelSetPayload{Provider: provider, Model: model, Thinking: thinking})
 }
 
+// NativeConnectors lists the connectors of the owner's claude.ai account; it
+// takes several seconds.
+func (c *Client) NativeConnectors(ctx context.Context) (localapi.NativeToolList, error) {
+	return get[localapi.NativeToolList](c, ctx, c.scoped("/native-tools/connectors"), nil)
+}
+
+// NativeTools lists the claude CLI's built-in tools.
+func (c *Client) NativeTools(ctx context.Context) (localapi.NativeToolList, error) {
+	return get[localapi.NativeToolList](c, ctx, c.scoped("/native-tools"), nil)
+}
+
+// SetNativeTools replaces the native tools of a claude-cli conversation.
+func (c *Client) SetNativeTools(ctx context.Context, requestID, conv string, tools []string) (localapi.Receipt, error) {
+	return c.command(ctx, requestID, localapi.CommandNativeToolsSet, conv, localapi.NativeToolsPayload{Tools: tools})
+}
+
 // SetDefaultModel changes the home default (model.set_default).
 func (c *Client) SetDefaultModel(ctx context.Context, requestID, provider, model, thinking string) (localapi.Receipt, error) {
 	return c.command(ctx, requestID, localapi.CommandModelSetDefault, "", localapi.ModelSetPayload{Provider: provider, Model: model, Thinking: thinking})

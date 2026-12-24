@@ -118,7 +118,8 @@ type AgentOptions struct {
 	// CacheRetention is the spawn-time prompt-cache retention (role or parent).
 	CacheRetention string `json:"cache_retention,omitempty"`
 	// NativeTools are tools the claude CLI runs itself for a claude-cli child.
-	NativeTools []string `json:"native_tools,omitempty"`
+	// The engine keeps them in a record of the conversation.
+	NativeTools []string `json:"-"`
 }
 
 // SenderNamer resolves the name of a sending conversation, such as a root

@@ -33,8 +33,8 @@ var builtinTool = regexp.MustCompile(`^[A-Z][A-Za-z]*$`)
 // is known only when it runs.
 func ValidateNativeTools(names []string) error {
 	for _, name := range names {
-		if !builtinTool.MatchString(name) && (!strings.HasPrefix(name, connectorPrefix) || strings.TrimSpace(name) != name) {
-			return fmt.Errorf("native_tools: %q is neither a claude CLI tool such as \"Artifact\" nor a connector such as \"claude.ai Gmail\"", name)
+		if len(name) > 200 || !builtinTool.MatchString(name) && (!strings.HasPrefix(name, connectorPrefix) || strings.TrimSpace(name) != name) {
+			return fmt.Errorf("%q is neither a claude CLI tool such as \"Artifact\" nor a connector such as \"claude.ai Gmail\"", name)
 		}
 	}
 	return nil
@@ -89,8 +89,6 @@ func nativeArgs(names []string) (tools string, args, env []string) {
 		}
 		env = []string{"CLAUDE_CODE_ARTIFACT=1"}
 	}
-	// Without it Artifact publishes files only from the CLI's own directory.
-	args = append(args, "--add-dir", "/")
 	return strings.Join(builtins, ","), args, env
 }
 
@@ -236,12 +234,10 @@ func resultText(content json.RawMessage) json.RawMessage {
 }
 
 // hasTools fails when the CLI does not offer a named built-in tool.
-func (n *NativeTools) hasTools(ev claudeEvent) error {
+func (n *NativeTools) hasTools(offered []string) error {
 	if n == nil {
 		return nil
 	}
-	var offered []string
-	_ = json.Unmarshal(ev.Tools, &offered)
 	builtins, _ := splitNativeTools(n.Names)
 	for _, name := range builtins {
 		if !slices.Contains(offered, name) {
@@ -251,21 +247,47 @@ func (n *NativeTools) hasTools(ev claudeEvent) error {
 	return nil
 }
 
+var errControlRefused = errors.New("provider failed (claude_cli_protocol): claude CLI refused")
+
 // request sends a control request and waits for its response.
 func (s *claudeSession) request(request map[string]any, response any) error {
-	id := newSessionID()
-	if err := s.send(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
+	answers, err := s.requests([]map[string]any{request})
+	if err != nil {
 		return err
 	}
-	for {
+	if answers[0].refused {
+		return fmt.Errorf("%w %v", errControlRefused, request["subtype"])
+	}
+	if response == nil || len(answers[0].response) == 0 {
+		return nil
+	}
+	return json.Unmarshal(answers[0].response, response)
+}
+
+type controlAnswer struct {
+	refused  bool
+	response json.RawMessage
+}
+
+// requests sends control requests together and waits for all their answers.
+func (s *claudeSession) requests(all []map[string]any) ([]controlAnswer, error) {
+	answers, waiting := make([]controlAnswer, len(all)), map[string]int{}
+	for i, request := range all {
+		id := newSessionID()
+		waiting[id] = i
+		if err := s.send(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
+			return nil, err
+		}
+	}
+	for len(waiting) > 0 {
 		ev, err := s.next()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch ev.Type {
 		case "control_request":
 			if err = s.control(ev); err != nil {
-				return err
+				return nil, err
 			}
 		case "control_response":
 			var r struct {
@@ -273,18 +295,16 @@ func (s *claudeSession) request(request map[string]any, response any) error {
 				RequestID string          `json:"request_id"`
 				Response  json.RawMessage `json:"response"`
 			}
-			if json.Unmarshal(ev.Response, &r) != nil || r.RequestID != id {
+			if json.Unmarshal(ev.Response, &r) != nil {
 				continue
 			}
-			if r.Subtype != "success" {
-				return fmt.Errorf("provider failed (claude_cli_protocol): claude CLI refused %v", request["subtype"])
+			if i, ok := waiting[r.RequestID]; ok {
+				answers[i] = controlAnswer{refused: r.Subtype != "success", response: r.Response}
+				delete(waiting, r.RequestID)
 			}
-			if response == nil || len(r.Response) == 0 {
-				return nil
-			}
-			return json.Unmarshal(r.Response, response)
 		}
 	}
+	return answers, nil
 }
 
 type claudeServer struct {
@@ -307,46 +327,145 @@ func (s *claudeSession) servers() ([]claudeServer, error) {
 
 const connectorTimeout = 60 * time.Second
 
-// connectorConfigs asks a short-lived CLI, which makes no model request, for
-// the account's connectors: a process that sees none but the named ones
-// (safe mode, strict MCP) cannot find them by name.
-func (c *ClaudeCLI) connectorConfigs(ctx context.Context, cfg claudeConfig, names []string) (map[string]any, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
+// discover runs fn on a short-lived CLI that makes no model request.
+func (c *ClaudeCLI) discover(ctx context.Context, kind string, fn func(*claudeSession) error) error {
 	ctx, cancel := context.WithTimeout(ctx, connectorTimeout)
 	defer cancel()
-	p, err := c.start(claudeConfig{model: cfg.model, discover: true}, "", "", false)
+	p, err := c.start(claudeConfig{model: claudeCLIModels[0].ID, discover: kind}, "", "", false)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer p.reap()
-	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines}
+	return fn(&claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines})
+}
+
+// accountServers returns the connectors of the owner's account once done
+// accepts them or the CLI has them all. A process that sees none but the
+// named ones (safe mode, strict MCP) cannot find them by name.
+func (s *claudeSession) accountServers(done func([]claudeServer) bool) ([]claudeServer, error) {
+	started := time.Now()
 	for {
-		servers, err := s.servers()
+		all, err := s.servers()
 		if err != nil {
 			return nil, fmt.Errorf("list claude.ai connectors: %w", err)
 		}
-		found, pending := map[string]any{}, false
-		for _, server := range servers {
+		pending := false
+		connectors := slices.DeleteFunc(all, func(server claudeServer) bool {
 			pending = pending || server.Status == "pending"
-			if slices.Contains(names, server.Name) && server.Config.URL != "" {
-				found[server.Name] = map[string]string{"type": server.Config.Type, "url": server.Config.URL, "id": server.Config.ID}
-			}
-		}
-		if len(found) == len(names) {
-			return found, nil
-		}
-		// The account's connectors arrive a moment after the start.
-		if missing := slices.IndexFunc(names, func(name string) bool { return found[name] == nil }); !pending && time.Since(p.started) > 10*time.Second {
-			return nil, fmt.Errorf("provider failed (native_tool_unavailable): the claude CLI knows no connector %q", names[missing])
+			return !strings.HasPrefix(server.Name, connectorPrefix) || server.Config.URL == ""
+		})
+		// The account's connectors arrive a moment after the start; an account
+		// without any never shows one.
+		if done(connectors) || !pending && (len(connectors) > 0 && time.Since(started) > time.Second || time.Since(started) > 5*time.Second) {
+			return connectors, nil
 		}
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-s.ctx.Done():
+			return nil, s.ctx.Err()
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// connectorConfigs are what mcp_set_servers needs to add the named connectors.
+func (c *ClaudeCLI) connectorConfigs(ctx context.Context, names []string) (map[string]any, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	found := map[string]any{}
+	err := c.discover(ctx, discoverConnectors, func(s *claudeSession) error {
+		_, err := s.accountServers(func(servers []claudeServer) bool {
+			for _, server := range servers {
+				if slices.Contains(names, server.Name) {
+					found[server.Name] = map[string]string{"type": server.Config.Type, "url": server.Config.URL, "id": server.Config.ID}
+				}
+			}
+			return len(found) == len(names)
+		})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if found[name] == nil {
+			return nil, fmt.Errorf("provider failed (native_tool_unavailable): the claude CLI knows no connector %q", name)
+		}
+	}
+	return found, nil
+}
+
+// NativeConnector is a connector of the owner's claude.ai account.
+type NativeConnector struct {
+	Name string
+	// SignIn is set while the owner has to sign in to the connector.
+	SignIn bool
+}
+
+const (
+	discoverBuiltins   = "builtins"
+	discoverConnectors = "connectors"
+)
+
+// OfferedTools asks the CLI, without a model request, for the built-in tools
+// that NativeTools.Names can name. It takes about a second.
+func (c *ClaudeCLI) OfferedTools(ctx context.Context) ([]string, error) {
+	var names []string
+	err := c.discover(ctx, discoverBuiltins, func(s *claudeSession) error {
+		noQuery := false
+		if err := s.send(claudeFrame{Type: "user", Message: claudeMessage{Role: "user", Content: []any{map[string]string{"type": "text", "text": "-"}}}, ShouldQuery: &noQuery}); err != nil {
+			return err
+		}
+		if _, err := s.await(); err != nil {
+			return err
+		}
+		names = slices.DeleteFunc(s.offered, func(name string) bool { return !builtinTool.MatchString(name) })
+		if len(names) == 0 {
+			return errors.New("provider failed (claude_cli_protocol): claude CLI listed no tools")
+		}
+		return nil
+	})
+	return names, err
+}
+
+// OfferedConnectors asks the CLI, without a model request, for the connectors
+// that NativeTools.Names can name. It takes several seconds: the CLI knows
+// which ones need a sign-in only after it has tried them.
+func (c *ClaudeCLI) OfferedConnectors(ctx context.Context) ([]NativeConnector, error) {
+	list := []NativeConnector{}
+	err := c.discover(ctx, discoverConnectors, func(s *claudeSession) error {
+		servers, err := s.accountServers(func([]claudeServer) bool { return false })
+		if err != nil {
+			return err
+		}
+		if err = s.reconnect(servers); err != nil {
+			return err
+		}
+		all, err := s.servers()
+		if err != nil {
+			return err
+		}
+		for _, server := range servers {
+			connected := slices.ContainsFunc(all, func(now claudeServer) bool { return now.Name == server.Name && now.Status == "connected" })
+			list = append(list, NativeConnector{Name: server.Name, SignIn: !connected})
+		}
+		return nil
+	})
+	return list, err
+}
+
+// reconnect tries the connectors that are not connected once more: the CLI
+// can report one as signed out until then. The status after it is the answer.
+func (s *claudeSession) reconnect(servers []claudeServer) error {
+	var all []map[string]any
+	for _, server := range servers {
+		if server.Status != "connected" {
+			all = append(all, map[string]any{"subtype": "mcp_reconnect", "serverName": server.Name})
+		}
+	}
+	// A refusal means that the connector still needs its sign-in.
+	_, err := s.requests(all)
+	return err
 }
 
 // connect adds the connectors to a new process; the rest of the account's
@@ -367,26 +486,26 @@ func (s *claudeSession) connect(connectors map[string]any) error {
 	if err := s.request(map[string]any{"subtype": "mcp_set_servers", "servers": servers}, nil); err != nil {
 		return err
 	}
-	for retried := false; ; retried = true {
-		status, err := s.servers()
-		if err != nil {
-			return err
-		}
-		failed := ""
+	missing := func(status []claudeServer) string {
 		for name := range connectors {
 			if !slices.ContainsFunc(status, func(server claudeServer) bool { return server.Name == name && server.Status == "connected" }) {
-				failed = name
-				// The CLI can report a connector as signed out until it reconnects.
-				if !retried {
-					_ = s.request(map[string]any{"subtype": "mcp_reconnect", "serverName": name}, nil)
-				}
+				return name
 			}
 		}
-		if failed == "" {
-			return nil
-		}
-		if retried {
-			return fmt.Errorf("provider failed (native_tool_unavailable): connector %q is not connected; the owner signs in to it on claude.ai or with /mcp in claude", failed)
-		}
+		return ""
 	}
+	status, err := s.servers()
+	if err != nil || missing(status) == "" {
+		return err
+	}
+	if err = s.reconnect(slices.DeleteFunc(status, func(server claudeServer) bool { return connectors[server.Name] == nil })); err != nil {
+		return err
+	}
+	if status, err = s.servers(); err != nil {
+		return err
+	}
+	if name := missing(status); name != "" {
+		return fmt.Errorf("provider failed (native_tool_unavailable): connector %q is not connected; the owner signs in to it on claude.ai or with /mcp in claude", name)
+	}
+	return nil
 }

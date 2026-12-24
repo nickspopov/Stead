@@ -152,6 +152,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /conversations/{id}/messages/{mid}/content": s.content,
 		"GET /conversations/{id}/runtime":                s.runtime,
 		"GET /conversations/{id}/context":                s.contextState,
+		"GET /native-tools":                              s.nativeTools,
+		"GET /native-tools/connectors":                   s.nativeConnectors,
 		"GET /skills":                                    s.skills,
 		"GET /skills/{name}":                             s.skill,
 		"GET /mcp/connections":                           s.mcpConnections,

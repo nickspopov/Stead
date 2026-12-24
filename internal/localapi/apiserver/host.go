@@ -126,6 +126,10 @@ func (s *server) setModel(ctx context.Context, requestID, conversation string, p
 	return receipt(s.Host.SetModel(ctx, host.ModelRequest{RequestID: requestID, ConversationID: conversation, Provider: p.Provider, Model: p.Model, Thinking: p.Thinking}))
 }
 
+func (s *server) setNativeTools(ctx context.Context, requestID, conversation string, p localapi.NativeToolsPayload) (localapi.Receipt, error) {
+	return receipt(s.Host.SetNativeTools(ctx, host.NativeToolsRequest{RequestID: requestID, ConversationID: conversation, Tools: p.Tools}))
+}
+
 // lookupReceipt returns every recorded state, including pending and rejected.
 func (s *server) lookupReceipt(ctx context.Context, requestID string) (localapi.Receipt, error) {
 	r, err := s.Host.Receipt(ctx, requestID)

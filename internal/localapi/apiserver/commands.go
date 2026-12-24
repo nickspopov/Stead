@@ -137,6 +137,15 @@ func (s *server) command(w http.ResponseWriter, r *http.Request) error {
 			return invalid("model is required")
 		}
 		receipt, err = s.setModel(ctx, command.RequestID, command.ConversationID, p)
+	case localapi.CommandNativeToolsSet:
+		var p localapi.NativeToolsPayload
+		if err = decodeStrict(payload, &p); err != nil {
+			return err
+		}
+		if p.Tools == nil {
+			return invalid("tools is required; an empty list turns all off")
+		}
+		receipt, err = s.setNativeTools(ctx, command.RequestID, command.ConversationID, p)
 	case localapi.CommandModelSetDefault:
 		if command.ConversationID != "" {
 			return invalid("model.set_default takes no conversation_id")

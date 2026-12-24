@@ -46,7 +46,7 @@ func TestNativeToolsOfAChild(t *testing.T) {
 		}
 		return child, err
 	}
-	if _, err = spawn(`{"name":"other","prompt":"x","model":"alternate/child","native_tools":["Artifact"]}`); err == nil || !strings.Contains(err.Error(), "native_tools need a child on claude-cli") {
+	if _, err = spawn(`{"name":"other","prompt":"x","model":"alternate/child","native_tools":["Artifact"]}`); err == nil || !strings.Contains(err.Error(), "need a conversation on claude-cli") {
 		t.Fatalf("native tools off claude-cli: %v", err)
 	}
 	if _, err = spawn(`{"name":"bad","prompt":"x","model":"claude-cli/sonnet","native_tools":["Bash(ls)"]}`); err == nil {
@@ -97,6 +97,20 @@ func TestNativeToolsOfAChild(t *testing.T) {
 	last := p.requests[len(p.requests)-1].Messages
 	if !slices.ContainsFunc(last, func(m provider.Message) bool { return strings.Contains(m.Text, "native tool finished") }) {
 		t.Fatalf("a later request lacks the calls: %+v", last)
+	}
+
+	discarded, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.PutState(ctx, nativeToolsKey+discarded, json.RawMessage(`["Read"]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.DiscardConversation(ctx, discarded); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := e.Store.GetState(ctx, nativeToolsKey+discarded); err != nil || len(raw) != 0 {
+		t.Fatalf("a deleted conversation left its list: %s, %v", raw, err)
 	}
 
 	restarted := &Engine{Store: e.Store, Config: e.Config}

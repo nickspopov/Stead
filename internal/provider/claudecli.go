@@ -441,7 +441,7 @@ type claudeEvent struct {
 	Event     json.RawMessage `json:"event"`
 	Error     string          `json:"error"`
 	Version   string          `json:"claude_code_version"`
-	Tools     json.RawMessage `json:"tools"`
+	Tools     []string        `json:"tools"`
 	Response  json.RawMessage `json:"response"`
 	// ParentToolUseID marks events of a subagent the CLI runs itself.
 	ParentToolUseID string `json:"parent_tool_use_id"`
@@ -481,6 +481,7 @@ type claudeSession struct {
 	failure       error
 	rateLimit     string
 	window        int
+	offered       []string // tools the CLI has
 	native        *NativeTools
 	running       map[string]string // native calls allowed and not finished: ID to tool
 	rows          []Message         // rows recorded during this step
@@ -778,7 +779,8 @@ func (s *claudeSession) await() (claudeEvent, error) {
 		case "system":
 			if ev.Subtype == "init" {
 				s.version = ev.Version
-				err = s.native.hasTools(ev)
+				s.offered = ev.Tools
+				err = s.native.hasTools(s.offered)
 			}
 		case "rate_limit_event":
 			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
@@ -898,7 +900,7 @@ type claudeConfig struct {
 	maxOutputTokens         int
 	toolsDisabled           bool
 	native                  string // NativeTools.Names, one per line
-	discover                bool   // sees the account's connectors; see connectorConfigs
+	discover                string // see ClaudeCLI.discover
 }
 
 func claudeConfigOf(req Request) claudeConfig {
@@ -957,7 +959,7 @@ type claudeProc struct {
 // launch starts a process of a conversation with the connectors it names.
 func (c *ClaudeCLI) launch(ctx context.Context, cfg claudeConfig, dir, session string, resume bool) (*claudeProc, error) {
 	_, names := splitNativeTools(strings.Split(cfg.native, "\n"))
-	connectors, err := c.connectorConfigs(ctx, cfg, names)
+	connectors, err := c.connectorConfigs(ctx, names)
 	if err != nil {
 		return nil, err
 	}
@@ -997,6 +999,9 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	if cfg.native != "" {
 		tools, nativeFlags, nativeEnv = nativeArgs(strings.Split(cfg.native, "\n"))
 	}
+	if cfg.discover == discoverBuiltins {
+		tools, nativeEnv = "default", []string{"CLAUDE_CODE_ARTIFACT=1"}
+	}
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--model", cfg.model, "--system-prompt-file", systemFile, "--system-prompt-snapshot", "off", "--tools", tools, "--safe-mode",
 		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
@@ -1004,7 +1009,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	// Other claude sessions of the owner can write to this one by default: their
 	// text would reach the model, past Stead's history and budgets.
 	args = append(args, "--settings", `{"crossSessionInbound":"refuse"}`)
-	if cfg.discover {
+	if cfg.discover == discoverConnectors {
 		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--safe-mode" || arg == "--strict-mcp-config" })
 	}
 	args = append(args, nativeFlags...)

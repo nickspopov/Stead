@@ -318,7 +318,7 @@ func conversationStateKeys(id string) []string {
 	sum := sha256.Sum256([]byte(id))
 	hashed := hex.EncodeToString(sum[:])
 	return []string{
-		"model/" + id, "cache-retention/" + id, "kernel/" + id, "notes/" + id, "process-generation/" + id,
+		"model/" + id, "cache-retention/" + id, "native-tools/" + id, "kernel/" + id, "notes/" + id, "process-generation/" + id,
 		"context:notes:" + id, "context:summary:" + id, "context:manifest:" + id, "context:projection:" + id, "context:pending:" + id, "context:compaction:" + id, "context:memory-cursor:" + id,
 		"reflection:cursor:" + id, "reflection:child:" + id, "harness/v1/session/" + hashed, "continual/v1/goal/" + hashed, "continual/v1/goal-view/" + hashed, "continual/v1/goal-wake/" + hashed,
 	}

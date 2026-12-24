@@ -67,6 +67,8 @@ const (
 	CommandInput  = "input.submit"
 	CommandStop   = "conversation.stop"
 	CommandModel  = "model.set"
+	// CommandNativeTools sets the claude CLI tools of a conversation.
+	CommandNativeTools = "native_tools.set"
 	// CommandChannel admits a message from an external program as non-owner work.
 	CommandChannel = "channel.deliver"
 
@@ -1020,6 +1022,49 @@ func (h *Host) Settlement(ctx context.Context, conversation string) (Settlement,
 		out.Stopped = !record.At.IsZero() && (record.Applied || record.Instance != instance) && (observed.View.RunID == "" || observed.View.RunStartedNS <= record.At.UnixNano())
 	}
 	return out, nil
+}
+
+type NativeToolsRequest struct {
+	RequestID, ConversationID string
+	Tools                     []string
+}
+
+// SetNativeTools replaces the native tools of a root or a subagent from its
+// next run on.
+func (h *Host) SetNativeTools(ctx context.Context, req NativeToolsRequest) (Receipt, error) {
+	sum := digest(append([]string{CommandNativeTools, req.ConversationID}, req.Tools...)...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, err := h.prior(ctx, req.RequestID, CommandNativeTools, sum)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if r != nil {
+		r.Duplicate = true
+		return *r, nil
+	}
+	origin, err := h.Origin(ctx, req.ConversationID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if origin != OriginChild {
+		if _, err = h.requireRoot(ctx, req.ConversationID); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if err = h.Engine.SetNativeTools(ctx, req.ConversationID, req.Tools); err != nil {
+		if errors.Is(err, engine.ErrNativeTools) {
+			return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		return Receipt{}, err
+	}
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandNativeTools, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	// Like a model selection, a repeat repairs a lost receipt.
+	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
+		return Receipt{}, err
+	}
+	h.emit(req.ConversationID, "model")
+	return receipt, nil
 }
 
 type ModelRequest struct{ RequestID, ConversationID, Provider, Model, Thinking string }

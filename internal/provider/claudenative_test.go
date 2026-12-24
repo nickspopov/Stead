@@ -376,3 +376,21 @@ func TestClaudeCLINativeToolMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClaudeCLIOfferedNativeTools(t *testing.T) {
+	servers := `{"mcpServers":[{"name":"stead","status":"connected"},{"name":"claude.ai Notes","status":"connected","config":{"type":"claudeai-proxy","url":"https://notes.invalid/mcp","id":"1"}},{"name":"claude.ai Mail","status":"needs-auth","config":{"type":"claudeai-proxy","url":"https://mail.invalid/mcp","id":"2"}}]}`
+	cli, logs := fakeClaudeCLI(t, "text", "FAKE_CLAUDE_SERVERS="+servers, `FAKE_CLAUDE_TOOLS=["Artifact","Read","mcp__stead__python_repl"]`)
+	tools, err := cli.OfferedTools(context.Background())
+	if err != nil || !slices.Equal(tools, []string{"Artifact", "Read"}) {
+		t.Fatalf("tools = %q, %v", tools, err)
+	}
+	connectors, err := cli.OfferedConnectors(context.Background())
+	if err != nil || !slices.Equal(connectors, []NativeConnector{{Name: "claude.ai Notes"}, {Name: "claude.ai Mail", SignIn: true}}) {
+		t.Fatalf("connectors = %+v, %v", connectors, err)
+	}
+	for _, raw := range logged(logs(), "frame") {
+		if strings.Contains(string(raw), `"type": "user"`) && !strings.Contains(string(raw), `"shouldQuery": false`) {
+			t.Fatalf("a list made a model request: %s", raw)
+		}
+	}
+}

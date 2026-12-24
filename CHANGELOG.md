@@ -6,6 +6,12 @@
 
 - A conversation whose goal cannot be read, for example after a rollback to an earlier release, no longer makes the whole list of conversations fail. The list marks that goal as unavailable (`goal_unavailable` in the local API) and the reason is logged once, not with every read of the list.
 
+### Added
+
+- Conversations on `claude-cli` can use native tools of the claude CLI beside `python_repl`, such as `Artifact` (Claude artifacts and Claude Design), `WebSearch` or a connector of the owner's claude.ai account. Each conversation has its own list, empty by default; a subagent gets one with `native_tools` in `agents.spawn` and inherits none. A change applies from the next run. On another provider the list has no effect and stays for the way back.
+- A named tool may read and change without asking, except that it cannot delete an artifact. The history has a line before and after each native call, so a call that was interrupted stays visible as one with an unknown outcome.
+- Local API (capability `native_tools.set`): the command `native_tools.set`, `native_tools` on conversations, and two reads that make no model request: `GET native-tools` lists the tools of the claude CLI, and `GET native-tools/connectors`, which takes several seconds, the connectors of the owner's account and whether they need a sign-in.
+
 ### Fixed
 
 - The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress; until it can be read again, an unfinished one can only be cleared; `/goal` with a new text is refused and stays in the input. The history of such a conversation still cannot be loaded, and its turns can fail, until a release that can read the goal runs again or the goal is cleared.

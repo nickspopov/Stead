@@ -68,6 +68,8 @@ const (
 	CommandModelSet           = "model.set"
 	// CommandModelSetDefault changes the home default; it takes no conversation_id.
 	CommandModelSetDefault = "model.set_default"
+	// CommandNativeToolsSet replaces the native tools of a claude-cli conversation.
+	CommandNativeToolsSet = "native_tools.set"
 )
 
 // Input delivery modes (tasks work.delivery_mode).
@@ -232,6 +234,9 @@ type Conversation struct {
 	CWD      string `json:"cwd,omitempty"`       // sessions.Session.CWD
 	// Model is the selection the next run uses (engine.ConversationModel).
 	Model ModelSelection `json:"model"`
+	// NativeTools are the claude CLI's own tools the next run may use. Only a
+	// conversation on claude-cli has them.
+	NativeTools []string `json:"native_tools,omitempty"`
 	// LastRun is the newest run (store.LatestRun), absent for a conversation
 	// that never ran. Active == LastRun.Status == "running".
 	LastRun *RunState `json:"last_run,omitempty"`
@@ -508,6 +513,26 @@ type StopPayload struct {
 // every conversation without its own selection. Empty Thinking keeps the
 // current level.
 type ModelSetPayload = ModelSelection
+
+// NativeToolsPayload is native_tools.set: the whole list, which applies from
+// the conversation's next run. It works for roots and subagents on claude-cli.
+type NativeToolsPayload struct {
+	Tools []string `json:"tools"`
+}
+
+// NativeToolList is GET /native-tools, the claude CLI's built-in tools (about
+// a second), and GET /native-tools/connectors, the connectors of the owner's
+// claude.ai account (several seconds). Neither makes a model request.
+type NativeToolList struct {
+	Tools []NativeTool `json:"tools"`
+}
+
+// NativeTool is one name native_tools.set takes.
+type NativeTool struct {
+	Name string `json:"name"`
+	// SignIn: the owner has to sign in to the connector before it works.
+	SignIn bool `json:"sign_in,omitempty"`
+}
 
 // Receipt is the reply to POST /v1/commands (202 accepted or 200 settled) and
 // to GET /v1/commands/{request_id}. Retrying the same RequestID with the same

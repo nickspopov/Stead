@@ -36,7 +36,7 @@ type Config struct {
 	KernelIdleTimeout                                                         time.Duration
 	// CacheRetention is the home default prompt-cache retention; empty means long.
 	CacheRetention string
-	// NativeTools are the claude CLI's own tools this conversation may use; set per child.
+	// NativeTools are the claude CLI's own tools this conversation may use (SetNativeTools).
 	NativeTools []string
 	// ChildSystem replaces System for subagent conversations.
 	ChildSystem string
@@ -73,9 +73,12 @@ type Engine struct {
 	Provider      provider.Client
 	ResolveModel  func(context.Context, string) (string, string, error)
 	ValidateModel func(context.Context, string, string, string) error
-	Models        []provider.Model
-	SendFile      func(context.Context, string, string, string) (*LocalFile, error)
-	Slack         func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
+	// OfferedTools and OfferedConnectors list what SetNativeTools can name; nil without the claude CLI.
+	OfferedTools      func(context.Context) ([]string, error)
+	OfferedConnectors func(context.Context) ([]provider.NativeConnector, error)
+	Models            []provider.Model
+	SendFile          func(context.Context, string, string, string) (*LocalFile, error)
+	Slack             func(ctx context.Context, conversation, method string, args json.RawMessage) (json.RawMessage, error)
 	// ResidentSend hands a newly recorded Slack action of the Resident at epoch
 	// to the transport and returns its state: queued, rejected, not_queued or
 	// unknown. It is never called for a repeated action ID.
@@ -625,7 +628,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		var nativeUsage []provider.Usage
 		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
 		responseStarted := modelStarted
-		if len(config.NativeTools) > 0 && config.Provider == provider.ClaudeCLIProvider {
+		if len(config.NativeTools) > 0 {
 			req.Native = &provider.NativeTools{Names: config.NativeTools,
 				Record: func(m provider.Message) error {
 					row := store.Message{Role: m.Role, Text: m.Text, Source: assistantSource, RunID: run}

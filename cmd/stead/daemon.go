@@ -281,6 +281,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	runtime.PersistDefault = func(provider, model, thinking string) error {
 		return saveModelDefault(home, provider, model, thinking)
 	}
+	runtime.OfferedTools, runtime.OfferedConnectors = claude.OfferedTools, claude.OfferedConnectors
 	runtime.PersistContextSize = func(key string, maximum int) error { return saveContextSize(home, key, maximum) }
 	d.engine = runtime
 	d.defer_("engine", func() { runtime.Close() })

@@ -103,6 +103,36 @@ func (s *server) skill(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, localapi.SkillFile{Name: name, Content: bounded(content, len(content), localapi.MaxSkillBytes)})
 }
 
+func (s *server) nativeTools(w http.ResponseWriter, r *http.Request) error {
+	if s.Engine.OfferedTools == nil {
+		return engineError(engine.ErrUnavailable)
+	}
+	names, err := s.Engine.OfferedTools(r.Context())
+	if err != nil {
+		return err
+	}
+	list := localapi.NativeToolList{Tools: []localapi.NativeTool{}}
+	for _, name := range names {
+		list.Tools = append(list.Tools, localapi.NativeTool{Name: name})
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
+func (s *server) nativeConnectors(w http.ResponseWriter, r *http.Request) error {
+	if s.Engine.OfferedConnectors == nil {
+		return engineError(engine.ErrUnavailable)
+	}
+	connectors, err := s.Engine.OfferedConnectors(r.Context())
+	if err != nil {
+		return err
+	}
+	list := localapi.NativeToolList{Tools: []localapi.NativeTool{}}
+	for _, c := range connectors {
+		list.Tools = append(list.Tools, localapi.NativeTool{Name: c.Name, SignIn: c.SignIn})
+	}
+	return writeJSON(w, http.StatusOK, list)
+}
+
 func (s *server) mcpConnections(w http.ResponseWriter, r *http.Request) error {
 	connections, err := s.Engine.MCPConnections(r.Context())
 	if err != nil {

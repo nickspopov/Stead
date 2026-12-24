@@ -81,6 +81,9 @@ func (e *Engine) modelConfigWithSource(ctx context.Context, id string) (Config, 
 		config.CacheRetention = override
 	}
 	config.ContextWindow = e.ContextSizes.Window(config.Provider, config.Model)
+	if err == nil && config.Provider == provider.ClaudeCLIProvider {
+		config.NativeTools, err = e.loadNativeTools(ctx, id)
+	}
 	return config, inherited, err
 }
 
@@ -129,7 +132,6 @@ func (e *Engine) selectionWithSource(ctx context.Context, id string) (Config, bo
 	if options.WorkingDirectory != "" {
 		config.WorkingDirectory = options.WorkingDirectory
 	}
-	config.NativeTools = options.NativeTools
 	return config, false, nil
 }
 
@@ -191,10 +193,7 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 		config.CacheRetention = options.CacheRetention
 	}
 	if len(options.NativeTools) > 0 {
-		if config.Provider != provider.ClaudeCLIProvider {
-			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: native_tools need a child on %s, not %s/%s", provider.ClaudeCLIProvider, config.Provider, config.Model)
-		}
-		if err = provider.ValidateNativeTools(options.NativeTools); err != nil {
+		if err = checkNativeTools(config, options.NativeTools); err != nil {
 			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: %w", err)
 		}
 	}
@@ -222,7 +221,7 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	if err = e.ValidateModel(ctx, config.Provider, config.Model, config.Thinking); err != nil {
 		return "", tasks.AgentOptions{}, err
 	}
-	resolved := tasks.AgentOptions{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, WorkingDirectory: config.WorkingDirectory, Memory: options.Memory, CacheRetention: config.CacheRetention, NativeTools: options.NativeTools}
+	resolved := tasks.AgentOptions{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, WorkingDirectory: config.WorkingDirectory, Memory: options.Memory, CacheRetention: config.CacheRetention}
 	data, err := json.Marshal(resolved)
 	if err != nil {
 		return "", tasks.AgentOptions{}, err
@@ -235,6 +234,11 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	}
 	if err = e.Store.CreateConversationWithState(ctx, conversation, "model/"+conversation, data, false); err != nil {
 		return "", tasks.AgentOptions{}, err
+	}
+	if len(options.NativeTools) > 0 {
+		if err = e.putNativeTools(ctx, conversation, config, options.NativeTools); err != nil {
+			return "", tasks.AgentOptions{}, errors.Join(err, e.Store.DiscardConversation(context.WithoutCancel(ctx), conversation))
+		}
 	}
 	return conversation, resolved, nil
 }
