@@ -40,6 +40,11 @@ interface Known {
   oldest: number;
   /** The last look begun per server; the answer of an earlier one is dropped. */
   looks: Record<string, number>;
+  /** The connection's revision of the look on its way, per server. */
+  asked: Record<string, string>;
+  /** Servers waiting for a look, and how many looks from that queue are on their way. */
+  due: Set<string>;
+  asking: number;
 }
 
 const agents = new Map<ProfileStore, Known>();
@@ -52,7 +57,7 @@ export function mcpOf(store: ProfileStore): Known {
   }
   let known = agents.get(store);
   if (!known) {
-    known = { connections: signal(null), error: signal(""), reading: signal(false), readAt: signal(null), looked: signal({}), change: signal(null), last: 0, oldest: 0, looks: {} };
+    known = { connections: signal(null), error: signal(""), reading: signal(false), readAt: signal(null), looked: signal({}), change: signal(null), last: 0, oldest: 0, looks: {}, asked: {}, due: new Set(), asking: 0 };
     agents.set(store, known);
   }
   return known;
@@ -62,8 +67,12 @@ const messageOf = (err: unknown) => (err as ApiError).message || "Stead did not 
 /** Servers asked at the same time, so that some that do not answer leave the web page connections for the rest. */
 const atOnce = 3;
 
-/** readMCP shows the servers at once and then looks at each that is on: at all of them, or only where something is new. */
-export async function readMCP(store: ProfileStore, all = false): Promise<void> {
+/**
+ * readMCP shows the servers; looks at each that is on follow by themselves: at
+ * all of them, or only where something is new. First is looked at without
+ * waiting for the others.
+ */
+export async function readMCP(store: ProfileStore, all = false, first = ""): Promise<void> {
   if (!isCurrent(store)) {
     return;
   }
@@ -89,18 +98,30 @@ export async function readMCP(store: ProfileStore, all = false): Promise<void> {
   known.connections.value = connections;
   known.readAt.value = Date.now();
   settleChange(known);
-  const due = connections.filter((c) => c.status !== "disabled" && (all || known.looked.peek()[c.id]?.of !== c.revision));
-  const next = async (): Promise<void> => {
-    const id = due.shift()?.id;
-    if (id) {
-      const c = known.connections.peek()?.find((x) => x.id === id); // as it is by now
-      if (c && c.status !== "disabled") {
-        await lookAt(store, c);
-      }
-      await next();
+  for (const c of connections) {
+    if (c.status !== "disabled" && (all || known.looked.peek()[c.id]?.of !== c.revision)) {
+      c.id === first ? void lookAt(store, c) : known.due.add(c.id);
     }
-  };
-  await Promise.all(Array.from({ length: atOnce }, next));
+  }
+  lookAtDue(store, known);
+}
+
+/** lookAtDue asks the waiting servers. One whose look is on its way already is not asked twice. */
+function lookAtDue(store: ProfileStore, known: Known): void {
+  for (const id of known.due) {
+    if (known.asking >= atOnce) {
+      return;
+    }
+    known.due.delete(id);
+    const c = known.connections.peek()?.find((x) => x.id === id); // as it is by now
+    if (c && c.status !== "disabled" && known.asked[id] !== c.revision) {
+      known.asking++;
+      void lookAt(store, c).then(() => {
+        known.asking--;
+        lookAtDue(store, known);
+      });
+    }
+  }
 }
 
 /** lookAt asks one server for its tools; a failure keeps what an earlier look found. */
@@ -114,6 +135,7 @@ export async function lookAt(store: ProfileStore, { id, revision: of }: cap.MCPC
     const before = known.looked.peek()[id] ?? { tools: null, revision: "", of: "", error: "", looking: false };
     known.looked.value = { ...known.looked.peek(), [id]: { ...before, ...over } };
   };
+  known.asked[id] = of;
   show({ looking: true });
   let found: Partial<Looked>;
   try {
@@ -123,6 +145,7 @@ export async function lookAt(store: ProfileStore, { id, revision: of }: cap.MCPC
     found = { of, error: messageOf(err) };
   }
   if (isCurrent(store) && number === known.looks[id]) {
+    delete known.asked[id];
     show({ ...found, looking: false });
     settleChange(known);
   }
@@ -208,6 +231,7 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   // Only reads that start now show what the change did.
   known.oldest = ++known.last;
   known.looks[target.connection] = (known.looks[target.connection] ?? 0) + 1;
+  delete known.asked[target.connection];
   const looked = known.looked.peek()[target.connection];
   if (looked) {
     known.looked.value = { ...known.looked.peek(), [target.connection]: { ...looked, of: "" } }; // also after a refusal: its tools may be others now
@@ -216,7 +240,8 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
     known.change.value = left;
   }
   const sent = known.change.peek();
-  await readMCP(store);
+  // The change ends with this read. Its server's tools stay locked until they are looked at; no other server holds it.
+  await readMCP(store, false, target.connection);
   if (!left && known.change.peek() === sent) {
     known.change.value = null;
   }

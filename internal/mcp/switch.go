@@ -164,7 +164,7 @@ func (m *Manager) Switch(w Switch) error {
 		m.mu.Unlock()
 	}
 	if w.Revision != m.revision(w.Connection, cfg, tools) {
-		return failure("McpConflict", "the choices or the tools have changed meanwhile")
+		return failure("McpConflict", "The choices or the tools have changed meanwhile.")
 	}
 	want := cfg
 	var fields []member
@@ -365,7 +365,7 @@ func replaceFile(path string, before, after []byte) error {
 	}
 	// Stead is not the only one who edits this file.
 	if now, e := os.ReadFile(path); e != nil || !bytes.Equal(now, before) {
-		return failure("McpConflict", "mcp.json has changed meanwhile")
+		return failure("McpConflict", "The file mcp.json has changed meanwhile.")
 	}
 	if os.Rename(f.Name(), path) != nil {
 		return failed

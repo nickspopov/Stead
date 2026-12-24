@@ -713,3 +713,35 @@ func TestNoSwitchAfterClose(t *testing.T) {
 		t.Fatalf("written: %s", b)
 	}
 }
+
+// The current choice decides: a call that waited while the server was off and on
+// again meets a switch that is on, and the server was not restarted.
+func TestServerOffAndOnBeforeTheCallEnds(t *testing.T) {
+	m, home := newManager(t)
+	writeConfig(t, home, map[string]ServerConfig{"fixture": stdioFixture(t)})
+	started, end := filepath.Join(home, "started"), filepath.Join(home, "end")
+	results := make(chan any, 2)
+	call := func() {
+		v, e := m.CallTool(context.Background(), "fixture", "wait", map[string]any{"started": started, "end": end})
+		if e != nil {
+			results <- e
+			return
+		}
+		results <- v.(map[string]any)["pid"]
+	}
+	go call()
+	waitFor(t, "running call", func() bool { _, e := os.Stat(started); return e == nil })
+	go call()
+	time.Sleep(50 * time.Millisecond) // it waits for the running one
+	for _, on := range []bool{false, true} {
+		if e := m.Switch(Switch{Connection: "fixture", On: on, Revision: connectionRevision(t, m, "fixture")}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := os.WriteFile(end, nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if first, second := <-results, <-results; first != second || first == nil {
+		t.Fatalf("calls ended with %v and %v", first, second)
+	}
+}

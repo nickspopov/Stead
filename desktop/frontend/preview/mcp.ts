@@ -40,7 +40,7 @@ export const mcpBindings = {
   },
   SwitchMCP: (_p: string, { connection, tool, group, on, revision }: MCPTarget & { on: boolean; revision: string }) => {
     if (mode === "unknown") refuse("unavailable", "The connection was lost.");
-    if (mode === "refused" || revision !== `${changes}`) refuse("conflict", "the choices or the tools have changed meanwhile");
+    if (mode === "refused" || revision !== `${changes}`) refuse("conflict", "The choices or the tools have changed meanwhile.");
     changes++;
     const server = servers[connection];
     if (!tool && !group) {

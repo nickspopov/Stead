@@ -39,7 +39,7 @@ const row = (id: string): MCPConnection => ({ id, name: id, status: servers[id].
 /** apply is what the daemon does with a change. */
 function apply({ connection: id, tool: name, group, on, revision: seen }: MCPTarget & { on: boolean; revision: string }) {
   if (seen !== (name || group ? listRevision(id) : revision(id))) {
-    throw failure("conflict", "the choices or the tools have changed meanwhile");
+    throw failure("conflict", "The choices or the tools have changed meanwhile.");
   }
   writes[id] = (writes[id] ?? 0) + 1;
   if (!name && !group) {
@@ -146,6 +146,14 @@ test("a server that does not answer holds nothing else and can still be turned o
   await open("apps");
   await click(sw("plain"));
   expect(state("plain")).toBe("false");
+  // It is still not answering, and the next change goes out all the same.
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
+  await click(sw("wiki"));
+  expect(state("wiki")).toBe("false");
+  await click(sw("dead"));
+  await click(sw("dead"));
+  expect(state("dead")).toBe("true");
+  expect(locked()).toBe(false);
 
   wait.resolve();
   await flush();
@@ -168,13 +176,30 @@ test("no more than three servers are asked at the same time", async () => {
   expect(tools).toHaveBeenCalledTimes(5);
 });
 
+test("servers that do not answer do not fill the queue for the one that was changed", async () => {
+  const wait = later<void>();
+  servers = { ...servers, x: { tools: [], wait: wait.promise }, y: { tools: [], wait: wait.promise }, z: { tools: [], wait: wait.promise } };
+  await show();
+  await open("apps");
+  await click(sw("plain"));
+  await click(sw("plain"));
+  expect(state("plain")).toBe("true");
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
+  // Refresh does not ask again those that are still being asked.
+  await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh MCP connections"]')!);
+  expect(tools.mock.calls.filter((c) => "xyz".includes(c[1] as string)).length).toBe(3);
+  wait.resolve();
+  await flush();
+  expect(root.textContent).not.toContain("looking…");
+});
+
 test("a refusal says so and shows what is true now", async () => {
   await show();
   await open("apps");
   // Another device was first, and its event has not arrived.
   apply({ connection: "apps", tool: "plain", on: false, revision: listRevision("apps") });
   await click(sw("All of b"));
-  expect(alert()).toBe("Not done: all of b off. the choices or the tools have changed meanwhile");
+  expect(alert()).toBe("Not done: all of b off. The choices or the tools have changed meanwhile.");
   expect([state("plain"), state("All of b")]).toEqual(["false", "true"]);
   expect(locked()).toBe(false);
   await click(button("Close"));
@@ -241,7 +266,7 @@ test("a refused repeat does not say that the first request was not done", async 
   servers.apps.error = "No answer.";
   await click(sw("plain"));
   await click(button("Try again"));
-  expect(alert()).toBe("Not known whether this was done: plain off. the choices or the tools have changed meanwhile");
+  expect(alert()).toBe("Not known whether this was done: plain off. The choices or the tools have changed meanwhile.");
   delete servers.apps.error;
   await click(button("Retry"));
   expect(state("plain")).toBe("false");
@@ -257,9 +282,10 @@ test("a look that waited in an earlier read leaves the switches usable", async (
   await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh MCP connections"]')!);
   apply({ connection: "apps", tool: "plain", on: false, revision: listRevision("apps") });
   await invalidate();
-  expect(state("plain")).toBe("false");
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("true"); // out of date, and its look waits for its turn
   wait.resolve();
   await flush();
+  expect(state("plain")).toBe("false");
   expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
 });
 
