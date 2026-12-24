@@ -39,22 +39,28 @@ func TestGoalOverTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := createLocal(t, d, "goal-1", "")
-	goal := func() *localapi.Goal {
+	read := func() *localapi.Goal {
 		t.Helper()
 		snapshot, err := d.client.Snapshot(ctx, conv, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return snapshot.Conversation.Goal
+	}
+	// goal also compares the list, so nothing may set or clear a goal meanwhile.
+	goal := func() *localapi.Goal {
+		t.Helper()
+		g := read()
 		list, err := d.client.Conversations(ctx, "", 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range list.Conversations {
-			if c.ID == conv && (c.Goal == nil) != (snapshot.Conversation.Goal == nil) {
-				t.Fatalf("list %+v snapshot %+v", c.Goal, snapshot.Conversation.Goal)
+			if c.ID == conv && (c.Goal == nil) != (g == nil) {
+				t.Fatalf("list %+v snapshot %+v", c.Goal, g)
 			}
 		}
-		return snapshot.Conversation.Goal
+		return g
 	}
 	if goal() != nil {
 		t.Fatal("a goal from nowhere")
@@ -63,13 +69,13 @@ func TestGoalOverTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var g *localapi.Goal
-	for deadline := time.Now().Add(10 * time.Second); g == nil || g.State != localapi.GoalIdle; g = goal() {
+	for deadline := time.Now().Add(10 * time.Second); g == nil || g.State != localapi.GoalIdle; g = read() {
 		if time.Now().After(deadline) {
 			t.Fatalf("%+v", g)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if g.Text != "first line\nsecond line" || g.SetBy != "owner" || g.Turns == nil || *g.Turns != 1 || g.ElapsedMS == nil || g.AsOf.IsZero() || g.Revision == "" {
+	if g = goal(); g.Text != "first line\nsecond line" || g.SetBy != "owner" || g.Turns == nil || *g.Turns != 1 || g.ElapsedMS == nil || g.AsOf.IsZero() || g.Revision == "" {
 		t.Fatalf("%+v", g)
 	}
 	snapshot, err := d.client.Snapshot(ctx, conv, 10)
