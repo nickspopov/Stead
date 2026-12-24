@@ -48,6 +48,11 @@ type Result struct {
 	ToolCalls    []ToolCall      `json:"toolCalls"`
 	ProviderData json.RawMessage `json:"providerData,omitempty"`
 	Usage        *Usage          `json:"usage,omitempty"`
+	// NativeRows are history rows for the response's native tool calls (see
+	// NativeTools). They go into the history with the response: after its text,
+	// or before the row of a response that also calls python_repl. With them
+	// the response is not the final answer.
+	NativeRows []Message `json:"-"`
 	// ServedModel is the model that answered when it differs from the requested one.
 	ServedModel string `json:"servedModel,omitempty"`
 	// PrewarmBinding identifies the route that established this result's cache, for Prewarm.

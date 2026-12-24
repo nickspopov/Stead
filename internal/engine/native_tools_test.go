@@ -3,28 +3,206 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/slack"
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
-// nativeProvider publishes one artifact by itself and answers.
-type nativeProvider struct{ requests []provider.Request }
+// nativeProvider plays the claude CLI with native tools: the first response
+// of a run requests a publish, the next request allows it and answers.
+type nativeProvider struct {
+	requests  []provider.Request
+	published int
+	usage     *provider.Usage
+	loop      bool   // request again instead of answering
+	between   func() // after the first response
+}
+
+func hostRow(text string) provider.Message {
+	return provider.Message{Role: "user", Text: "[host context] native tool " + text}
+}
 
 func (p *nativeProvider) Complete(_ context.Context, r provider.Request) (provider.Result, error) {
 	p.requests = append(p.requests, r)
-	if r.Native != nil {
-		for _, m := range []provider.Message{{Role: "assistant", Text: "Publishing."}, {Role: "user", Text: "[host context] native tool started: {}"}, {Role: "user", Text: "[host context] native tool finished: {}"}} {
-			if err := r.Native.Record(m); err != nil {
-				return provider.Result{}, err
-			}
-		}
-		r.Native.Used(provider.Usage{Input: 7, Output: 3})
+	if r.Native == nil {
+		return provider.Result{Text: "Published.", Usage: p.usage}, nil
 	}
-	return provider.Result{Text: "Published.", Usage: &provider.Usage{Input: 2, Output: 1}}, nil
+	ask := provider.Result{Text: "Publishing.", Usage: p.usage, NativeRows: []provider.Message{hostRow("requested: {}")}}
+	if !strings.Contains(r.Messages[len(r.Messages)-1].Text, "native tool requested") {
+		if p.between != nil {
+			p.between()
+		}
+		return ask, nil
+	}
+	for _, m := range []provider.Message{hostRow("allowed: {}"), hostRow("finished: {}")} {
+		if err := r.Native.Record(m); err != nil {
+			return provider.Result{}, err
+		}
+	}
+	p.published++
+	if p.loop {
+		return ask, nil
+	}
+	return provider.Result{Text: "Published.", Usage: p.usage}, nil
+}
+
+func nativeEngine(t *testing.T, p *nativeProvider) (*Engine, string) {
+	t.Helper()
+	e := taskEngine(t)
+	e.Provider = p
+	e.Config.Provider, e.Config.Model = provider.ClaudeCLIProvider, "sonnet"
+	id, err := e.StartConversation(context.Background())
+	if err == nil {
+		err = e.SetNativeTools(context.Background(), id, []string{"Artifact"}, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, id
+}
+
+func storedStates(t *testing.T, e *Engine, id string) []string {
+	t.Helper()
+	messages, err := e.Store.Messages(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, m := range messages {
+		text := strings.TrimPrefix(m.Text, "[host context] native tool ")
+		if m.Source.Event == "native-tool" {
+			text, _, _ = strings.Cut(text, ":")
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func expectStored(t *testing.T, e *Engine, id string, want ...string) {
+	t.Helper()
+	if got := storedStates(t, e, id); !slices.Equal(got, want) {
+		t.Fatalf("history = %q\nwant      %q", got, want)
+	}
+}
+
+// Each response is a step of its own: usage, budget and the step limit apply
+// before the call of the last response is allowed.
+func TestNativeCallsStayInsideTheLimits(t *testing.T) {
+	ctx := context.Background()
+	t.Run("budget", func(t *testing.T) {
+		p := &nativeProvider{usage: &provider.Usage{Input: 90, Output: 20, TotalTokens: 110}}
+		e, id := nativeEngine(t, p)
+		if err := e.ConfigureHarness(); err != nil {
+			t.Fatal(err)
+		}
+		requestedGoal(t, e, id, 100)
+		if _, err := e.Respond(ctx, id, "go"); !errors.Is(err, ErrGoalBudget) || p.published != 0 || len(p.requests) != 1 {
+			t.Fatalf("err = %v, published %d, requests %d", err, p.published, len(p.requests))
+		}
+		expectStored(t, e, id, "go", "Publishing.", "requested")
+	})
+	t.Run("steps", func(t *testing.T) {
+		p := &nativeProvider{loop: true}
+		e, id := nativeEngine(t, p)
+		e.Config.MaxSteps = 3
+		if _, err := e.Respond(ctx, id, "go"); err != nil || len(p.requests) != 3 || p.published != 2 {
+			t.Fatalf("err = %v, requests %d, published %d", err, len(p.requests), p.published)
+		}
+	})
+}
+
+// A message that arrives after the call was requested is read before it runs,
+// at whatever point of the next step it comes.
+func TestMessageBeforeANativeCall(t *testing.T) {
+	for _, at := range []int{1, 2} { // the first drain of the next step, and the one just before the request
+		p := &nativeProvider{}
+		e, id := nativeEngine(t, p)
+		drains, sent := 0, false
+		next := func(_ context.Context, _ bool) ([]slack.SteeringInput, error) {
+			messages, err := e.Store.Messages(context.Background(), id)
+			if err != nil || sent || messages[len(messages)-1].Source.Event != "native-tool" {
+				return nil, err
+			}
+			if drains++; drains < at {
+				return nil, nil
+			}
+			sent = true
+			return []slack.SteeringInput{{InputKey: "steer", Text: "do not publish"}}, nil
+		}
+		if _, err := e.RespondSteered(context.Background(), id, "root", "go", nil, next); err != nil {
+			t.Fatal(err)
+		}
+		if !sent {
+			t.Fatalf("drain %d never came", at)
+		}
+		want := []string{"go", "Publishing.", "requested", "do not publish"}
+		if got := storedStates(t, e, id); !slices.Equal(got[:4], want) {
+			t.Fatalf("history = %q", got)
+		}
+		if last := p.requests[1].Messages; last[len(last)-1].Text != "do not publish" {
+			t.Fatalf("request after the message = %+v", last)
+		}
+	}
+}
+
+// A change during a run applies from the next one.
+func TestNativeToolsStayDuringARun(t *testing.T) {
+	p := &nativeProvider{}
+	e, id := nativeEngine(t, p)
+	p.between = func() {
+		if err := e.SetNativeTools(context.Background(), id, []string{}, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := e.Respond(context.Background(), id, "go"); err != nil || p.published != 1 {
+		t.Fatalf("err = %v, published %d", err, p.published)
+	}
+	if _, err := e.Respond(context.Background(), id, "again"); err != nil || p.requests[len(p.requests)-1].Native != nil {
+		t.Fatalf("the next run still has them: %v", err)
+	}
+}
+
+// Refused calls stand before a python_repl response, whose calls and results
+// stay together.
+func TestNativeRowsOfAMixedResponse(t *testing.T) {
+	python := os.Getenv("STEAD_TEST_PYTHON")
+	if python == "" {
+		t.Skip("set STEAD_TEST_PYTHON to CPython >=3.11")
+	}
+	script, err := filepath.Abs("../../python/stead_repl.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, id := nativeEngine(t, &nativeProvider{})
+	e.Config.Python, e.Config.KernelScript = python, script
+	calls := 0
+	e.Provider = &steeringProvider{complete: func(_ context.Context, r provider.Request, n int) (provider.Result, error) {
+		if calls = n; n == 1 {
+			return provider.Result{NativeRows: []provider.Message{hostRow("refused: {}")}, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "python_repl", Arguments: json.RawMessage(`{"code":"print(42)"}`)}}}, nil
+		}
+		return provider.Result{Text: "Done."}, nil
+	}}
+	if _, err = e.Respond(context.Background(), id, "go"); err != nil || calls != 2 {
+		t.Fatalf("err = %v, calls %d", err, calls)
+	}
+	messages, err := e.Store.Messages(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roles []string
+	for _, m := range messages {
+		roles = append(roles, m.Role+"/"+m.Source.Event+"/"+m.ToolCallID)
+	}
+	if want := []string{"user//", "user/native-tool/", "assistant//", "assistant//c1", "tool//c1", "assistant//"}; !slices.Equal(roles, want) {
+		t.Fatalf("history = %q", roles)
+	}
 }
 
 func TestNativeToolsOfAChild(t *testing.T) {
@@ -83,17 +261,7 @@ func TestNativeToolsOfAChild(t *testing.T) {
 			t.Fatalf("native = %+v", n)
 		}
 	}
-	messages, err := e.Store.Messages(ctx, child.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, m := range messages[:5] {
-		got = append(got, m.Role+"/"+m.Source.Kind+"/"+m.Source.Event)
-	}
-	if want := []string{"user/host/native-tool", "user/host/native-tool", "assistant/assistant/"}; !slices.Equal(got[2:], want) || got[1] != "assistant/assistant/" || messages[4].Text != "Published." {
-		t.Fatalf("history = %q", got)
-	}
+	expectStored(t, e, child.ID, "go", "Publishing.", "requested", "allowed", "finished", "Published.", "go", "Publishing.", "requested", "allowed", "finished", "Published.")
 	last := p.requests[len(p.requests)-1].Messages
 	if !slices.ContainsFunc(last, func(m provider.Message) bool { return strings.Contains(m.Text, "native tool finished") }) {
 		t.Fatalf("a later request lacks the calls: %+v", last)

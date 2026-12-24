@@ -1052,15 +1052,17 @@ func (h *Host) SetNativeTools(ctx context.Context, req NativeToolsRequest) (Rece
 			return Receipt{}, err
 		}
 	}
-	if err = h.Engine.SetNativeTools(ctx, req.ConversationID, req.Tools); err != nil {
+	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandNativeTools, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return Receipt{}, err
+	}
+	// Together: a retry after a crash in between would turn tools on again
+	// that a later command has turned off.
+	if err = h.Engine.SetNativeTools(ctx, req.ConversationID, req.Tools, map[string]json.RawMessage{requestKey(req.RequestID): raw}); err != nil {
 		if errors.Is(err, engine.ErrNativeTools) {
 			return Receipt{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
-		return Receipt{}, err
-	}
-	receipt := Receipt{RequestID: req.RequestID, CommandID: newID(), Type: CommandNativeTools, ConversationID: req.ConversationID, Status: ReceiptSettled, Digest: sum, CreatedAt: time.Now().UTC()}
-	// Like a model selection, a repeat repairs a lost receipt.
-	if err = h.writeReceipt(context.WithoutCancel(ctx), receipt); err != nil {
 		return Receipt{}, err
 	}
 	h.emit(req.ConversationID, "model")

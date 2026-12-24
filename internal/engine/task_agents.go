@@ -236,7 +236,7 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 		return "", tasks.AgentOptions{}, err
 	}
 	if len(options.NativeTools) > 0 {
-		if err = e.putNativeTools(ctx, conversation, config, options.NativeTools); err != nil {
+		if err = e.putNativeTools(ctx, conversation, config, options.NativeTools, nil); err != nil {
 			return "", tasks.AgentOptions{}, errors.Join(err, e.Store.DiscardConversation(context.WithoutCancel(ctx), conversation))
 		}
 	}

@@ -449,6 +449,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	// memoryPinned is set once the first step decided whether to rebase the
 	// Resident's memory snapshot.
 	memoryPinned := false
+	nativeRequested := false // the last response has native calls to allow
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
@@ -614,6 +615,21 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if !noticeSent {
 			notice.Notice = ""
 		}
+		// The provider allows the native calls of the last response next. A
+		// message that came while the request was built is read before that.
+		if nativeRequested {
+			steered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
+			if steerErr == nil && !steered && next != nil {
+				steered, steerErr = next(ctx, run, false)
+			}
+			if steerErr != nil {
+				return "", started, steerErr
+			}
+			nativeRequested = false
+			if steered {
+				continue
+			}
+		}
 		goalID, goalErr := e.GoalUsageTarget(ctx, id)
 		if goalErr != nil {
 			return "", started, goalErr
@@ -625,46 +641,33 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		modelStarted := time.Now()
-		var nativeUsage []provider.Usage
 		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
-		responseStarted := modelStarted
 		if len(config.NativeTools) > 0 {
-			req.Native = &provider.NativeTools{Names: config.NativeTools,
-				Record: func(m provider.Message) error {
-					row := store.Message{Role: m.Role, Text: m.Text, Source: assistantSource, RunID: run}
-					if m.Role == "user" {
-						row.Source = store.Source{Kind: "host", Event: "native-tool"}
-					}
-					rows := []store.Message{row}
-					ids, err := e.Store.AppendBatch(context.WithoutCancel(ctx), id, rows)
-					if err == nil {
-						e.observeMessages(id, run, withIDs(rows, ids))
-					}
-					return err
-				},
-				Used: func(u provider.Usage) {
-					e.recordRunEvent(ctx, run, id, "model", config.Provider+"/"+config.Model+usageDetail(&u), responseStarted, "ok")
-					responseStarted = time.Now()
-					nativeUsage = append(nativeUsage, u)
-				}}
+			req.Native = &provider.NativeTools{Names: config.NativeTools, Record: func(m provider.Message) error {
+				rows := []store.Message{nativeToolRow(m, run)}
+				ids, err := e.Store.AppendBatch(context.WithoutCancel(ctx), id, rows)
+				if err == nil {
+					e.observeMessages(id, run, withIDs(rows, ids))
+				}
+				return err
+			}}
 		}
 		result, callErr := e.Provider.Complete(ctx, req)
-		for _, u := range nativeUsage {
-			if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, &u); accountErr != nil {
-				return "", started, errors.Join(callErr, accountErr)
-			}
-		}
 		modelDetail := config.Provider + "/" + config.Model
 		if result.ServedModel != "" {
 			modelDetail += "→" + result.ServedModel
 		}
 		if u := result.Usage; callErr == nil && u != nil {
-			modelDetail += usageDetail(u)
+			modelDetail += fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
+			// Cache counts come from any provider that reports them; zero means not reported.
+			if u.CacheRead+u.CacheWrite > 0 {
+				modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
+			}
 		}
 		if callErr != nil {
 			modelDetail += " error: " + clipText(callErr.Error(), 512)
 		}
-		e.recordRunEvent(ctx, run, id, "model", modelDetail, responseStarted, runEventStatus(callErr))
+		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
 		if callErr != nil && provider.ContextOverflow(callErr) && !overflowRetried && e.Context != nil {
 			// The provider counted more than the estimate: compact once and send
 			// the request again in the same step.
@@ -722,10 +725,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				continue
 			}
 		}
+		answered := len(result.ToolCalls) == 0 && len(result.NativeRows) == 0
 		continueGoal := false
 		finalNote := ""
 		stepLimit := false
-		if len(result.ToolCalls) == 0 && !stopping {
+		if answered && !stopping {
 			var goalErr error
 			continueGoal, _, goalErr = e.GoalContinuation(ctx, id)
 			if goalErr != nil {
@@ -750,7 +754,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if next != nil && !stopping {
 			var steered bool
-			steered, err = next(ctx, run, len(result.ToolCalls) == 0 && !continueGoal)
+			steered, err = next(ctx, run, answered && !continueGoal)
 			if err != nil {
 				return "", started, err
 			}
@@ -778,7 +782,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if result.Text != "" {
 			lastText = result.Text
 		}
-		if len(result.ToolCalls) == 0 {
+		if answered {
 			if continueGoal {
 				textContinuations++
 				cue, cueErr := e.goalContinuationText(ctx, id, textContinuations)
@@ -834,7 +838,19 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return assistant.Text, started, nil
 		}
 		textContinuations = 0
-		batch := []store.Message{assistant}
+		var batch []store.Message
+		if len(result.ToolCalls) > 0 || assistant.Text != "" {
+			batch = append(batch, assistant)
+		}
+		nativeRows := make([]store.Message, len(result.NativeRows))
+		for i, m := range result.NativeRows {
+			nativeRows[i] = nativeToolRow(m, run)
+		}
+		if nativeRequested = len(nativeRows) > 0 && len(result.ToolCalls) == 0; nativeRequested {
+			batch = append(batch, nativeRows...)
+		} else {
+			batch = append(nativeRows, batch...) // a call and its result stay together
+		}
 		seen := map[string]bool{}
 		for _, call := range result.ToolCalls {
 			if seen[call.ID] {
@@ -1485,11 +1501,6 @@ func projectHistoryMedia(config Config, m store.Message) (store.Message, error) 
 	return m, err
 }
 
-func usageDetail(u *provider.Usage) string {
-	detail := fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
-	// Cache counts come from any provider that reports them; zero means not reported.
-	if u.CacheRead+u.CacheWrite > 0 {
-		detail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
-	}
-	return detail
+func nativeToolRow(m provider.Message, run string) store.Message {
+	return store.Message{Role: m.Role, Text: m.Text, Source: store.Source{Kind: "host", Event: "native-tool"}, RunID: run}
 }

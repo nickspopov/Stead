@@ -280,11 +280,9 @@ func (s *server) project(ctx context.Context, view store.ConversationView, origi
 	if c.Title == "" && len(view.ID) >= 8 {
 		c.Title = view.ID[:8]
 	}
-	if provider, model, thinking, err := s.Engine.ConversationModel(ctx, view.ID); err == nil {
-		c.Model = localapi.ModelSelection{Provider: provider, Model: model, Thinking: thinking}
-	}
-	if tools, err := s.Engine.NativeTools(ctx, view.ID); err == nil {
-		c.NativeTools = tools
+	if config, err := s.Engine.ConversationConfig(ctx, view.ID); err == nil {
+		c.Model = localapi.ModelSelection{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking}
+		c.NativeTools = config.NativeTools
 	}
 	if state, err := s.Engine.Store.Resident(ctx, view.ID); err == nil {
 		c.Writable = state.Mode == store.ResidentOn

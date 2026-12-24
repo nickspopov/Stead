@@ -21,6 +21,12 @@ func (e *Engine) ConversationModel(ctx context.Context, id string) (provider, mo
 	return config.Provider, config.Model, config.Thinking, nil
 }
 
+// ConversationConfig is what the next run of id will use, from one read: its
+// model and the native tools that go with it.
+func (e *Engine) ConversationConfig(ctx context.Context, id string) (Config, error) {
+	return e.modelConfig(ctx, id)
+}
+
 // SetConversationModel changes the selection read at the start of each run:
 // the sessions catalog for managed roots, otherwise the model/<id> state.
 // Model is a provider/model selector unless provider is given; an empty

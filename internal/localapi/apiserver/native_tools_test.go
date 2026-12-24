@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 	"testing"
@@ -78,5 +79,11 @@ func TestNativeToolsOfAConversation(t *testing.T) {
 	}
 	if _, err = d.client.SetNativeTools(ctx, "nobody", "missing", []string{}); apiCode(err) != localapi.CodeNotFound {
 		t.Fatalf("missing conversation: %v", err)
+	}
+
+	// A failed receipt leaves the list as it was, so a late retry of an old
+	// command cannot turn a tool on again.
+	if err = d.host.Engine.SetNativeTools(ctx, root, []string{"Read"}, map[string]json.RawMessage{"receipt": json.RawMessage("not json")}); err == nil || len(tools(root)) != 2 {
+		t.Fatalf("list %q without its receipt, %v", tools(root), err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/nickspopov/stead/internal/provider"
@@ -15,28 +16,17 @@ import (
 // release reads the catalog of conversations strictly.
 const nativeToolsKey = "native-tools/"
 
-// NativeTools returns the tools of the claude CLI that the next run of id may
-// use beside python_repl: none while its model is on another provider, where
-// the stored list waits without effect.
-func (e *Engine) NativeTools(ctx context.Context, id string) ([]string, error) {
-	config, err := e.modelConfig(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return config.NativeTools, nil
-}
-
 // SetNativeTools replaces the list from the next run on; a run in progress
-// keeps its tools.
-func (e *Engine) SetNativeTools(ctx context.Context, id string, names []string) error {
+// keeps its tools. The states, such as a receipt, commit with it.
+func (e *Engine) SetNativeTools(ctx context.Context, id string, names []string, with map[string]json.RawMessage) error {
 	config, err := e.modelConfig(ctx, id)
 	if err != nil {
 		return err
 	}
-	return e.putNativeTools(ctx, id, config, names)
+	return e.putNativeTools(ctx, id, config, names, with)
 }
 
-func (e *Engine) putNativeTools(ctx context.Context, id string, config Config, names []string) error {
+func (e *Engine) putNativeTools(ctx context.Context, id string, config Config, names []string, with map[string]json.RawMessage) error {
 	if err := checkNativeTools(config, names); err != nil {
 		return err
 	}
@@ -50,7 +40,11 @@ func (e *Engine) putNativeTools(ctx context.Context, id string, config Config, n
 	if err != nil {
 		return err
 	}
-	return e.Store.PutState(ctx, nativeToolsKey+id, data)
+	states := map[string]json.RawMessage{nativeToolsKey + id: data}
+	maps.Copy(states, with)
+	// It refuses a conversation that was deleted meanwhile.
+	_, err = e.Store.AppendBatchStates(ctx, id, nil, states)
+	return err
 }
 
 // ErrNativeTools is a list that a conversation cannot have.

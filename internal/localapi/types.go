@@ -532,6 +532,8 @@ type NativeTool struct {
 	Name string `json:"name"`
 	// SignIn: the owner has to sign in to the connector before it works.
 	SignIn bool `json:"sign_in,omitempty"`
+	// Unavailable: the connector does not connect for another reason.
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 // Receipt is the reply to POST /v1/commands (202 accepted or 200 settled) and

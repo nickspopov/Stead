@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,20 +10,20 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // NativeTools are tools of the claude CLI that it runs itself beside
-// python_repl. One Complete then spans several model responses: only a
-// python_repl call or the final answer ends it.
+// python_repl. A response that calls one ends the step, like a python_repl
+// call: Result.NativeRows has the calls, the CLI's permission question stays
+// open, and only the next Complete of the same run allows them.
 type NativeTools struct {
 	// Names are the CLI's own: a built-in tool ("Artifact", "WebSearch") or a
 	// connector of the owner's account ("claude.ai Gmail").
 	Names []string
-	// Record appends a row to the conversation's history: the model's text
-	// before native calls, and one row before and one after each call.
+	// Record appends a row to the conversation's history while a call runs:
+	// one before it is allowed and one with its outcome.
 	Record func(Message) error
-	// Used reports the usage of a response that made only native calls.
-	Used func(Usage)
 }
 
 const connectorPrefix = "claude.ai "
@@ -33,12 +34,18 @@ var builtinTool = regexp.MustCompile(`^[A-Z][A-Za-z]*$`)
 // is known only when it runs.
 func ValidateNativeTools(names []string) error {
 	for _, name := range names {
-		if len(name) > 200 || !builtinTool.MatchString(name) && (!strings.HasPrefix(name, connectorPrefix) || strings.TrimSpace(name) != name) {
+		if slices.Contains(agentTools, name) {
+			return fmt.Errorf("%q starts agents inside the claude CLI, whose calls Stead cannot hold or record; use agents.spawn", name)
+		}
+		if len(name) > 200 || strings.ContainsFunc(name, unicode.IsControl) || !builtinTool.MatchString(name) && (!strings.HasPrefix(name, connectorPrefix) || strings.TrimSpace(name) != name) {
 			return fmt.Errorf("%q is neither a claude CLI tool such as \"Artifact\" nor a connector such as \"claude.ai Gmail\"", name)
 		}
 	}
 	return nil
 }
+
+// agentTools run agents of the CLI's own.
+var agentTools = []string{"Task", "Agent", "Workflow"}
 
 func splitNativeTools(names []string) (builtins, connectors []string) {
 	for _, name := range names {
@@ -93,7 +100,7 @@ func nativeArgs(names []string) (tools string, args, env []string) {
 }
 
 // nativeHooks make the CLI ask Stead before every tool call, also those that
-// need no permission. A call held behind python_repl waits as long as that runs.
+// need no permission. The question can stay open as long as python_repl runs.
 func nativeHooks() map[string]any {
 	return map[string]any{"PreToolUse": []any{map[string]any{"matcher": nil, "hookCallbackIds": []string{"PreToolUse"}, "timeout": 86400}}}
 }
@@ -102,16 +109,63 @@ func nativeHooks() map[string]any {
 // session has them whole.
 const nativeRowBytes = 8000
 
-func nativeRow(state, call, tool, key string, value json.RawMessage) Message {
-	var shown any = value
-	if len(value) == 0 {
-		shown = nil
-	} else if len(value) > nativeRowBytes {
-		shown = strings.ToValidUTF8(string(value[:nativeRowBytes]), "") + fmt.Sprintf("... [%d bytes cut]", len(value)-nativeRowBytes)
+// The states of a call in history. Each line is true alone, so a call that a
+// Stop or a crash cut off needs no repair.
+const (
+	nativeRequested = `requested (it has NOT run; it runs only after an "allowed" line for this call)`
+	nativeRefused   = "refused (it did NOT run)"
+	nativeAllowed   = `allowed (without a "finished" or "failed" line for this call its outcome is UNKNOWN: check before repeating it)`
+	nativeFinished  = "finished"
+	nativeFailed    = "failed"
+
+	nativeMixed = "it was in one response with python_repl. Call it again in a response without python_repl if you still need it."
+)
+
+func nativeRow(state string, call *nativeCall, key string, value json.RawMessage) Message {
+	fields := map[string]any{"call": call.id, "tool": call.tool}
+	if len(value) > nativeRowBytes {
+		fields[key] = strings.ToValidUTF8(string(value[:nativeRowBytes]), "") + fmt.Sprintf("... [%d bytes cut]", len(value)-nativeRowBytes)
+	} else if len(value) > 0 {
+		fields[key] = value
+	}
+	if call.refused != "" {
+		fields["reason"] = call.refused
 	}
 	// One JSON line: nothing in a result can open a line of its own.
-	data, _ := json.Marshal(map[string]any{"call": call, "tool": tool, key: shown})
+	data, _ := json.Marshal(fields)
 	return Message{Role: "user", Text: "[host context] native tool " + state + ": " + string(data)}
+}
+
+// nativeCall is a call of a native tool in a model response.
+type nativeCall struct {
+	id, tool string
+	input    json.RawMessage
+	refused  string // why it must not run
+	allowed  bool
+	// The CLI refuses an invalid call by itself, without a hook, and tells the
+	// model at once.
+	state  string
+	result json.RawMessage
+}
+
+// nativeRows are the rows of the response's native calls: requested, or
+// refused when they must not run. The next step answers the CLI.
+func (s *claudeSession) nativeRows() []Message {
+	var rows []Message
+	for _, call := range s.natives {
+		if call.refused = s.native.refuses(call.tool, call.input); call.refused == "" && len(s.calls) > 0 {
+			call.refused = nativeMixed
+		}
+		state := nativeRequested
+		if call.refused != "" {
+			state = nativeRefused
+		}
+		rows = append(rows, nativeRow(state, call, "input", call.input))
+		if call.state != "" {
+			rows = append(rows, nativeRow(call.state, call, "result", call.result))
+		}
+	}
+	return rows
 }
 
 func (s *claudeSession) record(m Message) error {
@@ -122,65 +176,64 @@ func (s *claudeSession) record(m Message) error {
 	return nil
 }
 
-// flush records the text the response has so far, ahead of its native calls.
-func (s *claudeSession) flush() error {
-	text := blocksText(s.blocks)
-	s.blocks = nil
-	if text == "" {
-		return nil
+func nativeCallByID(calls []*nativeCall, id string) *nativeCall {
+	if i := slices.IndexFunc(calls, func(call *nativeCall) bool { return call.id == id }); i >= 0 {
+		return calls[i]
 	}
-	return s.record(Message{Role: "assistant", Text: text})
+	return nil
 }
 
-// nativeResponse ends a response that made only native calls; the CLI
-// continues with the next one.
-func (s *claudeSession) nativeResponse() error {
-	if u := s.usage.result(); u != nil {
-		s.native.Used(*u)
-	}
-	s.messageID, s.stopReason, s.usage = "", "", nil
-	return s.flush()
-}
-
-// hook answers a tool hook. A call is recorded before it may run, so an
-// interrupted one stays visible.
+// hook answers the CLI's question before a tool call. A call of the current
+// response stays unanswered until the next step; one of the last response is
+// allowed now, after that is in the history.
 func (s *claudeSession) hook(ev claudeEvent) error {
 	var req struct {
 		Input struct {
-			Event     string          `json:"hook_event_name"`
-			Tool      string          `json:"tool_name"`
-			ToolUseID string          `json:"tool_use_id"`
-			Input     json.RawMessage `json:"tool_input"`
+			Event     string `json:"hook_event_name"`
+			Tool      string `json:"tool_name"`
+			ToolUseID string `json:"tool_use_id"`
+			AgentID   string `json:"agent_id"`
 		} `json:"input"`
 	}
-	if s.native == nil || json.Unmarshal(ev.Request, &req) != nil {
+	if s.native == nil || json.Unmarshal(ev.Request, &req) != nil || req.Input.Event != "PreToolUse" {
 		return errors.New("provider failed (claude_cli_protocol): malformed hook request")
 	}
 	in := req.Input
-	if in.Tool == claudeToolName {
-		return s.reply(ev.RequestID, map[string]any{})
+	if in.Tool == claudeToolName && in.AgentID == "" {
+		return s.reply(ev.RequestID, map[string]any{}) // can_use_tool follows
 	}
-	switch in.Event {
-	case "PreToolUse":
-		reason := s.native.refuses(in.Tool, in.Input)
-		state, decision := "started (without a finished or failed line its outcome is unknown: check before repeating it)", "allow"
-		if reason != "" {
-			state, decision = "refused", "deny"
-		}
-		if err := s.record(nativeRow(state, in.ToolUseID, in.Tool, "input", in.Input)); err != nil {
-			return err
-		}
-		if reason == "" {
-			s.running[in.ToolUseID] = in.Tool
-		}
-		return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": in.Event, "permissionDecision": decision, "permissionDecisionReason": reason}})
+	if nativeCallByID(s.natives, in.ToolUseID) != nil {
+		s.hooks = append(s.hooks, ev)
+		return nil
 	}
-	return errors.New("provider failed (claude_cli_protocol): unexpected hook " + in.Event)
+	call := nativeCallByID(s.open, in.ToolUseID)
+	switch {
+	case call == nil:
+		// Not a call of the model, so nobody would ever allow it.
+		return s.decide(ev, "deny", "Stead: this call did not run. Only calls of the conversation's own model can.")
+	case call.refused != "":
+		return s.decide(ev, "deny", "Stead: this call did not run: "+call.refused)
+	}
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.record(nativeRow(nativeAllowed, call, "", nil)); err != nil {
+		return err
+	}
+	call.allowed = true
+	return s.decide(ev, "allow", "")
 }
 
-// nativeResults records the outcome of the native calls answered by a user event of
-// the CLI. The tool result is what the model sees; a call can fail after its
-// hook without any other sign.
+func (s *claudeSession) decide(ev claudeEvent, decision, reason string) error {
+	output := map[string]string{"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}
+	if s.note != "" {
+		output["additionalContext"], s.note = s.note, ""
+	}
+	return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": output})
+}
+
+// nativeResults takes the outcome of native calls from a user event of the CLI,
+// which has what the model sees.
 func (s *claudeSession) nativeResults(ev claudeEvent) error {
 	var message struct {
 		Content json.RawMessage `json:"content"`
@@ -196,18 +249,21 @@ func (s *claudeSession) nativeResults(ev claudeEvent) error {
 		return nil
 	}
 	for _, block := range blocks {
-		tool, ok := s.running[block.ToolUseID]
-		if block.Type != "tool_result" || !ok {
+		state := nativeFinished
+		if block.IsError {
+			state = nativeFailed
+		}
+		if block.Type != "tool_result" {
 			continue
 		}
-		state := "finished"
-		if block.IsError {
-			state = "failed"
+		if call := nativeCallByID(s.natives, block.ToolUseID); call != nil {
+			call.state, call.result = state, resultText(block.Content)
+		} else if call := nativeCallByID(s.open, block.ToolUseID); call != nil && call.refused == "" && call.state == "" {
+			call.state = state
+			if err := s.record(nativeRow(state, call, "result", resultText(block.Content))); err != nil {
+				return err
+			}
 		}
-		if err := s.record(nativeRow(state, block.ToolUseID, tool, "result", resultText(block.Content))); err != nil {
-			return err
-		}
-		delete(s.running, block.ToolUseID)
 	}
 	return nil
 }
@@ -241,7 +297,7 @@ func (n *NativeTools) hasTools(offered []string) error {
 	builtins, _ := splitNativeTools(n.Names)
 	for _, name := range builtins {
 		if !slices.Contains(offered, name) {
-			return fmt.Errorf("provider failed (native_tool_unavailable): the claude CLI offers no tool %q in this account and version", name)
+			return fmt.Errorf("%w: the claude CLI offers no tool %q in this account and version", errNativeUnavailable, name)
 		}
 	}
 	return nil
@@ -327,16 +383,31 @@ func (s *claudeSession) servers() ([]claudeServer, error) {
 
 const connectorTimeout = 60 * time.Second
 
+// errNativeUnavailable is not a sign of a session that cannot be resumed.
+var errNativeUnavailable = errors.New("provider failed (native_tool_unavailable)")
+
+func connectorContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, connectorTimeout)
+}
+
+// connectorFailure names the wait that ran out.
+func connectorFailure(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: the claude CLI did not answer about its tools and connectors within %v", errNativeUnavailable, connectorTimeout)
+	}
+	return err
+}
+
 // discover runs fn on a short-lived CLI that makes no model request.
 func (c *ClaudeCLI) discover(ctx context.Context, kind string, fn func(*claudeSession) error) error {
-	ctx, cancel := context.WithTimeout(ctx, connectorTimeout)
+	ctx, cancel := connectorContext(ctx)
 	defer cancel()
 	p, err := c.start(claudeConfig{model: claudeCLIModels[0].ID, discover: kind}, "", "", false)
 	if err != nil {
 		return err
 	}
 	defer p.reap()
-	return fn(&claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines})
+	return connectorFailure(ctx, fn(&claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines}))
 }
 
 // accountServers returns the connectors of the owner's account once done
@@ -389,7 +460,7 @@ func (c *ClaudeCLI) connectorConfigs(ctx context.Context, names []string) (map[s
 	}
 	for _, name := range names {
 		if found[name] == nil {
-			return nil, fmt.Errorf("provider failed (native_tool_unavailable): the claude CLI knows no connector %q", name)
+			return nil, fmt.Errorf("%w: the claude CLI knows no connector %q", errNativeUnavailable, name)
 		}
 	}
 	return found, nil
@@ -398,8 +469,9 @@ func (c *ClaudeCLI) connectorConfigs(ctx context.Context, names []string) (map[s
 // NativeConnector is a connector of the owner's claude.ai account.
 type NativeConnector struct {
 	Name string
-	// SignIn is set while the owner has to sign in to the connector.
-	SignIn bool
+	// SignIn is set while the owner has to sign in to the connector,
+	// Unavailable when it does not connect for another reason.
+	SignIn, Unavailable bool
 }
 
 const (
@@ -419,7 +491,7 @@ func (c *ClaudeCLI) OfferedTools(ctx context.Context) ([]string, error) {
 		if _, err := s.await(); err != nil {
 			return err
 		}
-		names = slices.DeleteFunc(s.offered, func(name string) bool { return !builtinTool.MatchString(name) })
+		names = slices.DeleteFunc(s.offered, func(name string) bool { return ValidateNativeTools([]string{name}) != nil })
 		if len(names) == 0 {
 			return errors.New("provider failed (claude_cli_protocol): claude CLI listed no tools")
 		}
@@ -446,8 +518,11 @@ func (c *ClaudeCLI) OfferedConnectors(ctx context.Context) ([]NativeConnector, e
 			return err
 		}
 		for _, server := range servers {
-			connected := slices.ContainsFunc(all, func(now claudeServer) bool { return now.Name == server.Name && now.Status == "connected" })
-			list = append(list, NativeConnector{Name: server.Name, SignIn: !connected})
+			status := ""
+			if i := slices.IndexFunc(all, func(now claudeServer) bool { return now.Name == server.Name }); i >= 0 {
+				status = all[i].Status
+			}
+			list = append(list, NativeConnector{Name: server.Name, SignIn: status == "needs-auth", Unavailable: status != "needs-auth" && status != "connected"})
 		}
 		return nil
 	})
@@ -475,10 +550,14 @@ func (s *claudeSession) connect(connectors map[string]any) error {
 		return nil
 	}
 	run := s.ctx
-	ctx, cancel := context.WithTimeout(run, connectorTimeout)
+	ctx, cancel := connectorContext(run)
 	defer cancel()
 	s.ctx = ctx
 	defer func() { s.ctx = run }()
+	return connectorFailure(ctx, s.addConnectors(connectors))
+}
+
+func (s *claudeSession) addConnectors(connectors map[string]any) error {
 	servers := map[string]any{"stead": map[string]string{"type": "sdk", "name": "stead"}}
 	for name, config := range connectors {
 		servers[name] = config
@@ -505,7 +584,45 @@ func (s *claudeSession) connect(connectors map[string]any) error {
 		return err
 	}
 	if name := missing(status); name != "" {
-		return fmt.Errorf("provider failed (native_tool_unavailable): connector %q is not connected; the owner signs in to it on claude.ai or with /mcp in claude", name)
+		return fmt.Errorf("%w: connector %q is not connected; the owner signs in to it on claude.ai or with /mcp in claude", errNativeUnavailable, name)
 	}
 	return nil
+}
+
+// waits reports a process with calls of its last response that the next step
+// answers.
+func (p *claudeProc) waits() bool { return len(p.pending) > 0 || len(p.natives) > 0 }
+
+// asked reports a history that is exactly what the process has seen: nothing
+// came between the native calls it waits with and this step. Only the newest
+// row may have grown by a host note, which goes with the first answer.
+func (p *claudeProc) asked(history []claudeMessage) (note string, ok bool) {
+	last := len(p.seen) - 1
+	if len(history) != len(p.seen) {
+		return "", false
+	}
+	for i, m := range history[:last] {
+		if encoded, _ := json.Marshal(m); !bytes.Equal(encoded, p.seen[i]) {
+			return "", false
+		}
+	}
+	var seen struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	m := history[last]
+	if json.Unmarshal(p.seen[last], &seen) != nil || len(seen.Content) == 0 || len(m.Content) != len(seen.Content) {
+		return "", false
+	}
+	at := len(m.Content) - 1
+	block, isText := m.Content[at].(map[string]string)
+	if !isText {
+		return "", false
+	}
+	text := seen.Content[at].Text
+	note, ok = strings.CutPrefix(block["text"], text)
+	m.Content = append(slices.Clone(m.Content[:at]), map[string]string{"type": "text", "text": text})
+	encoded, _ := json.Marshal(m)
+	return strings.TrimSpace(note), ok && bytes.Equal(encoded, p.seen[last])
 }

@@ -128,7 +128,7 @@ func (s *server) nativeConnectors(w http.ResponseWriter, r *http.Request) error 
 	}
 	list := localapi.NativeToolList{Tools: []localapi.NativeTool{}}
 	for _, c := range connectors {
-		list.Tools = append(list.Tools, localapi.NativeTool{Name: c.Name, SignIn: c.SignIn})
+		list.Tools = append(list.Tools, localapi.NativeTool{Name: c.Name, SignIn: c.SignIn, Unavailable: c.Unavailable})
 	}
 	return writeJSON(w, http.StatusOK, list)
 }
