@@ -68,7 +68,7 @@ An agent keeps at most 24 kernels (`maxKernels` in `config.json`); when all plac
 
 ## Skills and MCP
 
-Put skill folders in the home's `skills/` (or list more directories in `skillPaths`). Configure MCP servers in `mcp.json`; `stead mcp validate` checks it and `stead mcp login --server ID` handles OAuth. The MCP tab of the Agent window turns servers and tools on and off; it writes `disabled`, `enabledTools` and `disabledTools` there. A tool in neither of the two lists, when both are present, is off.
+Put skill folders in the home's `skills/` (or list more directories in `skillPaths`). Configure MCP servers in `mcp.json`; `stead mcp validate` checks it and `stead mcp login --server ID` handles OAuth. The MCP tab of the Agent window turns servers and tools on and off; it writes `disabled`, `enabledTools` and `disabledTools` there. `disabledTools` wins; with an `enabledTools` list, only the tools in it are on (`"*"` means all).
 
 ## Video and audio in the Python REPL
 

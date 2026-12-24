@@ -230,6 +230,7 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   known.oldest = ++known.last;
   known.looks[target.connection] = (known.looks[target.connection] ?? 0) + 1;
   delete known.asked[target.connection];
+  known.due.delete(target.connection);
   const looked = known.looked.peek()[target.connection];
   if (looked) {
     known.looked.value = { ...known.looked.peek(), [target.connection]: { ...looked, of: "" } }; // also after a refusal: its tools may be others now
@@ -239,13 +240,16 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   }
   const sent = known.change.peek();
   // The change ends with this read. Its server's tools stay locked until they are looked at; no other server holds it.
+  const before = known.connections.peek();
   await readMCP(store);
   if (!left && known.change.peek() === sent) {
     known.change.value = null;
   }
-  // It does not wait behind servers that do not answer, whichever read has shown it.
-  const c = known.connections.peek()?.find((x) => x.id === target.connection);
-  if (c && c.status !== "disabled" && known.looked.peek()[c.id]?.of !== c.revision && known.asked[c.id] !== c.revision) {
+  // It does not wait behind servers that do not answer, whichever read has shown it. Without
+  // a newer list its row may describe another server than the one that would answer.
+  const now = known.connections.peek();
+  const c = now?.find((x) => x.id === target.connection);
+  if (now !== before && c && c.status !== "disabled" && known.looked.peek()[c.id]?.of !== c.revision && known.asked[c.id] !== c.revision) {
     await lookAt(store, c);
   }
 }

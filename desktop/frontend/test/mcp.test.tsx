@@ -259,13 +259,28 @@ test("a repeated change that was done after all is not reported as refused", asy
   // Done, but neither its answer nor the reads after it arrive.
   change.mockImplementationOnce(async (_p, c) => (apply(c), Promise.reject(lost)));
   connections.mockRejectedValueOnce(lost);
-  tools.mockRejectedValueOnce(lost);
   await click(sw("All of b"));
   expect(alert()).toContain("Not known");
   await click(button("Try again"));
   expect(change).toHaveBeenCalledTimes(2);
   expect(state("All of b")).toBe("false");
   expect(root.querySelector("[role=alert]")).toBeNull();
+});
+
+test("without a new list of servers the tools of the changed one stay locked", async () => {
+  await show();
+  await open("apps");
+  // Configured anew by hand under the same id, and the list cannot be read after the refusal.
+  writes.apps = 7;
+  servers.apps.tools = [tool("plain", { on: false })];
+  connections.mockRejectedValueOnce(lost);
+  await click(sw("plain"));
+  expect(alert()).toContain("Not done");
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("true");
+  await click(sw("plain"));
+  expect(change).toHaveBeenCalledTimes(1);
+  await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh MCP connections"]')!);
+  expect([state("plain"), sw("plain").getAttribute("aria-disabled")]).toEqual(["false", "false"]);
 });
 
 test("a refused repeat does not say that the first request was not done", async () => {

@@ -4,7 +4,7 @@
 
 ### Changes by default
 
-- A change of a server's tools, of `disabled` or of its name in `mcp.json`, by hand or with the new switches, no longer cuts off a call that is running there: it ends normally, and the next one is refused. A server that is turned off closes after its call. A change of the connection itself, such as its URL or command, still ends a stdio server at once; a call that waits is refused instead of going to the new one.
+- A change of a server's tools, of `disabled` or of its name in `mcp.json`, by hand or with the new switches, no longer cuts off a call that is running there: it ends normally. Calls that have not begun are refused while their tool or server is off. A server that is turned off closes after its call. A change of the connection itself, such as its URL or command, still ends a stdio server when Stead next reads the file; a call that waits is refused instead of going to the new one.
 - A tool whose name contains a value from the server's credential is not listed.
 - `GET mcp/connections` of the local API says what is known and no longer contacts every server in turn, so a server may be `pending` there until its tools are read. `mcp.list_connections` of the agent verifies as before.
 
