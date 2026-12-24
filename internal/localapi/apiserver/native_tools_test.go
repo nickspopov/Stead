@@ -87,3 +87,45 @@ func TestNativeToolsOfAConversation(t *testing.T) {
 		t.Fatalf("list %q without its receipt, %v", tools(root), err)
 	}
 }
+
+// The list travels with the creation: it is there before any message can be
+// accepted, or the conversation is not created at all.
+func TestConversationIsCreatedWithNativeTools(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	payload := localapi.CreateConversationPayload{Name: "designer", Provider: "claude-cli", Model: "opus", NativeTools: []string{"Artifact", "claude.ai Notes"}}
+	created, err := d.client.CreateConversation(ctx, "create", payload)
+	if err != nil || created.Status != localapi.ReceiptSettled {
+		t.Fatalf("create = %+v, %v", created, err)
+	}
+	config, err := d.host.Engine.ConversationConfig(ctx, created.ConversationID)
+	if err != nil || !slices.Equal(config.NativeTools, payload.NativeTools) {
+		t.Fatalf("first run would have %q, %v", config.NativeTools, err)
+	}
+	if again, err := d.client.CreateConversation(ctx, "create", payload); err != nil || !again.Duplicate || again.ConversationID != created.ConversationID {
+		t.Fatalf("repeat = %+v, %v", again, err)
+	}
+	other := payload
+	other.NativeTools = []string{"Artifact"}
+	if _, err = d.client.CreateConversation(ctx, "create", other); apiCode(err) != localapi.CodeConflict {
+		t.Fatalf("same request with another list: %v", err)
+	}
+	for request, refused := range map[string]localapi.CreateConversationPayload{
+		"on-api":     {Name: "on an API model", Provider: "codex", Model: "gpt-5.5", NativeTools: []string{"Artifact"}},
+		"by-default": {Name: "on the default", NativeTools: []string{"Artifact"}},
+		"bad-name":   {Name: "bad name", Provider: "claude-cli", Model: "opus", NativeTools: []string{"Task"}},
+	} {
+		if _, err = d.client.CreateConversation(ctx, request, refused); apiCode(err) != localapi.CodeInvalidRequest {
+			t.Errorf("%s: %v", request, err)
+		}
+	}
+	list, err := d.client.Conversations(ctx, "", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list.Conversations {
+		if c.ID != created.ConversationID && c.Name != "" {
+			t.Errorf("a refused creation left %q", c.Name)
+		}
+	}
+}

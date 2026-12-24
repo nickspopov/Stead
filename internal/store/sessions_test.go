@@ -17,7 +17,7 @@ func TestConversationCatalogCreationIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openTestStore(t)
 	catalog := json.RawMessage(`{"sessions":["provided-id"]}`)
-	if err := s.CreateConversationWithState(ctx, "provided-id", catalogKey, catalog, false); err != nil {
+	if err := s.CreateConversationWithState(ctx, "provided-id", catalogKey, catalog, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := s.ListConversations(ctx)
@@ -28,7 +28,7 @@ func TestConversationCatalogCreationIsAtomic(t *testing.T) {
 	if err != nil || string(raw) != string(catalog) {
 		t.Fatalf("catalog %s %v", raw, err)
 	}
-	if err = s.CreateConversationWithState(ctx, "provided-id", catalogKey, json.RawMessage(`"wrong"`), false); err == nil {
+	if err = s.CreateConversationWithState(ctx, "provided-id", catalogKey, json.RawMessage(`"wrong"`), false, nil); err == nil {
 		t.Fatal("duplicate create accepted")
 	}
 	raw, _ = s.GetState(ctx, catalogKey)
@@ -36,7 +36,7 @@ func TestConversationCatalogCreationIsAtomic(t *testing.T) {
 		t.Fatal("failed duplicate changed catalog")
 	}
 	execTestSQL(t, s, `CREATE TRIGGER reject_catalog BEFORE UPDATE ON state WHEN NEW.key='sessions/v1/catalog' BEGIN SELECT RAISE(ABORT,'fixture catalog rejected'); END;`)
-	if err = s.CreateConversationWithState(ctx, "rolled-back", catalogKey, json.RawMessage(`"rejected"`), false); err == nil {
+	if err = s.CreateConversationWithState(ctx, "rolled-back", catalogKey, json.RawMessage(`"rejected"`), false, nil); err == nil {
 		t.Fatal("trigger failure not reported")
 	}
 	ids, _ = s.ListConversations(ctx)
@@ -49,7 +49,7 @@ func TestConversationCatalogCreationIsAtomic(t *testing.T) {
 	}{
 		{"", "key", json.RawMessage(`{}`)}, {"id", "", json.RawMessage(`{}`)}, {"id", "key", json.RawMessage(`bad`)},
 	} {
-		if err = s.CreateConversationWithState(ctx, args.id, args.key, args.value, false); err == nil {
+		if err = s.CreateConversationWithState(ctx, args.id, args.key, args.value, false, nil); err == nil {
 			t.Fatal("invalid create accepted")
 		}
 	}

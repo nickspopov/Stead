@@ -36,7 +36,7 @@ func TestConversationBackgroundPersistenceAndMigration(t *testing.T) {
 		t.Fatalf("legacy-1 background = %v, %v; want false, nil", bg, err)
 	}
 
-	if err := s.CreateConversationWithState(ctx, "bg-1", "sessions/v1/catalog", json.RawMessage(`{"schema":1,"sessions":[]}`), true); err != nil {
+	if err := s.CreateConversationWithState(ctx, "bg-1", "sessions/v1/catalog", json.RawMessage(`{"schema":1,"sessions":[]}`), true, nil); err != nil {
 		t.Fatalf("CreateConversationWithState: %v", err)
 	}
 	if err := s.SetConversationBackground(ctx, "legacy-1", true); err != nil {

@@ -55,7 +55,7 @@ var residentProviders = map[string]bool{"anthropic": true, "openai-codex": true}
 type Store interface {
 	GetState(context.Context, string) (json.RawMessage, error)
 	PutState(context.Context, string, json.RawMessage) error
-	CreateConversationWithState(context.Context, string, string, json.RawMessage, bool) error
+	CreateConversationWithState(context.Context, string, string, json.RawMessage, bool, map[string]json.RawMessage) error
 	ConversationBackground(context.Context, string) (bool, error)
 	BackgroundConversations(context.Context) (map[string]bool, error)
 	DeleteConversationWithState(context.Context, string, string, json.RawMessage) error
@@ -84,6 +84,9 @@ type CreateOptions struct {
 	Thinking   string `json:"thinking,omitempty"`
 	CWD        string `json:"cwd,omitempty"`
 	Background bool   `json:"background,omitempty"`
+	// States, when set, returns further states that a new root (not a
+	// Resident) starts with, or why the selection cannot have them.
+	States func(id string, selection Selection) (map[string]json.RawMessage, error) `json:"-"`
 }
 
 type Session struct {
@@ -369,6 +372,12 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	} else if !validID(id) {
 		return Session{}, errors.New("sessions: invalid session ID")
 	}
+	var more map[string]json.RawMessage
+	if options.States != nil {
+		if more, err = options.States(id, selection); err != nil {
+			return Session{}, err
+		}
+	}
 	now := time.Now().UTC()
 	item := Session{CreatorID: options.CreatorID, ID: id, Name: options.Name, Provider: selection.Provider,
 		Model: selection.Model, Thinking: selection.Thinking, CWD: cwd, Status: "active", CreatedAt: now, UpdatedAt: now}
@@ -403,7 +412,7 @@ func (s *Service) create(ctx context.Context, options CreateOptions, resident *s
 	if resident != nil {
 		err = s.config.Store.CreateResidentWithState(ctx, item.ID, CatalogKey, raw, *resident)
 	} else {
-		err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw, options.Background)
+		err = s.config.Store.CreateConversationWithState(ctx, item.ID, CatalogKey, raw, options.Background, more)
 	}
 	if err != nil {
 		return Session{}, err

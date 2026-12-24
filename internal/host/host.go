@@ -473,6 +473,9 @@ func (h *Host) QueueCounts(ctx context.Context, conversation string) (pending, s
 type CreateRequest struct {
 	RequestID, Name, CWD, Provider, Model, Thinking string
 	Background                                      bool
+	// NativeTools is the list the conversation is created with, so that its
+	// first run already has it (see SetNativeTools).
+	NativeTools []string
 }
 
 // CreateLocalConversation creates an owner-created managed root (no CreatorID)
@@ -519,7 +522,13 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 			return Receipt{}, err
 		}
 	}
-	_, err = h.Engine.Sessions.Create(durable, sessions.CreateOptions{ID: r.ConversationID, Name: r.Name, CWD: cwd, Provider: req.Provider, Model: req.Model, Thinking: req.Thinking, Background: req.Background})
+	options := sessions.CreateOptions{ID: r.ConversationID, Name: r.Name, CWD: cwd, Provider: req.Provider, Model: req.Model, Thinking: req.Thinking, Background: req.Background}
+	if len(req.NativeTools) > 0 {
+		options.States = func(id string, s sessions.Selection) (map[string]json.RawMessage, error) {
+			return engine.NativeToolsState(id, s.Provider, s.Model, req.NativeTools)
+		}
+	}
+	_, err = h.Engine.Sessions.Create(durable, options)
 	if err != nil {
 		// Whether the catalog committed is decided only by reading it back.
 		if _, getErr := h.Engine.Sessions.Get(durable, r.ConversationID); getErr == nil {
@@ -529,6 +538,8 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 		}
 		if errors.Is(err, sessions.ErrNameTaken) {
 			err = fmt.Errorf("%w: %v", ErrConflict, err)
+		} else if errors.Is(err, engine.ErrNativeTools) {
+			err = fmt.Errorf("%w: %v", ErrInvalid, err)
 		} else {
 			err = invalidModel(err)
 		}
@@ -538,10 +549,14 @@ func (h *Host) CreateLocalConversation(ctx context.Context, req CreateRequest) (
 }
 
 func createDigest(req CreateRequest) string {
+	fields := []string{CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking}
 	if req.Background {
-		return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking, "background")
+		fields = append(fields, "background")
 	}
-	return digest(CommandCreate, req.Name, req.CWD, req.Provider, req.Model, req.Thinking)
+	if len(req.NativeTools) > 0 {
+		fields = append(append(fields, "native_tools"), req.NativeTools...)
+	}
+	return digest(fields...)
 }
 
 // settleCreate publishes the outcome. A failed receipt write leaves the

@@ -652,7 +652,7 @@ func TestCreateConversationOpensComposer(t *testing.T) {
 		t.Fatalf("model picker not shown:\n%s", screen(m))
 	}
 	press(m, "enter") // keep the home default model
-	if len(f.creates) != 1 || f.creates[0] != (localapi.CreateConversationPayload{Name: "Plans 🗒"}) {
+	if len(f.creates) != 1 || !reflect.DeepEqual(f.creates[0], localapi.CreateConversationPayload{Name: "Plans 🗒"}) {
 		t.Fatalf("creates = %+v", f.creates)
 	}
 	if m.open != "new00000000000000000000000000001" || m.focus != paneComposer {
@@ -676,7 +676,7 @@ func TestCreateConversationWithWorkingDirectoryAndModel(t *testing.T) {
 	}
 	press(m, "down", "down", "down", "down", "enter") // home default, low, medium, high, xhigh
 	want := localapi.CreateConversationPayload{Name: "stead dev", CWD: "/home/owner/projects/stead", Provider: "claude-cli", Model: "sonnet", Thinking: "xhigh"}
-	if len(f.creates) != 1 || f.creates[0] != want {
+	if len(f.creates) != 1 || !reflect.DeepEqual(f.creates[0], want) {
 		t.Fatalf("creates = %+v", f.creates)
 	}
 	press(m, "esc", "n")

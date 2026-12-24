@@ -449,6 +449,9 @@ type CreateConversationPayload struct {
 	Model      string `json:"model,omitempty"`
 	Thinking   string `json:"thinking,omitempty"`
 	Background bool   `json:"background,omitempty"`
+	// NativeTools is the list of native_tools.set, for the first run on
+	// (capability native_tools.set).
+	NativeTools []string `json:"native_tools,omitempty"`
 }
 
 // InputPayload is input.submit. Mode follow_up queues a new turn (tasks

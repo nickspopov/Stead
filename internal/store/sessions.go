@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 )
@@ -27,10 +28,15 @@ func validConversationState(id, key string, value json.RawMessage) error {
 
 // CreateConversationWithState publishes a caller-supplied conversation ID and
 // its first state atomically: the catalog entry of a managed root, which stays
-// its authority, or the model settings of a subagent. It writes no other state.
-func (s *Store) CreateConversationWithState(ctx context.Context, id, key string, value json.RawMessage, background bool) error {
-	if err := validConversationState(id, key, value); err != nil {
-		return err
+// its authority, or the model settings of a subagent. more are further states
+// of the conversation; it writes no others.
+func (s *Store) CreateConversationWithState(ctx context.Context, id, key string, value json.RawMessage, background bool, more map[string]json.RawMessage) error {
+	states := map[string]json.RawMessage{key: value}
+	maps.Copy(states, more)
+	for key, value := range states {
+		if err := validConversationState(id, key, value); err != nil {
+			return err
+		}
 	}
 	var bgSince any
 	if background {
@@ -46,8 +52,10 @@ func (s *Store) CreateConversationWithState(ctx context.Context, id, key string,
 	if _, err = tx.ExecContext(ctx, "INSERT INTO conversations(id, background_since) VALUES (?, ?)", id, bgSince); err != nil {
 		return fmt.Errorf("create conversation with state: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
-		return fmt.Errorf("create conversation with state: %w", err)
+	for key, value := range states {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, string(value)); err != nil {
+			return fmt.Errorf("create conversation with state: %w", err)
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("create conversation with state: %w", err)

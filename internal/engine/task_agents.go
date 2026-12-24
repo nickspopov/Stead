@@ -192,11 +192,6 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 		}
 		config.CacheRetention = options.CacheRetention
 	}
-	if len(options.NativeTools) > 0 {
-		if err = checkNativeTools(config, options.NativeTools); err != nil {
-			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: %w", err)
-		}
-	}
 	parentNone, err := e.memoryNone(ctx, parentID)
 	if err != nil {
 		return "", tasks.AgentOptions{}, err
@@ -232,13 +227,14 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 			return "", tasks.AgentOptions{}, err
 		}
 	}
-	if err = e.Store.CreateConversationWithState(ctx, conversation, "model/"+conversation, data, false); err != nil {
-		return "", tasks.AgentOptions{}, err
-	}
+	var native map[string]json.RawMessage
 	if len(options.NativeTools) > 0 {
-		if err = e.putNativeTools(ctx, conversation, config, options.NativeTools, nil); err != nil {
-			return "", tasks.AgentOptions{}, errors.Join(err, e.Store.DiscardConversation(context.WithoutCancel(ctx), conversation))
+		if native, err = NativeToolsState(conversation, config.Provider, config.Model, options.NativeTools); err != nil {
+			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: %w", err)
 		}
+	}
+	if err = e.Store.CreateConversationWithState(ctx, conversation, "model/"+conversation, data, false, native); err != nil {
+		return "", tasks.AgentOptions{}, err
 	}
 	return conversation, resolved, nil
 }

@@ -58,7 +58,7 @@ func (s *testStore) PutState(ctx context.Context, key string, raw json.RawMessag
 	_, err := s.db.ExecContext(ctx, "INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(raw))
 	return err
 }
-func (s *testStore) CreateConversationWithState(ctx context.Context, id, key string, raw json.RawMessage, background bool) error {
+func (s *testStore) CreateConversationWithState(ctx context.Context, id, key string, raw json.RawMessage, background bool, _ map[string]json.RawMessage) error {
 	var bgSince any
 	if background {
 		bgSince = int64(1)

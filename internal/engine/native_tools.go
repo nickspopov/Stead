@@ -27,8 +27,21 @@ func (e *Engine) SetNativeTools(ctx context.Context, id string, names []string, 
 }
 
 func (e *Engine) putNativeTools(ctx context.Context, id string, config Config, names []string, with map[string]json.RawMessage) error {
-	if err := checkNativeTools(config, names); err != nil {
+	states, err := NativeToolsState(id, config.Provider, config.Model, names)
+	if err != nil {
 		return err
+	}
+	maps.Copy(states, with)
+	// It refuses a conversation that was deleted meanwhile.
+	_, err = e.Store.AppendBatchStates(ctx, id, nil, states)
+	return err
+}
+
+// NativeToolsState is the state that gives the conversation id the list; a new
+// conversation can be created with it.
+func NativeToolsState(id, providerName, model string, names []string) (map[string]json.RawMessage, error) {
+	if err := checkNativeTools(providerName, model, names); err != nil {
+		return nil, err
 	}
 	unique := []string{}
 	for _, name := range names {
@@ -37,14 +50,7 @@ func (e *Engine) putNativeTools(ctx context.Context, id string, config Config, n
 		}
 	}
 	data, err := json.Marshal(unique)
-	if err != nil {
-		return err
-	}
-	states := map[string]json.RawMessage{nativeToolsKey + id: data}
-	maps.Copy(states, with)
-	// It refuses a conversation that was deleted meanwhile.
-	_, err = e.Store.AppendBatchStates(ctx, id, nil, states)
-	return err
+	return map[string]json.RawMessage{nativeToolsKey + id: data}, err
 }
 
 // ErrNativeTools is a list that a conversation cannot have.
@@ -52,9 +58,9 @@ var ErrNativeTools = errors.New("native_tools")
 
 const maxNativeTools = 100
 
-func checkNativeTools(config Config, names []string) error {
-	if config.Provider != provider.ClaudeCLIProvider {
-		return fmt.Errorf("%w need a conversation on %s, not %s/%s", ErrNativeTools, provider.ClaudeCLIProvider, config.Provider, config.Model)
+func checkNativeTools(providerName, model string, names []string) error {
+	if providerName != provider.ClaudeCLIProvider {
+		return fmt.Errorf("%w need a conversation on %s, not %s/%s", ErrNativeTools, provider.ClaudeCLIProvider, providerName, model)
 	}
 	if len(names) > maxNativeTools {
 		return fmt.Errorf("%w: at most %d names", ErrNativeTools, maxNativeTools)
