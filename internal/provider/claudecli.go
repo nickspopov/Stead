@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -976,6 +977,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		dir: dir, config: cfg, session: session, resumed: resume, started: now, used: now, held: map[string]claudeHeld{}}
 	group := -cmd.Process.Pid
 	var stopOnce, reapOnce sync.Once
+	// stop must run before Wait, which frees the process ID for others.
 	// SIGKILL comes first: on SIGTERM or a closed stdin the CLI settles an open
 	// tool call as refused and asks the model again before it exits. Closing
 	// stdin then returns a blocked write.
@@ -994,15 +996,10 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		_ = stdin.Close()
 		timer := time.AfterFunc(5*time.Second, p.stop)
 		clean := p.settle()
-		if !timer.Stop() {
-			p.stop() // returns once the timer's kill is done
-		}
-		// The output has ended, the exit follows. Wait frees the process ID, so
-		// from here on only cmd.Process, which knows that, may signal it.
-		timer = time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
-		_ = cmd.Wait()
+		awaitExit(cmd.Process.Pid)
 		timer.Stop()
-		stopOnce.Do(func() {})
+		p.stop() // what is left of the group; the CLI itself has exited
+		_ = cmd.Wait()
 		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		return clean && ok && !(status.Signaled() && status.Signal() == syscall.SIGKILL)
 	}
@@ -1042,6 +1039,16 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	// A CLI that already exited (one that cannot resume its session) fails the step instead.
 	_, _ = stdin.Write(append(data, '\n'))
 	return p, nil
+}
+
+// awaitExit returns when the child has exited, and leaves it to be waited for:
+// until then its process ID, also as that of its group, stays its own.
+func awaitExit(pid int) {
+	const byPID = 1     // P_PID on macOS and Linux
+	var info [16]uint64 // siginfo_t has at most 128 bytes
+	for errno := syscall.EINTR; errno == syscall.EINTR; {
+		_, _, errno = syscall.Syscall6(syscall.SYS_WAITID, byPID, uintptr(pid), uintptr(unsafe.Pointer(&info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+	}
 }
 
 // drain reads what the parked process wrote between steps. Only rate-limit and

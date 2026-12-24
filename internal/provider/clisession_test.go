@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -739,7 +740,7 @@ func TestClaudeCLIEndsWithoutAnotherRequest(t *testing.T) {
 		}
 		assertGone(t, logs())
 	})
-	for name, env := range map[string]string{"finished": "", "finished, slow exit": "FAKE_CLAUDE_SLOW_EXIT=1"} {
+	for name, env := range map[string]string{"finished": "", "finished, slow exit": "FAKE_CLAUDE_SLOW_EXIT=1", "finished, helper left": "FAKE_CLAUDE_GRANDCHILD=1"} {
 		t.Run(name, func(t *testing.T) {
 			cli, logs := fakeClaudeCLI(t, "text", env)
 			db, conversation := sessionStore(t)
@@ -751,9 +752,14 @@ func TestClaudeCLIEndsWithoutAnotherRequest(t *testing.T) {
 			}
 			cli.Close()
 			assertGone(t, logs())
+			for _, raw := range logged(logs(), "grandchild") {
+				if pid, _ := strconv.Atoi(string(raw)); syscall.Kill(pid, 0) == nil {
+					t.Fatalf("helper %d outlives Close", pid)
+				}
+			}
 			record, _, err := db.CLISession(context.Background(), conversation, ClaudeCLIProvider)
 			// A killed process may leave half a transcript: it is never resumed.
-			if killed := env != ""; err != nil || (record.Fingerprint == "") != killed || len(ends(logs())) != 1 {
+			if killed := name == "finished, slow exit"; err != nil || (record.Fingerprint == "") != killed || len(ends(logs())) != 1 {
 				t.Fatalf("record = %+v, %v, ended %v", record, err, ends(logs()))
 			}
 		})
