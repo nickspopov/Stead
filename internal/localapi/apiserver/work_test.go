@@ -12,12 +12,23 @@ import (
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/processes"
+	"github.com/nickspopov/stead/internal/provider"
 )
+
+// waitingProvider answers only when its run is cancelled.
+type waitingProvider struct{ asked chan struct{} }
+
+func (p waitingProvider) Complete(ctx context.Context, _ provider.Request) (provider.Result, error) {
+	p.asked <- struct{}{}
+	<-ctx.Done()
+	return provider.Result{}, ctx.Err()
+}
 
 // The profile-wide Now reads hold running shells only and the active or
 // recently finished subagents; the conversation reads keep the full history.
 func TestProfileNowReads(t *testing.T) {
-	d := startDaemon(t)
+	model := waitingProvider{make(chan struct{}, 1)}
+	d := startDaemonWithProvider(t, model)
 	ctx := context.Background()
 	root := createLocal(t, d, "now-root", "")
 	done, err := d.host.Processes.Start(ctx, root, "printf done", processes.Options{})
@@ -31,16 +42,31 @@ func TestProfileNowReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-model.asked
 	work, err := d.client.ProfileWork(ctx)
 	if err != nil || len(work.Trees) != 1 || work.Trees[0].RootID != root || len(work.Trees[0].Agents) != 1 || work.Trees[0].Agents[0].FinishedAt != nil {
 		t.Fatalf("pending child %+v %v", work, err)
 	}
+	events, _ := d.hub.Subscribe(0, 0)
+	defer events.Close()
 	if err = d.host.Tasks.Cancel(ctx, root, child.ID); err != nil {
 		t.Fatal(err)
 	}
-	work, err = d.client.ProfileWork(ctx)
-	if err != nil || len(work.Trees) != 1 || work.Trees[0].Agents[0].Status != "cancelled" || work.Trees[0].Agents[0].FinishedAt == nil {
-		t.Fatalf("cancelled child %+v %v", work, err)
+	// The end is there once the run has stopped; the events say when to read again.
+	timeout := time.After(10 * time.Second)
+	for {
+		work, err = d.client.ProfileWork(ctx)
+		if err != nil || len(work.Trees) != 1 || work.Trees[0].Agents[0].Status != "cancelled" {
+			t.Fatalf("cancelled child %+v %v", work, err)
+		}
+		if work.Trees[0].Agents[0].FinishedAt != nil {
+			break
+		}
+		select {
+		case <-events.Events():
+		case <-timeout:
+			t.Fatalf("no event after the end of a cancelled child: %+v", work)
+		}
 	}
 	tree, err := d.client.Work(ctx, root)
 	if err != nil || len(tree.Agents) != 1 || tree.Agents[0].FinishedAt != nil {

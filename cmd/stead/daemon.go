@@ -325,6 +325,7 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 		taskConfig.ResolveDestination = h.ResolveDestination
 		taskConfig.Deliver = h.Deliver
 		taskConfig.JobOccurred = h.JobOccurred
+		taskConfig.ChildStopped = h.ChildStopped
 		runtime.SendFile = h.SendFile
 		runtime.Slack = h.Slack
 		runtime.ResidentSend = d.sendResidentAction

@@ -121,3 +121,62 @@ func TestNowAgentsAfterRestart(t *testing.T) {
 		t.Fatalf("interrupted child missing from recent work: %+v %v", agents, err)
 	}
 }
+
+// stoppingEngine ends a cancelled run only once it is let go.
+type stoppingEngine struct {
+	*fakeEngine
+	release chan struct{}
+}
+
+func (e *stoppingEngine) Respond(ctx context.Context, conv, text string) (string, error) {
+	e.started <- call{conv, text}
+	<-ctx.Done()
+	<-e.release
+	return "", ctx.Err()
+}
+
+// A cancelled child is active, without an end, for as long as its run takes to
+// stop. ChildStopped comes when the end can be read.
+func TestCancelledChildReportsItsEnd(t *testing.T) {
+	ctx := context.Background()
+	engine := &stoppingEngine{newFake(), make(chan struct{})}
+	stopped := make(chan [2]string, 2)
+	s := openTest(t, engine.fakeEngine, func(c *Config) {
+		c.Engine = engine
+		c.ChildStopped = func(parent, child string) { stopped <- [2]string{parent, child} }
+	})
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.Spawn(ctx, "root", "worker", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-engine.started
+	if err = s.Cancel(ctx, "root", child.ID); err != nil {
+		t.Fatal(err)
+	}
+	read := func() NowAgent {
+		t.Helper()
+		agents, _, err := s.NowAgents(ctx, time.Now().Add(-time.Hour), 10, nil)
+		if err != nil || len(agents) != 1 || agents[0].Status != "cancelled" {
+			t.Fatalf("%+v %v", agents, err)
+		}
+		return agents[0]
+	}
+	if a := read(); !a.Active || !a.FinishedAt.IsZero() || len(stopped) != 0 {
+		t.Fatalf("still stopping: %+v, %d reports", a, len(stopped))
+	}
+	close(engine.release)
+	select {
+	case got := <-stopped:
+		if got != [2]string{"root", child.ID} {
+			t.Fatal(got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end was not reported")
+	}
+	if a := read(); a.Active || a.FinishedAt.IsZero() {
+		t.Fatalf("stopped: %+v", a)
+	}
+}

@@ -112,3 +112,9 @@ func (h *Host) CancelQueued(ctx context.Context, req QueueCancelRequest) (Receip
 	h.emit(req.ConversationID, "snapshot")
 	return receipt, nil
 }
+
+// ChildStopped is tasks.Config.ChildStopped: the events of the run came before
+// its work ended, so a client that read then has a cancelled agent without an end.
+func (h *Host) ChildStopped(parent, _ string) {
+	h.emit(parent, "work")
+}

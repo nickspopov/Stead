@@ -109,7 +109,7 @@ func startDaemonWithProvider(t *testing.T, model provider.Client) *daemon {
 	h := &host.Host{Home: home, ArtifactDir: filepath.Join(home, "artifacts"), Engine: runtime, Store: db, Memory: mem}
 	closers = append(closers, func() { h.Close() })
 	scheduler, err := tasks.Open(tasks.Config{Path: filepath.Join(home, "tasks.sqlite"), Workers: 2, Engine: runtime, ResidentEpoch: runtime.ResidentEpochAt, PollInterval: 10 * time.Millisecond,
-		ResolveDestination: h.ResolveDestination, Deliver: h.Deliver, RootPeers: runtime.RootSessionPeers, ListRootPeers: runtime.ListRootSessionPeers, DeleteConversation: runtime.DeleteAgentConversation})
+		ResolveDestination: h.ResolveDestination, Deliver: h.Deliver, RootPeers: runtime.RootSessionPeers, ListRootPeers: runtime.ListRootSessionPeers, DeleteConversation: runtime.DeleteAgentConversation, ChildStopped: h.ChildStopped})
 	if err != nil {
 		t.Fatal(err)
 	}

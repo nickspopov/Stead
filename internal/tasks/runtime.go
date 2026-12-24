@@ -226,6 +226,23 @@ func (s *Service) occurred(ctx context.Context, occurrenceID string) {
 	s.cfg.JobOccurred(ctx, o)
 }
 
+// childStopped reports claimed work that ended cancelled to Config.ChildStopped.
+func (s *Service) childStopped(ctx context.Context, w work) {
+	if s.cfg.ChildStopped == nil {
+		return
+	}
+	var parent string
+	err := s.db.QueryRowContext(ctx, `SELECT a.parent_id FROM work w JOIN agents a ON a.id=w.conversation_id WHERE w.id=? AND w.status='cancelled'`, w.id).Scan(&parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		s.report(fmt.Errorf("tasks stopped child %s: %w", w.conv, err))
+		return
+	}
+	s.cfg.ChildStopped(parent, w.conv)
+}
+
 // coordinationWork is parent-notice work, host-event resumed work such as
 // [bash-done] (not a new session's first prompt), or work for a conversation
 // waiting on active children. A reserved lane claims only this work, so long
@@ -300,6 +317,7 @@ func (s *Service) execute(ctx context.Context, w work) {
 	s.active[w.id] = execution{conv: w.conv, cancel: cancel}
 	s.mu.Unlock()
 	defer func() { cancel(); s.mu.Lock(); delete(s.active, w.id); s.mu.Unlock() }()
+	defer s.childStopped(context.WithoutCancel(ctx), w)
 	// Cancellation can win between the durable claim and active registration.
 	var status, destination, rawSource string
 	if err := s.db.QueryRowContext(runCtx, `SELECT status,destination,source FROM work WHERE id=?`, w.id).Scan(&status, &destination, &rawSource); err != nil {

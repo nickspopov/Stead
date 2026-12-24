@@ -550,7 +550,8 @@ type WorkAgent struct {
 	Result         *BoundedText `json:"result,omitempty"`
 	Error          *BoundedText `json:"error,omitempty"`
 	// FinishedAt is set by GET /v1/work only, on a settled agent whose work
-	// finished: the newest completion of its own work.
+	// finished: the newest completion of its own work. A cancelled agent has
+	// none until its run has stopped; snapshot.invalidate of work follows then.
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 

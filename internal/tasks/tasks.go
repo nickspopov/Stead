@@ -74,6 +74,10 @@ type Config struct {
 	// JobOccurred is an optional UI hook, called after a job occurrence is
 	// admitted (or skipped) and after it finishes, outside all transactions.
 	JobOccurred func(context.Context, Occurrence)
+	// ChildStopped is an optional UI hook, called outside all transactions once
+	// work of a cancelled child that was running has ended. Cancel does not
+	// wait for the run, and no notice to the parent follows.
+	ChildStopped func(parentID, childID string)
 	// ResidentEpoch reports the epoch a conversation's work belongs to: 0 for
 	// an ordinary conversation, the epoch of a Resident that is On, and an
 	// error wrapping ErrFenced otherwise. A job occurrence passes its scheduled
