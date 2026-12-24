@@ -614,7 +614,7 @@ func (s *claudeSession) control(ev claudeEvent) error {
 		return s.hook(ev)
 	case "can_use_tool":
 		held := claudeHeld{RequestID: ev.RequestID, Input: req.Input}
-		if call := nativeCallByID(s.open, req.ToolUseID); call != nil && call.allowed {
+		if call := nativeCallByID(s.open, req.ToolUseID); call != nil && call.allowed && call.tool == req.ToolName && s.native.refuses(req.ToolName, req.Input) == "" {
 			return s.allow(held)
 		}
 		if _, ok := s.results[req.ToolUseID]; ok && req.ToolName == claudeToolName {
@@ -866,8 +866,8 @@ func (s *claudeSession) finish(model string) (Result, error) {
 	if s.messageID == "" {
 		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): claude CLI ended without a model response (%s)", final.Subtype)
 	}
-	if len(s.results) > 0 {
-		return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI continued without the Stead tool results")
+	if len(s.results) > 0 || slices.ContainsFunc(s.open, func(call *nativeCall) bool { return call.allowed && call.state == "" }) {
+		return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI continued without the results of its tool calls")
 	}
 	stop := "stop"
 	if len(s.calls) > 0 || len(s.natives) > 0 {

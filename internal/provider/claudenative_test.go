@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -851,6 +853,10 @@ func TestClaudeCLINativeProtocol(t *testing.T) {
 		"question names another":    {start().hook("PreToolUse", "Artifact", "toolu_a", read), 1, "another call"},
 		"later question too":        {start().say("m1", nativeUse("toolu_b", "Read", `{}`)).hook("PreToolUse", "Read", "toolu_a", read).stop("tool_use").wait().hook("PreToolUse", "Artifact", "toolu_b", read), 2, "another call"},
 		"question asked twice":      {asked().hook("PreToolUse", "Read", "toolu_a", read), 2, "twice"},
+		"question with a deletion":  {(&nativeFixture{}).init(`["Artifact","Read"]`).say("m1", nativeUse("toolu_a", "Artifact", `{"action":"read"}`)).hook("PreToolUse", "Artifact", "toolu_a", `"tool_input":{"action":"delete"}`).stop("tool_use").wait(), 2, "another input"},
+		"deletion after the leave":  {(&nativeFixture{}).init(`["Artifact","Read"]`).say("m1", nativeUse("toolu_a", "Artifact", `{"action":"read"}`)).hook("PreToolUse", "Artifact", "toolu_a", read).stop("tool_use").wait().ask(`{"subtype":"can_use_tool","tool_name":"Artifact","tool_use_id":"toolu_a","input":{"action":"delete"}}`), 2, "other than python_repl"},
+		"leave for another tool":    {asked().ask(`{"subtype":"can_use_tool","tool_name":"Artifact","tool_use_id":"toolu_a","input":{}}`), 2, "other than python_repl"},
+		"result left out":           {asked().say("m2", `{"type":"text","text":"Done."}`).stop("end_turn").result(), 2, "without the results"},
 		"permission not given":      {start().hook("PreToolUse", "Read", "toolu_a", read).ask(`{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"toolu_a","input":{}}`), 1, "other than python_repl"},
 		"turn ends after the call":  {start().stop("tool_use").result(), 1, "without the results"},
 		"output limit in a call":    {start().hook("PreToolUse", "Read", "toolu_a", read).stop("max_tokens"), 1, "max_tokens"},
@@ -969,5 +975,56 @@ func TestClaudeCLINativeStopWithoutProcessList(t *testing.T) {
 			}
 			assertGone(t, logs())
 		})
+	}
+}
+
+// A process that has the ID of an ended command by the next list is let go,
+// not killed, and a ps that hangs does not hold a Stop.
+func TestClaudeCLINativeStopSparesOthers(t *testing.T) {
+	start := func() int {
+		cmd := exec.Command("sleep", "60")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd.Process.Pid
+	}
+	cli, other := start(), start()
+	dir := t.TempDir()
+	state := func() string {
+		out, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(other)).Output()
+		return strings.TrimSpace(string(out))
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, later := range map[string]string{
+		"other start":  fmt.Sprintf("echo %d 1 Fri Jan 2 00:00:00 2026", other),
+		"list fails":   "exit 1",
+		"list is late": "exec sleep 60",
+	} {
+		_ = os.Remove(filepath.Join(dir, "later"))
+		script := fmt.Sprintf(`#!/bin/sh
+cd '%s'
+echo %d 1 Thu Jan 1 00:00:00 2026
+if [ -e later ]; then
+	%s
+	exit
+fi
+touch later
+echo %d %d Thu Jan 1 00:00:00 2026
+`, dir, cli, later, other, cli)
+		if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		if killTree(cli) {
+			t.Errorf("%s: reported as complete", name)
+		}
+		if took := time.Since(began); took > treeTimeout+2*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+		if got := state(); got == "" || strings.HasPrefix(got, "T") || strings.HasPrefix(got, "Z") {
+			t.Errorf("%s: the other process is %q", name, got)
+		}
 	}
 }

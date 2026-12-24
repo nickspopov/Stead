@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -109,37 +110,89 @@ func nativeArgs(names []string) (tools string, args, env []string) {
 // the end of a command to the model with one more request. A command that has
 // detached itself from its parents is not found. Only children of cli and
 // their children are touched, found by parent and never by name. It is false
-// when they could not be listed; the caller then kills the CLI's group.
+// when one of them may be left; the caller then kills the CLI's group. The
+// CLI must not have been waited for yet, so that its ID is still its own.
 func killTree(cli int) bool {
 	_ = syscall.Kill(-cli, syscall.SIGSTOP)
-	tree, listed := []int{cli}, true
-	// A process can fork while the list is made: look until nothing is new.
-	for grown := true; grown; {
-		grown = false
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		table, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=").Output()
-		cancel()
-		seen := false
-		for line := range strings.Lines(string(table)) {
-			var pid, parent int
-			if _, err := fmt.Sscan(line, &pid, &parent); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), treeTimeout)
+	defer cancel()
+	type member struct {
+		start  string
+		frozen bool // it cannot end, so its ID stays its own ...
+		seen   bool // ... if a later list still has it
+	}
+	known, complete := map[int]*member{}, true
+	defer func() {
+		for pid, m := range known {
+			switch {
+			case m.frozen && m.seen:
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			case m.frozen:
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+			}
+		}
+	}()
+	// A process can fork or end while the list is made: look until a list has
+	// nothing new.
+	for {
+		table, err := listProcesses(ctx)
+		if _, ok := table[cli]; err != nil || !ok {
+			return false
+		}
+		tree := []int{cli}
+		for pid, m := range known {
+			now, listed := table[pid]
+			if m.seen = listed && now.start == m.start; m.seen {
+				tree = append(tree, pid)
 				continue
 			}
-			seen = seen || pid == cli
-			if slices.Contains(tree, parent) && !slices.Contains(tree, pid) {
-				_ = syscall.Kill(pid, syscall.SIGSTOP) // starts nothing more
-				tree, grown = append(tree, pid), true
+			// It ended before it was frozen. Another process can have its ID.
+			if listed && m.frozen {
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+			}
+			delete(known, pid)
+			complete = false
+		}
+		grown := false
+		for i := 0; i < len(tree); i++ {
+			for pid, process := range table {
+				if process.parent != tree[i] || slices.Contains(tree, pid) {
+					continue
+				}
+				frozen := syscall.Kill(pid, syscall.SIGSTOP) == nil
+				known[pid] = &member{start: process.start, frozen: frozen}
+				tree, grown, complete = append(tree, pid), true, complete && frozen
 			}
 		}
-		// Frozen and not yet waited for, the CLI is in every whole list.
-		if listed = err == nil && seen; !listed {
-			break
+		if !grown {
+			return complete
 		}
 	}
-	for _, pid := range tree[1:] {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// treeTimeout bounds how long a Stop looks for the commands of native tools.
+const treeTimeout = 5 * time.Second
+
+type listedProcess struct {
+	parent int
+	start  string
+}
+
+func listProcesses(ctx context.Context) (map[int]listedProcess, error) {
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,lstart=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.WaitDelay = 100 * time.Millisecond
+	out, err := cmd.Output()
+	table := map[int]listedProcess{}
+	for line := range strings.Lines(string(out)) {
+		var pid, parent int
+		if fields := strings.Fields(line); len(fields) > 2 {
+			if _, err := fmt.Sscan(line, &pid, &parent); err == nil {
+				table[pid] = listedProcess{parent, strings.Join(fields[2:], " ")}
+			}
+		}
 	}
-	return listed
+	return table, err
 }
 
 // recordLeft adds a row for each call that was running when the process ended
@@ -295,10 +348,11 @@ func nativeCallByID(calls []*nativeCall, id string) *nativeCall {
 func (s *claudeSession) hook(ev claudeEvent) error {
 	var req struct {
 		Input struct {
-			Event     string `json:"hook_event_name"`
-			Tool      string `json:"tool_name"`
-			ToolUseID string `json:"tool_use_id"`
-			AgentID   string `json:"agent_id"`
+			Event     string          `json:"hook_event_name"`
+			Tool      string          `json:"tool_name"`
+			ToolUseID string          `json:"tool_use_id"`
+			AgentID   string          `json:"agent_id"`
+			Input     json.RawMessage `json:"tool_input"`
 		} `json:"input"`
 	}
 	if s.native == nil || json.Unmarshal(ev.Request, &req) != nil {
@@ -339,6 +393,10 @@ func (s *claudeSession) hook(ev claudeEvent) error {
 		return s.decide(ev, "deny", "Stead: this call did not run. Only calls of the conversation's own model can.")
 	case call.refused != "":
 		return s.decide(ev, "deny", "Stead: this call did not run: "+call.refused)
+	}
+	// The history has the input of the model; the CLI runs this one.
+	if s.native.refuses(in.Tool, in.Input) != "" {
+		return errors.New("provider failed (claude_cli_protocol): claude CLI asked about another input than the model's")
 	}
 	if err := s.ctx.Err(); err != nil {
 		return err
