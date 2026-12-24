@@ -69,7 +69,7 @@ function Line({ store, conversation, goal }: { store: ProfileStore; conversation
   const unavailable = conversation.goal_unavailable;
   const clock = useNow(goal);
   const now = unavailable ? Date.parse(goal.as_of) : clock;
-  const block = mutationBlock.value;
+  const block = mutationBlock.value || (unavailable ? goalUnread : "");
   const at = goalCard.value;
   const open = at?.profileId === store.profileId && at.conversationId === conversation.id;
   const close = () => (goalCard.value = null);
@@ -138,7 +138,8 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
-  const block = mutationBlock.value;
+  // A goal that cannot be read now can only be cleared.
+  const block = mutationBlock.value || (conversation.goal_unavailable ? goalUnread : "");
   const over = [...text.trim()].length - maxGoalChars;
   // Turns and tokens move during a turn without an event of their own.
   useEffect(() => void refreshList(store), []);
@@ -209,7 +210,7 @@ function Card({ store, conversation, goal, anchor, now, onClose }: { store: Prof
             <Button disabled={off || lost} tip={block || (lost ? "Copy or discard the unsaved text first" : undefined)} onClick={() => (edit(goal, goal.text), setError(""))}>Edit</Button>
             {resumable(goal) && <Button disabled={off} tip={block || undefined} onClick={() => act("resume")}>Resume</Button>}
             {goal.state === "active" && <Button disabled={off} tip={block || undefined} onClick={() => act("pause")}>Pause</Button>}
-            <Button disabled={off} tip={block || (conversation.active ? "The running turn goes on; Stop ends it" : undefined)} onClick={() => act("clear", onClose)}>Clear</Button>
+            <Button disabled={busy || !!mutationBlock.value} tip={mutationBlock.value || (conversation.active ? "The running turn goes on; Stop ends it" : undefined)} onClick={() => act("clear", onClose)}>Clear</Button>
           </>
         )}
       </div>

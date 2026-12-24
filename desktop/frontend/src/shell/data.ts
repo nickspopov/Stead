@@ -157,7 +157,7 @@ async function readList(store: ProfileStore, touched: Pass["touched"]): Promise<
     const kept = (c: Conversation) => now(c, touched.get(c.id) ?? runs.includes(c.id));
     const conversations = [
       ...missing.map(kept),
-      ...[...rows.values()].map((c) => (!live(c.id) ? read(c) : known.has(c.id) ? kept(known.get(c.id)!) : now(c, touched.get(c.id) ?? c.active))),
+      ...[...rows.values()].map((c) => (!live(c.id) ? read(c) : known.has(c.id) ? kept(c.goal_unavailable ? { ...known.get(c.id)!, goal_unavailable: true } : known.get(c.id)!) : now(c, touched.get(c.id) ?? c.active))),
     ];
     store.conversations.value = conversations;
     store.error.value = "";

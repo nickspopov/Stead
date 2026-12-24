@@ -156,6 +156,10 @@ type Model struct {
 	scroll   [5]int
 
 	open string // conversation shown in Conversations
+	// goal is the goal of the open conversation as last read; with
+	// goalUnavailable it cannot be read now, and nil means unknown.
+	goal            *localapi.Goal
+	goalUnavailable bool
 	// wantComposer: focus the composer when the opened conversation turns
 	// out to be writable.
 	wantComposer bool
@@ -253,6 +257,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case convsMsg:
 		if msg.err == nil {
 			m.roots, m.children = msg.roots, msg.children
+			m.readGoal(append(slices.Clone(m.roots), m.children...)...)
 			m.clampCursor(secConversations)
 			if items := m.convItems(); m.open == "" && len(items) > 0 {
 				return m, tea.Batch(m.done(keyConvs), m.openConversation(items[m.cursor[secConversations]].ID, false))
@@ -462,6 +467,7 @@ func (m *Model) fetchIfVisible(s section, key string) tea.Cmd {
 func (m *Model) applySnapshot(s localapi.Snapshot) {
 	atEnd := m.follow || m.row >= len(m.rows())-1
 	m.snap = &s
+	m.readGoal(s.Conversation)
 	if len(s.Rows) == 0 || !s.HasMore {
 		m.older, m.hasOlder = nil, false
 	} else {
@@ -523,6 +529,8 @@ func (m *Model) openConversation(id string, focusDetail bool) tea.Cmd {
 	}
 	if id != m.open {
 		m.open, m.snap, m.older, m.hasOlder = id, nil, nil, false
+		m.goal, m.goalUnavailable = nil, false
+		m.readGoal(append(slices.Clone(m.roots), m.children...)...)
 		m.wantComposer = false
 		m.row, m.follow = 0, true
 		m.expanded = map[int64]bool{}
@@ -566,12 +574,17 @@ func (m *Model) openConv() (localapi.Conversation, bool) {
 	return localapi.Conversation{}, false
 }
 
-// goalUnavailable reports whether the list could not read the goal of the open
-// conversation. The snapshot is then an older one or missing.
-func (m *Model) goalUnavailable() bool {
-	return slices.ContainsFunc(append(slices.Clone(m.roots), m.children...), func(c localapi.Conversation) bool {
-		return c.ID == m.open && c.GoalUnavailable
-	})
+// readGoal takes the goal of the open conversation from the latest answer that
+// has it. One that could not be read leaves the goal read before.
+func (m *Model) readGoal(rows ...localapi.Conversation) {
+	for _, c := range rows {
+		if c.ID != m.open {
+			continue
+		}
+		if m.goalUnavailable = c.GoalUnavailable; !c.GoalUnavailable {
+			m.goal = c.Goal
+		}
+	}
 }
 
 func (m *Model) writable() bool {

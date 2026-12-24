@@ -4,11 +4,11 @@
 
 ### Changes by default
 
-- A conversation whose goal cannot be read, for example after a rollback to an earlier release, no longer makes the whole list of conversations fail. The list marks that goal as unavailable (`goal_unavailable` in the local API) and the log names the reason once.
+- A conversation whose goal cannot be read, for example after a rollback to an earlier release, no longer makes the whole list of conversations fail. The list marks that goal as unavailable (`goal_unavailable` in the local API) and the reason is logged once, not with every read of the list.
 
 ### Fixed
 
-- The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress; `/goal` with a new text is refused and stays in the input. Opening such a conversation still shows an error in place of its history, and its turns fail, until a release that can read the goal runs again.
+- The desktop app, the web page and the TUI say that such a goal is unavailable, not that there is none. A goal that was shown stays, marked as last read, with an edit in progress, and can only be cleared; `/goal` with a new text is refused and stays in the input. The history of such a conversation still cannot be loaded, and its turns can fail, until a release that can read the goal runs again or the goal is cleared.
 
 ## v0.2.36-alpha
 

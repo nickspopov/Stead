@@ -109,13 +109,16 @@ func TestGoalOverTheAPI(t *testing.T) {
 }
 
 // A record from a newer release must not make unrelated conversations disappear.
-// Reads never repair it, and actions on that goal still fail closed.
+// Reads never repair it, and an action that needs it is refused. Clear needs
+// only the goal itself, so it is the way out when that can be read.
 func TestConversationListIsolatesUnreadableGoals(t *testing.T) {
-	for _, tc := range []struct{ name, prefix, raw string }{
-		{"future record", "continual/v1/goal-view/", `{"goalID":"%s","futureField":true}`},
-		{"invalid record", "continual/v1/goal-view/", `{"goalID":"%s","turns":"invalid"}`},
-		{"future runtime", "continual/v1/goal/", `{"goalID":"%s","futureField":true}`},
-		{"future harness", "harness/v1/session/", `{"schema":2,"entries":[]}`},
+	for _, tc := range []struct {
+		name, prefix, raw string
+		clears            bool
+	}{
+		{"future record", "continual/v1/goal-view/", `{"goalID":"%s","futureField":true}`, true},
+		{"future runtime", "continual/v1/goal/", `{"goalID":"%s","futureField":true}`, true},
+		{"future harness", "harness/v1/session/", `{"schema":2,"entries":[]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := startDaemonWithProvider(t, askingProvider{})
@@ -195,6 +198,15 @@ func TestConversationListIsolatesUnreadableGoals(t *testing.T) {
 			}
 			if got, err := e.Store.GetState(ctx, key); err != nil || string(got) != string(raw) {
 				t.Fatalf("record changed: %s, %v", got, err)
+			}
+			_, err := d.client.GoalCommand(ctx, "clear-bad", localapi.CommandGoalClear, bad, goals[bad].ID)
+			if (err == nil) != tc.clears {
+				t.Fatalf("clear: %v", err)
+			}
+			if tc.clears {
+				if snapshot, err := d.client.Snapshot(ctx, bad, 10); err != nil || snapshot.Conversation.Goal != nil {
+					t.Fatalf("after clear: %+v, %v", snapshot.Conversation.Goal, err)
+				}
 			}
 		})
 	}

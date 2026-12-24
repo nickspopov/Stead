@@ -54,8 +54,8 @@ export interface ComposerProps {
   actions?: ComponentChildren;
 }
 
-/** Caption is a local command note (paused commands, /cwd), not delivery state. */
-type Caption = { tone: "ok" | "error"; text: string } | null;
+/** Caption is a local command note (paused commands, /cwd), not delivery state; goal marks one that holds only while the goal is as it was. */
+type Caption = { tone: "ok" | "error"; text: string; goal?: true } | null;
 
 /** delivered applies a send result to the sent message; checked, the result only tells of an earlier post. */
 function delivered(sent: Sent, result: receipts.SendResult, checked: boolean): Sent {
@@ -134,6 +134,12 @@ export function Composer(props: ComposerProps) {
       fade.current = setTimeout(() => setNote(null), FADE_MS);
     }
   };
+
+  const goalNow = `${!!conversation.goal_unavailable} ${conversation.goal?.id ?? ""}`;
+  useLayoutEffect(() => {
+    setNote((n) => (n?.goal ? null : n));
+    if (conversation.goal_unavailable) setAsked(null);
+  }, [goalNow]);
 
   const setText = (text: string) => {
     const el = area.current!;
@@ -246,7 +252,9 @@ export function Composer(props: ComposerProps) {
       }
       setText(receipts.draft(c, id));
       setQuoted((n) => n + 1);
-      if (goal) {
+      if (goal && conversation.goal_unavailable) {
+        unread();
+      } else if (goal) {
         setAsked({ goal, mode: s.mode });
         void refreshList(profileStore(profileId));
       } else {
@@ -256,6 +264,10 @@ export function Composer(props: ComposerProps) {
     check: (s) => track(receipts.check(c, id, s, lookup), s, "check"),
     retry: (s) => {
       if (paused()) {
+        return;
+      }
+      if (s.goal && s.state === "failed" && conversation.goal_unavailable) {
+        unread(); // a refused goal is a new one; one without a known outcome repeats its request
         return;
       }
       follow();
@@ -347,7 +359,7 @@ export function Composer(props: ComposerProps) {
 
   /** unread refuses what needs to know the goal, and asks for it again. */
   const unread = () => {
-    show({ tone: "error", text: goalUnread });
+    show({ tone: "error", text: goalUnread, goal: true });
     void refreshList(profileStore(profileId));
   };
 
@@ -373,11 +385,11 @@ export function Composer(props: ComposerProps) {
       show({ tone: "error", text: goalsOff });
     } else if (args && !word) {
       if (!paused()) setGoal(args, mode);
-    } else if (conversation.goal_unavailable && (!goal || (word && goal.state === "reached"))) {
+    } else if (conversation.goal_unavailable && (!goal || (word && (word !== "clear" || goal.state === "reached")))) {
       unread();
     } else if (!goal || (word && goal.state === "reached")) {
       if (!word) setText("/goal ");
-      show({ tone: "error", text: word ? `There is no goal to ${word} here.` : "There is no goal here yet. Write what must be true after /goal." });
+      show({ tone: "error", text: word ? `There is no goal to ${word} here.` : "There is no goal here yet. Write what must be true after /goal.", goal: true });
     } else if (!word) {
       setText("");
       goalCard.value = { profileId, conversationId: id };

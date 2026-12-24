@@ -4,7 +4,7 @@
 - Go owns the loop, history, context, tasks and cancellation. CPython is the single model-visible tool (`python_repl`). Node is provider-only (`provider/`).
 - Authority: Git = memory facts, SQLite = operational state, filesystem = skills. Do not add a second source of truth.
 - Minimal dependencies. No new subsystem without a concrete requirement and an acceptance test. No fallbacks or compatibility shims.
-- Owners roll back: an older release must open the state that a newer one wrote. Some stored records are read strictly, so one new field, also with `omitempty`, makes an older release refuse the whole record; keep new data in a record of its own (as `goalRecord` in `internal/engine/goals.go`), or write the field only when the releases that owners can go back to already read it.
+- Owners roll back: an older release must open the state that a newer one wrote. Some stored records are read strictly, so one new field, also with `omitempty`, makes an older release refuse the whole record; keep new data in a new record of its own (`goalRecord` in `internal/engine/goals.go` began as one and is now as strict), or write the field only when the releases that owners can go back to already read it.
 - No credentials, personal memory, transcripts or absolute personal paths in the repository. Scan new fixtures before committing.
 - All user interfaces (TUI, desktop, memory palace HTML, CLI output) are in English.
 - Unknown facts stay unknown. In reports, separate observed fact, inference and recommendation.

@@ -394,35 +394,33 @@ func (m *Model) submit(mode string) tea.Cmd {
 // goalCommand is "/goal" in the input. It answers in the status line and is
 // never sent as a message; a goal that is refused stays in the input.
 func (m *Model) goalCommand(goal string, word localclient.GoalWord, mode string) tea.Cmd {
-	c, _ := m.openConv()
-	unfinished := c.Goal != nil && c.Goal.State != localapi.GoalReached
-	unavailable := m.goalUnavailable()
+	unfinished := m.goal != nil && m.goal.State != localapi.GoalReached
+	// Of a goal that cannot be read now, the last one read is shown and can be cleared.
+	known := goal == "" && (word == localclient.GoalShow && m.goal != nil || word == localclient.GoalClear && unfinished)
 	switch {
 	case !m.can("goal"):
 		m.status = "This daemon cannot set goals; nothing was sent."
-	case unavailable && (goal != "" || !unfinished):
-		// Whether there is a goal is unknown; a known one can still be acted on.
+	case m.goalUnavailable && !known:
 		m.status = "The goal of this conversation cannot be read now; nothing was sent."
 		return m.fetch(keyConvs)
 	case goal != "" && unfinished:
-		m.status = "There is a goal that is not reached; /goal clear first. Nothing was sent. " + line(localclient.DescribeGoal(c.Goal), 200)
+		m.status = "There is a goal that is not reached; /goal clear first. Nothing was sent. " + line(localclient.DescribeGoal(m.goal), 200)
 	case goal != "":
 		m.composer.Reset()
 		m.follow = true
 		return m.send(&pending{kind: localapi.CommandInputSubmit, conversation: m.open, text: goal, mode: mode, goal: true})
 	case word == localclient.GoalShow:
 		m.composer.Reset()
-		m.status = line(localclient.DescribeGoal(c.Goal), 400)
-		if unavailable {
+		m.status = line(localclient.DescribeGoal(m.goal), 400)
+		if m.goalUnavailable {
 			m.status = "Cannot be read now; as last read: " + m.status
-			return m.fetch(keyConvs)
 		}
 	case !unfinished:
 		m.composer.Reset()
 		m.status = "There is no goal to " + string(word) + " here."
 	default:
 		m.composer.Reset()
-		return m.send(&pending{kind: word.Command(), conversation: m.open, goalID: c.Goal.ID})
+		return m.send(&pending{kind: word.Command(), conversation: m.open, goalID: m.goal.ID})
 	}
 	return nil
 }

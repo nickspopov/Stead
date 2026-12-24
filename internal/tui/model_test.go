@@ -887,9 +887,17 @@ func TestGoalCommand(t *testing.T) {
 	if !slices.Equal(f.goals, []string{"set ship it\nuntil all tests pass"}) || !strings.Contains(m.status, "Goal sent") {
 		t.Fatal(f.goals, m.status)
 	}
+	set := func(s localapi.Snapshot) {
+		f.snapshots[localID] = s
+		for i := range f.roots {
+			if f.roots[i].ID == localID {
+				f.roots[i].Goal = s.Conversation.Goal
+			}
+		}
+	}
 	s := f.snapshots[localID]
 	s.Conversation.Goal = &localapi.Goal{ID: "goal-1", Text: "ship it", State: localapi.GoalActive}
-	f.snapshots[localID] = s
+	set(s)
 	drive(m, m.fetch(keySnapshot))
 	say("/goal another")
 	if len(f.goals) != 1 || !strings.Contains(m.status, "/goal clear first") || m.composer.Value() != "/goal another" {
@@ -907,7 +915,7 @@ func TestGoalCommand(t *testing.T) {
 	}
 	f.commandErr = &localclient.Error{Status: 409, Code: localapi.CodeConflict, Message: "another goal is already waiting to start here"}
 	s.Conversation.Goal = nil
-	f.snapshots[localID] = s
+	set(s)
 	drive(m, m.fetch(keySnapshot))
 	say("/goal later")
 	if m.composer.Value() != "/goal later" {
@@ -935,6 +943,8 @@ func TestUnavailableGoal(t *testing.T) {
 		}
 		drive(m, m.fetch(keyConvs))
 	}
+	snapshot := f.snapshots[localID]
+	delete(f.snapshots, localID) // the daemon refuses it while the goal is unreadable
 	list(true)
 	for _, text := range []string{"/goal", "/goal pause", "/goal ship it"} {
 		say(text)
@@ -942,7 +952,15 @@ func TestUnavailableGoal(t *testing.T) {
 			t.Fatalf("%s: goals %v status %q draft %q", text, f.goals, m.status, m.composer.Value())
 		}
 	}
-	m.snap.Conversation.Goal = &localapi.Goal{ID: "goal-1", Text: "ship it", State: localapi.GoalActive}
+	// Shown before: the snapshot now fails, and the list loses the row.
+	f.roots = slices.Clone(f.roots)
+	at := slices.IndexFunc(f.roots, func(c localapi.Conversation) bool { return c.ID == localID })
+	f.roots[at].Goal = &localapi.Goal{ID: "goal-1", Text: "ship it", State: localapi.GoalActive}
+	list(false)
+	f.roots[at].Goal = nil
+	list(true)
+	f.roots = slices.Delete(f.roots, at, at+1)
+	drive(m, m.fetch(keyConvs))
 	say("/goal")
 	if !strings.Contains(m.status, "as last read: Goal (working on it") {
 		t.Fatal(m.status)
@@ -951,8 +969,8 @@ func TestUnavailableGoal(t *testing.T) {
 	if !slices.Equal(f.goals, []string{"goal.clear goal-1"}) {
 		t.Fatal(f.goals, m.status)
 	}
-	m.snap.Conversation.Goal = nil
-	list(false)
+	f.snapshots[localID] = snapshot
+	drive(m, m.fetch(keySnapshot))
 	say("/goal")
 	if !strings.Contains(m.status, "No goal here") {
 		t.Fatal(m.status)

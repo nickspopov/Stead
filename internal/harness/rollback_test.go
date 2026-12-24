@@ -9,8 +9,9 @@ import (
 )
 
 // The stored document as v0.2.36-alpha declares it. Owners roll back, so this
-// is what must still read a document written now. Add a field here only when
-// the releases that owners can go back to already read it.
+// is what must still read a document written now. A new field takes two
+// releases: one that reads it and does not write it yet adds it here, and only
+// a later one writes it.
 type (
 	earlierDocument struct {
 		Schema      int             `json:"schema"`
@@ -48,9 +49,10 @@ type (
 )
 
 // Every field is set, because omitempty hides a new one only until it is used.
-// This covers names and JSON types of the fields. It does not cover new values
-// that the earlier release refuses (a kind, a goal status, a schema number, a
-// larger limit), nor the other strictly read records.
+// This covers names and JSON types of the fields in one document. It does not
+// cover values that the earlier release refuses (a kind, a goal status, a
+// schema number, a larger limit), a field that it needs and that is gone, a
+// custom MarshalJSON, nor the other strictly read records.
 func TestEarlierReleaseReadsTheDocument(t *testing.T) {
 	var d document
 	setAll(t, reflect.ValueOf(&d).Elem())
@@ -79,7 +81,9 @@ func setAll(t *testing.T, v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Struct:
 		for i := range v.NumField() {
-			setAll(t, v.Field(i))
+			if field := v.Type().Field(i); field.IsExported() && field.Tag.Get("json") != "-" {
+				setAll(t, v.Field(i))
+			}
 		}
 	case reflect.Pointer:
 		v.Set(reflect.New(v.Type().Elem()))

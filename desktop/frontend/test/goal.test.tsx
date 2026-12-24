@@ -32,7 +32,7 @@ const { Composer } = await import("../src/composer/composer");
 const receipts = await import("../src/composer/receipts");
 const { parseGoal, goalWord } = await import("../src/composer/slash");
 const { sentFor, outbox } = await import("../src/composer/outbox");
-const { goalCard, goalEdits, goalTime, measures } = await import("../src/goal/state");
+const { goalCard, goalEdits, goalTime, goalUnread, measures } = await import("../src/goal/state");
 const { notice } = await import("../src/shell/notice");
 const { configureTranscriptAPI } = await import("../src/state/transcript");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
@@ -347,9 +347,12 @@ test("a goal that cannot be read is unknown, not gone: the shown one, its edit a
     await flush();
   };
   const unread: Conversation = { ...conversation(), goal_unavailable: true };
-  // Never read here.
+  // Never read here. What was said of the goal before does not stay.
   await show();
+  await say("/goal pause");
+  expect(root.textContent).toContain("There is no goal");
   await read(unread);
+  expect(root.textContent).not.toContain("There is no goal");
   expect(root.querySelector("[data-probe=goal-unavailable]")!.textContent).toContain("Goal unavailable");
   for (const text of ["/goal", "/goal pause", "/goal another", "/queue /goal another"]) {
     await say(text);
@@ -358,7 +361,13 @@ test("a goal that cannot be read is unknown, not gone: the shown one, its edit a
   }
   expect(root.textContent).not.toContain("There is no goal");
   expect([sent, calls]).toEqual([[], []]);
-  // Shown before, with an edit.
+  // Shown before, with a question and then with an edit.
+  await read(conversation(goal()));
+  await say("/goal another");
+  expect(root.querySelector(".goal-ask")).toBeTruthy();
+  await read(unread);
+  expect(root.querySelector(".goal-ask")).toBeNull();
+  expect(line()).toContain("as last read");
   await read(conversation(goal()));
   await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click());
   await press("Edit", card()!);
@@ -369,18 +378,35 @@ test("a goal that cannot be read is unknown, not gone: the shown one, its edit a
   expect(line()).toBe("Goal unavailableShip itas last read");
   expect(edit().value).toBe("Ship it twice");
   expect(card()!.textContent).toContain("cannot read the goal");
+  expect(button("Save", card()!)!.disabled).toBe(true);
+  expect(button("Pause the goal") ?? button(goalUnread)).toMatchObject({ disabled: true });
   expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
   await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click()); // its field comes before the composer's
   await say("/goal another");
   expect(area().value).toBe("/goal another");
   expect(root.querySelector(".goal-ask")).toBeNull();
   expect([sent, calls]).toEqual([[], []]);
+  await say("/goal pause");
+  expect(calls).toEqual([]);
   await say("/goal clear"); // the host checks the id, so a known goal can still go
   expect(calls).toEqual([["c", "goal.clear", "g1"]]);
   // An edit whose goal is not in the list any more is not called gone either.
   await show();
   await act(() => void (store().conversations.value = [unread]));
   expect(root.querySelector("[data-probe=goal-lost-edit]")!.textContent).toContain("cannot be read now");
+  // An event during the read keeps the row, but not the claim that its goal is known.
+  const { invalidateList } = await import("../src/shell/data");
+  store().conversations.value = [conversation()];
+  listed = [unread];
+  const seen: unknown[] = [];
+  const stop = store().conversations.subscribe((rows) => void seen.push(rows[0].goal_unavailable));
+  await act(async () => {
+    const reading = refreshList(store());
+    invalidateList(store(), "c");
+    await reading;
+  });
+  stop();
+  expect(seen.slice(0, 2)).toEqual([undefined, true]);
   // Read again.
   await read(conversation(goal()));
   expect(line()).toBe("Ship it1h 12m · 18 turns");
