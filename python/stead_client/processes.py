@@ -38,7 +38,7 @@ class ShellHandle:
 
     Fields: id, pid, command; running (polls the host). Methods: output() and tail(n) read
     bounded captured output, poll() returns a result once finished else None, kill(grace=5)
-    terminates the process group. `await handle` (or handle.wait(yield_after=...)) waits at
+    terminates the command and its descendants. `await handle` (or handle.wait(yield_after=...)) waits at
     most yield_after seconds, 10 by default and 15 at most, and returns a result with running, status,
     exit_code, output, stdout, stderr, truncated, duration and handle; a command still
     running keeps running.

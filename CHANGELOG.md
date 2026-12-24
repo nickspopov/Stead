@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.2.38-alpha
 
 ### Changes by default
 
 - A change of a server's tools, of `disabled` or of its name in `mcp.json`, by hand or with the new switches, no longer cuts off a call that is running there: it ends normally. Calls that have not begun are refused while their tool or server is off. A server that is turned off closes after its call. A change of the connection itself, such as its URL or command, still ends a stdio server when Stead next reads the file; a call that waits is refused instead of going to the new one.
 - A tool whose name contains a value from the server's credential is not listed.
 - `GET mcp/connections` of the local API says what is known and no longer contacts every server in turn, so a server may be `pending` there until its tools are read. `mcp.list_connections` of the agent verifies as before.
+- Stop and `kill()` of a shell also end the processes that the shell started in other process groups, on macOS and Linux: SIGTERM first, SIGKILL after the same grace. Until now, a command under `timeout` inside a compound command went on running, and the shell could stay listed as running until that command ended. This holds also after the shell itself has ended, while a command that it left behind still holds its output: until now nothing could stop such a shell, and a stop of the host waited for it. A process that has detached itself, with a new session and a parent that had ended before the stop, survives; when the processes cannot be listed, only the shell's own group is ended, as before. A shell that ends by itself leaves the same processes as before, and Stop still leaves persistent shells alone.
+- `agents.list`, `agents.family` and `shell.list` are bounded: they return everything still at work, children with queued work or a completion notice still to come, and the 100 other entries that ended last. A finished child with a queued job shows as `pending` there. A child's result and a command over 300 characters are cut there, with a note that names the call that returns the whole text (`agents.collect` with `targets`, `agents.observe` or `shell.poll`).
 
 ### Added
 
@@ -14,6 +16,10 @@
 - Once you have chosen about a tool or a group of a server, a tool that appears there later is off and marked as new; turning a whole server off and on is not such a choice. The choices are in the lists `enabledTools` and `disabledTools` of `mcp.json`, which earlier releases read the same way. Unknown fields, the order of keys, the file mode and a symlink stay; the indentation becomes two spaces.
 - Known limits: the current choice decides, so a call that waited while its tool was off and is on again runs, and a server turned off and on again during a call is not restarted. An edit of `mcp.json` by hand in the instant of a switch can be lost. The switches guide the agent and are no security barrier: it can edit files that you can edit.
 - Local API (capability `mcp.switch`): `POST mcp/switch` names one tool, one group or the server and the `revision` that the client has read; with another one nothing changes and the answer is `conflict`. `GET mcp/connections/{id}/tools` lists the tools that are off too, with `on`, `new`, `group` and `effect`, without their schemas.
+
+### Fixed
+
+- In a conversation with many children or commands these lists failed with "host result is invalid JSON or exceeds size bound", so an agent could no longer see its running children. `agents.collect` without `targets` still returns every full result; when they do not fit it says to name targets. Any other result that is too large now names the method and the size.
 
 ## v0.2.37-alpha
 
