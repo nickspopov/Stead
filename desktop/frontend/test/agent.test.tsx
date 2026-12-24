@@ -2,7 +2,7 @@
 // the Kernel checkpoint, fed by the local API fixtures (internal/localapi/fixtures).
 // Done checks: requested vs effective vs next-run model, the stale badge after
 // 10 min, a failed refresh keeps data, a requested compaction stays Compacting,
-// the cache read share formula and "Not reported", and MCP tools fetched only on click.
+// the cache read share formula and "Not reported".
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -51,7 +51,6 @@ beforeEach(() => {
     Skills: vi.fn<Handler>(() => reply(fixture("skills"))),
     Skill: vi.fn<Handler>(() => reply(fixture("skill_file"))),
     MCPConnections: vi.fn<Handler>(() => reply(fixture("mcp_connections"))),
-    MCPTools: vi.fn<Handler>(() => reply(fixture("mcp_tools"))),
     Timings: vi.fn<Handler>(() => reply(fixture("timings"))),
     RunEvents: vi.fn<Handler>(() => reply(fixture("run_events"))),
     Kernel: vi.fn<Handler>(() => reply(fixture("kernel"))),
@@ -358,19 +357,6 @@ test("the Run panel keeps its run when a newer one starts", async () => {
   expect(app.Timings).toHaveBeenCalledTimes(2);
   expect(root.querySelector(".ptitle")!.textContent).toBe(before);
   expect(app.RunEvents).toHaveBeenLastCalledWith("default", conv.id, runID);
-});
-
-test("Inspect tools fetches only on click", async () => {
-  agentTab.value = "mcp";
-  await mount(<AgentSection store={store()} />);
-  expect(app.MCPConnections).toHaveBeenCalledTimes(1);
-  expect(text()).toContain("2 connections · 1 error");
-  expect(text()).toContain("McpCredentialsUnavailable");
-  expect(app.MCPTools).not.toHaveBeenCalled();
-  await click(root.querySelector(".mcp-connection button")!);
-  expect(app.MCPTools).toHaveBeenCalledTimes(1);
-  expect(app.MCPTools).toHaveBeenCalledWith("default", "linear");
-  expect(text()).toContain("list_issues — List issues.");
 });
 
 test("Agent skills list the profile collection and open SKILL.md on request", async () => {

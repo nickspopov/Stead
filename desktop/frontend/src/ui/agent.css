@@ -24,11 +24,6 @@
 .as-list .lbl>.mono{color:var(--text)}
 .as-tags{display:flex;flex-wrap:wrap;gap:var(--s1)}
 .as-pre{margin:0;max-height:var(--well-max-h);overflow:auto;padding:var(--s3);border-radius:var(--r-md);background:var(--bg-sunken);font:var(--t-code);white-space:pre-wrap;overflow-wrap:break-word;color:var(--text)}
-.mcp-connection{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s2);padding:var(--s2) 0;border-bottom:1px solid var(--line);min-width:0}
-.mcp-connection:last-child{border-bottom:0}
-.as-conn{display:flex;align-items:center;gap:var(--s2);max-width:100%;min-width:0;white-space:nowrap}
-.as-tools{margin:0;padding-left:var(--s4);font:var(--t-small);color:var(--text-2)}
-.as-tools li{margin:var(--s0) 0;overflow-wrap:break-word}
 .as-form{display:grid;grid-template-columns:var(--kv-key) minmax(0,auto);justify-content:start;align-items:center;gap:var(--s3) var(--s3);margin-bottom:var(--s3)}
 .as-form>.seg button{flex:1 0 auto;min-width:var(--seg-min)}
 .as-label{font:var(--t-caption);color:var(--text-3);white-space:nowrap}

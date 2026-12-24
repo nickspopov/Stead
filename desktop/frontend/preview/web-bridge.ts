@@ -53,6 +53,7 @@ const routes: [string, string, Args][] = [
   ["GET /skills", "Skills", ([p], q) => [p, s(q.get("conversation_id"))]],
   ["GET /skills/:n", "Skill", ([p, name], q) => [p, s(q.get("conversation_id")), name]],
   ["GET /mcp/connections", "MCPConnections", ([p]) => [p]],
+  ["POST /mcp/switch", "SwitchMCP", ([p], _q, body) => [p, JSON.parse(body)]],
   ["GET /mcp/connections/:id/tools", "MCPTools", ([p, id]) => [p, id]],
   ["GET /commands/:r", "Receipt", ([p, r]) => [p, r]],
   ["GET /boards", "Boards", ([p]) => [p]],

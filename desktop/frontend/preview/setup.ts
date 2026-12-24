@@ -4,6 +4,7 @@ import type { BoundedText, CatalogModel, ContextSize, Profile } from "../src/bri
 import { repo } from "./content";
 import { bt, generation, install, profileId } from "./fixture";
 import { hostResources, phases, type Phase } from "./host";
+import { mcpBindings } from "./mcp";
 import { memoryHistory, memoryVersion } from "./memory-history";
 import { residentBindings } from "./resident";
 import { jobs, scenarios } from "./scenarios";
@@ -27,7 +28,7 @@ resources.state.phase = phase;
 const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
-  "skills", "mcp", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
+  "skills", "mcp", "mcp.switch", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
   "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
   ...(scenario.capabilities ?? []),
 ];
@@ -168,7 +169,7 @@ install(daemon, {
     ],
     warnings: [],
   }),
-  MCPConnections: () => ({ connections: [{ id: "linear", name: "Linear", status: "connected", tool_count: 23, verified_at: new Date().toISOString() }] }),
+  ...mcpBindings,
   Timings: (_p, id: string) => ({
     conversation_id: id,
     runs: conv(id).runs.map((r, i) => ({ run_id: r.id, status: r.status, started_ns: now - (i + 1) * 9e11, finished_ns: now - i * 9e11, model_calls: 6 + i, model_ns: 4.1e10, tool_calls: 12, tool_ns: 2.3e10, failed_calls: i % 3 === 2 ? 1 : 0, wall_ns: 7.2e10, idle_ns: 8e9, usage: { input: 118_000, output: 4_200, cache_read: 96_000, reported_calls: 6, cache_reported_calls: 6 } })),
@@ -226,13 +227,6 @@ install(daemon, {
     output: bt(shellOutput.split("\n").slice(-lines).join("\n")),
   }),
   Skill: (_p, _c, name: string) => ({ name, content: bt(`---\nname: ${name}\ndescription: Preview skill.\n---\n# ${name}\n\nSteps of the skill.\n`) }),
-  MCPTools: (_p, connectionID: string) => ({
-    connection_id: connectionID,
-    tools: [
-      { name: "list_issues", description: "List issues of a team.", input_schema: { type: "object" } },
-      { name: "create_issue", description: "Create an issue.", input_schema: { type: "object" } },
-    ],
-  }),
   RequestCompaction: (_p, requestID: string, id: string) => ({ ...receipt(requestID, id, "context.compact"), status: "settled" }),
   CancelAgent: (_p, requestID: string, id: string) => receipt(requestID, id, "agent.cancel"),
   CancelQueued: (_p, requestID: string, id: string, workIDs: string[]) => ({ ...receipt(requestID, id, "queue.cancel"), status: "settled", detail: JSON.stringify(Object.fromEntries(workIDs.map((w) => [w, "cancelled"]))) }),

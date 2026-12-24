@@ -212,6 +212,7 @@ export function createWebHost(deps: WebDeps) {
     Skills: (p, c: string) => get(`${P(p)}/skills`, { conversation_id: c }),
     Skill: (p, c: string, name: string) => get(`${P(p)}/skills/${enc(name)}`, { conversation_id: c }),
     MCPConnections: (p) => get(`${P(p)}/mcp/connections`),
+    SwitchMCP: (p, change: unknown) => json(`${P(p)}/mcp/switch`, change),
     MCPTools: (p, id: string) => get(`${P(p)}/mcp/connections/${enc(id)}/tools`),
     Occurrences: (p, job: string) => get(`${P(p)}/jobs/${enc(job)}/occurrences`),
     ProfileWork: (p) => get(`${P(p)}/work`),

@@ -68,7 +68,10 @@ export interface MCPConnection {
   name: string;
   status: "connected" | "pending" | "disabled" | "error" | string;
   verified_at?: string;
+  /** Tools that are on, and all of them; 0 until the server has answered. */
   tool_count: number;
+  tool_total: number;
+  revision: string;
   error?: { kind: string; message: string };
 }
 
@@ -80,11 +83,26 @@ export interface MCPTool {
   name: string;
   description?: string;
   input_schema: unknown;
+  /** The part of the name before its first dot. */
+  group?: string;
+  /** What the server says the tool does; absent when it does not say. */
+  effect?: "reads" | "changes";
+  on: boolean;
+  /** It appeared after the owner's last choice on this server. */
+  new?: boolean;
 }
 
 export interface MCPToolList {
   connection_id: string;
   tools: MCPTool[];
+  revision: string;
+}
+
+/** One tool, one group or, with neither, the connection. */
+export interface MCPTarget {
+  connection: string;
+  tool?: string;
+  group?: string;
 }
 
 export interface ContextBudget {
@@ -159,8 +177,10 @@ export const Context = (p: string, conversationID: string) => scoped<ContextStat
 export const Skills = (p: string, conversationID: string) => scoped<SkillList>("Skills", p, conversationID);
 export const Skill = (p: string, conversationID: string, name: string) => scoped<SkillFile>("Skill", p, conversationID, name);
 export const MCPConnections = (p: string) => scoped<MCPConnectionList>("MCPConnections", p);
-/** MCPTools contacts the server: call it only on an explicit owner request. */
+/** MCPTools contacts the server: call it only when the owner looks at the connections. */
 export const MCPTools = (p: string, connectionID: string) => scoped<MCPToolList>("MCPTools", p, connectionID);
+/** SwitchMCP changes nothing when the revision is no longer current, so repeating a request never applies it twice. */
+export const SwitchMCP = (p: string, change: MCPTarget & { on: boolean; revision: string }) => scoped<unknown>("SwitchMCP", p, change);
 export const RunEvents = (p: string, conversationID: string, runID: string) => scoped<RunEvents>("RunEvents", p, conversationID, runID);
 /** RequestCompaction records intent; a settled receipt means requested, not compacted. */
 export const RequestCompaction = (p: string, requestID: string, conversationID: string, focus: string) =>

@@ -128,7 +128,7 @@ export function seenToolFailure(store: ProfileStore, id: string): void {
 }
 
 /** The answers with which the daemon says that it did not do it; after any other failure it may have. */
-const refusals = new Set(["invalid_request", "unauthorized", "forbidden", "read_only", "not_found", "conflict", "too_large", "unsupported"]);
+export const refusals = new Set(["invalid_request", "unauthorized", "forbidden", "read_only", "not_found", "conflict", "too_large", "unsupported"]);
 
 async function send(store: ProfileStore, id: string, { name, on, requestID }: Pick<ToolChange, "name" | "on" | "requestID">, running: boolean): Promise<void> {
   if (!isCurrent(store)) {

@@ -34,7 +34,7 @@ const checklist: { item: string; tab: AgentTab; shows: string; command: string }
   { item: "Overview: profile name and id", tab: "identity", shows: "default", command: "agent" },
   { item: "Overview: slash commands", tab: "identity", shows: "/skills", command: "agent" },
   { item: "Skills tab", tab: "skills", shows: "exa-search", command: "skills" },
-  { item: "MCP tab", tab: "mcp", shows: "2 connections · 1 error", command: "mcp" },
+  { item: "MCP tab", tab: "mcp", shows: "credential missing", command: "mcp" },
   { item: "Models tab", tab: "models", shows: "Catalog presence does not prove access.", command: "models" },
   { item: "Context tab (policy)", tab: "diagnostics", shows: "SQLite history is never deleted", command: "context-policy" },
   { item: "Daemon tab: state, home, pid, instance", tab: "diagnostics", shows: "pid ", command: "daemon" },
@@ -52,6 +52,7 @@ beforeEach(() => {
   const app: Record<string, Handler> = {
     Skills: vi.fn<Handler>(() => reply(fixture("skills"))),
     MCPConnections: vi.fn<Handler>(() => reply(fixture("mcp_connections"))),
+    MCPTools: vi.fn<Handler>(() => Promise.reject(JSON.stringify({ code: "unsupported", message: "credential missing", retryable: false }))),
     Kernel: vi.fn<Handler>(() => reply(fixture("kernel"))),
     Info: vi.fn<Handler>(() => reply(fixture("info"), "")),
     Models: vi.fn<Handler>(() => reply(fixture("models"), "")),
