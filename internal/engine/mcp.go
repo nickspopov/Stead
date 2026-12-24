@@ -38,7 +38,7 @@ func (e *Engine) mcpCapability(ctx context.Context, method string, raw json.RawM
 	case "mcp.search_plugins":
 		value, err = e.MCP.SearchPlugins(ctx, a.Query, a.Limit)
 	case "mcp.list_connections":
-		value, err = e.MCP.ListConnections(ctx)
+		value, err = e.MCP.ListConnections(ctx, true)
 	case "mcp.list_tools":
 		value, err = e.MCP.ListTools(ctx, a.ConnectionID)
 	case "mcp.describe_tool":

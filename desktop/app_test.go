@@ -30,7 +30,7 @@ func TestBoundMethodsAreTheApprovedSet(t *testing.T) {
 		"ReadingChat", "Receipt", "ReminderDone", "ReminderKickOff", "ReminderSnooze", "RemoveAttachment", "RemoveVoiceKey", "RenameConversation", "RenameProfile", "RequestCompaction", "Resident", "ResidentCreate",
 		"ResidentDefaults", "ResidentHeartbeat", "ResidentInspection", "ResidentMode", "ResidentSave", "ResidentSettings", "ResidentVoicePreview", "RevealArtifact", "RevealFile", "RunEvents", "Runtime",
 		"Search", "Seen", "SetBoardState", "SetContextSize", "SetConversationBackground", "SetDefaultModel", "SetModel", "SetNativeTool", "SetNotificationPreviews", "SetNotifications", "SetVoice", "SetVoiceKey", "ShellTail", "Shells", "SignIn", "Skill", "Skills", "Snapshot",
-		"StageClipboardFile", "StageDropped", "StartSignIn", "Stop", "Submit", "SubmitGoal", "SubmitResident", "SubmitVoice", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
+		"StageClipboardFile", "StageDropped", "StartSignIn", "Stop", "Submit", "SubmitGoal", "SubmitResident", "SubmitVoice", "SwitchMCP", "Timings", "VoiceHistory", "VoiceSession", "VoiceSettings", "Work",
 	}
 	var bound []string
 	typ := reflect.TypeOf(&App{})

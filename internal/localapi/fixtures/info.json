@@ -37,6 +37,7 @@
     "runtime",
     "skills",
     "mcp",
+    "mcp.switch",
     "context",
     "usage",
     "history.after",

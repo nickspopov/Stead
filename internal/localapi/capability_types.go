@@ -84,29 +84,49 @@ type MCPConnection struct {
 	Name       string    `json:"name"`
 	Status     string    `json:"status"`
 	VerifiedAt string    `json:"verified_at,omitempty"`
-	ToolCount  int       `json:"tool_count"`
+	ToolCount  int       `json:"tool_count"` // tools that are on
+	ToolTotal  int       `json:"tool_total"` // all listed tools
+	Revision   string    `json:"revision"`   // for a switch of the connection
 	Error      *MCPError `json:"error,omitempty"`
 }
 
-// MCPConnectionList is GET …/mcp/connections.
+// MCPConnectionList is GET …/mcp/connections: what is known, without
+// contacting a server.
 type MCPConnectionList struct {
 	Connections []MCPConnection `json:"connections"`
 }
 
-// MCPTool mirrors mcp.Tool.
+// MCPTool mirrors mcp.OwnerTool. Effect is "reads", "changes" or "", when the
+// server does not say; New means that the owner has not chosen about it.
 type MCPTool struct {
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
 	InputSchema  any    `json:"input_schema"`
 	OutputSchema any    `json:"output_schema,omitempty"`
 	Annotations  any    `json:"annotations,omitempty"`
+	Group        string `json:"group,omitempty"`
+	Effect       string `json:"effect,omitempty"`
+	On           bool   `json:"on"`
+	New          bool   `json:"new,omitempty"`
 }
 
 // MCPToolList is GET …/mcp/connections/{id}/tools. Listing tools contacts the
-// server, so clients fetch it only on an explicit owner request.
+// server, so clients fetch it only when the owner looks at the connections.
 type MCPToolList struct {
 	ConnectionID string    `json:"connection_id"`
 	Tools        []MCPTool `json:"tools"`
+	Revision     string    `json:"revision"` // for a switch of a tool or group
+}
+
+// MCPSwitch is POST …/mcp/switch: one tool, one group or, with neither, the
+// connection. With another Revision than the current one nothing changes and
+// the answer is CodeConflict, so the same request never applies twice.
+type MCPSwitch struct {
+	Connection string `json:"connection"`
+	Tool       string `json:"tool,omitempty"`
+	Group      string `json:"group,omitempty"`
+	On         bool   `json:"on"`
+	Revision   string `json:"revision"`
 }
 
 // ContextBudget mirrors context.Budget. EstimateBasis is "reported" (the

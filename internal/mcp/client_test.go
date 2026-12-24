@@ -42,7 +42,9 @@ func TestStdioFixtureProcess(t *testing.T) {
 	if os.Getenv("MCP_FIXTURE_MODE") != "1" {
 		return
 	}
-	if e := fixtureServer().Run(context.Background(), &sdk.StdioTransport{}); e != nil {
+	s := fixtureServer()
+	addWait(s)
+	if e := s.Run(context.Background(), &sdk.StdioTransport{}); e != nil {
 		os.Exit(2)
 	}
 	os.Exit(0)
@@ -99,7 +101,7 @@ func TestStdioProtocolPolicyIsolationAndReload(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(tools) != 4 {
+	if len(tools) != 5 {
 		t.Fatalf("pagination or policy lost tools: %+v", tools)
 	}
 	for _, tool := range tools {
@@ -134,8 +136,8 @@ func TestStdioProtocolPolicyIsolationAndReload(t *testing.T) {
 	cfg.EnabledTools = []string{"second"}
 	writeConfig(t, home, map[string]ServerConfig{"fixture": cfg})
 	ps, e = m.ListPlugins(context.Background(), "", 50, "")
-	if e != nil || ps.Plugins[0].ConnectionStatus == "connected" {
-		t.Fatalf("stale config marked connected: %+v %v", ps, e)
+	if e != nil || ps.Plugins[0].ConnectionStatus != "connected" || ps.Plugins[0].ToolCount != 1 {
+		t.Fatalf("a choice of tools changed the connection: %+v %v", ps, e)
 	}
 	tools, e = m.ListTools(context.Background(), "fixture")
 	if e != nil || len(tools) != 1 || tools[0].Name != "second" {
@@ -202,7 +204,7 @@ func TestHTTPCompleteDiscoveryFailuresAndNoRetries(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Fatalf("tool retried %d", calls.Load())
 			}
-			conns, e := m.ListConnections(context.Background())
+			conns, e := m.ListConnections(context.Background(), true)
 			if e != nil || len(conns) != 1 || conns[0].VerifiedAt == "" {
 				t.Fatalf("connections %+v %v", conns, e)
 			}

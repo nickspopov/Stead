@@ -53,7 +53,7 @@ func statusFixture(t *testing.T) (*Manager, *atomic.Int32) {
 
 func connectionRow(t *testing.T, m *Manager) Connection {
 	t.Helper()
-	rows, e := m.ListConnections(context.Background())
+	rows, e := m.ListConnections(context.Background(), true)
 	if e != nil || len(rows) != 1 {
 		t.Fatalf("connections %+v %v", rows, e)
 	}

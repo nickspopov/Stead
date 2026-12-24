@@ -2,6 +2,7 @@ package localclient
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strconv"
 
@@ -53,9 +54,13 @@ func (c *Client) MCPConnections(ctx context.Context) (localapi.MCPConnectionList
 	return get[localapi.MCPConnectionList](c, ctx, c.scoped("/mcp/connections"), nil)
 }
 
-// MCPTools contacts the MCP server; call it only on an explicit owner request.
+// MCPTools contacts the MCP server; call it only when the owner looks at the connections.
 func (c *Client) MCPTools(ctx context.Context, connection string) (localapi.MCPToolList, error) {
 	return get[localapi.MCPToolList](c, ctx, c.scoped("/mcp/connections/"+url.PathEscape(connection)+"/tools"), nil)
+}
+
+func (c *Client) SwitchMCP(ctx context.Context, w localapi.MCPSwitch) error {
+	return c.do(ctx, http.MethodPost, c.scoped("/mcp/switch"), nil, w, nil)
 }
 
 // Compact requests compaction, which starts when the conversation is idle; settled means requested.

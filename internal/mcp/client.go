@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,14 @@ import (
 )
 
 type Manager struct {
-	home     string
+	home string
+	// configMu makes reading mcp.json with reconcile, and a switch's check with
+	// its write, one step each. It is taken before mu and never held on a wait.
+	configMu sync.Mutex
+	// nonce and switched make every revision unique: a repeated switch is
+	// refused after any other switch of that server, and after a restart.
+	nonce    string
+	switched map[string]int
 	mu       sync.Mutex
 	states   map[string]*connection
 	closed   bool
@@ -29,10 +37,11 @@ type connection struct {
 	gate              chan struct{}
 	fingerprint       [32]byte
 	configFingerprint [32]byte
+	off               bool // disabled in mcp.json; guarded by Manager.mu
 	session           *sdk.ClientSession
 	metaMu            sync.RWMutex
 	metadata          connectionMetadata
-	tools             []Tool
+	inventory         []Tool // every tool as last listed, nil before; guarded by metaMu
 	cred              Credential
 	credMu            sync.Mutex
 	abortMu           sync.Mutex
@@ -41,7 +50,6 @@ type connection struct {
 
 type connectionMetadata struct {
 	VerifiedAt string
-	ToolCount  int
 	Error      *Error
 }
 
@@ -51,19 +59,30 @@ func (s *connection) snapshot() connectionMetadata {
 	return s.metadata
 }
 
+// listed is the last complete inventory; its tools are never modified.
+func (s *connection) listed() []Tool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.inventory
+}
+func (s *connection) setListed(tools []Tool) {
+	s.metaMu.Lock()
+	s.inventory = tools
+	s.metaMu.Unlock()
+}
+
 // transportRejected is the code the SDK gives HTTP-level failures it wraps as JSON-RPC errors.
 const transportRejected = -32005
 
 func (s *connection) markVerified() {
 	s.metaMu.Lock()
-	s.metadata = connectionMetadata{VerifiedAt: time.Now().UTC().Format(time.RFC3339), ToolCount: len(s.tools)}
+	s.metadata = connectionMetadata{VerifiedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.metaMu.Unlock()
 }
 func (s *connection) setError(e error) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	s.metadata.VerifiedAt = ""
-	s.metadata.ToolCount = 0
 	var safe *Error
 	if errors.As(e, &safe) {
 		copy := *safe
@@ -85,7 +104,9 @@ func (s *connection) setAbort(abort func() error) {
 	s.abort = abort
 	s.abortMu.Unlock()
 }
-func New(home string) *Manager { return &Manager{home: home, states: map[string]*connection{}} }
+func New(home string) *Manager {
+	return &Manager{home: home, nonce: rand.Text(), switched: map[string]int{}, states: map[string]*connection{}}
+}
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	m.closed = true
@@ -115,15 +136,41 @@ func acquire(ctx context.Context, s *connection) error {
 	}
 }
 func release(s *connection) { s.gate <- struct{}{} }
+
+// state returns the connection with its gate held. Waiting for the gate can take
+// as long as another call, so the configuration is read again after it.
 func (m *Manager) state(ctx context.Context, id string) (*connection, ServerConfig, error) {
 	s, c, e := m.stateRef(id)
+	for e == nil {
+		if e = acquire(ctx, s); e != nil {
+			break
+		}
+		var now *connection
+		if now, c, e = m.stateRef(id); e == nil && now == s {
+			return s, c, nil
+		}
+		release(s)
+		s = now
+	}
+	return nil, c, e
+}
+
+// permit refuses what the owner has switched off by now.
+func (m *Manager) permit(id, tool string) error {
+	c, e := m.readConfig()
 	if e != nil {
-		return nil, c, e
+		return e
 	}
-	if e = acquire(ctx, s); e != nil {
-		return nil, c, e
+	cfg, ok := c.MCPServers[id]
+	switch {
+	case !ok:
+		return failure("KeyError", "unknown connection")
+	case cfg.Disabled:
+		return failure("PermissionError", "connection is disabled")
+	case !allowed(cfg, tool):
+		return failure("PermissionError", "tool is excluded by owner policy")
 	}
-	return s, c, nil
+	return nil
 }
 
 // stateRef reloads owner configuration and credentials without acquiring the
@@ -144,10 +191,9 @@ func (m *Manager) stateRef(id string) (*connection, ServerConfig, error) {
 	if e != nil {
 		return nil, cfg, e
 	}
-	b, _ := json.Marshal([]any{cfg, cred})
+	cfp := cfg.fingerprint()
+	b, _ := json.Marshal([]any{cfp, cred})
 	fp := sha256.Sum256(b)
-	cb, _ := json.Marshal(cfg)
-	cfp := sha256.Sum256(cb)
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -177,16 +223,37 @@ func (m *Manager) retire(s *connection) {
 	m.retiring.Add(1)
 	go func() { defer m.retiring.Done(); s.stopStdio(); <-s.gate; m.invalidate(s); release(s) }()
 }
+
+// drain closes a server that was switched off once its running call has ended.
+// It is called under m.mu.
+func (m *Manager) drain(s *connection) {
+	m.retiring.Add(1)
+	go func() {
+		defer m.retiring.Done()
+		<-s.gate
+		m.mu.Lock()
+		off := s.off
+		m.mu.Unlock()
+		if off {
+			m.invalidate(s)
+		}
+		release(s)
+	}()
+}
 func (m *Manager) reconcile(c Config) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, s := range m.states {
 		cfg, ok := c.MCPServers[id]
-		b, _ := json.Marshal(cfg)
-		if !ok || cfg.Disabled || sha256.Sum256(b) != s.configFingerprint {
+		if !ok || cfg.fingerprint() != s.configFingerprint {
 			delete(m.states, id)
 			m.retire(s)
+			continue
 		}
+		if cfg.Disabled && !s.off {
+			m.drain(s)
+		}
+		s.off = cfg.Disabled
 	}
 }
 func bounded(ctx context.Context, cfg ServerConfig) (context.Context, context.CancelFunc) {
@@ -302,6 +369,7 @@ type Tool struct {
 	InputSchema  any    `json:"inputSchema"`
 	OutputSchema any    `json:"outputSchema,omitempty"`
 	Annotations  any    `json:"annotations,omitempty"`
+	Effect       string `json:"-"` // see effect; for the owner only
 }
 
 func allowed(cfg ServerConfig, name string) bool {
@@ -366,7 +434,7 @@ func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) (_
 		return nil, e
 	}
 	// Refresh the inventory every time. Tools may change without notifications.
-	out := []Tool{}
+	out, all := []Tool{}, []Tool{}
 	seen := map[string]bool{}
 	names := map[string]bool{}
 	cursor := ""
@@ -381,16 +449,20 @@ func (m *Manager) tools(ctx context.Context, s *connection, cfg ServerConfig) (_
 				return nil, failure("McpDiscoveryError", "invalid or duplicate tool in inventory")
 			}
 			names[t.Name] = true
-			if allowed(cfg, t.Name) {
-				tool, e := cleanTool(t, s.credentials())
-				if e != nil {
-					return nil, failure("McpDiscoveryError", "invalid tool schema")
-				}
+			on := allowed(cfg, t.Name)
+			tool, e := cleanTool(t, s.credentials())
+			if e != nil && on {
+				return nil, failure("McpDiscoveryError", "invalid tool schema")
+			}
+			if on {
 				out = append(out, tool)
 			}
+			// A broken tool that is off stays listed by name and breaks nothing.
+			tool.Name, tool.Effect = t.Name, effect(t.Annotations)
+			all = append(all, tool)
 		}
 		if res.NextCursor == "" {
-			s.tools = out
+			s.setListed(all)
 			s.markVerified()
 			return out, nil
 		}
@@ -430,8 +502,8 @@ func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string
 		return nil, e
 	}
 	defer release(s)
-	if !allowed(cfg, name) {
-		return nil, failure("PermissionError", "tool is excluded by owner policy")
+	if e = m.permit(id, name); e != nil {
+		return nil, e
 	}
 	ctx, cancel := bounded(ctx, cfg)
 	defer cancel()
@@ -448,6 +520,10 @@ func (m *Manager) CallTool(ctx context.Context, id, name string, args map[string
 	}
 	if !found {
 		return nil, failure("KeyError", "unknown tool")
+	}
+	// From here the call runs, and a switch no longer stops it.
+	if e = m.permit(id, name); e != nil {
+		return nil, e
 	}
 	res, e := s.session.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
 	if e != nil {
@@ -481,13 +557,11 @@ func (m *Manager) invalidate(s *connection) {
 	s.stopStdio()
 	s.metaMu.Lock()
 	s.metadata.VerifiedAt = ""
-	s.metadata.ToolCount = 0
 	s.metaMu.Unlock()
 	if s.session != nil {
 		_ = s.session.Close()
 	}
 	s.session = nil
-	s.tools = nil
 }
 func sortedIDs(c Config) []string {
 	ids := make([]string, 0, len(c.MCPServers))

@@ -120,7 +120,7 @@ func (s *server) info(w http.ResponseWriter, r *http.Request) error {
 		Product: "Stead", DefaultModel: localapi.ModelSelection{Provider: defaultProvider, Model: defaultModel, Thinking: defaultThinking},
 		SlackEnabled: s.SlackEnabled, Limits: limits,
 		Capabilities: []string{localapi.CommandConversationCreate, localapi.CommandInputSubmit, localapi.CommandConversationStop, localapi.CommandModelSet, localapi.CommandModelSetDefault, localapi.CommandChannelDeliver,
-			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "context", "usage", "history.after", "attachments.read",
+			"conversations", "snapshot", "history", "commands.receipt", "work", "jobs", "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime", "skills", "mcp", "mcp.switch", "context", "usage", "history.after", "attachments.read",
 			"agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells", "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "settled", "conversations.archive", "resident.chat", "resident.manage", "resident.inspection", "input.reply_to", "reminders", "goal", localapi.CommandNativeToolsSet},
 	}
 	if s.State != nil {

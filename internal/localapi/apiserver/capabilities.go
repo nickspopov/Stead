@@ -23,6 +23,8 @@ func engineError(err error) error {
 		return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, "not available in this daemon")
 	case errors.As(err, &mcpErr) && mcpErr.Kind == "KeyError":
 		return notFound("MCP connection")
+	case errors.As(err, &mcpErr) && mcpErr.Kind == "McpConflict":
+		return apiError(http.StatusConflict, localapi.CodeConflict, mcpErr.Message)
 	case errors.As(err, &mcpErr):
 		return apiError(http.StatusUnprocessableEntity, localapi.CodeUnsupported, mcpErr.Error())
 	}
@@ -140,7 +142,7 @@ func (s *server) mcpConnections(w http.ResponseWriter, r *http.Request) error {
 	}
 	list := localapi.MCPConnectionList{Connections: []localapi.MCPConnection{}}
 	for _, c := range connections {
-		item := localapi.MCPConnection{ID: c.ConnectionID, Name: c.Name, Status: c.Status, VerifiedAt: c.VerifiedAt, ToolCount: c.ToolCount}
+		item := localapi.MCPConnection{ID: c.ConnectionID, Name: c.Name, Status: c.Status, VerifiedAt: c.VerifiedAt, ToolCount: c.ToolCount, ToolTotal: c.ToolTotal, Revision: c.Revision}
 		if c.Error != nil {
 			item.Error = &localapi.MCPError{Kind: c.Error.Kind, Message: c.Error.Message}
 		}
@@ -151,15 +153,30 @@ func (s *server) mcpConnections(w http.ResponseWriter, r *http.Request) error {
 
 func (s *server) mcpTools(w http.ResponseWriter, r *http.Request) error {
 	connection := r.PathValue("connection")
-	tools, err := s.Engine.MCPTools(r.Context(), connection)
+	inventory, err := s.Engine.MCPTools(r.Context(), connection)
 	if err != nil {
 		return engineError(err)
 	}
-	list := localapi.MCPToolList{ConnectionID: connection, Tools: []localapi.MCPTool{}}
-	for _, t := range tools {
-		list.Tools = append(list.Tools, localapi.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Annotations: t.Annotations})
+	list := localapi.MCPToolList{ConnectionID: connection, Tools: []localapi.MCPTool{}, Revision: inventory.Revision}
+	for _, t := range inventory.Tools {
+		list.Tools = append(list.Tools, localapi.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Annotations: t.Annotations,
+			Group: t.Group, Effect: t.Effect, On: t.On, New: t.New})
 	}
 	return writeJSON(w, http.StatusOK, list)
+}
+
+func (s *server) mcpSwitch(w http.ResponseWriter, r *http.Request) error {
+	var p localapi.MCPSwitch
+	if err := decodeStrict(r.Body, &p); err != nil {
+		return err
+	}
+	if p.Connection == "" || p.Revision == "" || p.Tool != "" && p.Group != "" {
+		return invalid("name a connection, its revision and at most one of tool and group")
+	}
+	if err := s.Engine.SwitchMCP(mcp.Switch{Connection: p.Connection, Tool: p.Tool, Group: p.Group, On: p.On, Revision: p.Revision}); err != nil {
+		return engineError(err)
+	}
+	return writeJSON(w, http.StatusOK, struct{}{})
 }
 
 // contextState combines context.inspect with the compaction status that

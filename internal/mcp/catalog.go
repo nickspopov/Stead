@@ -2,8 +2,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -36,6 +34,8 @@ type Connection struct {
 	Name         string `json:"name"`
 	VerifiedAt   string `json:"verifiedAt"`
 	ToolCount    int    `json:"toolCount"`
+	ToolTotal    int    `json:"-"` // with the tools that are off; for the owner only
+	Revision     string `json:"-"` // see Switch
 	Status       string `json:"status"`
 	Error        *Error `json:"error,omitempty"`
 }
@@ -69,13 +69,12 @@ func (m *Manager) plugins(ctx context.Context) ([]Plugin, error) {
 		if s != nil && !c.Disabled {
 			// Short metadata lock only: never wait behind a running remote tool.
 			meta := s.snapshot()
-			cb, _ := json.Marshal(c)
-			if s.configFingerprint == sha256.Sum256(cb) {
+			if s.configFingerprint == c.fingerprint() {
 				if meta.VerifiedAt != "" {
 					p.ConnectionStatus = "connected"
 					p.ConnectionIDs = []string{id}
 					p.VerifiedAt = meta.VerifiedAt
-					p.ToolCount = meta.ToolCount
+					p.ToolCount, _ = s.counts(c)
 					p.SetupHint = ""
 				} else if meta.Error != nil {
 					p.ConnectionStatus = "error"
@@ -105,74 +104,69 @@ func (m *Manager) ListPlugins(ctx context.Context, status string, limit int, cur
 func (m *Manager) SearchPlugins(ctx context.Context, query string, limit int) (PluginPage, error) {
 	return m.catalogPage(ctx, "", query, clamp(limit, 10, 100), "")
 }
-func (m *Manager) ListConnections(ctx context.Context) ([]Connection, error) {
-	cfg, e := m.readConfig()
+
+// ListConnections lists the configured servers. With verify it contacts each
+// one in turn; without, it says at once what is already known.
+func (m *Manager) ListConnections(ctx context.Context, verify bool) ([]Connection, error) {
+	m.configMu.Lock()
+	cfg, e := m.load()
+	revisions := map[string]string{}
+	for id, c := range cfg.MCPServers {
+		revisions[id] = m.revision(id, c, nil)
+	}
+	m.configMu.Unlock()
 	if e != nil {
 		return nil, e
 	}
 	out := []Connection{}
 	for _, id := range sortedIDs(cfg) {
-		c := cfg.MCPServers[id]
-		row := Connection{ConnectionID: id, Name: c.Name, Status: "pending"}
-		if row.Name == "" {
-			row.Name = id
-		}
-		if c.Disabled {
-			row.Status = "disabled"
-			out = append(out, row)
-			continue
-		}
-		s, server, err := m.stateRef(id)
-		if err != nil {
-			row.Status = "error"
-			var safe *Error
-			if errors.As(err, &safe) {
-				copy := *safe
-				row.Error = &copy
-			} else {
-				row.Error = &Error{Kind: "McpConnectionError", Message: "connection verification unavailable"}
-			}
-			out = append(out, row)
-			if ctx.Err() != nil {
-				return nil, failure("McpCancelled", "connection verification cancelled")
-			}
-			continue
-		}
-		select {
-		case <-s.gate:
-		default:
-			meta := s.snapshot()
-			row.VerifiedAt = meta.VerifiedAt
-			row.ToolCount = meta.ToolCount
-			row.Error = meta.Error
-			if meta.VerifiedAt != "" {
-				row.Status = "connected"
-			} else if meta.Error != nil {
-				row.Status = "error"
-			}
-			out = append(out, row)
-			continue
-		}
-		// Verify with the inventory Stead depends on; ping is not universally implemented.
-		boundedCtx, cancel := bounded(ctx, server)
-		_, err = m.tools(boundedCtx, s, server)
-		cancel()
-		meta := s.snapshot()
-		row.VerifiedAt = meta.VerifiedAt
-		row.ToolCount = meta.ToolCount
-		row.Error = meta.Error
-		if err == nil {
-			row.Status = "connected"
-		} else {
-			row.Status = "error"
-		}
-		release(s)
-		out = append(out, row)
-		if ctx.Err() != nil {
+		row := m.connectionRow(ctx, id, cfg.MCPServers[id], verify)
+		row.Revision = revisions[id]
+		if verify && ctx.Err() != nil {
 			return nil, failure("McpCancelled", "connection verification cancelled")
 		}
+		out = append(out, row)
 	}
 	return out, nil
+}
+
+func (m *Manager) connectionRow(ctx context.Context, id string, c ServerConfig, verify bool) Connection {
+	row := Connection{ConnectionID: id, Name: c.Name, Status: "pending"}
+	if row.Name == "" {
+		row.Name = id
+	}
+	if c.Disabled {
+		row.Status = "disabled"
+		return row
+	}
+	s, server, err := m.stateRef(id)
+	if err != nil {
+		row.Status = "error"
+		if !errors.As(err, &row.Error) {
+			row.Error = &Error{Kind: "McpConnectionError", Message: "connection verification unavailable"}
+		}
+		return row
+	}
+	if verify {
+		select {
+		case <-s.gate:
+			// Verify with the inventory Stead depends on; ping is not universally implemented.
+			bounded, cancel := bounded(ctx, server)
+			_, _ = m.tools(bounded, s, server)
+			cancel()
+			release(s)
+		default: // a running call: say what is known
+		}
+	}
+	meta := s.snapshot()
+	row.VerifiedAt, row.Error = meta.VerifiedAt, meta.Error
+	if meta.VerifiedAt != "" {
+		row.Status = "connected"
+		row.ToolCount, row.ToolTotal = s.counts(server)
+	} else if meta.Error != nil {
+		row.Status = "error"
+	}
+	return row
 }
 
 type ToolMatch struct {

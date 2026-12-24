@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,8 +12,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/nickspopov/stead/internal/engine"
 	"github.com/nickspopov/stead/internal/localapi"
+	"github.com/nickspopov/stead/internal/localclient"
 	"github.com/nickspopov/stead/internal/mcp"
 	"github.com/nickspopov/stead/internal/skills"
 	"github.com/nickspopov/stead/internal/store"
@@ -240,6 +244,9 @@ func TestSkillsRuntimeAndMCPRoutes(t *testing.T) {
 		"remote":{"name":"Remote","transport":"http","url":"http://127.0.0.1:1/mcp","credentialRef":"remote","enabledTools":["*"]},
 		"off":{"transport":"http","url":"http://127.0.0.1:1/mcp","disabled":true,"enabledTools":["*"]}}}`)
 	writeFile(t, filepath.Join(d.home, "auth", "mcp", "remote.json"), `{"headers":{"Authorization":"`+secret+`"}}`)
+	if _, err = d.client.MCPTools(ctx, "remote"); err == nil || strings.Contains(err.Error(), "TOP-SECRET") {
+		t.Fatalf("tools of a server that does not answer: %v", err)
+	}
 	status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/mcp/connections", "")
 	if status != http.StatusOK || strings.Contains(string(body), "TOP-SECRET") || strings.Contains(string(body), "credential") && strings.Contains(string(body), "remote.json") {
 		t.Fatalf("connections %d %s", status, body)
@@ -255,6 +262,65 @@ func TestSkillsRuntimeAndMCPRoutes(t *testing.T) {
 	}
 	if _, err = d.client.MCPTools(ctx, "missing"); apiCode(err) != localapi.CodeNotFound {
 		t.Fatalf("unknown connection err=%v", err)
+	}
+}
+
+func TestMCPSwitchRoute(t *testing.T) {
+	d := startDaemon(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d.host.Engine.MCP = mcp.New(d.home)
+	defer d.host.Engine.MCP.Close()
+	server := sdk.NewServer(&sdk.Implementation{Name: "x", Version: "1"}, nil)
+	for _, name := range []string{"a.one", "a.two", "plain"} {
+		server.AddTool(&sdk.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, nil)
+	}
+	web := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
+	defer web.Close()
+	writeFile(t, filepath.Join(d.home, "mcp.json"), `{"mcpServers":{"x":{"transport":"http","url":"`+web.URL+`"}}}`)
+
+	first, err := d.client.MCPTools(ctx, "x")
+	if err != nil || len(first.Tools) != 3 || !first.Tools[0].On || first.Tools[0].Group != "a" || first.Tools[0].Effect != "reads" {
+		t.Fatalf("tools %+v err=%v", first, err)
+	}
+	updates := d.client.Subscribe(ctx, "")
+	for u := range updates {
+		if u.State == localclient.StateConnected {
+			break
+		}
+	}
+	change := localapi.MCPSwitch{Connection: "x", Group: "a", Revision: first.Revision}
+	if err = d.client.SwitchMCP(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	for u := range updates {
+		if u.Event != nil && u.Event.Kind == localapi.EventSnapshotInvalidate {
+			if !strings.Contains(string(u.Event.Payload), `"mcp"`) || u.Event.ConversationID != "" {
+				t.Fatalf("event %+v", u.Event)
+			}
+			break
+		}
+	}
+	list, err := d.client.MCPConnections(ctx)
+	if err != nil || list.Connections[0].ToolCount != 1 || list.Connections[0].ToolTotal != 3 {
+		t.Fatalf("connections %+v err=%v", list, err)
+	}
+	if err = d.client.SwitchMCP(ctx, change); apiCode(err) != localapi.CodeConflict {
+		t.Fatalf("repeated switch err=%v", err)
+	}
+	if err = d.client.SwitchMCP(ctx, localapi.MCPSwitch{Connection: "x", Revision: list.Connections[0].Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err = d.client.MCPConnections(ctx); err != nil || list.Connections[0].Status != "disabled" {
+		t.Fatalf("connections %+v err=%v", list, err)
+	}
+	if err = d.client.SwitchMCP(ctx, localapi.MCPSwitch{Connection: "y", Revision: "r"}); apiCode(err) != localapi.CodeNotFound {
+		t.Fatalf("unknown connection err=%v", err)
+	}
+	for _, bad := range []string{`{"connection":"x","on":true}`, `{"connection":"x","tool":"a","group":"b","revision":"r"}`, `{"connection":"x","revision":"r","tools":[]}`} {
+		if status, body := raw(t, d, http.MethodPost, "/v1/profiles/default/mcp/switch", bad); status != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", bad, status, body)
+		}
 	}
 }
 

@@ -17,7 +17,7 @@ func TestConnectionInventoryIncludesUnavailableConfiguredRows(t *testing.T) {
 	defer failed.Close()
 	m, home := newManager(t)
 	writeConfig(t, home, map[string]ServerConfig{"broken": {Transport: "http", URL: failed.URL}, "credentials": {Transport: "http", URL: failed.URL, CredentialRef: "missing"}, "disabled": {Transport: "http", URL: failed.URL, Disabled: true}})
-	rows, e := m.ListConnections(context.Background())
+	rows, e := m.ListConnections(context.Background(), true)
 	if e != nil || len(rows) != 3 {
 		t.Fatalf("configured failures silently omitted: %+v %v", rows, e)
 	}
@@ -63,7 +63,7 @@ func TestCatalogAndConnectionsDoNotWaitBehindRemoteTool(t *testing.T) {
 	if e != nil || len(ps.Plugins) != 1 || ps.Plugins[0].ConnectionStatus != "connected" {
 		t.Fatalf("catalog waited behind call: %+v %v", ps, e)
 	}
-	rows, e := m.ListConnections(ctx)
+	rows, e := m.ListConnections(ctx, true)
 	if e != nil || len(rows) != 1 || rows[0].Status != "connected" {
 		t.Fatalf("connections waited behind call: %+v %v", rows, e)
 	}

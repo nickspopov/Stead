@@ -238,10 +238,17 @@ func (a *App) MCPConnections(profile string) (Reply[localapi.MCPConnectionList],
 	})
 }
 
-// MCPTools contacts the MCP server; the page calls it only on an explicit click.
+// MCPTools contacts the MCP server; the page calls it when the owner looks at the connections.
 func (a *App) MCPTools(profile, connectionID string) (Reply[localapi.MCPToolList], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (localapi.MCPToolList, error) {
 		return c.MCPTools(ctx, connectionID)
+	})
+}
+
+// SwitchMCP turns one tool, one group or a whole server on or off.
+func (a *App) SwitchMCP(profile string, w localapi.MCPSwitch) (Reply[struct{}], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+		return struct{}{}, c.SwitchMCP(ctx, w)
 	})
 }
 

@@ -11,7 +11,20 @@
             "type": "string"
           }
         }
-      }
+      },
+      "effect": "reads",
+      "on": true
+    },
+    {
+      "name": "admin.delete_team",
+      "input_schema": {
+        "type": "object"
+      },
+      "group": "admin",
+      "effect": "changes",
+      "on": false,
+      "new": true
     }
-  ]
+  ],
+  "revision": "41d0aa"
 }

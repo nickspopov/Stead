@@ -5,13 +5,17 @@
       "name": "Linear",
       "status": "connected",
       "verified_at": "2026-11-26T13:00:00Z",
-      "tool_count": 12
+      "tool_count": 12,
+      "tool_total": 14,
+      "revision": "9f2c4eli"
     },
     {
       "id": "github",
       "name": "github",
       "status": "error",
       "tool_count": 0,
+      "tool_total": 0,
+      "revision": "9f2c4egi",
       "error": {
         "kind": "McpCredentialsUnavailable",
         "message": "credential missing or permissions are not owner-only; use owner MCP login/setup"

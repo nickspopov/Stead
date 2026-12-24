@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -66,15 +67,38 @@ type Credential struct {
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
+// fingerprint covers what a connection is made with. What the owner switches or
+// names is not part of it, so a switch leaves the server and its calls alone.
+func (c ServerConfig) fingerprint() [32]byte {
+	c.Name, c.Description, c.Disabled, c.EnabledTools, c.DisabledTools = "", "", false, nil, nil
+	b, _ := json.Marshal(c)
+	return sha256.Sum256(b)
+}
+
+func (m *Manager) configPath() string { return filepath.Join(m.home, "mcp.json") }
+
 func (m *Manager) readConfig() (Config, error) {
-	var c Config
-	b, err := os.ReadFile(filepath.Join(m.home, "mcp.json"))
+	m.configMu.Lock()
+	defer m.configMu.Unlock()
+	return m.load()
+}
+
+// load reads and applies mcp.json. It needs configMu.
+func (m *Manager) load() (Config, error) {
+	b, err := os.ReadFile(m.configPath())
 	if errors.Is(err, os.ErrNotExist) {
-		c.MCPServers = map[string]ServerConfig{}
-		m.reconcile(c)
-		return c, nil
+		b, err = []byte(`{"mcpServers":{}}`), nil
 	}
-	if err != nil || json.Unmarshal(b, &c) != nil {
+	if err != nil {
+		return Config{}, failure("McpConfigError", "cannot read MCP configuration")
+	}
+	return m.adopt(b)
+}
+
+// adopt checks the content of mcp.json and applies it. It needs configMu.
+func (m *Manager) adopt(b []byte) (Config, error) {
+	var c Config
+	if json.Unmarshal(b, &c) != nil {
 		return c, failure("McpConfigError", "cannot read MCP configuration")
 	}
 	if c.Catalog != nil && !safeURL(c.Catalog.URL) {

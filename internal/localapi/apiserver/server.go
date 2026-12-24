@@ -158,6 +158,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /skills/{name}":                             s.skill,
 		"GET /mcp/connections":                           s.mcpConnections,
 		"GET /mcp/connections/{connection}/tools":        s.mcpTools,
+		"POST /mcp/switch":                               s.mcpSwitch,
 
 		"GET /models/context":                                             s.contextSizes,
 		"POST /models/context":                                            s.setContextSize,

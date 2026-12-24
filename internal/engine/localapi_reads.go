@@ -58,20 +58,33 @@ func (e *Engine) ReadSkill(ctx context.Context, id, name string) (string, error)
 	return manager.Read(name)
 }
 
-// MCPConnections lists configured connections; credentials are never part of a row.
+// MCPConnections lists configured connections; credentials are never part of a
+// row. It says what is known and contacts no server.
 func (e *Engine) MCPConnections(ctx context.Context) ([]mcp.Connection, error) {
 	if e.MCP == nil {
 		return nil, ErrUnavailable
 	}
-	return e.MCP.ListConnections(ctx)
+	return e.MCP.ListConnections(ctx, false)
 }
 
-// MCPTools lists one connection's live tools; it contacts the server.
-func (e *Engine) MCPTools(ctx context.Context, connection string) ([]mcp.Tool, error) {
+// MCPTools lists all tools of one connection, also those that are off; it contacts the server.
+func (e *Engine) MCPTools(ctx context.Context, connection string) (mcp.Inventory, error) {
 	if e.MCP == nil {
-		return nil, ErrUnavailable
+		return mcp.Inventory{}, ErrUnavailable
 	}
-	return e.MCP.ListTools(ctx, connection)
+	return e.MCP.OwnerTools(ctx, connection)
+}
+
+// SwitchMCP is the owner's choice for a server, a group of tools or a tool.
+func (e *Engine) SwitchMCP(w mcp.Switch) error {
+	if e.MCP == nil {
+		return ErrUnavailable
+	}
+	if err := e.MCP.Switch(w); err != nil {
+		return err
+	}
+	e.observe(Event{Kind: EventSnapshotInvalidate, Sections: []string{"mcp"}})
+	return nil
 }
 
 // ContextInspection is context.inspect: the projection a model request built
