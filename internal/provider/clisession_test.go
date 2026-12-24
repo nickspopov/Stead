@@ -655,3 +655,89 @@ func TestAgyRemovesDeletedConversations(t *testing.T) {
 		t.Fatalf("data dir survived: %v", err)
 	}
 }
+
+// Only a finished process whose session is resumed later may exit by itself.
+// One with an open call, or a step that is cancelled, is killed before it can
+// ask the model again.
+func TestClaudeCLIEndsWithoutAnotherRequest(t *testing.T) {
+	ends := func(rows []fakeLog) []string {
+		var how []string
+		for _, raw := range logged(rows, "ended") {
+			how = append(how, string(raw))
+		}
+		return how
+	}
+	pythonOpen := func(t *testing.T, cli *ClaudeCLI, req Request) {
+		if result, err := cli.Complete(context.Background(), req); err != nil || len(result.ToolCalls) != 1 {
+			t.Fatalf("result = %+v, %v", result, err)
+		}
+	}
+	for name, end := range map[string]func(*testing.T, *ClaudeCLI, Request){
+		"daemon stop": func(t *testing.T, cli *ClaudeCLI, req Request) {
+			pythonOpen(t, cli, req)
+			cli.Close()
+		},
+		"idle limit": func(t *testing.T, cli *ClaudeCLI, req Request) {
+			pythonOpen(t, cli, req)
+			cli.IdleTimeout = time.Nanosecond
+			cli.EvictIdle()
+		},
+		"changed history": func(t *testing.T, cli *ClaudeCLI, req Request) {
+			pythonOpen(t, cli, req)
+			req.Messages = []Message{{Role: "user", Text: "Something else."}}
+			pythonOpen(t, cli, req)
+		},
+		"no conversation": func(t *testing.T, cli *ClaudeCLI, req Request) {
+			req.Conversation = ""
+			pythonOpen(t, cli, req)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cli, logs := fakeClaudeCLI(t, "parked")
+			db, conversation := sessionStore(t)
+			cli.Home, cli.Sessions = t.TempDir(), db
+			req := conversationRequest([]Message{{Role: "user", Text: "Use python_repl to print 6*7, then add 1."}})
+			req.Conversation = conversation
+			end(t, cli, req)
+			if how := ends(logs()); len(how) != 0 {
+				t.Fatalf("the CLI was let go with an open call: %v", how)
+			}
+		})
+	}
+	t.Run("cancelled step", func(t *testing.T) {
+		cli, logs := fakeClaudeCLI(t, "cancel")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { _, err := cli.Complete(ctx, conversationRequest(nil)); done <- err }()
+		for len(logged(logs(), "frame")) < 2 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+		if how := ends(logs()); len(how) != 0 {
+			t.Fatalf("the CLI was let go during a step: %v", how)
+		}
+		assertGone(t, logs())
+	})
+	for name, env := range map[string]string{"finished": "", "finished, slow exit": "FAKE_CLAUDE_SLOW_EXIT=1"} {
+		t.Run(name, func(t *testing.T) {
+			cli, logs := fakeClaudeCLI(t, "text", env)
+			db, conversation := sessionStore(t)
+			cli.Home, cli.Sessions = t.TempDir(), db
+			req := conversationRequest([]Message{{Role: "user", Text: "Compute 6*7."}})
+			req.Conversation = conversation
+			if _, err := cli.Complete(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			cli.Close()
+			assertGone(t, logs())
+			record, _, err := db.CLISession(context.Background(), conversation, ClaudeCLIProvider)
+			// A killed process may leave half a transcript: it is never resumed.
+			if killed := env != ""; err != nil || (record.Fingerprint == "") != killed || len(ends(logs())) != 1 {
+				t.Fatalf("record = %+v, %v, ended %v", record, err, ends(logs()))
+			}
+		})
+	}
+}

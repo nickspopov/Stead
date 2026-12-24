@@ -64,11 +64,22 @@ if os.environ.get("FAKE_CLAUDE_STUCK"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     record("pid", os.getpid())
     time.sleep(60)
+def ended(how):
+    # The real CLI settles an open call and asks the model again on its way out.
+    fd = os.open(os.environ["FAKE_CLAUDE_LOG"], os.O_WRONLY | os.O_APPEND)
+    os.write(fd, (json.dumps({"kind": "ended", "value": how}) + "\n").encode()); os.close(fd)
+if os.environ.get("FAKE_CLAUDE_SLOW_EXIT"):
+    signal.signal(signal.SIGTERM, lambda *_: None)
+elif not os.environ.get("FAKE_CLAUDE_TERM_FLUSH"):
+    signal.signal(signal.SIGTERM, lambda *_: (ended("SIGTERM"), os._exit(143)))
 def emit(event):
     sys.stdout.write(json.dumps(event) + "\n"); sys.stdout.flush()
 def frames():
     for line in sys.stdin:
         frame = json.loads(line); record("frame", frame); yield frame
+    ended("end of input")
+    if os.environ.get("FAKE_CLAUDE_SLOW_EXIT"):
+        time.sleep(60)
 stdin = frames()
 for frame in stdin:
     if frame["type"] == "control_request":

@@ -874,7 +874,8 @@ type claudeProc struct {
 	done     chan struct{}
 	exited   chan struct{}
 	dir      string
-	stop     func()
+	stop     func()      // kills the process group at once
+	finish   func() bool // lets an idle process exit; see start
 	reap     func()
 	config   claudeConfig
 	version  string
@@ -970,22 +971,31 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		dir: dir, config: cfg, session: session, resumed: resume, started: now, used: now, held: map[string]claudeHeld{}}
 	group := -cmd.Process.Pid
 	var stopOnce, reapOnce sync.Once
-	var deadline time.Time
-	var killTimer *time.Timer
-	// Closing stdin returns a blocked write at once. SIGKILL goes to the whole
-	// process group 5 s after SIGTERM, whether or not the CLI reads, writes or
-	// honours SIGTERM.
+	// SIGKILL comes first: on SIGTERM or a closed stdin the CLI settles an open
+	// tool call as refused and asks the model again before it exits. Closing
+	// stdin then returns a blocked write.
 	p.stop = func() {
 		stopOnce.Do(func() {
-			deadline = time.Now().Add(5 * time.Second)
-			_ = syscall.Kill(group, syscall.SIGTERM)
+			_ = syscall.Kill(group, syscall.SIGKILL)
 			_ = stdin.Close()
-			killTimer = time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(group, syscall.SIGKILL) })
 		})
 	}
+	// finish is only for a process that waits for the next user message and whose
+	// session is resumed later: it lets the CLI complete the transcript. It is
+	// false when the output held anything unexpected, or when the CLI had not
+	// exited after 5 s and was killed: its transcript may be cut off.
+	p.finish = func() bool {
+		_ = syscall.Kill(group, syscall.SIGTERM)
+		_ = stdin.Close()
+		timer := time.AfterFunc(5*time.Second, p.stop)
+		clean := p.settle()
+		_ = cmd.Wait()
+		timer.Stop()
+		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		return clean && ok && !(status.Signaled() && status.Signal() == syscall.SIGKILL)
+	}
 	groupAlive := func() bool { return syscall.Kill(group, 0) == nil }
-	// reap returns only when the whole process group is gone: descendants that
-	// ignore SIGTERM may outlive the CLI, and the timer dies with the daemon.
+	// reap returns only when the whole process group is gone.
 	p.reap = func() {
 		reapOnce.Do(func() {
 			p.stop()
@@ -993,17 +1003,9 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 			// Wait closes stdout after exit, which also ends the reader.
 			_ = cmd.Wait()
 			<-p.exited
-			for groupAlive() && time.Now().Before(deadline) {
+			for i := 0; groupAlive() && i < 50; i++ {
 				time.Sleep(20 * time.Millisecond)
 			}
-			if groupAlive() {
-				_ = syscall.Kill(group, syscall.SIGKILL)
-				for i := 0; groupAlive() && i < 50; i++ {
-					time.Sleep(20 * time.Millisecond)
-				}
-			}
-			// The group id may be reused once the group is gone.
-			killTimer.Stop()
 			removeAll()
 		})
 	}
@@ -1375,17 +1377,16 @@ func (c *ClaudeCLI) evictLocked(conversation string) func() {
 	return func() { c.retire(conversation, p); done() }
 }
 
-// retire ends a parked process of the conversation. After the stop it reads
-// the process's output through the end of the stream: when the stream ended
-// in time and held only expected events, the fingerprint of the session's
-// transcript completes the record, so a later process may resume the session.
-// Anything else leaves the record unresumable, and a replay follows.
+// retire ends a parked process of the conversation. One that waits for the
+// next user message may exit by itself: when its output ended in time and held
+// only expected events, the fingerprint of the session's transcript completes
+// the record, so a later process may resume the session. Any other process is
+// killed, its record stays unresumable, and a replay follows.
 func (c *ClaudeCLI) retire(conversation string, p *claudeProc) {
-	clean := p.drain()
-	p.stop()
-	clean = p.settle() && clean
+	idle := p.drain() && len(p.pending) == 0
+	resumable := idle && c.Sessions != nil && p.session != "" && p.finish()
 	p.reap()
-	if !clean || c.Sessions == nil || p.session == "" {
+	if !resumable {
 		return
 	}
 	ctx := context.Background()
