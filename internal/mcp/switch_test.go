@@ -619,6 +619,19 @@ func TestReplacedConnection(t *testing.T) {
 	kind(t, m.Switch(seen), "McpConflict")
 	kind(t, m.Switch(server), "McpConflict")
 
+	// A call that waits behind another one does not follow the connection either.
+	at(url)
+	first, _, e := m.state(ctx, "x")
+	if e != nil {
+		t.Fatal(e)
+	}
+	waiting := make(chan error, 1)
+	go func() { _, e := m.CallTool(ctx, "x", "a", nil); waiting <- e }()
+	time.Sleep(50 * time.Millisecond)
+	at(other)
+	release(first)
+	kind(t, <-waiting, "McpConnectionError")
+
 	at(url)
 	arm()
 	_, e = m.OwnerTools(ctx, "x")

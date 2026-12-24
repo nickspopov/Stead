@@ -69,10 +69,9 @@ const atOnce = 3;
 
 /**
  * readMCP shows the servers; looks at each that is on follow by themselves: at
- * all of them, or only where something is new. First is looked at without
- * waiting for the others.
+ * all of them, or only where something is new.
  */
-export async function readMCP(store: ProfileStore, all = false, first = ""): Promise<void> {
+export async function readMCP(store: ProfileStore, all = false): Promise<void> {
   if (!isCurrent(store)) {
     return;
   }
@@ -100,7 +99,7 @@ export async function readMCP(store: ProfileStore, all = false, first = ""): Pro
   settleChange(known);
   for (const c of connections) {
     if (c.status !== "disabled" && (all || known.looked.peek()[c.id]?.of !== c.revision)) {
-      c.id === first ? void lookAt(store, c) : known.due.add(c.id);
+      known.due.add(c.id);
     }
   }
   lookAtDue(store, known);
@@ -221,9 +220,8 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   try {
     await answered(cap.SwitchMCP(store.profileId, { ...target, on, revision }));
   } catch (err) {
-    // A conflict of the repeated request may come from the first one: it says nothing about that.
-    const { code } = err as ApiError;
-    left = still(refusals.has(code) && !(again && code === "conflict") ? "failed" : "unknown", messageOf(err));
+    // The refusal of a repeated request says nothing about the first one.
+    left = still(!again && refusals.has((err as ApiError).code) ? "failed" : "unknown", messageOf(err));
   }
   if (!isCurrent(store)) {
     return;
@@ -241,8 +239,13 @@ async function send(store: ProfileStore, { target, on, revision }: Pick<MCPChang
   }
   const sent = known.change.peek();
   // The change ends with this read. Its server's tools stay locked until they are looked at; no other server holds it.
-  await readMCP(store, false, target.connection);
+  await readMCP(store);
   if (!left && known.change.peek() === sent) {
     known.change.value = null;
+  }
+  // It does not wait behind servers that do not answer, whichever read has shown it.
+  const c = known.connections.peek()?.find((x) => x.id === target.connection);
+  if (c && c.status !== "disabled" && known.looked.peek()[c.id]?.of !== c.revision && known.asked[c.id] !== c.revision) {
+    await lookAt(store, c);
   }
 }

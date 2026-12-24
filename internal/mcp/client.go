@@ -153,6 +153,9 @@ func (m *Manager) state(ctx context.Context, id string) (*connection, ServerConf
 			return s, c, nil
 		}
 		release(s)
+		if e == nil && now.configFingerprint != s.configFingerprint {
+			e = errReplaced // what waited for one service must not reach another
+		}
 		s = now
 	}
 	return nil, c, e
@@ -169,6 +172,8 @@ func (m *Manager) permit(s *connection, id, tool string) error {
 	return e
 }
 
+var errReplaced = failure("McpConnectionError", "the connection was configured anew meanwhile; nothing was called")
+
 // current is the server's configuration now, if s is still what it describes.
 // It needs configMu.
 func (m *Manager) current(s *connection, id string) (ServerConfig, error) {
@@ -183,7 +188,7 @@ func (m *Manager) current(s *connection, id string) (ServerConfig, error) {
 	case cfg.Disabled:
 		return cfg, failure("PermissionError", "connection is disabled")
 	case cfg.fingerprint() != s.configFingerprint:
-		return cfg, failure("McpConnectionError", "the connection was configured anew meanwhile; nothing was called")
+		return cfg, errReplaced
 	}
 	return cfg, nil
 }

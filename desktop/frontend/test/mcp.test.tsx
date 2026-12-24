@@ -185,6 +185,15 @@ test("servers that do not answer do not fill the queue for the one that was chan
   await click(sw("plain"));
   expect(state("plain")).toBe("true");
   expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
+  // Also when the event of the change is read before its own answer.
+  const own = later<void>();
+  connections.mockImplementationOnce(async () => (await own.promise, reply({ connections: Object.keys(servers).map(row) })));
+  await click(sw("plain"));
+  await invalidate();
+  own.resolve();
+  await flush();
+  expect(state("plain")).toBe("false");
+  expect(sw("plain").getAttribute("aria-disabled")).toBe("false");
   // Refresh does not ask again those that are still being asked.
   await click(root.querySelector<HTMLButtonElement>('[aria-label="Refresh MCP connections"]')!);
   expect(tools.mock.calls.filter((c) => "xyz".includes(c[1] as string)).length).toBe(3);
@@ -250,6 +259,7 @@ test("a repeated change that was done after all is not reported as refused", asy
   // Done, but neither its answer nor the reads after it arrive.
   change.mockImplementationOnce(async (_p, c) => (apply(c), Promise.reject(lost)));
   connections.mockRejectedValueOnce(lost);
+  tools.mockRejectedValueOnce(lost);
   await click(sw("All of b"));
   expect(alert()).toContain("Not known");
   await click(button("Try again"));
@@ -267,6 +277,9 @@ test("a refused repeat does not say that the first request was not done", async 
   await click(sw("plain"));
   await click(button("Try again"));
   expect(alert()).toBe("Not known whether this was done: plain off. The choices or the tools have changed meanwhile.");
+  change.mockRejectedValueOnce(failure("unsupported", "cannot read MCP configuration"));
+  await click(button("Try again"));
+  expect(alert()).toBe("Not known whether this was done: plain off. cannot read MCP configuration");
   delete servers.apps.error;
   await click(button("Retry"));
   expect(state("plain")).toBe("false");
