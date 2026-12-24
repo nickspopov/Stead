@@ -14,13 +14,13 @@ import (
 // listTimeout bounds one SIGTERM or SIGKILL to a tree.
 const listTimeout = 2 * time.Second
 
-// tree is a shell that has not been reaped, with the processes it started,
-// also those in other process groups. A process belongs to it by its parent,
+// tree is a shell with the processes it started, also those in other process
+// groups. A process belongs to it by its parent,
 // or by the session of the monitor, which is a session of its own: a command
 // started after a list was made has no parent left once the shell has ended.
 // A process with a new session whose parent has ended does not belong to it.
 type tree struct {
-	shell int
+	shell int            // 0 once it has been reaped: its ID is no longer its own
 	known map[int]string // start times
 }
 
@@ -33,7 +33,11 @@ func (t *tree) members(ctx context.Context) ([]int, error) {
 	}
 	monitor := os.Getpid()
 	belongs := map[int]bool{t.shell: true}
-	queue := []int{t.shell}
+	var queue []int
+	if t.shell != 0 {
+		queue = []int{t.shell}
+	}
+	roots := len(queue)
 	add := func(pid int) {
 		if pid != monitor && !belongs[pid] {
 			belongs[pid] = true
@@ -53,15 +57,17 @@ func (t *tree) members(ctx context.Context) ([]int, error) {
 		}
 	}
 	t.known = map[int]string{}
-	for _, pid := range queue[1:] {
+	for _, pid := range queue[roots:] {
 		t.known[pid] = table[pid].Start
 	}
-	return queue[1:], nil
+	return queue[roots:], nil
 }
 
 func (t *tree) signal(pids []int, sig syscall.Signal) {
 	// The shell goes first, or it would start its next command.
-	_ = syscall.Kill(-t.shell, sig)
+	if t.shell != 0 {
+		_ = syscall.Kill(-t.shell, sig)
+	}
 	for _, pid := range pids {
 		if group, err := unix.Getpgid(pid); err == nil && group != t.shell {
 			_ = syscall.Kill(pid, sig)

@@ -946,6 +946,8 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 	go func() { exited <- observeExit(pid) }()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
+	drained := make(chan error, 1)
+	lost := ctx.Done()
 	started := tree{shell: pid}
 	var killAt time.Time
 	cancelled := false
@@ -958,10 +960,16 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 		started.terminate()
 		killAt = time.Now().Add(grace)
 	}
-	for {
-		if cancelled && !escalated && !time.Now().Before(killAt) {
+	escalate := func() {
+		if cancelled && !escalated {
+			time.Sleep(time.Until(killAt))
 			started.kill()
 			escalated = true
+		}
+	}
+	for {
+		if !time.Now().Before(killAt) {
+			escalate()
 		}
 		select {
 		case err = <-exited:
@@ -973,13 +981,14 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 			// Do not reap the leader until the last group signal. Retaining its
 			// waitable PID prevents PGID reuse even when a TERM-ignoring child
 			// closes its output and the leader exits before grace expires.
-			if cancelled && !escalated {
-				timer := time.NewTimer(time.Until(killAt))
-				<-timer.C
-				started.kill()
-			}
+			escalate()
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			err = cmd.Wait()
+			// Wait frees the PID at once, then lasts until the output closes: a
+			// command in another group can hold it, and a stop must still reach it.
+			started.shell = 0
+			go func() { drained <- cmd.Wait() }()
+		case err = <-drained:
+			escalate()
 			code := cmd.ProcessState.ExitCode()
 			status = "completed"
 			message := ""
@@ -990,7 +999,8 @@ func run(ctx context.Context, db *sql.DB, root, id string) (result error) {
 				status = "cancelled"
 			}
 			return finish(db, id, status, &code, message)
-		case <-ctx.Done():
+		case <-lost:
+			lost = nil
 			// Coordinator loss is not a graceful user Stop: terminate promptly
 			// so a replacement daemon cannot leave old ordinary work running.
 			signal(0)

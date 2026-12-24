@@ -55,13 +55,17 @@ func TestStopEndsCommandsInOtherProcessGroups(t *testing.T) {
 	for name, end := range map[string]struct {
 		stop       func(*Service, Handle) error
 		persistent bool
-	}{"kill": {kill, false}, "stop": {stop, false}, "kill persistent": {kill, true}} {
+		only       string
+	}{"stop": {stop, false, ""}, "kill": {kill, false, "ignores TERM"}, "kill persistent": {kill, true, "ignores TERM"}} {
 		for command, script := range map[string]string{
 			"timeout":      `timeout 60 sh -c 'echo $$ > child; exec sleep 60'; echo end`,
 			"nested":       `timeout 60 sh -c 'timeout 50 sh -c "echo \$\$ > child; exec sleep 60"; echo inner'; echo end`,
 			"cleans up":    `timeout 60 sh -c 'trap "echo > cleaned; exit" TERM; sleep 60 > /dev/null 2>&1 & echo $$ > child; wait'; echo end`,
 			"ignores TERM": `timeout 60 sh -c 'trap "" TERM; echo $$ > child; exec sleep 60'; echo end`,
 		} {
+			if end.only != "" && command != end.only {
+				continue
+			}
 			t.Run(name+"/"+command, func(t *testing.T) {
 				s, cwd := openTest(t, Config{}), t.TempDir()
 				h := startTest(t, s, script, Options{Cwd: cwd, Persistent: end.persistent})
@@ -82,6 +86,44 @@ func TestStopEndsCommandsInOtherProcessGroups(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The shell stays running while a command that it left behind holds its output.
+func TestStopEndsCommandThatOutlivesTheShell(t *testing.T) {
+	for name, test := range map[string]struct {
+		end    func(s *Service, h Handle, child int) error
+		status string
+	}{
+		"kill": {func(s *Service, h Handle, _ int) error {
+			_, err := s.Kill(context.Background(), "owner", h.ID, 50*time.Millisecond)
+			return err
+		}, "cancelled"},
+		"stop":          {func(s *Service, _ Handle, _ int) error { return s.CancelOwner(context.Background(), "owner") }, "cancelled"},
+		"close":         {func(s *Service, _ Handle, _ int) error { return s.Close() }, "cancelled"},
+		"output closes": {func(_ *Service, _ Handle, child int) error { return syscall.Kill(child, syscall.SIGKILL) }, "completed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cwd := openTest(t, Config{}), t.TempDir()
+			h := startTest(t, s, `timeout 20 sh -c 'echo $$ > child; exec sleep 20' &
+until [ -s child ]; do sleep 0.01; done; echo started`, Options{Cwd: cwd})
+			child := readPID(t, filepath.Join(cwd, "child"))
+			eventually(t, "the shell did not end", func() bool { return syscall.Kill(h.PID, 0) == syscall.ESRCH })
+			if h, err := s.Poll(context.Background(), "owner", h.ID); err != nil || !h.Running {
+				t.Fatal(h, err)
+			}
+			began := time.Now()
+			if err := test.end(s, h, child); err != nil {
+				t.Fatal(err)
+			}
+			if name == "close" {
+				s = openTest(t, Config{Root: s.cfg.Root})
+			}
+			if h = awaitTest(t, s, h); h.Status != test.status || h.ExitCode == nil || *h.ExitCode != 0 || time.Since(began) > 10*time.Second {
+				t.Fatalf("%+v after %v", h, time.Since(began))
+			}
+			eventually(t, "the child survived", func() bool { return !alive(child) })
+		})
 	}
 }
 

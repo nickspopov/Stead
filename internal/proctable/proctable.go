@@ -25,8 +25,8 @@ func List(ctx context.Context) (map[int]Process, error) {
 	table := map[int]Process{}
 	for line := range strings.Lines(string(out)) {
 		var pid, parent int
-		if fields := strings.Fields(line); len(fields) > 2 {
-			if _, err := fmt.Sscan(line, &pid, &parent); err == nil {
+		if fields := strings.Fields(line); len(fields) == 7 { // lstart has five
+			if _, err := fmt.Sscan(line, &pid, &parent); err == nil && pid > 1 {
 				table[pid] = Process{parent, strings.Join(fields[2:], " ")}
 			}
 		}
