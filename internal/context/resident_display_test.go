@@ -23,7 +23,7 @@ func TestFoldPairIsSyntheticAndQuoted(t *testing.T) {
 			t.Fatalf("synthetic row carries stored fields: %#v", m)
 		}
 	}
-	for _, want := range []string{"[host memory] Fold [F7] (level L2)", "model-a", "[m10] (" + clock(at) + ") to [m40].", "stead.recall.read(message_id)"} {
+	for _, want := range []string{"[host memory] Fold [F7] (level L2)", "model-a", "[m10] (" + Clock(at) + ") to [m40].", "stead.recall.read(message_id)"} {
 		if !strings.Contains(pair[0].Text, want) {
 			t.Fatalf("notice lacks %q: %s", want, pair[0].Text)
 		}

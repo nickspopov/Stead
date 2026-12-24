@@ -384,10 +384,10 @@ func TestEventTimesComeFromSourceAndCarryAcrossFolds(t *testing.T) {
 		{ID: 9, Role: "user", Text: "next", Source: owner, CreatedNS: at(185)},
 	}
 	whole := withEventTimes(rows, carry{})
-	if whole[0].Text != "first\n[host time] "+clock(at(0))+"; [m1]" {
+	if whole[0].Text != "first\n[host time] "+Clock(at(0))+"; [m1]" {
 		t.Fatalf("first event: %q", whole[0].Text)
 	}
-	if want := "next\n[host time] " + clock(at(185)) + "; 3h 5m after the owner's previous message here; 2h 24m after your previous turn; [m9]"; whole[4].Text != want {
+	if want := "next\n[host time] " + Clock(at(185)) + "; 3h 5m after the owner's previous message here; 2h 24m after your previous turn; [m9]"; whole[4].Text != want {
 		t.Fatalf("got %q\nwant %q", whole[4].Text, want)
 	}
 	var c carry

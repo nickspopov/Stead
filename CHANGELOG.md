@@ -8,6 +8,8 @@
 - Another Claude Code session on the same machine could send a message into a conversation on `claude-cli`. The model read it and could follow it in its answer, but the history did not show it, and a request that it caused while the conversation waited was not counted. Such messages are now refused. This applies only to the claude processes that Stead starts, not to your own Claude settings.
 - Stop, a new message, the idle limit or a stop of the host while Python ran in a conversation on `claude-cli` made the claude CLI ask the model once more, uncounted, before it exited. Stead now ends such a process at once. After a crash of the daemon the CLI can go on asking the model until the model stops calling tools; nothing it asks for runs; Stead does not count it; earlier releases do the same.
 - A conversation whose goal cannot be read, for example after a rollback to an earlier release, no longer makes the whole list of conversations fail. The list marks that goal as unavailable (`goal_unavailable` in the local API) and the reason is logged once, not with every read of the list.
+- Memory commits made while the Resident is idle reach it as one `[host memory-update]` message with the net change of each file, just before the next input, not as one message per commit. A change that was undone in between is not mentioned.
+- A memory-update message names every kind of writer of a path, not only the newest, and gives the time of its last edit with the time zone. Commits by reflection carry a `Stead-Writer: reflection` trailer, so they are still named after the reflector is deleted.
 
 ### Added
 

@@ -138,6 +138,7 @@ func TestResidentFoldTransitionIncludesCumulativeMemoryUpdate(t *testing.T) {
 
 	runTurn("opening " + strings.Repeat("a", 1200))
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+latestVal+"\n")
+	tell(t, f.e, f.id)
 	initialRows := memoryRows(t, f.e, f.id)
 	if strings.Contains(initialRows[0].Text, "Restatement of current memory state") {
 		t.Fatalf("incremental memory-update row must stay distinct from restatements: %q", initialRows[0].Text)
@@ -233,6 +234,7 @@ func TestResidentOverflowFoldTransitionIncludesCumulativeMemoryUpdate(t *testing
 		t.Fatal(err)
 	}
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+latestVal+"\n")
+	tell(t, f.e, f.id)
 	liveRowID := memoryRows(t, f.e, f.id)[0].ID
 
 	for i := 1; i <= 6; i++ {
@@ -307,6 +309,7 @@ func TestResidentFoldTransitionFailsClosedWhenCumulativeRowCannotFit(t *testing.
 		t.Fatal(err)
 	}
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\nCOLOR=MID-222\n")
+	tell(t, f.e, f.id)
 	// Own write is path-only incrementally, so the cumulative restatement is much larger.
 	args, _ := json.Marshal(map[string]string{"path": "big.md", "content": latestVal, "message": "add big.md"})
 	if _, err := f.e.capability(ctx, f.id, "memory.write", args); err != nil {
@@ -364,6 +367,7 @@ func TestResidentFoldTransitionDurableNoDuplicateAfterProviderFailure(t *testing
 		t.Fatal(err)
 	}
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+latestVal+"\n")
+	tell(t, f.e, f.id)
 
 	failOnce = true
 	failedTurn := false
@@ -416,6 +420,7 @@ func TestResidentFoldTransitionOffStaysReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+latestVal+"\n")
+	tell(t, f.e, f.id)
 	cursorBefore := memoryCursor(t, f.e, f.id)
 	liveRowID := cursorBefore.Live[0]
 
@@ -476,11 +481,13 @@ func TestResidentFoldTransitionPartialRevertSupersedesOpeningEdit(t *testing.T) 
 	// Short opening turn so the edit row [m3] stays inside the protected opening window.
 	runTurn("hi")
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+staleVal+"\n")
+	tell(t, f.e, f.id)
 	editRowID := memoryRows(t, f.e, f.id)[0].ID
 
 	// Move past the opening window, then revert facts.md back to baseVal.
 	runTurn("leave-opening " + strings.Repeat("a", 1200))
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+baseVal+"\n")
+	tell(t, f.e, f.id)
 	rows := memoryRows(t, f.e, f.id)
 	if len(rows) != 2 {
 		t.Fatalf("expected 2 initial live rows (edit + revert), got %d", len(rows))
@@ -555,11 +562,13 @@ func TestResidentFoldTransitionPartialRevertWithUnrelatedChange(t *testing.T) {
 
 	runTurn("hi")
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+staleVal+"\n")
+	tell(t, f.e, f.id)
 	editRowID := memoryRows(t, f.e, f.id)[0].ID
 
 	runTurn("leave-opening " + strings.Repeat("a", 1200))
 	foreignWrite(t, f.e, f.writer, "facts.md", "# Facts\n\n"+baseVal+"\n")
 	foreignWrite(t, f.e, f.writer, "other.md", "# Other\n\n"+otherVal+"\n")
+	tell(t, f.e, f.id)
 	rows := memoryRows(t, f.e, f.id)
 	revertRowID := rows[1].ID
 

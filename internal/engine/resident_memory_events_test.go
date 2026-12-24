@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,14 @@ func foreignWrite(t *testing.T, e *Engine, writer, path, content string) {
 	}
 }
 
+// tell brings the cursor up to date as the start of a run does.
+func tell(t *testing.T, e *Engine, id string) {
+	t.Helper()
+	if err := e.reconcileMemory(context.Background(), id, "", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func head(t *testing.T, e *Engine) string {
 	t.Helper()
 	revision, err := e.Memory.Revision(context.Background())
@@ -160,11 +169,20 @@ stead.call("session.notes.write", content="NOTE-ONE")`)}}
 	}
 }
 
-// T2: another conversation's commits while the Resident is idle append one
-// row each at commit time, start no run, and the next turn extends the prefix.
-func TestForeignCommitAppendsRowWithoutWaking(t *testing.T) {
+// T2: commits by several writers while the Resident is idle write nothing and
+// start no run. The next run tells the net change of each file in one row
+// before its input, with every writer and the time of the last edit; a file
+// that is back at its old text is not named, and the prefix extends.
+func TestIdleCommitsBecomeOneRowBeforeTheNextInput(t *testing.T) {
 	ctx := context.Background()
 	e, id, requests := residentMemoryEngine(t, answer)
+	filler := strings.Repeat("A standing line of the file.\n", 40)
+	if err := e.Memory.Write(ctx, "facts.md", "# Facts\n"+filler, "seed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Memory.Write(ctx, "undone.md", "before\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.Respond(ctx, id, "first"); err != nil {
 		t.Fatal(err)
 	}
@@ -176,30 +194,138 @@ func TestForeignCommitAppendsRowWithoutWaking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filler := strings.Repeat("A standing line of the file.\n", 40)
-	foreignWrite(t, e, other, "facts.md", "# Facts\n\nFOREIGN-RULE\n"+filler)
-	if rows := memoryRows(t, e, id); len(rows) != 1 || !strings.Contains(rows[0].Text, "- facts.md — new by another conversation") || !strings.Contains(rows[0].Text, "new text:\n    # Facts") {
-		t.Fatalf("rows after one commit: %+v", rows)
+	foreignWrite(t, e, other, "facts.md", "# Facts\nDRAFT\n"+filler)
+	foreignWrite(t, e, other, "undone.md", "between\n")
+	if err = e.Memory.Write(ctx, "facts.md", "# Facts\nFINAL\n"+filler, "manual edit"); err != nil {
+		t.Fatal(err)
 	}
-	foreignWrite(t, e, other, "facts.md", "# Facts\n\nFOREIGN-RULE\nSECOND-LINE\n"+filler)
-	rows := memoryRows(t, e, id)
-	if len(rows) != 2 || !strings.Contains(rows[1].Text, "changed by another conversation") || !strings.Contains(rows[1].Text, "diff:\n    @@") || !strings.Contains(rows[1].Text, "+SECOND-LINE") {
-		t.Fatalf("rows after two commits: %+v", rows)
+	foreignWrite(t, e, other, "undone.md", "before\n")
+	foreignWrite(t, e, other, "notes/new.md", "NEW-FILE\n")
+	if latest, _, _ := e.Store.LatestRun(ctx, id); latest != run || len(*requests) != 1 || len(memoryRows(t, e, id)) != 0 {
+		t.Fatalf("a commit reached the idle Resident: run %s, %d requests, %d rows", latest, len(*requests), len(memoryRows(t, e, id)))
 	}
-	if latest, _, _ := e.Store.LatestRun(ctx, id); latest != run || len(*requests) != 1 {
-		t.Fatalf("a commit woke the Resident: run %s, %d requests", latest, len(*requests))
+	changes, err := e.Memory.ChangesAt(ctx, memoryCursor(t, e, id).Seen, head(t, e))
+	if err != nil {
+		t.Fatal(err)
 	}
+	edited := contextmanager.Clock(changes.Files[0].CommittedNS)
 	if _, err = e.Respond(ctx, id, "second"); err != nil {
 		t.Fatal(err)
 	}
-	r := *requests
-	requireExtension(t, "after foreign commits", r[0], r[1])
-	if strings.Contains(r[1].System, "FOREIGN-RULE") {
-		t.Fatal("the system text took the foreign commit")
+	rows := memoryRows(t, e, id)
+	if len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
 	}
-	if c := memoryCursor(t, e, id); c.Seen != head(t, e) || len(c.Live) != 2 {
+	text := rows[0].Text
+	for _, want := range []string{
+		"- facts.md — changed by an unknown writer and another conversation (\"manual edit\"), last edit " + edited + ", diff:\n    @@", "+FINAL",
+		"- notes/new.md — new by another conversation (\"edit notes/new.md\"), last edit ", "NEW-FILE",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("row lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "DRAFT") || strings.Contains(text, "undone.md") {
+		t.Fatalf("row tells more than the net change:\n%s", text)
+	}
+	r := *requests
+	requireExtension(t, "after idle commits", r[0], r[1])
+	if tail := r[1].Messages[len(r[1].Messages)-2:]; !strings.HasPrefix(tail[0].Text, text) || !strings.HasPrefix(tail[1].Text, "second") {
+		t.Fatalf("the row does not stand before the input: %+v", tail)
+	}
+	if c := memoryCursor(t, e, id); c.Seen != head(t, e) || !slices.Equal(c.Live, []int64{rows[0].ID}) {
 		t.Fatalf("cursor %+v", c)
 	}
+}
+
+// Idle commits that cancel out write no row, and the cursor still moves.
+func TestUndoneIdleCommitsWriteNoRow(t *testing.T) {
+	ctx := context.Background()
+	e, id, requests := residentMemoryEngine(t, answer)
+	if err := e.Memory.Write(ctx, "facts.md", "before\n", "seed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignWrite(t, e, other, "facts.md", "between\n")
+	foreignWrite(t, e, other, "facts.md", "before\n")
+	if _, err = e.Respond(ctx, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, c := memoryRows(t, e, id), memoryCursor(t, e, id); len(rows) != 0 || c.Seen != head(t, e) {
+		t.Fatalf("rows %+v, cursor %+v", rows, c)
+	}
+	requireExtension(t, "after undone commits", (*requests)[0], (*requests)[1])
+}
+
+// A successful reflector is deleted before the Resident's next run; the row
+// still names it, beside the other writers of the path.
+func TestIdleRowNamesDeletedReflectorAmongWriters(t *testing.T) {
+	ctx := context.Background()
+	f := newReflectionFixture(t)
+	if err := f.e.ConfigureContext(); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.e.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	f.setReflector(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		foreignWrite(t, f.e, r.Conversation, "facts.md", "one\n")
+		return provider.Result{Text: "added\n" + reflectionCommitted}, nil
+	})
+	f.turn("first")
+	f.compacted()
+	f.turn("second")
+	f.settled("committed")
+	f.childrenDeleted()
+	foreignWrite(t, f.e, f.root, "facts.md", "one\ntwo\n")
+	foreignWrite(t, f.e, id, "facts.md", "one\ntwo\nthree\n")
+	if _, err = f.e.Respond(ctx, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	rows := memoryRows(t, f.e, id)
+	if len(rows) != 1 || !strings.Contains(rows[0].Text, "- facts.md — new by you, another conversation and reflection (") {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+// A commit that lands while an input starts its run is told once, by the
+// run's first step.
+func TestCommitWhileAnInputArrivesIsToldOnce(t *testing.T) {
+	ctx := context.Background()
+	e, id, requests := residentMemoryEngine(t, answer)
+	if _, err := e.Respond(ctx, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Observer = observerFunc(func(event Event) {
+		if event.Kind == EventRunStarted && len(*requests) == 1 {
+			foreignWrite(t, e, other, "facts.md", "ARRIVED\n")
+		}
+	})
+	for _, text := range []string{"second", "third"} {
+		if _, err = e.Respond(ctx, id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := *requests
+	if last := r[1].Messages[len(r[1].Messages)-1]; !strings.Contains(last.Text, "ARRIVED") || len(memoryRows(t, e, id)) != 1 {
+		t.Fatalf("%d rows, last message %+v", len(memoryRows(t, e, id)), last)
+	}
+	requireExtension(t, "second", r[0], r[1])
+	requireExtension(t, "third", r[1], r[2])
 }
 
 // A commit during a running turn waits for the run's next step: it never
@@ -230,13 +356,16 @@ func TestCommitDuringRunJoinsTheNextStep(t *testing.T) {
 	}
 }
 
-// A commit during the run's final step is told when the run ends, and a
+// A commit during the run's final step is told by the next run, and a
 // blank commit message still leaves the row with a class, not an ID.
-func TestCommitDuringFinalStepIsToldAtRunEnd(t *testing.T) {
+func TestCommitDuringFinalStepIsToldByTheNextRun(t *testing.T) {
 	ctx := context.Background()
 	var e *Engine
 	var other string
 	e, id, _ := residentMemoryEngine(t, func(n int, r provider.Request) provider.Result {
+		if n > 1 {
+			return provider.Result{Text: "ok"}
+		}
 		args, _ := json.Marshal(map[string]string{"path": "facts.md", "content": "# Facts\n\nLATE\n", "message": "  \n"})
 		if _, err := e.capability(context.Background(), other, "memory.write", args); err != nil {
 			t.Error(err)
@@ -247,8 +376,10 @@ func TestCommitDuringFinalStepIsToldAtRunEnd(t *testing.T) {
 	if other, err = e.StartConversation(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.Respond(ctx, id, "answer"); err != nil {
-		t.Fatal(err)
+	for _, text := range []string{"answer", "next"} {
+		if _, err = e.Respond(ctx, id, text); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows := memoryRows(t, e, id)
 	if len(rows) != 1 || !strings.Contains(rows[0].Text, "- facts.md — new by another conversation (\"Update agent memory\")") || strings.Contains(rows[0].Text, other) {
@@ -277,7 +408,7 @@ func TestMemoryUpdateRowIsBounded(t *testing.T) {
 	if _, err = e.Memory.CommitAt(ctx, snapshot.Revision, files, nil, "bulk import"); err != nil {
 		t.Fatal(err)
 	}
-	e.noteMemoryChange(ctx)
+	tell(t, e, id)
 	rows := memoryRows(t, e, id)
 	if len(rows) != 1 {
 		t.Fatalf("%d rows", len(rows))
@@ -287,9 +418,8 @@ func TestMemoryUpdateRowIsBounded(t *testing.T) {
 	}
 }
 
-// A commit whose row was lost (a crash after the commit, or a writer outside
-// Stead) is told once, at the next reconcile.
-func TestLostRowIsReconciledOnce(t *testing.T) {
+// A commit by a writer outside Stead is told once.
+func TestCommitOutsideSteadIsToldOnce(t *testing.T) {
 	ctx := context.Background()
 	e, id, requests := residentMemoryEngine(t, answer)
 	if _, err := e.Respond(ctx, id, "first"); err != nil {
@@ -298,13 +428,10 @@ func TestLostRowIsReconciledOnce(t *testing.T) {
 	if err := e.Memory.Write(ctx, "facts.md", "# Facts\n\nUNTOLD\n", "manual edit"); err != nil {
 		t.Fatal(err)
 	}
-	if rows := memoryRows(t, e, id); len(rows) != 0 {
-		t.Fatalf("rows %+v", rows)
-	}
 	if _, err := e.Respond(ctx, id, "second"); err != nil {
 		t.Fatal(err)
 	}
-	e.noteMemoryChange(ctx)
+	tell(t, e, id)
 	rows := memoryRows(t, e, id)
 	if len(rows) != 1 || !strings.Contains(rows[0].Text, "- facts.md — new by an unknown writer") || !strings.Contains(rows[0].Text, "UNTOLD") {
 		t.Fatalf("rows %+v", rows)
@@ -349,6 +476,7 @@ stead.call("memory.write", path="facts.md", content="# Facts\n\nOWN-RULE\n", mes
 		t.Fatal(err)
 	}
 	foreignWrite(t, e, other, "human.md", "# Human\n\nFOREIGN\n")
+	tell(t, e, id)
 	rows := memoryRows(t, e, id)
 	if len(rows) != 2 {
 		t.Fatalf("%d rows", len(rows))
@@ -458,8 +586,8 @@ func TestOffWritesNothingAndOnRebases(t *testing.T) {
 	}
 }
 
-// A restart keeps the cursor: a new engine on the same store and memory
-// extends the prefix instead of rebasing.
+// A restart keeps the cursor: a new engine on the same store and memory tells
+// the commits made before it and extends the prefix instead of rebasing.
 func TestRestartKeepsTheCursor(t *testing.T) {
 	ctx := context.Background()
 	e, id, requests := residentMemoryEngine(t, answer)
@@ -481,6 +609,9 @@ func TestRestartKeepsTheCursor(t *testing.T) {
 	t.Cleanup(func() { _ = restarted.Close() })
 	if _, err = restarted.Respond(ctx, id, "after restart"); err != nil {
 		t.Fatal(err)
+	}
+	if rows := memoryRows(t, e, id); len(rows) != 1 || !strings.Contains(rows[0].Text, "FOREIGN-RULE") {
+		t.Fatalf("rows %+v", rows)
 	}
 	requireExtension(t, "after restart", (*requests)[0], (*requests)[1])
 }
@@ -536,7 +667,7 @@ stead.call("session.notes.write", content="NOTE")`)}, Usage: &provider.Usage{Inp
 		t.Fatal(err)
 	}
 	foreignWrite(t, f.e, other, "notes/later.md", "# Later\n")
-	if rows := memoryRows(t, f.e, f.id); len(rows) != 2 {
+	if rows := memoryRows(t, f.e, f.id); len(rows) != 1 {
 		t.Fatalf("%d memory-update rows", len(rows))
 	}
 	now := at.Add(46 * time.Minute)
@@ -586,13 +717,11 @@ func TestPrewarmHitKeepsTheCacheWarm(t *testing.T) {
 	}
 }
 
-// A burst of commits by another writer while the Resident is idle, as a
-// reflection run makes: one bounded row per commit, none of them in Chat or
-// moving the local-reply mark that raises unread, and one request later the
-// prefix still extends.
-func TestIdleCommitBurstRowsStayOutOfChat(t *testing.T) {
+// The row of a burst of idle commits, as a reflection run makes, stays out of
+// Chat and leaves the local-reply mark that raises unread.
+func TestIdleCommitBurstRowStaysOutOfChat(t *testing.T) {
 	ctx := context.Background()
-	e, id, requests := residentMemoryEngine(t, answer)
+	e, id, _ := residentMemoryEngine(t, answer)
 	if _, err := e.Respond(ctx, id, "first"); err != nil {
 		t.Fatal(err)
 	}
@@ -608,21 +737,12 @@ func TestIdleCommitBurstRowsStayOutOfChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const commits = 8
-	for i := range commits {
+	for i := range 8 {
 		foreignWrite(t, e, other, "notes/lesson.md", strings.Repeat("A lesson line.\n", 20)+strings.Repeat("Added.\n", i+1))
 	}
-	rows := memoryRows(t, e, id)
-	total := 0
-	for _, row := range rows {
-		total += len(row.Text)
-		if utf8.RuneCountInString(row.Text) > memoryUpdateLimit {
-			t.Fatalf("row of %d bytes", len(row.Text))
-		}
-	}
-	t.Logf("%d commits -> %d rows, %d bytes in total, largest under %d characters", commits, len(rows), total, memoryUpdateLimit)
-	if len(rows) != commits {
-		t.Fatalf("%d rows for %d commits", len(rows), commits)
+	tell(t, e, id)
+	if rows := memoryRows(t, e, id); len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
 	}
 	after, _, _, err := e.Store.ResidentChat(ctx, id, store.ResidentChatCursor{}, 100)
 	if err != nil || len(after) != len(chat) {
@@ -631,8 +751,4 @@ func TestIdleCommitBurstRowsStayOutOfChat(t *testing.T) {
 	if f, a, err := e.Store.ResidentLocalReply(ctx, id); err != nil || f != final || a != action {
 		t.Fatalf("local-reply mark moved: %d/%d -> %d/%d (%v)", final, action, f, a, err)
 	}
-	if _, err = e.Respond(ctx, id, "second"); err != nil {
-		t.Fatal(err)
-	}
-	requireExtension(t, "after the burst", (*requests)[0], (*requests)[1])
 }

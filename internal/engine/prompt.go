@@ -132,7 +132,7 @@ func residentInstructions(memoryPrompt string, settings store.ResidentSettings, 
 	}
 	if selected.Memory && memoryPrompt != "" {
 		_, body, _ := strings.Cut(memoryPrompt, "\n")
-		notes = append(notes, "## Memory\n"+body+"\n\nAutomatic reflection never runs on this conversation: what is worth keeping, you write yourself. Other conversations of this profile commit to the same memory. The memory and notes in this prompt are a pinned snapshot; every later commit, yours included, arrives as a [host memory-update] message at once, or at your next step while you run.")
+		notes = append(notes, "## Memory\n"+body+"\n\nAutomatic reflection never runs on this conversation: what is worth keeping, you write yourself. Other conversations of this profile commit to the same memory. The memory and notes in this prompt are a pinned snapshot; later commits, yours included, arrive as a [host memory-update] message at your next step while you run; those made while you are idle arrive together when your next run starts.")
 	}
 	if selected.Heartbeat {
 		notes = append(notes, "## Heartbeat\nA [heartbeat NAME] turn is a real turn: do what is due, and when nothing is, end it with an empty answer. It is not a request to report.")

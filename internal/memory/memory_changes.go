@@ -3,6 +3,8 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -10,17 +12,24 @@ import (
 // conversation whose write made a commit.
 const ConversationTrailer = "Stead-Conversation"
 
+// WriterTrailer names the kind of a writer whose conversation is deleted
+// after its work, so that the commit alone still tells it.
+const WriterTrailer = "Stead-Writer"
+
+// Writer is who made a commit, from its trailers; both are empty without them.
+type Writer struct{ Conversation, Kind string }
+
 // FileChange is one committed file that differs between two revisions.
 type FileChange struct {
 	Path string
 	// Status is "new", "changed" or "deleted".
 	Status string
-	// Conversation and Subject come from the newest commit in from..to that
-	// touched Path: its ConversationTrailer (empty when it has none) and the
-	// first line of its message.
-	Conversation, Subject string
-	// Others is set when a different writer also touched Path in from..to.
-	Others bool
+	// Subject and CommittedNS are the first line of the message and the time
+	// of the newest commit in from..to that touched Path.
+	Subject     string
+	CommittedNS int64
+	// Writers made the commits in from..to that touched Path, newest first.
+	Writers []Writer
 }
 
 // Root reports whether the file is shown whole in the snapshot.
@@ -100,40 +109,48 @@ func (m *Memory) ChangesAt(ctx context.Context, from, to string) (Changes, error
 	}
 	for i, c := range changes.Files {
 		a := authors[c.Path]
-		changes.Files[i].Conversation, changes.Files[i].Subject, changes.Files[i].Others = a.conversation, a.subject, a.others
+		changes.Files[i].Subject, changes.Files[i].CommittedNS, changes.Files[i].Writers = a.subject, a.committedNS, a.writers
 	}
 	return changes, nil
 }
 
-// author is the trailer and subject of the newest commit that touched a path.
+// author is the subject and time of the newest commit that touched a path,
+// and the writers of all of them.
 type author struct {
-	conversation, subject string
-	others                bool // an older commit has another trailer
+	subject     string
+	committedNS int64
+	writers     []Writer
 }
 
 // authors maps each path touched in from..to to its author.
 func (m *Memory) authors(ctx context.Context, from, to string) (map[string]author, error) {
 	out, err := m.command(ctx, nil, nil, "log", "-z", "--no-renames", "--name-only",
-		"--format=%x1e%s%x1f%(trailers:key="+ConversationTrailer+",valueonly,separator=%x2c)%x1f", from+".."+to)
+		"--format=%x1e%s%x1f%ct%x1f%(trailers:key="+ConversationTrailer+",valueonly,separator=%x2c)%x1f%(trailers:key="+WriterTrailer+",valueonly,separator=%x2c)%x1f", from+".."+to)
 	if err != nil {
 		return nil, err
 	}
 	authors := map[string]author{}
 	for _, record := range strings.Split(out, "\x1e") {
-		fields := strings.SplitN(record, "\x1f", 3)
-		if len(fields) != 3 {
+		fields := strings.SplitN(record, "\x1f", 5)
+		if len(fields) != 5 {
 			continue
 		}
-		for _, path := range strings.Split(strings.TrimLeft(fields[2], "\x00\n"), "\x00") {
+		seconds, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("commit time: %w", err)
+		}
+		writer := Writer{strings.TrimSpace(fields[2]), strings.TrimSpace(fields[3])}
+		for _, path := range strings.Split(strings.TrimLeft(fields[4], "\x00\n"), "\x00") {
 			if path == "" {
 				continue
 			}
-			conversation := strings.TrimSpace(fields[1])
 			a, seen := authors[path]
 			if !seen {
-				a = author{conversation: conversation, subject: fields[0]}
+				a = author{subject: fields[0], committedNS: seconds * 1e9}
 			}
-			a.others = a.others || a.conversation != conversation
+			if !slices.Contains(a.writers, writer) {
+				a.writers = append(a.writers, writer)
+			}
 			authors[path] = a
 		}
 	}

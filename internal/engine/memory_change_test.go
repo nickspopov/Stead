@@ -385,7 +385,7 @@ stead.call("memory.edit", path="facts.md", old_str="mine: old", new_str="mine: n
 		t.Fatal(err)
 	}
 	rows := memoryRows(t, e, id)
-	if len(rows) != 1 || !strings.Contains(rows[0].Text, "changed by you and another writer") || !strings.Contains(rows[0].Text, "+theirs: FOREIGN") {
+	if len(rows) != 1 || !strings.Contains(rows[0].Text, "changed by you and another conversation") || !strings.Contains(rows[0].Text, "+theirs: FOREIGN") {
 		t.Fatalf("rows %+v", rows)
 	}
 	if len(*requests) != 2 {

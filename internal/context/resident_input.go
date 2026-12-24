@@ -90,7 +90,7 @@ func (w *writer) authorRequest(ctx context.Context, call *foldCall, rows []store
 		fmt.Fprintf(&body, "\n\n<<<MESSAGE TIMES %s\n", mark)
 		for _, row := range rows {
 			if row.CreatedNS != 0 && row.ToolCallID == "" {
-				fmt.Fprintf(&body, "[m%d] %s\n", row.ID, clock(row.CreatedNS))
+				fmt.Fprintf(&body, "[m%d] %s\n", row.ID, Clock(row.CreatedNS))
 			}
 		}
 		text, err := renderTranscript(rows, true, clipTools)
