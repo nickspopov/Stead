@@ -68,6 +68,7 @@ func (e *Engine) SetConversationModel(ctx context.Context, id, provider, model, 
 		options.WorkingDirectory = previous.WorkingDirectory
 		options.Memory = previous.Memory
 		options.CacheRetention = previous.CacheRetention
+		options.NativeTools = previous.NativeTools
 	}
 	data, err := json.Marshal(options)
 	if err != nil {

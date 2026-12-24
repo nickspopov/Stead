@@ -24,6 +24,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		CWD             string           `json:"cwd"`
 		Memory          string           `json:"memory"`
 		CacheRetention  string           `json:"cache_retention"`
+		NativeTools     []string         `json:"native_tools"`
 		RecipientID     string           `json:"recipient_id"`
 		DedupKey        string           `json:"dedup_key"`
 		Text            string           `json:"text"`
@@ -67,7 +68,7 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 	var err error
 	switch method {
 	case "agents.spawn":
-		prompt, options := a.Prompt, tasks.AgentOptions{Provider: a.Provider, Model: a.Model, Thinking: a.Thinking, WorkingDirectory: a.CWD, Memory: a.Memory, CacheRetention: a.CacheRetention}
+		prompt, options := a.Prompt, tasks.AgentOptions{Provider: a.Provider, Model: a.Model, Thinking: a.Thinking, WorkingDirectory: a.CWD, Memory: a.Memory, CacheRetention: a.CacheRetention, NativeTools: a.NativeTools}
 		if a.Role != "" {
 			prompt, options, err = e.applyRole(ctx, conversation, a.Role, prompt, options)
 		}

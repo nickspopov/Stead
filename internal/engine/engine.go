@@ -36,6 +36,8 @@ type Config struct {
 	KernelIdleTimeout                                                         time.Duration
 	// CacheRetention is the home default prompt-cache retention; empty means long.
 	CacheRetention string
+	// NativeTools are the claude CLI's own tools this conversation may use; set per child.
+	NativeTools []string
 	// ChildSystem replaces System for subagent conversations.
 	ChildSystem string
 	// ResidentSystem replaces System for the Resident root.
@@ -620,23 +622,46 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 		}
 		modelStarted := time.Now()
+		var nativeUsage []provider.Usage
 		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
+		responseStarted := modelStarted
+		if len(config.NativeTools) > 0 && config.Provider == provider.ClaudeCLIProvider {
+			req.Native = &provider.NativeTools{Names: config.NativeTools,
+				Record: func(m provider.Message) error {
+					row := store.Message{Role: m.Role, Text: m.Text, Source: assistantSource, RunID: run}
+					if m.Role == "user" {
+						row.Source = store.Source{Kind: "host", Event: "native-tool"}
+					}
+					rows := []store.Message{row}
+					ids, err := e.Store.AppendBatch(context.WithoutCancel(ctx), id, rows)
+					if err == nil {
+						e.observeMessages(id, run, withIDs(rows, ids))
+					}
+					return err
+				},
+				Used: func(u provider.Usage) {
+					e.recordRunEvent(ctx, run, id, "model", config.Provider+"/"+config.Model+usageDetail(&u), responseStarted, "ok")
+					responseStarted = time.Now()
+					nativeUsage = append(nativeUsage, u)
+				}}
+		}
 		result, callErr := e.Provider.Complete(ctx, req)
+		for _, u := range nativeUsage {
+			if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, &u); accountErr != nil {
+				return "", started, errors.Join(callErr, accountErr)
+			}
+		}
 		modelDetail := config.Provider + "/" + config.Model
 		if result.ServedModel != "" {
 			modelDetail += "→" + result.ServedModel
 		}
 		if u := result.Usage; callErr == nil && u != nil {
-			modelDetail += fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
-			// Cache counts come from any provider that reports them; zero means not reported.
-			if u.CacheRead+u.CacheWrite > 0 {
-				modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
-			}
+			modelDetail += usageDetail(u)
 		}
 		if callErr != nil {
 			modelDetail += " error: " + clipText(callErr.Error(), 512)
 		}
-		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
+		e.recordRunEvent(ctx, run, id, "model", modelDetail, responseStarted, runEventStatus(callErr))
 		if callErr != nil && provider.ContextOverflow(callErr) && !overflowRetried && e.Context != nil {
 			// The provider counted more than the estimate: compact once and send
 			// the request again in the same step.
@@ -1455,4 +1480,13 @@ func projectHistoryMedia(config Config, m store.Message) (store.Message, error) 
 	}
 	m.Text, m.Images, m.Audio, err = projectMedia(config, m.Role, text, images, m.Audio)
 	return m, err
+}
+
+func usageDetail(u *provider.Usage) string {
+	detail := fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
+	// Cache counts come from any provider that reports them; zero means not reported.
+	if u.CacheRead+u.CacheWrite > 0 {
+		detail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
+	}
+	return detail
 }

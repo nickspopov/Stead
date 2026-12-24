@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 	"github.com/nickspopov/stead/internal/tasks"
 )
@@ -127,6 +129,7 @@ func (e *Engine) selectionWithSource(ctx context.Context, id string) (Config, bo
 	if options.WorkingDirectory != "" {
 		config.WorkingDirectory = options.WorkingDirectory
 	}
+	config.NativeTools = options.NativeTools
 	return config, false, nil
 }
 
@@ -187,6 +190,14 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 		}
 		config.CacheRetention = options.CacheRetention
 	}
+	if len(options.NativeTools) > 0 {
+		if config.Provider != provider.ClaudeCLIProvider {
+			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: native_tools need a child on %s, not %s/%s", provider.ClaudeCLIProvider, config.Provider, config.Model)
+		}
+		if err = provider.ValidateNativeTools(options.NativeTools); err != nil {
+			return "", tasks.AgentOptions{}, fmt.Errorf("agents.spawn: %w", err)
+		}
+	}
 	parentNone, err := e.memoryNone(ctx, parentID)
 	if err != nil {
 		return "", tasks.AgentOptions{}, err
@@ -211,7 +222,7 @@ func (e *Engine) StartAgentConversation(ctx context.Context, parentID string, op
 	if err = e.ValidateModel(ctx, config.Provider, config.Model, config.Thinking); err != nil {
 		return "", tasks.AgentOptions{}, err
 	}
-	resolved := tasks.AgentOptions{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, WorkingDirectory: config.WorkingDirectory, Memory: options.Memory, CacheRetention: config.CacheRetention}
+	resolved := tasks.AgentOptions{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, WorkingDirectory: config.WorkingDirectory, Memory: options.Memory, CacheRetention: config.CacheRetention, NativeTools: options.NativeTools}
 	data, err := json.Marshal(resolved)
 	if err != nil {
 		return "", tasks.AgentOptions{}, err

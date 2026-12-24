@@ -71,6 +71,8 @@ type Request struct {
 	ContextWindow int `json:"contextWindow,omitempty"`
 	// DumpFile is where the bridge writes the final provider request body; set by Bridge.Complete.
 	DumpFile string `json:"dumpFile,omitempty"`
+	// Native are the tools claude-cli may run itself; other providers have none.
+	Native *NativeTools `json:"-"`
 }
 
 type modelWaitKey struct{}

@@ -441,6 +441,10 @@ type claudeEvent struct {
 	Event     json.RawMessage `json:"event"`
 	Error     string          `json:"error"`
 	Version   string          `json:"claude_code_version"`
+	Tools     json.RawMessage `json:"tools"`
+	Response  json.RawMessage `json:"response"`
+	// ParentToolUseID marks events of a subagent the CLI runs itself.
+	ParentToolUseID string `json:"parent_tool_use_id"`
 	// result fields
 	claudeStop
 	IsError    bool `json:"is_error"`
@@ -477,6 +481,9 @@ type claudeSession struct {
 	failure       error
 	rateLimit     string
 	window        int
+	native        *NativeTools
+	running       map[string]string // native calls allowed and not finished: ID to tool
+	rows          []Message         // rows recorded during this step
 }
 
 func (s *claudeSession) send(v any) error {
@@ -589,8 +596,13 @@ func (s *claudeSession) control(ev claudeEvent) error {
 			id = json.RawMessage("null")
 		}
 		return s.reply(ev.RequestID, map[string]any{"mcp_response": map[string]any{"jsonrpc": "2.0", "id": id, "result": result}})
+	case "hook_callback":
+		return s.hook(ev)
 	case "can_use_tool":
 		held := claudeHeld{RequestID: ev.RequestID, Input: req.Input}
+		if _, ok := s.running[req.ToolUseID]; ok {
+			return s.allow(held)
+		}
 		if _, ok := s.results[req.ToolUseID]; ok && req.ToolName == claudeToolName {
 			return s.allow(held)
 		}
@@ -688,6 +700,14 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 		case block.Type == "redacted_thinking" && block.Data != "":
 			kept = map[string]any{"type": "redacted_thinking", "data": block.Data}
 		case block.Type == "tool_use":
+			if s.native.allows(block.Name) && block.ID != "" {
+				if len(s.calls) == 0 {
+					if err := s.flush(); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if block.Name != claudeToolName || block.ID == "" {
 				return errors.New("provider failed (unsupported_tool_call): claude CLI returned a tool other than python_repl")
 			}
@@ -714,16 +734,22 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 // await reads events until a result, or until a model response that stops for
 // tool use is complete, answering control requests on the way.
 func (s *claudeSession) await() (claudeEvent, error) {
+	stopped := false
 	for {
 		ev, err := s.next()
 		if err != nil {
 			return ev, err
+		}
+		if s.native != nil && ev.ParentToolUseID != "" && ev.Type != "user" {
+			continue
 		}
 		switch ev.Type {
 		case "control_request":
 			err = s.control(ev)
 		case "assistant":
 			err = s.assistant(ev)
+		case "user":
+			err = s.nativeResults(ev)
 		case "stream_event":
 			var stream struct {
 				Type  string       `json:"type"`
@@ -741,12 +767,18 @@ func (s *claudeSession) await() (claudeEvent, error) {
 				s.stopReason, s.usage = stream.Delta.StopReason, stream.Usage
 			case "message_stop":
 				if s.stopReason == "tool_use" {
-					return ev, nil
+					if s.native == nil {
+						return ev, nil
+					}
+					if stopped = len(s.calls) > 0; !stopped {
+						err = s.nativeResponse()
+					}
 				}
 			}
 		case "system":
 			if ev.Subtype == "init" {
 				s.version = ev.Version
+				err = s.native.hasTools(ev)
 			}
 		case "rate_limit_event":
 			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
@@ -755,7 +787,9 @@ func (s *claudeSession) await() (claudeEvent, error) {
 		case "result":
 			return ev, ev.refusal()
 		}
-		if err != nil {
+		// A native call of the same response that already runs finishes first;
+		// one that has not started waits for the next step.
+		if err != nil || stopped && len(s.running) == 0 {
 			return ev, err
 		}
 	}
@@ -820,8 +854,24 @@ func (s *claudeSession) finish(model string) (Result, error) {
 		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", final.Subtype)
 	}
 	s.window = final.ModelUsage[s.nativeModel].ContextWindow
+	data, err := json.Marshal(map[string]any{"version": 1, "provider": ClaudeCLIProvider, "model": model, "message": claudeNative{
+		Role: "assistant", Provider: ClaudeCLIProvider, Model: model, API: claudeAPI, Content: s.blocks, StopReason: stop,
+		NativeModel: s.nativeModel, ClaudeCodeVersion: s.version,
+	}})
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Text: blocksText(s.blocks), ToolCalls: s.calls, ProviderData: data}
+	if result.ToolCalls == nil {
+		result.ToolCalls = []ToolCall{}
+	}
+	result.Usage = s.usage.result()
+	return result, nil
+}
+
+func blocksText(blocks []json.RawMessage) string {
 	var text strings.Builder
-	for _, raw := range s.blocks {
+	for _, raw := range blocks {
 		var block struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -831,22 +881,15 @@ func (s *claudeSession) finish(model string) (Result, error) {
 			text.WriteString(block.Text)
 		}
 	}
-	data, err := json.Marshal(map[string]any{"version": 1, "provider": ClaudeCLIProvider, "model": model, "message": claudeNative{
-		Role: "assistant", Provider: ClaudeCLIProvider, Model: model, API: claudeAPI, Content: s.blocks, StopReason: stop,
-		NativeModel: s.nativeModel, ClaudeCodeVersion: s.version,
-	}})
-	if err != nil {
-		return Result{}, err
+	return text.String()
+}
+
+func (u *claudeUsage) result() *Usage {
+	if u == nil || u.Input == nil || u.Output == nil || u.CacheRead == nil || u.CacheWrite == nil {
+		return nil
 	}
-	result := Result{Text: text.String(), ToolCalls: s.calls, ProviderData: data}
-	if result.ToolCalls == nil {
-		result.ToolCalls = []ToolCall{}
-	}
-	if u := s.usage; u != nil && u.Input != nil && u.Output != nil && u.CacheRead != nil && u.CacheWrite != nil {
-		result.Usage = &Usage{Input: *u.Input, Output: *u.Output, CacheRead: *u.CacheRead, CacheWrite: *u.CacheWrite,
-			TotalTokens: *u.Input + *u.Output + *u.CacheRead + *u.CacheWrite}
-	}
-	return result, nil
+	return &Usage{Input: *u.Input, Output: *u.Output, CacheRead: *u.CacheRead, CacheWrite: *u.CacheWrite,
+		TotalTokens: *u.Input + *u.Output + *u.CacheRead + *u.CacheWrite}
 }
 
 // claudeConfig is what a process was started with; any change needs a new process.
@@ -854,12 +897,17 @@ type claudeConfig struct {
 	system, model, thinking string
 	maxOutputTokens         int
 	toolsDisabled           bool
+	native                  string // NativeTools.Names, one per line
+	discover                bool   // sees the account's connectors; see connectorConfigs
 }
 
 func claudeConfigOf(req Request) claudeConfig {
 	c := claudeConfig{system: req.System, model: req.Model, thinking: req.Thinking, toolsDisabled: req.ToolsDisabled}
 	if req.MaxOutputTokens != nil {
 		c.maxOutputTokens = *req.MaxOutputTokens
+	}
+	if req.Native != nil {
+		c.native = strings.Join(req.Native.Names, "\n")
 	}
 	return c
 }
@@ -898,6 +946,26 @@ type claudeProc struct {
 	// watching it.
 	run     context.Context
 	release func() bool
+	// hooks are the unanswered tool hooks of calls that wait for pending ones;
+	// connectors are added before the first step.
+	hooks      []claudeEvent
+	connectors map[string]any
+	// rows were recorded during the last step.
+	rows []Message
+}
+
+// launch starts a process of a conversation with the connectors it names.
+func (c *ClaudeCLI) launch(ctx context.Context, cfg claudeConfig, dir, session string, resume bool) (*claudeProc, error) {
+	_, names := splitNativeTools(strings.Split(cfg.native, "\n"))
+	connectors, err := c.connectorConfigs(ctx, cfg, names)
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.start(cfg, dir, session, resume)
+	if err == nil {
+		p.connectors = connectors
+	}
+	return p, err
 }
 
 // start runs claude in a throw-away directory without a native session when
@@ -925,13 +993,21 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		removeAll()
 		return nil, err
 	}
+	tools, nativeFlags, nativeEnv := "", []string(nil), []string(nil)
+	if cfg.native != "" {
+		tools, nativeFlags, nativeEnv = nativeArgs(strings.Split(cfg.native, "\n"))
+	}
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-		"--model", cfg.model, "--system-prompt-file", systemFile, "--system-prompt-snapshot", "off", "--tools", "", "--safe-mode",
+		"--model", cfg.model, "--system-prompt-file", systemFile, "--system-prompt-snapshot", "off", "--tools", tools, "--safe-mode",
 		"--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
 		"--permission-prompt-tool", "stdio", "--mcp-config", `{"mcpServers":{"stead":{"type":"sdk","name":"stead"}}}`}
 	// Other claude sessions of the owner can write to this one by default: their
 	// text would reach the model, past Stead's history and budgets.
 	args = append(args, "--settings", `{"crossSessionInbound":"refuse"}`)
+	if cfg.discover {
+		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--safe-mode" || arg == "--strict-mcp-config" })
+	}
+	args = append(args, nativeFlags...)
 	switch {
 	case temp:
 		args = append(args, "--no-session-persistence")
@@ -950,6 +1026,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	cmd.Env = append(slices.Clone(c.Env), "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_MAX_RETRIES=0", "DISABLE_AUTO_COMPACT=1",
 		"CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "DISABLE_AUTOUPDATER=1",
 		"MAX_MCP_OUTPUT_TOKENS=200000")
+	cmd.Env = append(cmd.Env, nativeEnv...)
 	if cfg.maxOutputTokens > 0 {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS="+strconv.Itoa(cfg.maxOutputTokens))
 	}
@@ -1034,7 +1111,11 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 		}
 		p.readErr = scanner.Err()
 	}()
-	init := map[string]any{"type": "control_request", "request_id": "stead-init", "request": map[string]string{"subtype": "initialize"}}
+	initialize := map[string]any{"subtype": "initialize"}
+	if cfg.native != "" {
+		initialize["hooks"] = nativeHooks()
+	}
+	init := map[string]any{"type": "control_request", "request_id": "stead-init", "request": initialize}
 	data, _ := json.Marshal(init)
 	// A CLI that already exited (one that cannot resume its session) fails the step instead.
 	_, _ = stdin.Write(append(data, '\n'))
@@ -1102,6 +1183,10 @@ func (p *claudeProc) expected(line []byte) bool {
 			ToolUseID string          `json:"tool_use_id"`
 			Input     json.RawMessage `json:"input"`
 		}
+		if json.Unmarshal(ev.Request, &req) == nil && req.Subtype == "hook_callback" && p.config.native != "" && len(p.pending) > 0 {
+			p.hooks = append(p.hooks, ev)
+			return true
+		}
 		if json.Unmarshal(ev.Request, &req) != nil || req.Subtype != "can_use_tool" || req.ToolName != claudeToolName || !slices.Contains(p.pending, req.ToolUseID) {
 			return false
 		}
@@ -1149,9 +1234,11 @@ func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMe
 // the process; the caller reaps it.
 func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMessage, tail *claudeMessage) (Result, error) {
 	stopped := context.AfterFunc(ctx, p.stop)
-	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines, toolsDisabled: req.ToolsDisabled, version: p.version, held: map[string]claudeHeld{}}
-	var err error
+	s := &claudeSession{ctx: ctx, stdin: p.stdin, lines: p.lines, toolsDisabled: req.ToolsDisabled, version: p.version, held: map[string]claudeHeld{}, native: req.Native, running: map[string]string{}}
+	err := s.connect(p.connectors)
+	p.connectors = nil
 	switch {
+	case err != nil:
 	case tail == nil:
 		err = s.replay(history)
 	case len(p.pending) > 0:
@@ -1163,6 +1250,11 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 		for _, id := range p.pending {
 			if held, ok := p.held[id]; ok && err == nil {
 				err = s.allow(held)
+			}
+		}
+		for _, ev := range p.hooks {
+			if err == nil {
+				err = s.hook(ev)
 			}
 		}
 	default:
@@ -1179,7 +1271,7 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 	if err != nil {
 		return Result{}, err
 	}
-	p.window, p.held, p.pending = s.window, s.held, nil
+	p.window, p.held, p.pending, p.hooks, p.rows = s.window, s.held, nil, nil, s.rows
 	for _, call := range s.calls {
 		p.pending = append(p.pending, call.ID)
 	}
@@ -1251,10 +1343,10 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	if p == nil {
 		if t, ok := c.resumable(record, history); ok {
 			tail = &t
-			p, err = c.start(cfg, dir, record.SessionID, true)
+			p, err = c.launch(ctx, cfg, dir, record.SessionID, true)
 		} else if err = c.removeSession(record.SessionID); err == nil {
 			// The new session replaces the conversation's earlier one.
-			p, err = c.start(cfg, dir, newSessionID(), false)
+			p, err = c.launch(ctx, cfg, dir, newSessionID(), false)
 		}
 		if err != nil {
 			return Result{}, err
@@ -1274,7 +1366,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		// cleanup): it exits before it initializes. A new session replays.
 		p.reap()
 		if err = c.removeSession(p.session); err == nil {
-			p, err = c.start(cfg, dir, newSessionID(), false)
+			p, err = c.launch(ctx, cfg, dir, newSessionID(), false)
 		}
 		if err != nil {
 			return Result{}, err
@@ -1288,6 +1380,14 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 	if err != nil || req.Conversation == "" {
 		p.reap()
 		return result, err
+	}
+	if len(p.rows) > 0 {
+		// The next request has the recorded rows ahead of this response.
+		req.Messages = append(slices.Clone(req.Messages), p.rows...)
+		if history, err = claudeHistory(req); err != nil {
+			p.reap()
+			return result, nil
+		}
 	}
 	p.seen = nil
 	for _, m := range history {

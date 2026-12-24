@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -117,7 +118,7 @@ func TestSetConversationModelPreservesChildWorkingDirectory(t *testing.T) {
 	if err = json.Unmarshal(raw, &options); err != nil {
 		t.Fatal(err)
 	}
-	if options != (tasks.AgentOptions{Provider: "openai-codex", Model: "gpt-6-astra", Thinking: "high", WorkingDirectory: "/work"}) {
+	if !reflect.DeepEqual(options, tasks.AgentOptions{Provider: "openai-codex", Model: "gpt-6-astra", Thinking: "high", WorkingDirectory: "/work"}) {
 		t.Fatalf("stored %+v", options)
 	}
 }

@@ -83,7 +83,8 @@ def frames():
 stdin = frames()
 for frame in stdin:
     if frame["type"] == "control_request":
-        emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": {}}})
+        status = frame["request"]["subtype"] == "mcp_status"
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": frame["request_id"], "response": json.loads(os.environ["FAKE_CLAUDE_SERVERS"]) if status else {}}})
     elif frame["type"] == "user" and frame.get("shouldQuery") is False:
         emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0}})
     elif frame["type"] == "user":
@@ -125,9 +126,12 @@ func fakeClaudeCLI(t *testing.T, fixture string, env ...string) (*ClaudeCLI, fun
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	logPath := filepath.Join(dir, "log.jsonl")
-	fixturePath, err := filepath.Abs(filepath.Join("testdata", "claude", fixture+".jsonl"))
-	if err != nil {
-		t.Fatal(err)
+	fixturePath := fixture
+	if !filepath.IsAbs(fixture) {
+		var err error
+		if fixturePath, err = filepath.Abs(filepath.Join("testdata", "claude", fixture+".jsonl")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	environ := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "USER=owner", "ANTHROPIC_API_KEY=must-not-pass", "FAKE_CLAUDE_LOG=" + logPath, "FAKE_CLAUDE_FIXTURE=" + fixturePath}, env...)
 	cli := &ClaudeCLI{Command: "claude", Env: append(ClaudeCLIEnvironment(environ), "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_FIXTURE="+fixturePath)}

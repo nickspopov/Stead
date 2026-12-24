@@ -117,6 +117,8 @@ type AgentOptions struct {
 	Memory string `json:"memory,omitempty"`
 	// CacheRetention is the spawn-time prompt-cache retention (role or parent).
 	CacheRetention string `json:"cache_retention,omitempty"`
+	// NativeTools are tools the claude CLI runs itself for a claude-cli child.
+	NativeTools []string `json:"native_tools,omitempty"`
 }
 
 // SenderNamer resolves the name of a sending conversation, such as a root
@@ -502,7 +504,7 @@ func (s *Service) SpawnWithOptions(ctx context.Context, parentID, name, prompt s
 	var conv string
 	if engine, ok := s.cfg.Engine.(AgentEngine); ok {
 		conv, options, err = engine.StartAgentConversation(ctx, parentID, options)
-	} else if options.ID != "" || options.Provider != "" || options.Model != "" || options.Thinking != "" || options.WorkingDirectory != "" || options.Memory != "" {
+	} else if options.ID != "" || options.Provider != "" || options.Model != "" || options.Thinking != "" || options.WorkingDirectory != "" || options.Memory != "" || len(options.NativeTools) > 0 {
 		return Agent{}, errors.New("tasks: engine does not support agent model selection")
 	} else {
 		conv, err = s.cfg.Engine.StartConversation(ctx)
