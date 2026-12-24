@@ -620,7 +620,7 @@ export function Composer(props: ComposerProps) {
           {note.text}
         </p>
       )}
-      {setsGoal && !asked && <p class="composer-hint">{goalHint}</p>}
+      {setsGoal && !asked && !conversation.goal_unavailable && <p class="composer-hint">{goalHint}</p>}
       {literal && <p class="composer-hint">Unknown command — it will be sent as text.</p>}
       {conversation.origin === "slack" && <p class="composer-hint">Slack conversation · replies here stay local</p>}
       {props.attachments}

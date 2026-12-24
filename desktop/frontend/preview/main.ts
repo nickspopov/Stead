@@ -226,6 +226,15 @@ window.__preview = {
     await frames();
     return area.getBoundingClientRect().height;
   },
+  /** unreadGoal makes the goal of the selected conversation unreadable for the daemon, as after a rollback. */
+  async unreadGoal() {
+    const meta = daemon.conversations.get(selected)!.meta;
+    delete meta.goal;
+    meta.goal_unavailable = true;
+    daemon.emit(selected, "snapshot.invalidate", { sections: ["conversations"] });
+    await sleep(1000);
+    await frames();
+  },
   /** toggleLive starts or finishes the selected conversation's run; returns whether it now runs. */
   async toggleLive() {
     const on = !daemon.conversations.get(selected)!.meta.active;

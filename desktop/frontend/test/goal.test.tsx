@@ -32,7 +32,7 @@ const { Composer } = await import("../src/composer/composer");
 const receipts = await import("../src/composer/receipts");
 const { parseGoal, goalWord } = await import("../src/composer/slash");
 const { sentFor, outbox } = await import("../src/composer/outbox");
-const { goalCard, goalEdits, goalTime, goalUnread, measures } = await import("../src/goal/state");
+const { goalCard, goalEdits, goalTime, measures } = await import("../src/goal/state");
 const { notice } = await import("../src/shell/notice");
 const { configureTranscriptAPI } = await import("../src/state/transcript");
 const { activeProfileId, connection, home, profileStore } = await import("../src/state/profile");
@@ -360,6 +360,7 @@ test("a goal that cannot be read is unknown, not gone: the shown one, its edit a
     expect(area().value).toBe(text.replace("/queue ", ""));
   }
   expect(root.textContent).not.toContain("There is no goal");
+  expect(root.textContent).not.toContain("Sets a goal");
   expect([sent, calls]).toEqual([[], []]);
   // Shown before, with a question and then with an edit.
   await read(conversation(goal()));
@@ -379,7 +380,7 @@ test("a goal that cannot be read is unknown, not gone: the shown one, its edit a
   expect(edit().value).toBe("Ship it twice");
   expect(card()!.textContent).toContain("cannot read the goal");
   expect(button("Save", card()!)!.disabled).toBe(true);
-  expect(button("Pause the goal") ?? button(goalUnread)).toMatchObject({ disabled: true });
+  expect(button("Pause the goal")).toBeUndefined();
   expect(root.querySelector("[data-probe=goal-lost-edit]")).toBeNull();
   await act(() => root.querySelector<HTMLButtonElement>("button.goal-main")!.click()); // its field comes before the composer's
   await say("/goal another");

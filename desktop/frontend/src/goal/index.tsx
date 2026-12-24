@@ -54,7 +54,7 @@ export function GoalLine({ store, conversation }: { store: ProfileStore; convers
           <p class="goal-main">
             <Icon name="flag" size={14} />
             <b>Goal unavailable</b>
-            <span class="goal-text">{goalUnread}</span>
+            <span class="goal-text">Cannot be read now. See the log.</span>
           </p>
         </div>
       )}
@@ -69,7 +69,7 @@ function Line({ store, conversation, goal }: { store: ProfileStore; conversation
   const unavailable = conversation.goal_unavailable;
   const clock = useNow(goal);
   const now = unavailable ? Date.parse(goal.as_of) : clock;
-  const block = mutationBlock.value || (unavailable ? goalUnread : "");
+  const block = mutationBlock.value;
   const at = goalCard.value;
   const open = at?.profileId === store.profileId && at.conversationId === conversation.id;
   const close = () => (goalCard.value = null);
@@ -93,13 +93,13 @@ function Line({ store, conversation, goal }: { store: ProfileStore; conversation
         <span class="goal-text">{goal.text}</span>
         <span class="goal-meta num">{unavailable ? "as last read" : goal.reason ? reasons[goal.reason].short : measures(goal, now)}</span>
       </button>
-      {goal.state === "active" && <IconButton icon="pause" dense label={block || "Pause the goal"} disabled={busy || !!block} onClick={() => void act("pause")} />}
-      {resumable(goal) && (
+      {!unavailable && goal.state === "active" && <IconButton icon="pause" dense label={block || "Pause the goal"} disabled={busy || !!block} onClick={() => void act("pause")} />}
+      {!unavailable && resumable(goal) && (
         <Button size="sm" variant="ghost" class="goal-resume" disabled={busy || !!block} tip={block || undefined} onClick={() => void act("resume")}>
           Resume
         </Button>
       )}
-      {goal.state === "reached" && <IconButton icon="x" dense label={block || "Close"} disabled={busy || !!block} onClick={() => void act("close")} />}
+      {!unavailable && goal.state === "reached" && <IconButton icon="x" dense label={block || "Close"} disabled={busy || !!block} onClick={() => void act("close")} />}
       {open && <Card store={store} conversation={conversation} goal={goal} anchor={line.current} now={now} onClose={close} />}
     </div>
   );
