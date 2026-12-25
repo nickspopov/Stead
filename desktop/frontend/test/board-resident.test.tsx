@@ -105,7 +105,7 @@ async function mount() {
   await flush();
 }
 
-const tab = () => root.querySelector<HTMLButtonElement>(`[data-scope="${residentBoardScope}"]`);
+const tab = () => root.querySelector<HTMLButtonElement>(`button[data-scope="${residentBoardScope}"]`);
 const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text)!;
 const inspections = () => app.ResidentInspection.mock.calls.map((c) => c.slice(1));
 async function click(el: HTMLElement) {

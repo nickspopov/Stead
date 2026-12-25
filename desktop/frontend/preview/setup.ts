@@ -1,5 +1,6 @@
 // Runs before the app module: preferences from the query and the fixture App.
 
+import type { Board } from "../src/board/api";
 import type { BoundedText, CatalogModel, ContextSize, Profile } from "../src/bridge/types";
 import { repo } from "./content";
 import { bt, generation, install, profileId } from "./fixture";

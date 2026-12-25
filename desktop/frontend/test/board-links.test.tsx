@@ -229,8 +229,15 @@ test("Web mode shows trusted host link bar and clears stale bar/port on error re
   await flush();
   expect(announcement.value).toBe("Clipboard unavailable");
 
-  // Failed refresh removes iframe and clears bar + closes old port.
+  // A failed refresh leaves the shown board and its bar.
   app.Board.mockImplementationOnce(() => Promise.reject(new Error("daemon unavailable")));
+  boardEnvelope({ generation: generationNo, event: { seq: 1, cursor: "0", profile_id: "default", conversation_id: "c1", kind: "board.changed", payload: { scope: "conversation" } } });
+  await flush();
+  expect(root.querySelector("iframe")).toBe(frame);
+  expect(root.querySelector(".board-link-bar")).not.toBeNull();
+
+  // A board that is gone takes its iframe and bar with it and closes the old port.
+  app.Board.mockImplementationOnce(() => Promise.reject(JSON.stringify({ code: "not_found", message: "board not found", retryable: false })));
   boardEnvelope({ generation: generationNo, event: { seq: 1, cursor: "1", profile_id: "default", conversation_id: "c1", kind: "board.changed", payload: { scope: "conversation" } } });
   await flush();
   expect(root.querySelector("iframe")).toBeNull();
