@@ -79,6 +79,7 @@ func TestClaudeCLIRetriesTransientFailures(t *testing.T) {
 		"lost connection then answer": {[]string{failedRequest(droppedError), failedRequest(`"error":"server_error","api_error":"connection_failed"`)}, 3, "", false},
 		"overload to the end":         {[]string{overloaded, overloaded, overloaded}, 3, "provider_failed: HTTP 529, overloaded_error", false},
 		"passing limit to the end":    {[]string{throttled, throttled, throttled}, 3, "provider_failed: HTTP 429, rate_limit_error", true},
+		"unannounced output":          {[]string{`{"type":"assistant","message":{"id":"msg_1","model":"claude-haiku-5-5","content":[{"type":"text","text":"Half"}]},"parent_tool_use_id":null}` + "\n" + overloaded}, 1, "claude_cli_failed: HTTP 529, overloaded_error", false},
 		"output then overload":        {[]string{begun + overloaded}, 1, "claude_cli_failed: HTTP 529, overloaded_error", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -103,6 +104,53 @@ func TestClaudeCLIRetriesTransientFailures(t *testing.T) {
 				t.Fatalf("parked = %d after %v", parked, err)
 			}
 		})
+	}
+}
+
+// Only known names of the CLI's fields enter a failure, and no other word can
+// cause a retry, a compaction or the label of a limit.
+func TestClaudeCLIFailureNames(t *testing.T) {
+	for _, c := range []struct {
+		fields, kind string
+		output       bool
+		want         string
+	}{
+		{`"api_error_status":400,"api_error_type":"private_customer_42","api_error":"private_word"`, "invalid_request", false, "provider_failed: HTTP 400"},
+		{`"api_error_type":"api_error_weird"`, "server_error", false, "provider_failed: server_error"},
+		{`"api_error_type":"context_overflow","api_error":"terminated"`, "ECONNRESET", false, "provider_failed: other"},
+		{`"api_error_type":"usage_limit_reached","api_error":"context_overflow"`, "HTTP 429", false, "provider_failed: other"},
+		{`"api_error_type":"context_overflow","api_error":"context_overflow"`, "unknown", true, "claude_cli_failed: unknown"},
+		{`"api_error_status":400,"api_error":"prompt_too_long"`, "invalid_request", true, "claude_cli_failed: HTTP 400, prompt_too_long"},
+	} {
+		var e claudeAPIError
+		if err := json.Unmarshal([]byte("{"+c.fields+"}"), &e); err != nil {
+			t.Fatal(err)
+		}
+		err := e.failure(c.kind, c.output)
+		var failure *bridgeFailure
+		if FailureClass(err) != c.want || !errors.As(err, &failure) || failure.transient() || LimitFailure(err) || SignInFailure(err) || ContextOverflow(err) {
+			t.Errorf("%s output %v: %v", c.fields, c.output, err)
+		}
+	}
+	for fields, want := range map[string]string{
+		`"api_error":"usage_limit_reached","api_error_params":{"rate_limit_info":{"rateLimitType":"private_plan"}}`: "provider_failed: usage limit",
+		`"api_error":"connection_failed","api_error_params":{"connection_code":"private_host"}`:                     "provider_failed: Connection error",
+	} {
+		var e claudeAPIError
+		if err := json.Unmarshal([]byte("{"+fields+"}"), &e); err != nil {
+			t.Fatal(err)
+		}
+		if got := FailureClass(e.failure("unknown", false)); got != want {
+			t.Errorf("%s: %q", fields, got)
+		}
+	}
+}
+
+// The end of a turn has names of its own.
+func TestClaudeCLIUnknownEnd(t *testing.T) {
+	cli, _ := fakeClaudeCLI(t, failureFixture(t, `{"type":"result","subtype":"private_context_overflow","is_error":true,"num_turns":1}`+"\n"))
+	if _, err := cli.Complete(context.Background(), claudeRequest()); err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "(other)") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

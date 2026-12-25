@@ -307,7 +307,7 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	}
 	seedExchanges(t, e, id, 10, 300)
 	first, newest := inputID(t, e, id, "seed-0 "), inputID(t, e, id, "seed-9 ")
-	answers := []error{errors.New("provider failed (context_overflow): too long"), errors.New("provider failed (provider_failed): down")}
+	answers := []error{errOverflow, errors.New("provider failed (provider_failed): down")}
 	reply = func() (provider.Result, error) {
 		if len(answers) == 0 {
 			return provider.Result{Text: "fine"}, nil
@@ -479,7 +479,7 @@ func TestResidentRunFoldsWithTheAdmittedModel(t *testing.T) {
 			if _, err := e.Sessions.SetSelection(ctx, id, sessions.Selection{Provider: "anthropic", Model: "model-b"}); err != nil {
 				t.Error(err)
 			}
-			return provider.Result{}, errors.New("provider failed (context_overflow): too long")
+			return provider.Result{}, errOverflow
 		}
 		return provider.Result{Text: "answer"}, nil
 	}
@@ -572,7 +572,7 @@ func TestResidentFoldCallIsTheResidentAndInert(t *testing.T) {
 			foreground = append(foreground, r)
 			if overflow {
 				overflow = false
-				return provider.Result{}, errors.New("provider failed (context_overflow): too long")
+				return provider.Result{}, errOverflow
 			}
 			return provider.Result{Text: "fine"}, nil
 		})}

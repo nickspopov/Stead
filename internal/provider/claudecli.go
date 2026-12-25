@@ -31,11 +31,12 @@ const (
 	ClaudeCLIProvider = "claude-cli"
 	// ClaudeCLITestedVersion is the CLI version whose stream-json history replay
 	// (shouldQuery:false frames, assistant frames, SDK MCP, can_use_tool) and
-	// native session resume were verified. That replay path is not a documented
-	// CLI interface. Native tools (claudenative.go) were verified with 2.1.355:
-	// with another version, check that PostToolBatch still holds the next model
-	// request, and add new tools that work outside their call to selfRunning.
-	ClaudeCLITestedVersion = "2.1.332"
+	// native session resume were verified, the api_error fields, the retry with
+	// an empty message and a message beside a tool result. These are not
+	// documented CLI interfaces. With another version, also check that
+	// PostToolBatch still holds the next model request, and add new tools that
+	// work outside their call to selfRunning.
+	ClaudeCLITestedVersion = "2.1.355"
 	claudeToolName         = "mcp__stead__python_repl"
 	claudeAPI              = "claude-cli-stream-json"
 )
@@ -472,12 +473,29 @@ type claudeAPIError struct {
 	APIParams json.RawMessage `json:"api_error_params"`
 }
 
-var failureName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+// The names that a failure may take from the CLI, by field. Any other word is
+// upstream text and is left out.
+var (
+	apiErrorTypes   = []string{"invalid_request_error", "authentication_error", "billing_error", "permission_error", "not_found_error", "request_too_large", "rate_limit_error", "timeout_error", "api_error", "overloaded_error"}
+	claudeAPIErrors = []string{"prompt_too_long", "request_too_large", "usage_limit_reached", "connection_failed", "unexpected_response"}
+	claudeErrors    = []string{"authentication_failed", "oauth_org_not_allowed", "billing_error", "rate_limit", "overloaded", "invalid_request", "model_not_found", "server_error", "max_output_tokens", "unknown"}
+	claudeLimits    = []string{"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included", "overage"}
+	connectionCodes = []string{"ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "EPIPE", "EAI_AGAIN", "ENOTFOUND", "EHOSTDOWN", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH"}
+	claudeEnds      = []string{"success", "error_during_execution", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"}
+	claudeStops     = []string{"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "model_context_window_exceeded"}
+)
+
+// among returns name if it is one of known, else "other".
+func among(known []string, name string) string {
+	if slices.Contains(known, name) {
+		return name
+	}
+	return "other"
+}
 
 // failure is the error of a failed model request in the bridge's form, so that
-// its retry, limit, sign-in and overflow rules hold here too. It has names and
-// numbers only: the CLI's sentences are upstream text. kind is the event's
-// error. After output of the model nothing is sent again.
+// its retry, limit, sign-in and overflow rules hold here too. kind is the
+// event's error. After output of the model nothing is sent again.
 func (e claudeAPIError) failure(kind string, output bool) error {
 	var params struct {
 		ConnectionCode string `json:"connection_code"`
@@ -488,18 +506,16 @@ func (e claudeAPIError) failure(kind string, output bool) error {
 	}
 	_ = json.Unmarshal(e.APIParams, &params)
 	var details []string
-	name := func(names ...string) {
-		for _, name := range names {
-			if failureName.MatchString(name) {
-				details = append(details, name)
-			}
+	add := func(known []string, name string) {
+		if slices.Contains(known, name) {
+			details = append(details, name)
 		}
 	}
 	code := "provider_failed"
 	if e.APIError == "usage_limit_reached" {
 		// Without its status 429, which stands for a passing limit.
 		details = append(details, "usage limit")
-		name(params.RateLimit.Type)
+		add(claudeLimits, params.RateLimit.Type)
 		if at := params.RateLimit.ResetsAt; at > 0 {
 			details = append(details, "resets "+time.Unix(at, 0).UTC().Format(time.RFC3339))
 		}
@@ -507,28 +523,24 @@ func (e claudeAPIError) failure(kind string, output bool) error {
 		if e.APIStatus > 0 {
 			details = append(details, fmt.Sprintf("HTTP %d", e.APIStatus))
 		}
-		name(e.APIType)
+		add(apiErrorTypes, e.APIType)
 		switch {
 		case output:
 			code = "claude_cli_failed"
-			name(e.APIError)
+			add(claudeAPIErrors, e.APIError)
 		case e.APIError == "prompt_too_long" || e.APIError == "request_too_large":
-			name("context_overflow")
+			details = append(details, "context_overflow")
 		case e.APIError == "connection_failed":
 			details = append(details, "Connection error")
-			name(params.ConnectionCode)
+			add(connectionCodes, params.ConnectionCode)
 		default:
-			name(e.APIError)
+			add(claudeAPIErrors, e.APIError)
 		}
 		if len(details) == 0 {
-			name(kind)
+			details = append(details, among(claudeErrors, kind))
 		}
 	}
-	message := "The claude CLI's model request failed"
-	if len(details) > 0 {
-		message += " (" + strings.Join(details, ", ") + ")"
-	}
-	return &bridgeFailure{code: code, message: message}
+	return &bridgeFailure{code: code, message: "The claude CLI's model request failed (" + strings.Join(details, ", ") + ")"}
 }
 
 // claudeHeld is a can_use_tool request left unanswered while Stead runs the call.
@@ -734,6 +746,9 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 	if json.Unmarshal(ev.Message, &message) != nil {
 		return errors.New("provider failed (claude_cli_protocol): malformed assistant event")
 	}
+	if s.steer != "" {
+		return errSteerMissed
+	}
 	// The CLI reports a refusal as an assistant event with error invalid_request.
 	if err := message.refusal(); err != nil {
 		return err
@@ -745,7 +760,7 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 	if s.messageID != "" && message.ID != s.messageID {
 		return errors.New("provider failed (claude_cli_protocol): claude CLI produced more than one model response")
 	}
-	s.messageID, s.nativeModel = message.ID, message.Model
+	s.messageID, s.nativeModel, s.output = message.ID, message.Model, true
 	for _, raw := range message.Content {
 		var block struct {
 			Type      string          `json:"type"`
@@ -793,7 +808,7 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 			s.calls = append(s.calls, ToolCall{ID: block.ID, Name: "python_repl", Arguments: arguments})
 			kept = map[string]any{"type": "tool_use", "id": block.ID, "name": claudeToolName, "input": map[string]string{"code": *args.Code}}
 		default:
-			return fmt.Errorf("provider failed (claude_cli_protocol): unsupported content block %q", block.Type)
+			return errors.New("provider failed (claude_cli_protocol): unsupported content block")
 		}
 		encoded, _ := json.Marshal(kept)
 		s.blocks = append(s.blocks, encoded)
@@ -918,7 +933,7 @@ func (s *claudeSession) finish(model string) (Result, error) {
 		return Result{}, s.failure
 	}
 	if s.messageID == "" {
-		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): claude CLI ended without a model response (%s)", final.Subtype)
+		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): claude CLI ended without a model response (%s)", among(claudeEnds, final.Subtype))
 	}
 	if len(s.results) > 0 || slices.ContainsFunc(s.open, func(call *nativeCall) bool { return call.allowed && call.state == "" }) {
 		return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI continued without the results of its tool calls")
@@ -930,7 +945,7 @@ func (s *claudeSession) finish(model string) (Result, error) {
 			return Result{}, errors.New("provider returned tools when disabled")
 		}
 		if s.stopReason != "tool_use" {
-			return Result{}, fmt.Errorf("provider failed (claude_cli_failed): unexpected tool boundary (%s)", s.stopReason)
+			return Result{}, fmt.Errorf("provider failed (claude_cli_failed): unexpected tool boundary (%s)", among(claudeStops, s.stopReason))
 		}
 		if final.Type == "result" {
 			return Result{}, errors.New("provider failed (claude_cli_protocol): claude CLI ended its turn without the results of its tool calls")
@@ -938,7 +953,7 @@ func (s *claudeSession) finish(model string) (Result, error) {
 	} else if s.stopReason == "max_tokens" {
 		return Result{}, errors.New("provider failed (output_limit): claude CLI stopped at the output token limit")
 	} else if final.Type != "result" || final.Subtype != "success" || final.IsError {
-		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", final.Subtype)
+		return Result{}, fmt.Errorf("provider failed (claude_cli_failed): %s", among(claudeEnds, final.Subtype))
 	}
 	s.window = final.ModelUsage[s.nativeModel].ContextWindow
 	data, err := json.Marshal(map[string]any{"version": 1, "provider": ClaudeCLIProvider, "model": model, "message": claudeNative{
@@ -1323,9 +1338,9 @@ func steerable(messages []Message) bool {
 }
 
 // resume returns the new tail if history is exactly what the process has seen
-// plus results for its pending calls, which steerable messages may follow, or
-// plus one user message after a turn.
-func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig, steerable bool) (claudeMessage, bool) {
+// plus results for its pending calls, or plus one user message after a turn.
+// owners says that what follows the results is steerable.
+func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig, owners bool) (claudeMessage, bool) {
 	// The CLI turn of pending calls keeps its system prompt; a change (a memory
 	// write by the call, say) applies from the next turn on. Native calls have
 	// not run yet: with another prompt the model decides again.
@@ -1359,7 +1374,7 @@ func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig, steerable
 		}
 		results++
 	}
-	if len(p.pending) > 0 && (results != len(p.pending) || len(tail.Content) != results && !steerable) {
+	if len(p.pending) > 0 && (results != len(p.pending) || len(tail.Content) != results && !owners) {
 		return claudeMessage{}, false
 	}
 	return tail, true

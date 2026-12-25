@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -96,6 +98,36 @@ func TestClaudeCLIOwnerMessageLeftOut(t *testing.T) {
 		}
 		cli.Close()
 		assertGone(t, logs())
+	}
+}
+
+// The answer itself shows a left-out message when the CLI does not announce
+// its request.
+func TestClaudeCLIOwnerMessageLeftOutUnannounced(t *testing.T) {
+	recorded, err := os.ReadFile(filepath.Join("testdata", "claude", "parked.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, rest, _ := strings.Cut(string(recorded), `"type":"message_stop"`)
+	lines := slices.DeleteFunc(strings.SplitAfter(rest, "\n"), func(line string) bool {
+		return strings.Contains(line, `"status":"requesting"`) || strings.Contains(line, `"type":"message_start"`)
+	})
+	fixture := filepath.Join(t.TempDir(), "unannounced.jsonl")
+	if err = os.WriteFile(fixture, []byte(first+`"type":"message_stop"`+strings.Join(lines, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli, logs := fakeClaudeCLI(t, fixture, "FAKE_CLAUDE_HOLDS_MESSAGES=1")
+	messages := []Message{{Role: "user", Text: "Use python_repl to print 6*7, then add 1."}}
+	result, err := cli.Complete(context.Background(), conversationRequest(messages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages = append(recordStep(messages, result, kernelOutput), Message{Role: "user", Text: "Be quick.", Owner: true})
+	if _, err = cli.Complete(context.Background(), conversationRequest(messages)); err != nil {
+		t.Fatal(err)
+	}
+	if processes := perProcess(logs()); len(processes) != 2 {
+		t.Fatalf("%d processes", len(processes))
 	}
 }
 

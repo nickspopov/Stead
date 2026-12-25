@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,7 +92,7 @@ func checkFoldedQuote(t *testing.T, level, segment int) {
 	reply = func(provider.Request) (provider.Result, error) {
 		if !overflowed {
 			overflowed = true
-			return provider.Result{}, errors.New("provider failed (context_overflow): too long")
+			return provider.Result{}, errOverflow
 		}
 		return provider.Result{Text: "fine"}, nil
 	}

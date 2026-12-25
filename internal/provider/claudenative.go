@@ -430,7 +430,7 @@ func (s *claudeSession) nativeResults(ev claudeEvent) error {
 		case !call.allowed && !block.IsError:
 			// The CLI did not keep to its own protocol. The line keeps the call.
 			return errors.Join(s.record(nativeRow(nativeUnasked, call, "result", resultText(block.Content))),
-				fmt.Errorf("provider failed (claude_cli_protocol): claude CLI ran %s without permission", call.tool))
+				errors.New("provider failed (claude_cli_protocol): claude CLI ran a tool without permission"))
 		case current:
 			call.state, call.result = state, resultText(block.Content)
 		case call.refused == "" && call.state == "":
@@ -769,7 +769,7 @@ func (s *claudeSession) addConnectors(connectors map[string]any) error {
 	if name := missing(status); name != "" {
 		state := "missing"
 		if i := slices.IndexFunc(status, func(server claudeServer) bool { return server.Name == name }); i >= 0 {
-			state = status[i].Status
+			state = among([]string{"needs-auth", "pending", "failed", "disabled"}, status[i].Status)
 		}
 		if state == "needs-auth" {
 			state = "needs a sign-in, on claude.ai or with /mcp in claude"

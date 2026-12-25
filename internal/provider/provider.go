@@ -495,10 +495,7 @@ func ContextOverflow(err error) bool {
 		return true
 	}
 	var failure *bridgeFailure
-	if errors.As(err, &failure) {
-		return strings.Contains(failure.message, "context_overflow")
-	}
-	return err != nil && strings.Contains(err.Error(), "context_overflow")
+	return errors.As(err, &failure) && failure.code == "provider_failed" && strings.Contains(failure.message, "context_overflow")
 }
 
 // About eight minutes in all: provider and network outages of several minutes were seen.

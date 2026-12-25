@@ -26,7 +26,7 @@ def record(kind, value):
     log.write(json.dumps({"kind": kind, "value": value}) + "\n"); log.flush()
 args = sys.argv[1:]
 if args == ["--version"]:
-    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.332") + " (Claude Code)"); sys.exit(0)
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.355") + " (Claude Code)"); sys.exit(0)
 if args == ["auth", "status"]:
     print(os.environ.get("FAKE_CLAUDE_AUTH", '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "email": "owner@example.invalid"}'))
     sys.exit(int(os.environ.get("FAKE_CLAUDE_AUTH_EXIT", "0")))
@@ -540,7 +540,7 @@ func TestClaudeCLIHistoryValidation(t *testing.T) {
 func TestClaudeCLIStatusAndValidation(t *testing.T) {
 	cli, _ := fakeClaudeCLI(t, "text")
 	status, err := cli.Status(context.Background())
-	if err != nil || status != (ClaudeCLIStatus{Version: "2.1.332", Tested: true, LoggedIn: true, AuthMethod: "claude.ai", SubscriptionType: "max"}) {
+	if err != nil || status != (ClaudeCLIStatus{Version: "2.1.355", Tested: true, LoggedIn: true, AuthMethod: "claude.ai", SubscriptionType: "max"}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
 	if err = cli.ValidateAuthorization(context.Background(), ClaudeCLIProvider, "fable", "max"); err != nil {

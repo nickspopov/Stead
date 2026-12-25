@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -54,8 +55,10 @@ func TestContextWarningRidesOnLastMessageOnce(t *testing.T) {
 	}
 }
 
+// errOverflow is an overflow failure that another package can make.
+var errOverflow = fmt.Errorf("%w: too long", provider.ErrRequestTooLarge)
+
 func TestProviderOverflowCompactsAndRetriesOnce(t *testing.T) {
-	overflow := errors.New("provider failed (provider_failed): Provider request failed or was cancelled (HTTP 400, invalid_request_error, context_overflow)")
 	for _, always := range []bool{false, true} {
 		ctx := context.Background()
 		foreground, summaries := 0, 0
@@ -63,7 +66,7 @@ func TestProviderOverflowCompactsAndRetriesOnce(t *testing.T) {
 		e, id := reviewEngine(t, reviewProvider(func(_ context.Context, request provider.Request) (provider.Result, error) {
 			foreground++
 			if foreground == 1 || always {
-				return provider.Result{}, overflow
+				return provider.Result{}, errOverflow
 			}
 			retried = request
 			return provider.Result{Text: "fits now"}, nil
@@ -87,7 +90,7 @@ func TestProviderOverflowCompactsAndRetriesOnce(t *testing.T) {
 			t.Fatalf("always=%v: foreground %d summaries %d receipt %#v", always, foreground, summaries, receipt)
 		}
 		if always {
-			if !errors.Is(err, overflow) {
+			if !errors.Is(err, errOverflow) {
 				t.Fatalf("second overflow not surfaced: %v", err)
 			}
 			continue
@@ -133,7 +136,7 @@ func TestOverflowRetryHappensWithinTheStep(t *testing.T) {
 	e, id := reviewEngine(t, reviewProvider(func(context.Context, provider.Request) (provider.Result, error) {
 		calls++
 		if calls == 1 {
-			return provider.Result{}, errors.New("provider failed (provider_failed): Provider request failed or was cancelled (HTTP 400, context_overflow)")
+			return provider.Result{}, errOverflow
 		}
 		return provider.Result{Text: "answer"}, nil
 	}))
@@ -365,7 +368,7 @@ func TestRecoveredOverflowIsNotJoinedToLaterFailure(t *testing.T) {
 		calls++
 		switch calls {
 		case 1:
-			return provider.Result{}, errors.New("provider failed (provider_failed): Provider request failed or was cancelled (HTTP 400, context_overflow)")
+			return provider.Result{}, errOverflow
 		case 2:
 			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("c1", "1")}}, nil
 		}
@@ -379,7 +382,7 @@ func TestRecoveredOverflowIsNotJoinedToLaterFailure(t *testing.T) {
 	if err := e.Store.Append(ctx, id, store.Message{Role: "user", Text: "older"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Respond(ctx, id, "go on"); err == nil || calls != 3 || strings.Contains(err.Error(), "context_overflow") {
+	if _, err := e.Respond(ctx, id, "go on"); err == nil || calls != 3 || errors.Is(err, errOverflow) {
 		t.Fatalf("calls %d: %v", calls, err)
 	}
 }

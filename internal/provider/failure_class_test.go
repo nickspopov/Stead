@@ -23,6 +23,8 @@ func TestFailureClassAndOverflow(t *testing.T) {
 		{errors.New("provider failed (output_limit): claude CLI stopped at the output token limit"), "output_limit", false},
 		{rejected, "provider_failed: HTTP 400, invalid_request_error", false},
 		{unsupported, "agy_summary_unsupported", false},
+		{&bridgeFailure{"claude_cli_failed", "The claude CLI's model request failed (context_overflow)", ""}, "claude_cli_failed: context_overflow", false},
+		{errors.New("provider failed (claude_cli_failed): context_overflow"), "claude_cli_failed", false},
 		{errors.New("goal usage: disk full"), "", false},
 		{fmt.Errorf("compaction: %w", fmt.Errorf("%w: request frame is 9 bytes, limit 8 bytes", ErrRequestTooLarge)), "request_too_large", true},
 		{&bridgeFailure{"frame_too_large", "Provider response exceeds frame limit", ""}, "frame_too_large", false},
