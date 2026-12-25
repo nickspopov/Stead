@@ -456,6 +456,8 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
                 time.sleep(0.05)
             self.assertEqual(result.get("data"), want, result)
         self.assertEqual(request("GET", preview)["state"], {"tab": 3})
+        request("POST", dashboard + "/pin", {"pinned": True})
+        self.assertEqual([bool(b.get("pinned")) for b in request("GET", "/boards")], [True])
         self.assertEqual((home / "sources/count/runs").read_text(), "x")
 
     def test_host_serves_two_profiles_through_the_api(self):

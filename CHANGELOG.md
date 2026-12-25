@@ -1,19 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.2.39-alpha
 
 ### Changes by default
 
 - An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`, and so is an empty `--name` in `ask`, `events` and `deliver`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
 - A message of yours that arrives on `claude-cli` while Python runs goes to the running CLI process beside the result; until now it started a new process and wrote the whole conversation to the prompt cache again. The CLI puts "The user sent a new message while you were working" above it. Because of that heading, host events and messages of other agents still start a new process, and so do a message that begins with `/` and one that arrives while the model is writing.
 - An error of the claude CLI is now shown as a fixed text with its status and class; the CLI's own sentence is dropped.
+- A board that is open in two places, such as the page and its own window or a phone and a Mac, follows the other copy: after two quiet seconds it starts again with the saved state, but not while you work in it. Until now the older copy could overwrite ticks made in the newer one. If you change both copies at almost the same time, the last change still wins.
 
 ### Added
 
 - `claude-cli/fable`: Claude Fable through the claude CLI. The activity of a run names the real model behind an alias of the CLI, such as `claude-cli/opus→claude-opus-5-6`.
 - The Board page has a list on the left instead of a row of tabs: search, pinned boards first, then the others by their last change, with a dot on what changed. A button hides the list. On a phone the list comes first, and Back returns to it. Pins are kept by the daemon and are the same on every device.
 - In the web page a board opens in a window of its own (`?board=SCOPE&profile=ID`). Signing in leads back to the page that you asked for.
-- On macOS, a button in a global board's header opens it in its own window (one window per board). Its pin button keeps it on top, `Cmd+W` closes it, and closing the main window, quitting Stead, or switching homes closes open board windows (an edit made in the last half second can be lost on quit or a home switch). A board shown in two places now updates the other copy quietly when its saved state changes.
+- In the macOS app, a button above a global board opens it in its own window, one window per board. Its pin keeps the window on top of the others, Cmd+W closes it. The board windows close when you quit Stead, close the main window or switch homes; an edit made in the last half second before that can be lost.
 - Local API: `POST /v1/profiles/{profile}/boards/{scope}/pin` (capability `board.pin`), `updated_at` and `pinned` fields in the board list, and event `board.state` (`scope`) for board UI state updates.
 
 ### Fixed
