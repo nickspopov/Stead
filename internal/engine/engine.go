@@ -384,9 +384,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
 	}
 	ctx = provider.WithModelWait(ctx, onWait)
+	t := &turn{e: e, ctx: ctx, id: id, s: s, config: config, run: run}
 	finished := false
-	// failure is the store Failure label of the phase whose error ends the run.
-	failure := ""
 	defer func() {
 		if !finished {
 			if settleErr := e.settleGoalUsage(context.WithoutCancel(ctx), id); settleErr != nil {
@@ -398,7 +397,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			var finishErr error
 			if status == "failed" {
-				f := newRunFailure(ctx, failure, err)
+				f := newRunFailure(ctx, t.failure, err)
 				err = f
 				finishErr = e.Store.FailRun(context.WithoutCancel(ctx), run, f.label)
 			} else {
@@ -422,11 +421,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	textContinuations := 0
 	countedGoal := "" // the goal this run is counted as a turn of
 	lastText := ""
-	var toolStarted time.Time
-	toolDetail := ""
 	defer func() {
-		if !toolStarted.IsZero() {
-			e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, runEventStatus(err))
+		if !t.toolStarted.IsZero() {
+			e.recordRunEvent(ctx, run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
 		}
 	}()
 	// The base prompt is pinned for the run so its requests share one cacheable prefix.
@@ -513,7 +510,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			compactStarted := time.Now()
 			compactNotice, compactErr := e.applyPendingCompaction(ctx, id, system)
 			if compactErr != nil {
-				failure = contextFailure(compactErr, store.FailureContextCompaction)
+				t.failure = contextFailure(compactErr, store.FailureContextCompaction)
 				return "", started, compactErr
 			}
 			e.recordRunEvent(ctx, run, id, "host", "compaction-check", compactStarted, "ok")
@@ -560,7 +557,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				}
 			}
 			if buildErr != nil {
-				failure = contextFailure(buildErr, store.FailureHostInternal)
+				t.failure = contextFailure(buildErr, store.FailureHostInternal)
 				return "", started, errors.Join(overflowErr, buildErr)
 			}
 			history = assembly.History
@@ -683,7 +680,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			_, compactErr := e.Context.CompactOverflow(ctx, id, baseSystem)
 			e.recordRunEvent(ctx, run, id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
 			if compactErr != nil {
-				failure = contextFailure(compactErr, store.FailureContextCompaction)
+				t.failure = contextFailure(compactErr, store.FailureContextCompaction)
 				return "", started, errors.Join(callErr, compactErr)
 			}
 			step--
@@ -693,7 +690,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if overflowErr != nil {
 				callErr = errors.Join(overflowErr, callErr)
 			}
-			failure = store.FailureModelProvider
+			t.failure = store.FailureModelProvider
 			return "", started, callErr
 		}
 		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
@@ -875,118 +872,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		overflowErr = nil
 		e.observeMessages(id, run, withIDs(batch, ids))
+		st := stepState{skillSnapshot: skillSnapshot, pin: pin, seenGoal: seenGoal}
 		for i, call := range result.ToolCalls {
-			if call.Name != "python_repl" || call.ID == "" {
-				return "", started, errors.New("invalid model tool call")
-			}
-			var args struct {
-				Code *string `json:"code"`
-			}
-			if json.Unmarshal(call.Arguments, &args) != nil || args.Code == nil {
-				return "", started, errors.New("invalid Python tool arguments")
-			}
-			toolStarted, toolDetail = time.Now(), call.Name
-			e.observe(Event{Kind: EventToolStarted, ConversationID: id, RunID: run, ToolCallID: call.ID, ToolName: call.Name})
-			if s.kernel == nil {
-				toolDetail += " kernel-start"
-			}
-			if err = e.ensureKernel(ctx, id, s, config); err != nil {
-				failure = store.FailureKernelStart
-				if ctx.Err() == nil {
-					err = errors.Join(err, e.recordKernelUnavailable(ctx, id, run, result.ToolCalls[i:], err))
-				}
+			if err = t.runToolCell(&st, call, result.ToolCalls[i:]); err != nil {
 				return "", started, err
 			}
-
-			var skillReport *kernel.SkillRefresh
-			if e.Skills != nil {
-				report, refreshErr := s.kernel.RefreshSkills(ctx, skillSnapshot.PythonModules())
-				if refreshErr != nil {
-					failure = store.FailureExecute
-					return "", started, refreshErr
-				}
-				skillReport = &report
-				if report.RestartRequired {
-					skipped, _ := json.Marshal(map[string]any{"error": "Configured skill source changed. This Python cell was NOT executed. Namespace retained; request an explicit owner restart (unsupported state may be lost), or revert the source.", "skills": report})
-					var ids []int64
-					if ids, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(skipped), ToolCallID: call.ID, ToolName: call.Name, Source: toolSource, RunID: run}}); err != nil {
-						return "", started, err
-					}
-					e.observeToolResult(id, run, ids[0], call.ID, call.Name, "error", toolStarted)
-					e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, "error")
-					toolStarted = time.Time{}
-					continue
-				}
-			}
-			capturedImages := e.newCellImages(config)
-			cellStarted := toolStarted
-			s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
-				callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
-				callCtx = carryProjectInstructions(callCtx, ctx)
-				callCtx = context.WithValue(callCtx, goalSeenKey{}, seenGoal)
-				callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: run})
-				result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
-				if slices.Contains(reflectionSignalMethods, method) {
-					e.recordMemorySignal(callCtx, run, id, cellStarted, method, result, err)
-				}
-				return result, err
-			})
-			output, executeErr := s.kernel.Execute(ctx, *args.Code)
-			if executeErr != nil {
-				failure = store.FailureExecute
-				_ = e.closeKernel(s)
-				return "", started, fmt.Errorf("Python execution interrupted; effects may have occurred: %w", executeErr)
-			}
-			if skillReport != nil && len(skillReport.Warnings) == 0 && !skillReport.RestartRequired && skillReport.Stdout == "" && skillReport.Stderr == "" && skillReport.Error == "" {
-				skillReport = nil
-			}
-			notice := takeRestoreNotice(s, skillSnapshot)
-			images, imageErr := capturedImages.snapshot()
-			if imageErr != nil {
-				return "", started, imageErr
-			}
-			audio, media := capturedImages.taken()
-			var toolResult any = output
-			if skillReport != nil || notice != "" || media != nil {
-				toolResult = struct {
-					kernel.Result
-					Skills     *kernel.SkillRefresh `json:"skills,omitempty"`
-					HostNotice string               `json:"host_notice,omitempty"`
-					Media      any                  `json:"media,omitempty"`
-				}{output, skillReport, notice, media}
-			}
-			data, marshalErr := json.Marshal(toolResult)
-			if marshalErr != nil {
-				return "", started, marshalErr
-			}
-			var resultIDs []int64
-			if resultIDs, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "tool", Text: string(data), ToolCallID: call.ID, ToolName: call.Name, Images: images, Audio: audio, Source: toolSource, RunID: run}}); err != nil {
-				return "", started, err
-			}
-			checkpoint, saveErr := s.kernel.Save(ctx)
-			if saveErr != nil {
-				toolDetail += " checkpoint-save"
-				failure = store.FailureCheckpointSave
-				return "", started, saveErr
-			}
-			checkpointData, saveErr := kernel.EncodeCheckpoint(checkpoint)
-			if saveErr != nil {
-				toolDetail += " checkpoint-encode"
-				failure = store.FailureCheckpointEncode
-				return "", started, saveErr
-			}
-			if saveErr = e.Store.PutState(ctx, "kernel/"+id, checkpointData); saveErr != nil {
-				toolDetail += " checkpoint-store"
-				failure = store.FailureCheckpointStore
-				return "", started, saveErr
-			}
-			toolStatus := "ok"
-			if output.Error != "" {
-				toolStatus = "error"
-			}
-			e.observeToolResult(id, run, resultIDs[0], call.ID, call.Name, toolStatus, toolStarted)
-			e.recordRunEvent(ctx, run, id, "tool", toolDetail, toolStarted, toolStatus)
-			toolStarted = time.Time{}
 		}
 	}
 	if err = ctx.Err(); err != nil {
