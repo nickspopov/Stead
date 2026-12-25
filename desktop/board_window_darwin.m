@@ -9,6 +9,13 @@
 
 static const NSUInteger kMaxBoardMediaBodyBytes = (20u << 20) + 1u;
 
+@class SteadBoardWindowController;
+
+// Weak proxy breaks WKWebView -> WKWebViewConfiguration -> URLSchemeHandler/ScriptMessageHandler -> controller -> WKWebView.
+@interface SteadWeakProxy : NSObject <WKURLSchemeHandler, WKScriptMessageHandler>
+@property (nonatomic, assign) SteadBoardWindowController *target;
+@end
+
 @interface SteadBoardNSWindow : NSWindow
 @end
 
@@ -24,26 +31,40 @@ static const NSUInteger kMaxBoardMediaBodyBytes = (20u << 20) + 1u;
 }
 @end
 
-@interface SteadBoardWindowController : NSObject <NSWindowDelegate, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate>
+@interface SteadBoardWindowController : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, assign) uint64_t winID;
 @property (nonatomic, assign) BOOL closing;
+@property (nonatomic, assign) BOOL flushedOnClose;
 @property (nonatomic, assign) BOOL observingTitle;
+@property (nonatomic, retain) SteadWeakProxy *proxy;
 @property (nonatomic, retain) SteadBoardNSWindow *window;
 @property (nonatomic, retain) WKWebView *webView;
-@property (nonatomic, retain) NSMutableSet<NSNumber *> *taskIDs;
+@property (nonatomic, retain) NSOpenPanel *openPanel;
+@property (nonatomic, retain) NSMutableDictionary<NSNumber *, id<WKURLSchemeTask>> *tasks;
+- (void)handleScriptMessage:(WKScriptMessage *)message;
+- (void)startSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask;
+- (void)stopSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask;
+@end
+
+@implementation SteadWeakProxy
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
+	[self.target handleScriptMessage:message];
+}
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+	[self.target startSchemeTask:task];
+}
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+	[self.target stopSchemeTask:task];
+}
 @end
 
 static NSMutableDictionary<NSNumber *, SteadBoardWindowController *> *boardWindows = nil;
-static NSMutableDictionary<NSNumber *, id<WKURLSchemeTask>> *activeSchemeTasks = nil;
 static uint64_t nextSchemeTaskID = 0;
 static NSPoint nextCascadePoint = {0, 0};
 
 static void ensureMaps(void) {
 	if (boardWindows == nil) {
 		boardWindows = [[NSMutableDictionary alloc] init];
-	}
-	if (activeSchemeTasks == nil) {
-		activeSchemeTasks = [[NSMutableDictionary alloc] init];
 	}
 }
 
@@ -96,7 +117,9 @@ static NSData *readRequestBody(NSURLRequest *req) {
 @implementation SteadBoardWindowController
 
 - (void)dealloc {
-	[_taskIDs release];
+	[_tasks release];
+	[_openPanel release];
+	[_proxy release];
 	[_webView release];
 	[_window release];
 	[super dealloc];
@@ -114,8 +137,7 @@ static NSData *readRequestBody(NSURLRequest *req) {
 	}
 }
 
-- (void)userContentController:(WKUserContentController *)userContentController
-      didReceiveScriptMessage:(WKScriptMessage *)message {
+- (void)handleScriptMessage:(WKScriptMessage *)message {
 	if (self.closing) {
 		return;
 	}
@@ -131,15 +153,12 @@ static NSData *readRequestBody(NSURLRequest *req) {
 	steadBoardWindowRPC(self.winID, (char *)[body UTF8String]);
 }
 
-- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+- (void)startSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
 	if (self.closing) {
 		return;
 	}
-	ensureMaps();
 	uint64_t tid = ++nextSchemeTaskID;
-	NSNumber *key = @(tid);
-	activeSchemeTasks[key] = urlSchemeTask;
-	[self.taskIDs addObject:key];
+	self.tasks[@(tid)] = urlSchemeTask;
 
 	NSURLRequest *req = urlSchemeTask.request;
 	NSString *method = req.HTTPMethod ?: @"GET";
@@ -155,20 +174,16 @@ static NSData *readRequestBody(NSURLRequest *req) {
 	);
 }
 
-- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
-	if (activeSchemeTasks == nil) {
-		return;
-	}
+- (void)stopSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
 	NSNumber *found = nil;
-	for (NSNumber *key in self.taskIDs) {
-		if (activeSchemeTasks[key] == urlSchemeTask) {
+	for (NSNumber *key in self.tasks) {
+		if (self.tasks[key] == urlSchemeTask) {
 			found = key;
 			break;
 		}
 	}
 	if (found != nil) {
-		[activeSchemeTasks removeObjectForKey:found];
-		[self.taskIDs removeObject:found];
+		[self.tasks removeObjectForKey:found];
 	}
 }
 
@@ -202,9 +217,39 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 	if (@available(macOS 10.14, *)) {
 		panel.canChooseDirectories = parameters.allowsDirectories;
 	}
+	self.openPanel = panel;
+	uint64_t wid = self.winID;
 	[panel beginSheetModalForWindow:webView.window completionHandler:^(NSInteger result) {
+		SteadBoardWindowController *ctrl = boardWindows[@(wid)];
+		if (ctrl != nil && ctrl.openPanel == panel) {
+			ctrl.openPanel = nil;
+		}
 		completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
 	}];
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+	if (self.closing || self.flushedOnClose || self.webView == nil) {
+		return YES;
+	}
+	// Flush any coalesced board state save before detaching the bridge on ordinary close.
+	self.flushedOnClose = YES;
+	uint64_t wid = self.winID;
+	[self.webView evaluateJavaScript:@"window.__steadFlushBoardState&&window.__steadFlushBoardState();"
+	               completionHandler:^(id res, NSError *err) {
+		SteadBoardWindowController *ctrl = boardWindows[@(wid)];
+		if (ctrl != nil && !ctrl.closing && ctrl.window != nil) {
+			[ctrl.window close];
+		}
+	}];
+	// Safety fallback if WebContent is unresponsive.
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		SteadBoardWindowController *ctrl = boardWindows[@(wid)];
+		if (ctrl != nil && !ctrl.closing && ctrl.window != nil) {
+			[ctrl.window close];
+		}
+	});
+	return NO;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -212,11 +257,15 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 		return;
 	}
 	self.closing = YES;
-	if (activeSchemeTasks != nil) {
-		for (NSNumber *key in self.taskIDs) {
-			[activeSchemeTasks removeObjectForKey:key];
-		}
-		[self.taskIDs removeAllObjects];
+	if (self.openPanel != nil && self.window != nil) {
+		NSOpenPanel *panel = [self.openPanel retain];
+		self.openPanel = nil;
+		[self.window endSheet:panel returnCode:NSModalResponseCancel];
+		[panel release];
+	}
+	[self.tasks removeAllObjects];
+	if (self.proxy != nil) {
+		self.proxy.target = nil;
 	}
 	if (self.observingTitle && self.webView != nil) {
 		[self.webView removeObserver:self forKeyPath:@"title"];
@@ -228,12 +277,18 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 		self.webView.UIDelegate = nil;
 		[self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"external"];
 	}
-	self.window.delegate = nil;
+	if (self.window != nil) {
+		[self.window setContentView:nil];
+		self.window.delegate = nil;
+	}
 	uint64_t wid = self.winID;
-	// Keep controller + NSWindow alive past NSWindow's own -close/-performClose:.
+	// Keep controller + NSWindow alive past NSWindow's own -close/-performClose:, then release all owned views.
 	SteadBoardWindowController *keepAlive = [self retain];
 	[boardWindows removeObjectForKey:@(wid)];
 	dispatch_async(dispatch_get_main_queue(), ^{
+		keepAlive.webView = nil;
+		keepAlive.window = nil;
+		keepAlive.proxy = nil;
 		[keepAlive release];
 	});
 	steadBoardWindowClosed(wid);
@@ -263,15 +318,15 @@ void steadBoardWindowOpen(uint64_t winID, const char *urlC, const char *titleC, 
 			ensureMaps();
 			SteadBoardWindowController *ctrl = [[SteadBoardWindowController alloc] init];
 			ctrl.winID = winID;
-			ctrl.taskIDs = [NSMutableSet set];
+			ctrl.tasks = [NSMutableDictionary dictionary];
+			SteadWeakProxy *proxy = [[SteadWeakProxy alloc] init];
+			proxy.target = ctrl;
+			ctrl.proxy = proxy;
 
 			WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
 			cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
-			if (@available(macOS 26.0, *)) {
-				cfg.suppressesIncrementalRendering = NO;
-			}
 			cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-			[cfg setURLSchemeHandler:ctrl forURLScheme:@"stead-board"];
+			[cfg setURLSchemeHandler:proxy forURLScheme:@"stead-board"];
 
 			WKUserContentController *ucc = [[WKUserContentController alloc] init];
 			NSString *initSrc = [NSString stringWithFormat:@"window.__steadInitialPrefs = %@;", prefsStr];
@@ -280,9 +335,10 @@ void steadBoardWindowOpen(uint64_t winID, const char *urlC, const char *titleC, 
 			                                               forMainFrameOnly:YES];
 			[ucc addUserScript:initScript];
 			[initScript release];
-			[ucc addScriptMessageHandler:ctrl name:@"external"];
+			[ucc addScriptMessageHandler:proxy name:@"external"];
 			cfg.userContentController = ucc;
 			[ucc release];
+			[proxy release];
 
 			NSWindowStyleMask mask = NSWindowStyleMaskTitled |
 			                         NSWindowStyleMaskClosable |
@@ -349,17 +405,40 @@ void steadBoardWindowFocus(uint64_t winID) {
 	});
 }
 
+void steadBoardWindowSetPrefs(uint64_t winID, const char *prefsC) {
+	NSString *prefsStr = [[NSString alloc] initWithUTF8String:prefsC];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		@autoreleasepool {
+			SteadBoardWindowController *ctrl = boardWindows[@(winID)];
+			if (ctrl != nil && !ctrl.closing) {
+				applyWindowAppearance(ctrl.window, prefsStr);
+				if (ctrl.webView != nil) {
+					NSString *js = [NSString stringWithFormat:@"window.__steadBoardPrefs&&window.__steadBoardPrefs(%@);", prefsStr];
+					[ctrl.webView evaluateJavaScript:js completionHandler:nil];
+				}
+			}
+		}
+		[prefsStr release];
+	});
+}
+
+void steadBoardWindowSetAlwaysOnTop(uint64_t winID, int on) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		@autoreleasepool {
+			SteadBoardWindowController *ctrl = boardWindows[@(winID)];
+			if (ctrl != nil && !ctrl.closing && ctrl.window != nil) {
+				[ctrl.window setLevel:(on ? NSFloatingWindowLevel : NSNormalWindowLevel)];
+			}
+		}
+	});
+}
+
 void steadBoardWindowEvalJS(uint64_t winID, const char *scriptC) {
 	NSString *script = [[NSString alloc] initWithUTF8String:scriptC];
 	dispatch_async(dispatch_get_main_queue(), ^{
 		@autoreleasepool {
 			SteadBoardWindowController *ctrl = boardWindows[@(winID)];
 			if (ctrl != nil && !ctrl.closing && ctrl.webView != nil) {
-				NSString *prefix = @"window.__steadBoardPrefs&&window.__steadBoardPrefs(";
-				if ([script hasPrefix:prefix] && [script hasSuffix:@");"]) {
-					NSString *json = [script substringWithRange:NSMakeRange(prefix.length, script.length - prefix.length - 2)];
-					applyWindowAppearance(ctrl.window, json);
-				}
 				[ctrl.webView evaluateJavaScript:script completionHandler:nil];
 			}
 		}
@@ -381,32 +460,35 @@ void steadBoardWindowClose(uint64_t winID) {
 	});
 }
 
-void steadBoardWindowSchemeRespond(uint64_t taskID, int status, const char *headersC, const void *body, int bodyLen) {
+void steadBoardWindowSchemeRespond(uint64_t winID, uint64_t taskID, int status, const char *headersC, const void *body, int bodyLen) {
 	NSString *headersJSON = [[NSString alloc] initWithUTF8String:headersC];
 	NSData *respData = (body != nil && bodyLen > 0) ? [[NSData alloc] initWithBytes:body length:(NSUInteger)bodyLen] : [[NSData alloc] init];
 	dispatch_async(dispatch_get_main_queue(), ^{
 		@autoreleasepool {
-			NSNumber *key = @(taskID);
-			id<WKURLSchemeTask> task = [[activeSchemeTasks objectForKey:key] retain];
-			if (task != nil) {
-				[activeSchemeTasks removeObjectForKey:key];
-				NSData *hd = [headersJSON dataUsingEncoding:NSUTF8StringEncoding];
-				NSDictionary *hdrs = [NSJSONSerialization JSONObjectWithData:hd options:0 error:nil];
-				if (![hdrs isKindOfClass:[NSDictionary class]]) {
-					hdrs = @{};
+			SteadBoardWindowController *ctrl = boardWindows[@(winID)];
+			if (ctrl != nil && !ctrl.closing) {
+				NSNumber *key = @(taskID);
+				id<WKURLSchemeTask> task = [[ctrl.tasks objectForKey:key] retain];
+				if (task != nil) {
+					[ctrl.tasks removeObjectForKey:key];
+					NSData *hd = [headersJSON dataUsingEncoding:NSUTF8StringEncoding];
+					NSDictionary *hdrs = [NSJSONSerialization JSONObjectWithData:hd options:0 error:nil];
+					if (![hdrs isKindOfClass:[NSDictionary class]]) {
+						hdrs = @{};
+					}
+					NSURL *url = task.request.URL;
+					NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+					                                                      statusCode:status
+					                                                     HTTPVersion:@"HTTP/1.1"
+					                                                    headerFields:hdrs];
+					[task didReceiveResponse:resp];
+					[resp release];
+					if (respData.length > 0) {
+						[task didReceiveData:respData];
+					}
+					[task didFinish];
+					[task release];
 				}
-				NSURL *url = task.request.URL;
-				NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
-				                                                      statusCode:status
-				                                                     HTTPVersion:@"HTTP/1.1"
-				                                                    headerFields:hdrs];
-				[task didReceiveResponse:resp];
-				[resp release];
-				if (respData.length > 0) {
-					[task didReceiveData:respData];
-				}
-				[task didFinish];
-				[task release];
 			}
 		}
 		[headersJSON release];

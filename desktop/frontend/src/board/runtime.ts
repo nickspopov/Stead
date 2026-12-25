@@ -14,7 +14,6 @@ export function boardRuntime(boot: BoardBoot): void {
   const up = parent; // board code may shadow window.parent
   const post = (message: Record<string, unknown>) => up.postMessage({ steadBoard: 1, ...message }, "*");
   let state: Record<string, any> = boot.state && typeof boot.state === "object" ? boot.state : {};
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let data: any = boot.data;
   let results: ((m: any) => void)[] = [];
   const watchers: ((data: any) => void)[] = [];
@@ -78,8 +77,7 @@ export function boardRuntime(boot: BoardBoot): void {
       get: (): Record<string, any> => JSON.parse(JSON.stringify(state)),
       set(next: Record<string, any>) {
         state = JSON.parse(JSON.stringify(next ?? {}));
-        clearTimeout(timer);
-        timer = setTimeout(() => post({ type: "state", state }), 250);
+        post({ type: "state", state });
       },
     },
     /** send forwards a click-initiated action to Stead; the host drops sends without a recent owner click. */

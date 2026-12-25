@@ -65,6 +65,10 @@ describe("desktop board windows", () => {
       textSize: prefs.value.textSize,
     });
 
+    // Unrelated preference (sidebarWidth) must not trigger SetBoardWindowPrefs.
+    setPref("sidebarWidth", 280);
+    expect(setPrefs).not.toHaveBeenCalled();
+
     setPref("appearance", "dark");
     expect(setPrefs).toHaveBeenCalledWith({ appearance: "dark", textSize: prefs.value.textSize });
 
@@ -116,6 +120,7 @@ describe("desktop board windows", () => {
       "OpenBoardURL",
       "Profiles",
       "SetBoardState",
+      "WindowAlwaysOnTop",
     ]);
     expect(prefs.value.appearance).toBe("dark");
     expect(prefs.value.textSize).toBe(16);
@@ -204,5 +209,78 @@ describe("desktop board windows", () => {
     await flush();
     expect(announcement.value).toContain("board window failed");
     dispose();
+  });
+
+  test("board window bridge uses fresh IDs on reload, shows Keep-on-top pin only with WindowAlwaysOnTop, and flushes pending state once on pagehide", async () => {
+    const posted1: string[] = [];
+    window.webkit = { messageHandlers: { external: { postMessage: (m: string) => posted1.push(m) } } };
+    const d1 = installBoardWindowBridge();
+    void window.go.main.App.Home().catch(() => {});
+    const id1 = JSON.parse(posted1[0]).id;
+    d1();
+
+    const posted2: string[] = [];
+    window.webkit = { messageHandlers: { external: { postMessage: (m: string) => posted2.push(m) } } };
+    const d2 = installBoardWindowBridge();
+    void window.go.main.App.Home().catch(() => {});
+    const id2 = JSON.parse(posted2[0]).id;
+    expect(id2).not.toBe(id1);
+    d2();
+
+    // Keep on top pin button: reads initial true state after reload and toggles to false.
+    let alwaysOnTop = true;
+    const setBoardState = vi.fn().mockResolvedValue({ generation: 1, profile_id: "default", data: {} });
+    window.runtime = { EventsOn: () => () => {} };
+    window.go = {
+      main: {
+        App: {
+          Home: vi.fn().mockResolvedValue({ home: "connected", generation: 1 }),
+          Profiles: vi.fn().mockResolvedValue({ generation: 1, profile_id: "", data: { profiles: [{ id: "default" }] } }),
+          Board: vi.fn().mockResolvedValue({ generation: 1, profile_id: "default", data: { scope: "global:ops", title: "Ops", html: "<p>x</p>", revision: 2 } }),
+          SetBoardState: setBoardState,
+          WindowAlwaysOnTop: vi.fn().mockImplementation((next?: boolean) => {
+            if (typeof next === "boolean") alwaysOnTop = next;
+            return Promise.resolve(alwaysOnTop);
+          }),
+        },
+      },
+    };
+    adopt(1);
+
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    await act(async () => {
+      render(<BoardWindow target={parseBoardWindow("?board=global:ops&profile=default")!} />, root!);
+    });
+    await flush(5);
+
+    const pin = root.querySelector<HTMLButtonElement>(".board-window-pin");
+    expect(pin).not.toBeNull();
+    expect(pin!.getAttribute("aria-pressed")).toBe("true");
+    expect(pin!.getAttribute("aria-label")).toBe("Stop keeping on top");
+
+    pin!.click();
+    await flush(3);
+    expect(pin!.getAttribute("aria-pressed")).toBe("false");
+    expect(pin!.getAttribute("aria-label")).toBe("Keep on top");
+
+    // Pending state flushes once on pagehide and is not repeated on a second flush.
+    const iframe = root.querySelector<HTMLIFrameElement>("iframe.board-frame")!;
+    window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { done: true } }, source: iframe.contentWindow }));
+    expect(setBoardState).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("pagehide"));
+    await flush(2);
+    expect(setBoardState).toHaveBeenCalledTimes(1);
+    expect(setBoardState).toHaveBeenCalledWith("default", "global:ops", 2, { done: true });
+
+    // Without WindowAlwaysOnTop (web page), pin button is absent.
+    delete window.go.main.App.WindowAlwaysOnTop;
+    await act(async () => {
+      render(null, root!);
+      render(<BoardWindow target={parseBoardWindow("?board=global:ops&profile=default")!} />, root!);
+    });
+    await flush(5);
+    expect(root.querySelector(".board-window-pin")).toBeNull();
   });
 });

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { adopt, onUpdate } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import { NoticeBar } from "../shell/notice";
-import { announcement } from "../shell/state";
+import { announce, announcement } from "../shell/state";
 import { applyPrefs } from "../state/prefs";
 import { EmptyState } from "../ui/EmptyState";
 import { globalScope } from "./api";
@@ -74,7 +74,35 @@ export function parseBoardWindow(search: string): BoardWindowTarget | null {
 export function BoardWindow({ target }: { target: BoardWindowTarget }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
+  const hasAlwaysOnTop = typeof window.go?.main?.App?.WindowAlwaysOnTop === "function";
+  const [pinned, setPinned] = useState(false);
   useEffect(() => onUpdate(boardEnvelope), []);
+
+  useEffect(() => {
+    if (!hasAlwaysOnTop) return;
+    let live = true;
+    void window.go.main.App.WindowAlwaysOnTop()
+      .then((on) => {
+        if (live) setPinned(Boolean(on));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [hasAlwaysOnTop]);
+
+  const pinControl = hasAlwaysOnTop
+    ? {
+        pinned,
+        toggle: () => {
+          const next = !pinned;
+          void window.go.main.App.WindowAlwaysOnTop(next).then(
+            (on) => setPinned(Boolean(on)),
+            (err: { message?: string }) => announce(err?.message || "Could not change window pin."),
+          );
+        },
+      }
+    : undefined;
   const [retry, setRetry] = useState(0);
   const lastReconnect = useRef(boardReconnect.peek());
   const reconnect = boardReconnect.value;
@@ -133,7 +161,7 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
       ) : status === "checking" ? (
         <p class="board-note">Loading board…</p>
       ) : (
-        <BoardFrame key={`${target.profile}\n${target.scope}`} profileId={target.profile} scope={target.scope} empty="This board was not found." standalone />
+        <BoardFrame key={`${target.profile}\n${target.scope}`} profileId={target.profile} scope={target.scope} empty="This board was not found." standalone pinControl={pinControl} />
       )}
       <div class="sr-only" aria-live="polite" role="status">
         {announcement.value}

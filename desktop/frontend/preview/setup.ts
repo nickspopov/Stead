@@ -274,6 +274,8 @@ install(daemon, {
     daemon.emit(id, "snapshot.invalidate", { sections: ["model"] });
     return { ...receipt(requestID, id, "native_tools.set"), status: "settled" };
   },
+  // top=0|1: the pin of a native board window (macOS), off or on.
+  ...(new URLSearchParams(location.search).has("top") ? { WindowAlwaysOnTop: (on?: boolean) => on ?? new URLSearchParams(location.search).get("top") === "1" } : {}),
   Boards: () =>
     Object.values(scenario.boards ?? {})
       .filter((b) => b.scope.startsWith("global"))

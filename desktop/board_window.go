@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,23 +61,28 @@ type (
 	boardWindow    struct {
 		id, generation uint64
 		profile, scope string
+		alwaysOnTop    bool
 	}
 	boardWindowDriver interface {
 		supported() bool
 		open(id uint64, targetURL, title, prefsJSON string) error
 		focus(id uint64)
+		setPrefs(id uint64, prefsJSON string)
+		setAlwaysOnTop(id uint64, on bool)
 		evalJS(id uint64, script string)
 		close(id uint64)
 	}
 	boardWindowManager struct {
-		mu         sync.Mutex
-		driver     boardWindowDriver
-		generation uint64
-		nextID     uint64
-		byID       map[uint64]*boardWindow
-		byKey      map[boardWindowKey]uint64
-		distFS     fs.FS
-		fileServer http.Handler
+		mu             sync.Mutex
+		driver         boardWindowDriver
+		closed         bool
+		generation     uint64
+		nextID         uint64
+		byID           map[uint64]*boardWindow
+		byKey          map[boardWindowKey]uint64
+		distFS         fs.FS
+		fileServer     http.Handler
+		beforeDispatch func() // test hook
 	}
 )
 
@@ -96,21 +102,24 @@ func (m *boardWindowManager) supported() bool {
 	return m != nil && m.driver != nil && m.driver.supported()
 }
 
-// setGeneration advances the active generation and drains older windows; callers close them outside App.mu.
-func (m *boardWindowManager) setGeneration(gen uint64) []uint64 {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	if gen > 0 {
-		m.generation = gen
-	}
+func (m *boardWindowManager) drainLocked() []uint64 {
 	ids := make([]uint64, 0, len(m.byID))
 	for id := range m.byID {
 		ids = append(ids, id)
 	}
 	clear(m.byID)
 	clear(m.byKey)
+	return ids
+}
+
+// setGeneration advances the active generation and drains older windows; callers close them outside App.mu.
+func (m *boardWindowManager) setGeneration(gen uint64) []uint64 {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.generation = gen
+	ids := m.drainLocked()
 	m.mu.Unlock()
 	return ids
 }
@@ -124,7 +133,16 @@ func (m *boardWindowManager) closeIDs(ids []uint64) {
 	}
 }
 
-func (m *boardWindowManager) closeAll() { m.closeIDs(m.setGeneration(0)) }
+func (m *boardWindowManager) shutdown() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.closed = true
+	ids := m.drainLocked()
+	m.mu.Unlock()
+	m.closeIDs(ids)
+}
 
 func (m *boardWindowManager) open(gen uint64, profile, scope string, prefs BoardWindowPrefs) error {
 	if !m.supported() {
@@ -140,13 +158,13 @@ func (m *boardWindowManager) open(gen uint64, profile, scope string, prefs Board
 	prefsRaw, _ := json.Marshal(normalizeBoardPrefs(prefs))
 	key := boardWindowKey{profile, scope}
 	m.mu.Lock()
-	if gen != m.generation {
+	if m.closed || gen != m.generation {
 		m.mu.Unlock()
 		return rpcErr(codeStaleGeneration, "home changed while opening board window")
 	}
 	if existingID, ok := m.byKey[key]; ok {
 		m.mu.Unlock()
-		m.driver.evalJS(existingID, "window.__steadBoardPrefs&&window.__steadBoardPrefs("+string(prefsRaw)+");")
+		m.driver.setPrefs(existingID, string(prefsRaw))
 		m.driver.focus(existingID)
 		return nil
 	}
@@ -162,6 +180,10 @@ func (m *boardWindowManager) open(gen uint64, profile, scope string, prefs Board
 		m.onClosed(id)
 		return err
 	}
+	// If setGeneration or shutdown drained id while driver.open was enqueuing, close it now.
+	if _, ok := m.lookup(id); !ok {
+		m.driver.close(id)
+	}
 	return nil
 }
 
@@ -176,7 +198,25 @@ func (m *boardWindowManager) setPrefs(prefs BoardWindowPrefs) {
 		ids = append(ids, id)
 	}
 	m.mu.Unlock()
-	m.deliver(ids, "window.__steadBoardPrefs&&window.__steadBoardPrefs("+string(raw)+");")
+	for _, id := range ids {
+		if _, ok := m.lookup(id); ok {
+			m.driver.setPrefs(id, string(raw))
+		}
+	}
+}
+
+func (m *boardWindowManager) setAlwaysOnTop(id uint64, on bool) (bool, bool) {
+	m.mu.Lock()
+	w, ok := m.byID[id]
+	if ok {
+		w.alwaysOnTop = on
+	}
+	m.mu.Unlock()
+	if !ok {
+		return false, false
+	}
+	m.driver.setAlwaysOnTop(id, on)
+	return on, true
 }
 
 func (m *boardWindowManager) onClosed(id uint64) {
@@ -258,11 +298,18 @@ func extractRPCID(raw string) int64 {
 	return 0
 }
 
-func (m *boardWindowManager) handleRPC(a *App, winID uint64, raw string) {
+// acceptRPC takes one message of a window. It finds the window before it returns, so
+// that the last save of a window that is closing runs although the window is gone by then.
+func (m *boardWindowManager) acceptRPC(a *App, winID uint64, raw string) (run func()) {
 	win, ok := m.lookup(winID)
 	if !ok {
-		return
+		return func() {}
 	}
+	return func() { m.handleRPC(a, win, raw) }
+}
+
+func (m *boardWindowManager) handleRPC(a *App, win boardWindow, raw string) {
+	winID := win.id
 	if len(raw) > maxBoardRPCBytes {
 		if id := extractRPCID(raw); id > 0 {
 			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "request too large"))
@@ -279,6 +326,9 @@ func (m *boardWindowManager) handleRPC(a *App, winID uint64, raw string) {
 			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "malformed board request"))
 		}
 		return
+	}
+	if m.beforeDispatch != nil {
+		m.beforeDispatch()
 	}
 	res, err := m.dispatchRPC(a, win, req.Method, req.Args)
 	m.sendRPCReply(winID, req.ID, res, err)
@@ -347,23 +397,48 @@ func (m *boardWindowManager) dispatchRPC(a *App, win boardWindow, method string,
 	switch method {
 	case "Home":
 		if err = decodeArgs(args); err == nil {
-			return a.Home(), nil
+			h := a.Home()
+			if h.Generation != win.generation {
+				return nil, rpcErr(codeStaleGeneration, "the window reconnected while this request ran")
+			}
+			marker := ""
+			if h.Home != "" && h.Error == "" {
+				marker = "connected"
+			}
+			return HomeState{Home: marker, Generation: h.Generation, Connection: h.Connection, Error: h.Error}, nil
 		}
 	case "Profiles":
 		if err = decodeArgs(args); err == nil {
-			reply, rerr := a.Profiles()
+			reply, rerr := callAtGeneration(a, win.generation, "", func(ctx context.Context, c *localclient.Client) (localapi.ProfileList, error) {
+				return c.Profiles(ctx)
+			})
 			if rerr != nil {
 				return nil, rerr
 			}
-			var own []localapi.Profile
+			own := make([]localapi.Profile, 0, 1)
 			for _, p := range reply.Data.Profiles {
 				if p.ID == win.profile {
-					own = append(own, p)
+					own = append(own, localapi.Profile{ID: p.ID})
 					break
 				}
 			}
 			reply.Data.Profiles = own
 			return reply, nil
+		}
+	case "WindowAlwaysOnTop":
+		if len(args) == 0 {
+			cur, ok := m.lookup(win.id)
+			if !ok {
+				return nil, rpcErr(codeStaleGeneration, "window closed")
+			}
+			return cur.alwaysOnTop, nil
+		}
+		if err = decodeArgs(args, &flag); err == nil {
+			on, ok := m.setAlwaysOnTop(win.id, flag)
+			if !ok {
+				return nil, rpcErr(codeStaleGeneration, "window closed")
+			}
+			return on, nil
 		}
 	case "OpenBoardURL":
 		if err = decodeArgs(args, &s1); err == nil {
@@ -371,27 +446,39 @@ func (m *boardWindowManager) dispatchRPC(a *App, win boardWindow, method string,
 		}
 	case "Board":
 		if err = decodeArgs(args); err == nil {
-			return a.Board(profile, scope)
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (localapi.Board, error) {
+				return c.Board(ctx, scope)
+			})
 		}
 	case "BoardData":
 		if err = decodeArgs(args, &rev, &flag); err == nil {
-			return a.BoardData(profile, scope, rev, flag)
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (json.RawMessage, error) {
+				return c.BoardData(ctx, scope, rev, flag)
+			})
 		}
 	case "SetBoardState":
 		if err = decodeArgs(args, &rev, &obj); err == nil {
-			return a.SetBoardState(profile, scope, rev, json.RawMessage(obj))
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+				return struct{}{}, c.SetBoardState(ctx, scope, rev, json.RawMessage(obj))
+			})
 		}
 	case "BoardAction":
 		if err = decodeArgs(args, &s1, &rev, &s2, &raw); err == nil {
-			return a.BoardAction(profile, scope, s1, rev, s2, raw)
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (localapi.Receipt, error) {
+				return c.BoardAction(ctx, scope, localapi.BoardActionRequest{RequestID: s1, Revision: rev, Label: s2, Payload: raw})
+			})
 		}
 	case "BoardFiles":
 		if err = decodeArgs(args, &rev, &s1, &s2, &obj); err == nil {
-			return a.BoardFiles(profile, scope, rev, s1, s2, json.RawMessage(obj))
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (json.RawMessage, error) {
+				return c.BoardFiles(ctx, scope, localapi.BoardFilesRequest{Revision: rev, Grant: s1, Op: s2, Args: json.RawMessage(obj)})
+			})
 		}
 	case "AnswerBoardAccess":
 		if err = decodeArgs(args, &s1, &s2); err == nil {
-			return a.AnswerBoardAccess(profile, scope, s1, s2)
+			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+				return struct{}{}, c.AnswerBoardAccess(ctx, scope, localapi.BoardAccessRequest{ID: s1, Action: s2})
+			})
 		}
 	default:
 		return nil, rpcErr(localapi.CodeForbidden, "method not allowed in board window")

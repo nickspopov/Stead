@@ -18,17 +18,25 @@ import (
 )
 
 type fakeBoardWindowDriver struct {
-	mu      sync.Mutex
-	allow   bool
-	opened  []uint64
-	focused []uint64
-	closed  []uint64
-	evals   map[uint64][]string
-	onEval  func(id uint64, script string)
+	mu          sync.Mutex
+	allow       bool
+	opened      []uint64
+	focused     []uint64
+	closed      []uint64
+	prefs       map[uint64][]string
+	alwaysOnTop map[uint64][]bool
+	evals       map[uint64][]string
+	onEval      func(id uint64, script string)
+	onOpen      func(id uint64)
 }
 
 func newFakeBoardWindowDriver(allow bool) *fakeBoardWindowDriver {
-	return &fakeBoardWindowDriver{allow: allow, evals: make(map[uint64][]string)}
+	return &fakeBoardWindowDriver{
+		allow:       allow,
+		prefs:       make(map[uint64][]string),
+		alwaysOnTop: make(map[uint64][]bool),
+		evals:       make(map[uint64][]string),
+	}
 }
 
 func (f *fakeBoardWindowDriver) supported() bool { return f.allow }
@@ -36,13 +44,29 @@ func (f *fakeBoardWindowDriver) supported() bool { return f.allow }
 func (f *fakeBoardWindowDriver) open(id uint64, targetURL, title, prefsJSON string) error {
 	f.mu.Lock()
 	f.opened = append(f.opened, id)
+	cb := f.onOpen
 	f.mu.Unlock()
+	if cb != nil {
+		cb(id)
+	}
 	return nil
 }
 
 func (f *fakeBoardWindowDriver) focus(id uint64) {
 	f.mu.Lock()
 	f.focused = append(f.focused, id)
+	f.mu.Unlock()
+}
+
+func (f *fakeBoardWindowDriver) setPrefs(id uint64, prefsJSON string) {
+	f.mu.Lock()
+	f.prefs[id] = append(f.prefs[id], prefsJSON)
+	f.mu.Unlock()
+}
+
+func (f *fakeBoardWindowDriver) setAlwaysOnTop(id uint64, on bool) {
+	f.mu.Lock()
+	f.alwaysOnTop[id] = append(f.alwaysOnTop[id], on)
 	f.mu.Unlock()
 }
 
@@ -164,7 +188,7 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 	winID := driver.opened[0]
 
 	// Disallowed method refused in Go.
-	app.boardWindows.handleRPC(app, winID, `{"id":1,"method":"Submit","args":["default","c1","hi","r1"]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":1,"method":"Submit","args":["default","c1","hi","r1"]}`)()
 	_, ok, payload := parseRPCReply(t, driver.lastEval(winID))
 	if ok || !strings.Contains(payload, localapi.CodeForbidden) {
 		t.Fatalf("Submit should be forbidden, got ok=%v payload=%s", ok, payload)
@@ -180,7 +204,7 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 		`{"id":7,"method":"BoardFiles","args":["secret","global:ops",1,"g1","list",{}]}`,
 		`{"id":8,"method":"AnswerBoardAccess","args":["default","global:other","a1","allow"]}`,
 	} {
-		app.boardWindows.handleRPC(app, winID, msg)
+		app.boardWindows.acceptRPC(app, winID, msg)()
 		_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
 		if ok || !strings.Contains(payload, localapi.CodeForbidden) {
 			t.Fatalf("expected forbidden for %s, got ok=%v payload=%s", msg, ok, payload)
@@ -188,37 +212,37 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 	}
 
 	// Wire validation: bad arg types, non-object state, oversized message.
-	app.boardWindows.handleRPC(app, winID, `{"id":9,"method":"SetBoardState","args":["default","global:ops",1,"not-an-object"]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":9,"method":"SetBoardState","args":["default","global:ops",1,"not-an-object"]}`)()
 	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
 	if ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
 		t.Fatalf("expected invalid_request for non-object state, got ok=%v payload=%s", ok, payload)
 	}
 	// Oversized or malformed RPC with an id MUST still reply with an error (never hang the bridge).
-	app.boardWindows.handleRPC(app, winID, `{"id":99,"method":"SetBoardState","pad":"`+strings.Repeat("a", maxBoardRPCBytes)+`"}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":99,"method":"SetBoardState","pad":"`+strings.Repeat("a", maxBoardRPCBytes)+`"}`)()
 	rid, ok, payload := parseRPCReply(t, driver.lastEval(winID))
 	if rid != 99 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
 		t.Fatalf("oversized RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
 	}
-	app.boardWindows.handleRPC(app, winID, `{"id":100,"method":`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":100,"method":`)()
 	rid, ok, payload = parseRPCReply(t, driver.lastEval(winID))
 	if rid != 100 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
 		t.Fatalf("malformed RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
 	}
 	evalCountBefore := len(driver.evals[winID])
-	app.boardWindows.handleRPC(app, winID, `{"id":0,"method":"Home","args":[]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":0,"method":"Home","args":[]}`)()
 	if len(driver.evals[winID]) != evalCountBefore {
 		t.Fatalf("id=0 RPC should be dropped silently")
 	}
 
 	// Profiles is filtered to only this window's profile.
-	app.boardWindows.handleRPC(app, winID, `{"id":10,"method":"Profiles","args":[]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":10,"method":"Profiles","args":[]}`)()
 	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
 	if !ok || !strings.Contains(payload, `"default"`) || strings.Contains(payload, `"secret"`) {
 		t.Fatalf("Profiles must return only default, got ok=%v payload=%s", ok, payload)
 	}
 
 	// Own board succeeds.
-	app.boardWindows.handleRPC(app, winID, `{"id":11,"method":"Board","args":["default","global:ops"]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":11,"method":"Board","args":["default","global:ops"]}`)()
 	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
 	if !ok || !strings.Contains(payload, `"Ops"`) {
 		t.Fatalf("own Board should succeed, got ok=%v payload=%s", ok, payload)
@@ -230,7 +254,7 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 	var confirmedURL, openedURL string
 	confirmOpen = func(_ context.Context, target string) (bool, error) { confirmedURL = target; return true, nil }
 	openBrowser = func(_ context.Context, target string) { openedURL = target }
-	app.boardWindows.handleRPC(app, winID, `{"id":12,"method":"OpenBoardURL","args":["https://example.com/a"]}`)
+	app.boardWindows.acceptRPC(app, winID, `{"id":12,"method":"OpenBoardURL","args":["https://example.com/a"]}`)()
 	_, ok, _ = parseRPCReply(t, driver.lastEval(winID))
 	if !ok || confirmedURL != "https://example.com/a" || openedURL != "https://example.com/a" {
 		t.Fatalf("OpenBoardURL failed: ok=%v confirmed=%q opened=%q", ok, confirmedURL, openedURL)
@@ -375,15 +399,177 @@ func TestBoardWindowBroadcastAndConcurrentClose(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
 				broadcast(Update{Generation: gen, State: "connected"})
-				app.boardWindows.handleRPC(app, w1, `{"id":1,"method":"Home","args":[]}`)
+				app.boardWindows.acceptRPC(app, w1, `{"id":1,"method":"Home","args":[]}`)()
 				if j == 10 && n == 0 {
 					app.boardWindows.onClosed(w1)
 				}
 				if j == 15 && n == 1 {
-					app.boardWindows.closeAll()
+					app.boardWindows.shutdown()
 				}
 			}
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestBoardWindowMinimizationPinAndOpenRace(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(localapi.ProfileList{
+			Profiles: []localapi.Profile{{ID: "default", Name: "SecretName"}},
+		})
+	})
+	app, driver, home := newTestAppWithFakeDaemon(t, mux)
+
+	if err := app.OpenBoardWindow("default", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	winID := driver.opened[0]
+
+	// N5: Home does not leak filesystem path; Profiles strips metadata and never serializes null.
+	app.boardWindows.acceptRPC(app, winID, `{"id":1,"method":"Home","args":[]}`)()
+	_, ok, payload := parseRPCReply(t, driver.lastEval(winID))
+	if !ok || strings.Contains(payload, home) || !strings.Contains(payload, `"connected"`) {
+		t.Fatalf("Home leaked path or missed marker: ok=%v payload=%s", ok, payload)
+	}
+	app.boardWindows.acceptRPC(app, winID, `{"id":2,"method":"Profiles","args":[]}`)()
+	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
+	if !ok || strings.Contains(payload, "SecretName") || !strings.Contains(payload, `"default"`) {
+		t.Fatalf("Profiles leaked metadata: ok=%v payload=%s", ok, payload)
+	}
+	// Missing profile serializes as [] (not null).
+	if err := app.OpenBoardWindow("ghost", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	ghostID := driver.opened[1]
+	app.boardWindows.acceptRPC(app, ghostID, `{"id":3,"method":"Profiles","args":[]}`)()
+	_, ok, payload = parseRPCReply(t, driver.lastEval(ghostID))
+	if !ok || !strings.Contains(payload, `"profiles":[]`) {
+		t.Fatalf("absent profile must serialize as [], got ok=%v payload=%s", ok, payload)
+	}
+
+	// Keep on top (WindowAlwaysOnTop): starts false, toggles true/false, persists across reload read.
+	app.boardWindows.acceptRPC(app, winID, `{"id":4,"method":"WindowAlwaysOnTop","args":[]}`)()
+	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
+	if !ok || payload != "false" {
+		t.Fatalf("expected initial alwaysOnTop=false, got ok=%v payload=%s", ok, payload)
+	}
+	app.boardWindows.acceptRPC(app, winID, `{"id":5,"method":"WindowAlwaysOnTop","args":[true]}`)()
+	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
+	if !ok || payload != "true" || len(driver.alwaysOnTop[winID]) != 1 || !driver.alwaysOnTop[winID][0] {
+		t.Fatalf("setAlwaysOnTop(true) failed: ok=%v payload=%s calls=%v", ok, payload, driver.alwaysOnTop[winID])
+	}
+	app.boardWindows.acceptRPC(app, winID, `{"id":6,"method":"WindowAlwaysOnTop","args":[]}`)()
+	_, ok, payload = parseRPCReply(t, driver.lastEval(winID))
+	if !ok || payload != "true" {
+		t.Fatalf("reload read of alwaysOnTop should stay true, got ok=%v payload=%s", ok, payload)
+	}
+
+	// N4: SetBoardWindowPrefs uses dedicated driver.setPrefs, not evalJS.
+	evalBefore := len(driver.evals[winID])
+	app.SetBoardWindowPrefs(BoardWindowPrefs{Appearance: "dark", TextSize: 16})
+	if len(driver.prefs[winID]) == 0 || len(driver.evals[winID]) != evalBefore {
+		t.Fatalf("SetBoardWindowPrefs should use driver.setPrefs: prefs=%v evals=%d", driver.prefs[winID], len(driver.evals[winID]))
+	}
+
+	// N1: draining during driver.open closes the just-queued window; shutdown blocks new opens.
+	driver.onOpen = func(id uint64) {
+		app.boardWindows.setGeneration(app.Home().Generation + 1)
+	}
+	if err := app.OpenBoardWindow("default", "global:race", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	driver.onOpen = nil
+	racedID := driver.opened[len(driver.opened)-1]
+	foundClose := false
+	for _, cid := range driver.closed {
+		if cid == racedID {
+			foundClose = true
+		}
+	}
+	if !foundClose {
+		t.Fatalf("raced open was not closed after drain: closed=%v racedID=%d", driver.closed, racedID)
+	}
+	app.boardWindows.shutdown()
+	if err := app.OpenBoardWindow("default", "global:after", BoardWindowPrefs{}); err == nil {
+		t.Fatal("open after shutdown must be refused")
+	}
+}
+
+func TestBoardWindowMutationBlockedAcrossHomeSwitch(t *testing.T) {
+	var home2StateWrites int
+	makeMux := func(onWrite func()) *http.ServeMux {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			<-r.Context().Done()
+		})
+		mux.HandleFunc("/v1/profiles/default/boards/global:ops/state", func(w http.ResponseWriter, r *http.Request) {
+			if onWrite != nil {
+				onWrite()
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		return mux
+	}
+	app, driver, _ := newTestAppWithFakeDaemon(t, makeMux(nil))
+	home2 := serveFakeDaemon(t, makeMux(func() { home2StateWrites++ }))
+
+	if err := app.OpenBoardWindow("default", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	winID := driver.opened[0]
+
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	app.boardWindows.beforeDispatch = func() {
+		close(entered)
+		<-resume
+	}
+
+	done := make(chan struct{})
+	go func() {
+		app.boardWindows.acceptRPC(app, winID, `{"id":77,"method":"SetBoardState","args":["default","global:ops",3,{"x":1}]}`)()
+		close(done)
+	}()
+
+	<-entered
+	// Switch to home2 while the RPC goroutine is paused between lookup and dispatch.
+	if err := app.attach(home2); err != nil {
+		t.Fatalf("attach home2: %v", err)
+	}
+	close(resume)
+	<-done
+
+	if home2StateWrites != 0 {
+		t.Fatalf("old window mutation landed in newly attached home2: writes=%d", home2StateWrites)
+	}
+}
+
+func TestBoardWindowLastSaveSurvivesItsClose(t *testing.T) {
+	writes := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/v1/profiles/default/boards/global:ops/state", func(w http.ResponseWriter, r *http.Request) {
+		writes++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	app, driver, _ := newTestAppWithFakeDaemon(t, mux)
+	if err := app.OpenBoardWindow("default", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	winID := driver.opened[0]
+	run := app.boardWindows.acceptRPC(app, winID, `{"id":78,"method":"SetBoardState","args":["default","global:ops",3,{"x":1}]}`)
+	app.boardWindows.onClosed(winID)
+	run()
+	if writes != 1 {
+		t.Fatalf("the save sent before the close reached the daemon %d times, want 1", writes)
+	}
 }

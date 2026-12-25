@@ -28,13 +28,13 @@ export function installDesktopBoardWindows(): () => void {
           announce(err?.message || "Could not open board window.");
         });
       });
-      let first = true;
+      let prev = currentBoardPrefs();
       stopSync = effect(() => {
         const next = currentBoardPrefs();
-        if (first) {
-          first = false;
+        if (next.appearance === prev.appearance && next.textSize === prev.textSize) {
           return;
         }
+        prev = next;
         void bridge.SetBoardWindowPrefs(next).catch(() => {});
       });
     })

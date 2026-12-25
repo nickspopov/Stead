@@ -32,10 +32,21 @@ const allowedMethods = [
   "BoardFiles",
   "AnswerBoardAccess",
   "OpenBoardURL",
+  "WindowAlwaysOnTop",
 ] as const;
 
+function randomStartId(): number {
+  const buf = new Uint32Array(1);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(buf);
+  } else {
+    buf[0] = Math.floor(Math.random() * 0xffffffff);
+  }
+  return (buf[0] % 1_000_000_000) * 1000 + 1;
+}
+
 export function installBoardWindowBridge(): () => void {
-  let nextId = 1;
+  let nextId = randomStartId();
   const pending = new Map<number, PendingCall>();
   const listeners = new Set<(envelope: Envelope) => void>();
 

@@ -22,6 +22,13 @@ import { canOpenBoardWindow, openBoardWindow } from "./window";
 /** State saves from one board are coalesced to one per interval (trailing). */
 export const stateSaveMs = 500;
 
+const stateFlushers = new Set<() => void>();
+if (typeof window !== "undefined") {
+  (window as Window & { __steadFlushBoardState?: () => void }).__steadFlushBoardState = () => {
+    stateFlushers.forEach((fn) => fn());
+  };
+}
+
 const scheme = (): "light" | "dark" | "" => {
   const theme = document.documentElement.dataset.theme;
   return theme === "light" || theme === "dark" ? theme : "";
@@ -83,18 +90,25 @@ function BoardLinkBar({ url, onDismiss }: { url: string; onDismiss: () => void }
   );
 }
 
+export interface BoardPinControl {
+  pinned: boolean;
+  toggle: () => void;
+}
+
 export function BoardFrame({
   profileId,
   scope,
   empty,
   leading,
   standalone = false,
+  pinControl,
 }: {
   profileId: string;
   scope: string;
   empty: string;
   leading?: ComponentChildren;
   standalone?: boolean;
+  pinControl?: BoardPinControl;
 }) {
   const tick = boardTick(profileId, scope);
   const refresh = boardRefreshFor(profileId);
@@ -267,10 +281,14 @@ export function BoardFrame({
       if (mediaOps.has(op)) return callBoardMedia(profileId, scope, revision, shownGrant, op, args, signal, piece);
       return callBoardFiles(profileId, scope, revision, shownGrant, op, args);
     }, (message, transfer = []) => filesPort?.postMessage(message, transfer));
-    const save = () => {
+    const flush = () => {
+      if (!timer) return;
+      clearTimeout(timer);
       timer = undefined;
+      const toSave = pending;
+      pending = undefined;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
-      saveBoardState(profileId, scope, revision, pending).catch((err) => err?.code !== "conflict" && announce(`Board state not saved: ${err?.message ?? err}`));
+      saveBoardState(profileId, scope, revision, toSave).catch((err) => err?.code !== "conflict" && announce(`Board state not saved: ${err?.message ?? err}`));
     };
     const onMessage = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow || e.data?.steadBoard !== 1) {
@@ -302,7 +320,7 @@ export function BoardFrame({
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
         pending = e.data.state;
-        timer ??= setTimeout(save, stateSaveMs);
+        timer ??= setTimeout(flush, stateSaveMs);
       } else if (e.data.type === "send") {
         // Only an owner click or key inside this board counts: the page is activated and focus is in this frame.
         const refused = guard.allow(userActive() && document.activeElement === frame.current);
@@ -335,15 +353,16 @@ export function BoardFrame({
     const el = frame.current;
     el?.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);
+    window.addEventListener("pagehide", flush);
+    stateFlushers.add(flush);
     return () => {
       el?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("pagehide", flush);
+      stateFlushers.delete(flush);
       closePorts();
       setPendingLink("");
-      if (timer) {
-        clearTimeout(timer);
-        save();
-      }
+      flush();
     };
   }, [profileId, scope, revision, mount, frameMounted, grant.current]);
 
@@ -404,6 +423,16 @@ export function BoardFrame({
         )}
         <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />
         <span class="board-meta-actions">
+          {standalone && pinControl && (
+            <IconButton
+              icon="pin"
+              label={pinControl.pinned ? "Stop keeping on top" : "Keep on top"}
+              on={pinControl.pinned}
+              dense
+              class="board-window-pin"
+              onClick={pinControl.toggle}
+            />
+          )}
           <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => (error && setReload((n) => n + 1), feed.current?.request(true))} />
           {canPopout && <IconButton icon="external" label="Open in new window" dense class="board-popout" onClick={() => openBoardWindow(profileId, scope)} />}
         </span>

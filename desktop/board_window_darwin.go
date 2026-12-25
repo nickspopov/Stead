@@ -9,9 +9,11 @@ package main
 
 void steadBoardWindowOpen(uint64_t winID, const char *url, const char *title, const char *prefsJSON);
 void steadBoardWindowFocus(uint64_t winID);
+void steadBoardWindowSetPrefs(uint64_t winID, const char *prefsJSON);
+void steadBoardWindowSetAlwaysOnTop(uint64_t winID, int on);
 void steadBoardWindowEvalJS(uint64_t winID, const char *script);
 void steadBoardWindowClose(uint64_t winID);
-void steadBoardWindowSchemeRespond(uint64_t taskID, int status, const char *headersJSON, const void *body, int bodyLen);
+void steadBoardWindowSchemeRespond(uint64_t winID, uint64_t taskID, int status, const char *headersJSON, const void *body, int bodyLen);
 */
 import "C"
 
@@ -52,6 +54,20 @@ func (darwinBoardWindowDriver) focus(id uint64) {
 	C.steadBoardWindowFocus(C.uint64_t(id))
 }
 
+func (darwinBoardWindowDriver) setPrefs(id uint64, prefsJSON string) {
+	cPrefs := C.CString(prefsJSON)
+	defer C.free(unsafe.Pointer(cPrefs))
+	C.steadBoardWindowSetPrefs(C.uint64_t(id), cPrefs)
+}
+
+func (darwinBoardWindowDriver) setAlwaysOnTop(id uint64, on bool) {
+	v := C.int(0)
+	if on {
+		v = 1
+	}
+	C.steadBoardWindowSetAlwaysOnTop(C.uint64_t(id), v)
+}
+
 func (darwinBoardWindowDriver) evalJS(id uint64, script string) {
 	cScript := C.CString(script)
 	defer C.free(unsafe.Pointer(cScript))
@@ -72,14 +88,11 @@ func currentBoardWindowApp() *App {
 //export steadBoardWindowRPC
 func steadBoardWindowRPC(winID C.uint64_t, payload *C.char) {
 	raw := C.GoString(payload)
-	id := uint64(winID)
-	go func() {
-		a := currentBoardWindowApp()
-		if a == nil || a.boardWindows == nil {
-			return
-		}
-		a.boardWindows.handleRPC(a, id, raw)
-	}()
+	a := currentBoardWindowApp()
+	if a == nil || a.boardWindows == nil {
+		return
+	}
+	go a.boardWindows.acceptRPC(a, uint64(winID), raw)()
 }
 
 //export steadBoardWindowSchemeRequest
@@ -107,7 +120,7 @@ func steadBoardWindowSchemeRequest(winID C.uint64_t, taskID C.uint64_t, method *
 		if len(respBody) > 0 {
 			ptr = unsafe.Pointer(&respBody[0])
 		}
-		C.steadBoardWindowSchemeRespond(C.uint64_t(tid), C.int(status), cHeaders, ptr, C.int(len(respBody)))
+		C.steadBoardWindowSchemeRespond(C.uint64_t(wid), C.uint64_t(tid), C.int(status), cHeaders, ptr, C.int(len(respBody)))
 	}()
 }
 
