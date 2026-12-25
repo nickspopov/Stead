@@ -753,8 +753,12 @@ func TestClaudeCLIEndsWithoutAnotherRequest(t *testing.T) {
 			cli.Close()
 			assertGone(t, logs())
 			for _, raw := range logged(logs(), "grandchild") {
-				if pid, _ := strconv.Atoi(string(raw)); syscall.Kill(pid, 0) == nil {
-					t.Fatalf("helper %d outlives Close", pid)
+				// The kill is sent before Close returns; the process ends a moment later.
+				pid, _ := strconv.Atoi(string(raw))
+				for deadline := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("helper %d outlives Close", pid)
+					}
 				}
 			}
 			record, _, err := db.CLISession(context.Background(), conversation, ClaudeCLIProvider)
