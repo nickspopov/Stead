@@ -1,8 +1,40 @@
-/* Boards: the global Board page and the panel's Board view (src/board). */
-.board-page{display:flex;flex-direction:column;min-height:0;height:100%;padding:var(--s4) var(--s5) var(--s4)}
+/* Boards: the global Board page, the panel's Board view and standalone board windows (src/board). */
+.board-page{display:flex;flex:1 1 auto;min-height:0;height:100%;overflow:hidden}
+.board-list-col{flex:none;width:var(--mem-tree-w);display:flex;flex-direction:column;min-height:0;min-width:0;border-right:1px solid var(--line)}
+.board-list-search{flex:none;padding:var(--s2)}
+.board-search{display:flex;align-items:center;gap:var(--s2);height:var(--ctl-lg);padding:0 var(--s2);border-radius:var(--r-sm);background:var(--fill-hover);color:var(--text-3)}
+.board-search:focus-within{box-shadow:var(--focus)}
+.board-filter{flex:1 1 0;min-width:0;height:100%;padding:0;border:0;outline:0;background:none;color:var(--text);font:var(--t-ui)}
+.board-filter::placeholder{color:var(--text-3)}
+.board-filter::-webkit-search-cancel-button{display:none}
+.board-list{flex:1 1 auto;min-height:0;overflow:auto;padding:0 var(--s2) var(--s2)}
+.board-list-head{padding:var(--s3) var(--s2) var(--s1);font:var(--t-caption);font-weight:600;color:var(--text-3);white-space:nowrap}
+.board-list-head:first-child{padding-top:var(--s1)}
+.board-list-empty{margin:var(--s2) 0;padding:0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.board-item{display:flex;align-items:center;gap:var(--s1);border-radius:var(--r-sm);transition:background-color var(--d-fast) var(--ease)}
+.board-item:hover{background:var(--fill-hover)}
+.board-item.sel{background:var(--fill-active)}
+.board-row{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:var(--s2);height:var(--row);padding:0 var(--s1) 0 var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--text-2);font:var(--t-ui);text-align:left;cursor:pointer}
+.board-row:focus-visible{outline:0;box-shadow:var(--focus-inset)}
+.board-item.sel .board-row{color:var(--text);font-weight:500}
+.board-item.unseen .board-row{color:var(--text);font-weight:600}
+.board-row-dot{display:inline-block;width:var(--dot);height:var(--dot);border-radius:50%;background:var(--accent);flex:none}
+.board-row-label{flex:1 1 0;min-width:0}
+.board-row-trail{display:grid;align-items:center;justify-items:end;flex:none;min-width:var(--s5);margin-right:var(--s1)}
+.board-row-meta,.board-row-trail .board-row-more{grid-area:1 / 1}
+.board-row-meta{display:inline-flex;align-items:center;gap:var(--s1-5);padding-right:var(--s1)}
+.board-row-age{font:var(--t-caption);font-variant-numeric:tabular-nums;color:var(--text-3)}
+.board-item.sel .board-row-age{color:var(--text-2)}
+.board-row-more{opacity:0;pointer-events:none;transition:opacity var(--d-fast) var(--ease)}
+.board-item:hover .board-row-more,.board-item:focus-within .board-row-more{opacity:1;pointer-events:auto}
+.board-item:has(.board-row-more):is(:hover,:focus-within) .board-row-meta{visibility:hidden}
+.board-main{flex:1 1 0;min-width:0;min-height:0;display:flex;flex-direction:column;padding:var(--s4) var(--s5) var(--s4)}
+.board-window{display:flex;flex-direction:column;height:100dvh;min-height:0;padding:var(--s4) var(--s5) var(--s4);background:var(--bg-canvas)}
 .board-host{display:flex;flex-direction:column;flex:1;min-height:0;outline:none}
 .panel .board-host{height:100%}
-.board-meta{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:baseline;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.board-meta{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;padding:0 0 var(--s2);font:var(--t-small);color:var(--text-3)}
+.board-meta-actions{display:inline-flex;align-items:center;gap:var(--s1);margin-left:auto;flex:none}
+.board-list-toggle-wrap{display:inline-flex;flex:none}
 .board-title{font:var(--t-head);color:var(--text)}
 .board-link-bar{position:sticky;top:0;z-index:2;flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1-5) var(--s2);margin:0 0 var(--s2);padding:var(--s1-5) var(--s2);border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-raised);min-width:0}
 .board-link-url{flex:1 1 calc(10*var(--s5));min-width:0;font:var(--t-small);color:var(--text-2);overflow-wrap:anywhere}
@@ -25,12 +57,6 @@
 .board-access-meaning{display:flex;flex-direction:column;gap:var(--s1-5);font:var(--t-ui);color:var(--text-2)}
 .board-access-meaning p{margin:0}
 .board-frame{flex:1;min-height:calc(10*var(--s6));width:100%;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-canvas)}
-.board-tabs{display:flex;gap:var(--s1);overflow-x:auto;padding:0 0 var(--s3);scrollbar-width:none}
-.board-tab{position:relative;flex:none;max-width:var(--chip-max);height:var(--ctl);padding:0 var(--s3);border:0;border-radius:var(--r-sm);background:none;font:var(--t-small);color:var(--text-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color var(--d-fast) var(--ease),color var(--d-fast) var(--ease)}
-.board-tab:hover{background:var(--fill-hover);color:var(--text)}
-.board-tab[aria-selected=true]{background:var(--fill-active);color:var(--text);font-weight:500}
-.board-tab-dot{position:absolute;top:var(--s1);right:var(--s1);width:var(--s1-5);height:var(--s1-5);border-radius:var(--r-full);background:var(--accent)}
-.board-meta .board-refresh{margin-left:auto;align-self:center}
 .board-fresh{font-variant-numeric:tabular-nums}
 .board-source-err{color:var(--err);overflow-wrap:anywhere}
 .board-note{font:var(--t-ui);color:var(--text-2);padding:var(--s3) 0}
@@ -46,3 +72,12 @@
 .board-btn .board-trigger.available:hover,.board-btn .board-trigger[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--accent)}
 .board-btn .board-trigger:focus-visible{box-shadow:var(--focus-inset)}
 .board-btn .board-dot{right:0;top:0;box-shadow:0 0 0 var(--s0) var(--bg-canvas)}
+
+/* Phone: full-width list with 44 px rows, then the open board; Back returns to the list. */
+.shell[data-phone] .board-list-col{flex:1 1 auto;width:auto;border-right:0}
+.shell[data-phone] .board-search{height:var(--touch)}
+.shell[data-phone] .board-row{min-height:var(--touch);height:auto}
+.shell[data-phone] .board-row-trail{display:flex;align-items:center;gap:var(--s1)}
+.shell[data-phone] .board-row-more{opacity:1;pointer-events:auto}
+.shell[data-phone] .board-item:has(.board-row-more):is(:hover,:focus-within) .board-row-meta{visibility:visible}
+.shell[data-phone] .board-main{padding:var(--s3)}

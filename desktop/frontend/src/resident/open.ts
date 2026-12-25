@@ -2,7 +2,7 @@
 // The sheet is open for one profile at a time; residentSheet names that profile.
 
 import { signal } from "@preact/signals";
-import { selectedBoard } from "../board/state";
+import { phoneBoardOpen, selectedBoard } from "../board/state";
 import { refreshList, selectConversation, switchProfile } from "../shell/data";
 import { section } from "../shell/state";
 import { activeProfileId, activeStore, isCurrent } from "../state/profile";
@@ -41,5 +41,6 @@ export function openResidentBoard(profileId: string): void {
   residentSheet.value = null;
   switchProfile(profileId);
   selectedBoard.value = { ...selectedBoard.value, [profileId]: residentBoardScope };
+  phoneBoardOpen.value = true;
   section.value = "board";
 }

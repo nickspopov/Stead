@@ -3,6 +3,7 @@
 // and a subagent, the side panel, an open memory file or an overlay over those.
 // Each screen is a browser history entry, so the Back gesture walks the same stack.
 import { batch, computed, effect } from "@preact/signals";
+import { phoneBoardOpen } from "../board/state";
 import { viewer } from "../media/file";
 import { lightbox } from "../media/lightbox";
 import { memoryState } from "../memory/state";
@@ -45,6 +46,8 @@ export const phoneDepth = computed(() => {
   let depth = 1 + overlays.filter((o) => o.open()).length;
   if (section.value === "memory") {
     depth += memoryFileVisible.value ? 2 : 1;
+  } else if (section.value === "board") {
+    depth += phoneBoardOpen.value ? 2 : 1;
   } else if (section.value !== "conversations") {
     depth += 1;
   } else if (shownConversation(store)) {
@@ -71,6 +74,8 @@ export function phoneBack(): void {
     store.childPath.value = store.childPath.value.slice(0, -1);
   } else if (section.value === "memory" && memoryFileVisible.value) {
     memoryState(store).selected.value = null;
+  } else if (section.value === "board" && phoneBoardOpen.value) {
+    phoneBoardOpen.value = false;
   } else {
     section.value = "conversations";
     store.selected.value = "";

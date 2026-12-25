@@ -59,6 +59,7 @@ const routes: [string, string, Args][] = [
   ["GET /boards", "Boards", ([p]) => [p]],
   ["GET /boards/:b", "Board", ([p, b]) => [p, b]],
   ["GET /boards/:b/data", "BoardData", ([p, b], q) => [p, b, n(q.get("revision")), q.get("force") === "true"]],
+  ["POST /boards/:b/pin", "PinBoard", ([p, b], _q, body) => [p, b, JSON.parse(body).pinned]],
   ["POST /boards/:b/state", "SetBoardState", ([p, b], _q, body) => [p, b, JSON.parse(body).revision, JSON.parse(body).state]],
   ["POST /boards/:b/access", "AnswerBoardAccess", ([p, b], _q, body) => [p, b, JSON.parse(body).id, JSON.parse(body).action]],
   ["POST /boards/:b/files", "BoardFiles", ([p, b], _q, body) => [p, b, ...((j) => [j.revision, j.grant, j.op, j.args])(JSON.parse(body))]],

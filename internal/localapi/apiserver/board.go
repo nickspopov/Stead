@@ -92,6 +92,21 @@ func (s *server) boardData(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, data)
 }
 
+func (s *server) boardPin(w http.ResponseWriter, r *http.Request) error {
+	key, err := s.boardKey(r)
+	if err != nil {
+		return err
+	}
+	var req localapi.BoardPinRequest
+	if err = decodeStrict(r.Body, &req); err != nil {
+		return err
+	}
+	if err = s.Engine.PinBoard(r.Context(), key, req.Pinned); err != nil {
+		return boardError(err)
+	}
+	return writeJSON(w, http.StatusOK, struct{}{})
+}
+
 func (s *server) boardState(w http.ResponseWriter, r *http.Request) error {
 	key, err := s.boardKey(r)
 	if err != nil {

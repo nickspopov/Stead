@@ -14,11 +14,13 @@ import { selectConversation, switchProfile } from "../src/shell/data";
 import { newAgentOpen } from "../src/shell/agents";
 import type { Board } from "../src/board/api";
 import { boardDocument } from "../src/board/document";
+import { phoneBoardOpen } from "../src/board/state";
+import { boardWindowURL, bootBoardWindow, parseBoardWindow, setOpenBoardWindow } from "../src/board/window";
 import { slots } from "../src/shell/slots";
 import { installSignIn } from "../src/signin";
 import { NotificationSettings } from "../src/notifications/settings";
 import { section, sections, settingsOpen } from "../src/shell/state";
-import { prefsKey } from "../src/state/prefs";
+import { prefsKey, setPref } from "../src/state/prefs";
 import { profileStore } from "../src/state/profile";
 import { openMemoryFile } from "../src/memory/state";
 import { openPanel as showPanel, type PanelTarget } from "../src/panel/state";
@@ -41,10 +43,22 @@ declare global {
 }
 
 slots.notifications = NotificationSettings;
-if (!location.pathname.endsWith("web.html")) {
+if (location.pathname.endsWith("web.html") || params.get("web") === "1") {
+  setOpenBoardWindow((p, scope) => {
+    window.open(boardWindowURL(p, scope), "_blank", "noopener");
+  });
+} else {
   installSignIn();
 }
-boot(document.getElementById("app")!);
+if (params.get("list") === "hidden") {
+  setPref("boardListHidden", true);
+}
+const boardTarget = parseBoardWindow(location.search);
+if (boardTarget) {
+  bootBoardWindow(document.getElementById("app")!, boardTarget);
+} else {
+  boot(document.getElementById("app")!);
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const frames = async (n = 2) => {
@@ -287,6 +301,12 @@ window.__preview = {
 };
 
 async function run() {
+  if (boardTarget) {
+    await quiet();
+    await frames(4);
+    document.documentElement.dataset.previewReady = "1";
+    return;
+  }
   await until(() => daemon.calls.done.has(scenario.known ? "KnownHomes" : "Conversations"), scenario.known ? "the known homes" : "the conversation list");
   await quiet();
   if (selected) {
@@ -311,8 +331,12 @@ async function run() {
   for (const name of (params.get("open") ?? scenario.open ?? "").split(",").filter((n) => n && n !== "none")) {
     await open(name);
   }
+  if (params.get("boardOpen") === "1") {
+    phoneBoardOpen.value = true;
+    await quiet();
+  }
   scenario.after?.();
-  await frames();
+  await frames(4);
   document.documentElement.dataset.previewReady = "1";
   const interval = Number(params.get("stream") ?? scenario.interval);
   const appends = Number(params.get("appends") ?? 40);

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -32,6 +33,7 @@ const (
 	boardActionBurst   = 10
 	// MaxBoardActionBytes is the input bound of the local API (128 KiB), header included.
 	MaxBoardActionBytes = 128 << 10
+	boardPinsKey        = "board/pins"
 )
 
 func init() {
@@ -73,6 +75,8 @@ type BoardSummary struct {
 	Title          string `json:"title"`
 	ConversationID string `json:"conversation_id"`
 	Revision       int64  `json:"revision"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
+	Pinned         int64  `json:"pinned,omitempty"`
 }
 
 // boardSlug reports whether s names a named global board.
@@ -168,13 +172,26 @@ func (e *Engine) readBoardRow(ctx context.Context, key string, board Board) (Boa
 func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
+	pinOrder := map[string]int64{}
+	pins, err := e.boardPins(ctx)
+	if err != nil {
+		if !e.boardPinsWarned {
+			e.boardPinsWarned = true
+			fmt.Fprintf(os.Stderr, "board: pins unreadable: %v\n", err)
+		}
+	} else {
+		e.boardPinsWarned = false
+		for i, scope := range pins {
+			pinOrder[scope] = int64(i + 1)
+		}
+	}
 	boards := []BoardSummary{}
 	global, err := e.readBoard(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	if boardHasContent(global) {
-		boards = append(boards, boardSummary(global))
+		boards = append(boards, e.boardSummary(ctx, "", global, pinOrder[global.Scope]))
 	}
 	slugs, err := e.boardProjects()
 	if err != nil {
@@ -194,14 +211,109 @@ func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 		}
 		// A board that lost its content but has a grant stays, so that the owner can revoke it.
 		if board, _, err := e.readBoardProject(ctx, slug); err == nil && (boardHasContent(board) || access.Grant != nil) {
-			boards = append(boards, boardSummary(board))
+			boards = append(boards, e.boardSummary(ctx, boardNamedPrefix+slug, board, pinOrder[board.Scope]))
 		}
 	}
 	return boards, nil
 }
 
-func boardSummary(b Board) BoardSummary {
-	return BoardSummary{Scope: b.Scope, Name: b.Name, Title: b.Title, ConversationID: b.ConversationID, Revision: b.Revision}
+func newerTimestamp(a, b string) string {
+	if b == "" {
+		return a
+	}
+	if a == "" {
+		return b
+	}
+	ta, errA := time.Parse(time.RFC3339Nano, a)
+	tb, errB := time.Parse(time.RFC3339Nano, b)
+	if errA == nil && errB == nil && tb.After(ta) {
+		return b
+	}
+	return a
+}
+
+func (e *Engine) boardSummary(ctx context.Context, key string, b Board, pinned int64) BoardSummary {
+	updated := b.UpdatedAt
+	if !b.Live {
+		if push, err := e.publishedData(ctx, key); err == nil && push.Revision == b.Revision {
+			updated = newerTimestamp(updated, push.UpdatedAt)
+		}
+	}
+	return BoardSummary{Scope: b.Scope, Name: b.Name, Title: b.Title, ConversationID: b.ConversationID, Revision: b.Revision, UpdatedAt: updated, Pinned: pinned}
+}
+
+func (e *Engine) boardPins(ctx context.Context) ([]string, error) {
+	raw, err := e.Store.GetState(ctx, boardPinsKey)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var pins []string
+	if err := json.Unmarshal(raw, &pins); err != nil {
+		return nil, fmt.Errorf("read board pins: %w", err)
+	}
+	return pins, nil
+}
+
+func (e *Engine) saveBoardPins(ctx context.Context, pins []string) error {
+	raw, err := json.Marshal(pins)
+	if err != nil {
+		return err
+	}
+	return e.Store.PutState(context.WithoutCancel(ctx), boardPinsKey, raw)
+}
+
+// PinBoard pins or unpins one global board for every client. Pins are stored in
+// their own state key (board/pins) so an older release ignores them on rollback.
+func (e *Engine) PinBoard(ctx context.Context, key string, pinned bool) error {
+	slug, named, err := boardName(key)
+	if err != nil {
+		return err
+	}
+	if key != "" && !named {
+		return fmt.Errorf("%w: only global boards can be pinned", ErrBoardInvalid)
+	}
+	scope := BoardScopeGlobal
+	if named {
+		scope = boardNamedPrefix + slug
+	}
+	e.boardMu.Lock()
+	defer e.boardMu.Unlock()
+	if pinned {
+		board, err := e.readBoard(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !boardHasContent(board) {
+			return ErrBoardNotFound
+		}
+	}
+	pins, err := e.boardPins(ctx)
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i, s := range pins {
+		if s == scope {
+			idx = i
+			break
+		}
+	}
+	changed := false
+	if pinned && idx < 0 {
+		pins = append(pins, scope)
+		changed = true
+	} else if !pinned && idx >= 0 {
+		pins = append(pins[:idx], pins[idx+1:]...)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := e.saveBoardPins(ctx, pins); err != nil {
+		return err
+	}
+	e.observe(Event{Kind: EventSnapshotInvalidate, Sections: []string{"boards"}})
+	return nil
 }
 
 // SetBoardState replaces the persisted UI state of the board at revision.

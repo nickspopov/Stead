@@ -183,6 +183,7 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /boards":                 s.boards,
 		"GET /boards/{scope}":         s.board,
 		"GET /boards/{scope}/data":    s.boardData,
+		"POST /boards/{scope}/pin":    s.boardPin,
 		"POST /boards/{scope}/state":  s.boardState,
 		"POST /boards/{scope}/action": s.boardAction,
 		"POST /boards/{scope}/access": s.boardAccess,

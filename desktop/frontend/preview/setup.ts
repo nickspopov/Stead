@@ -29,7 +29,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "mcp.switch", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "board.pin",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -277,7 +277,23 @@ install(daemon, {
   Boards: () =>
     Object.values(scenario.boards ?? {})
       .filter((b) => b.scope.startsWith("global"))
-      .map((b) => ({ scope: b.scope, name: b.name ?? "", title: b.title, conversation_id: b.conversation_id ?? "", revision: b.revision })),
+      .map((b) => ({
+        scope: b.scope,
+        name: b.name ?? "",
+        title: b.title,
+        conversation_id: b.conversation_id ?? "",
+        revision: b.revision,
+        updated_at: b.updated_at,
+        pinned: (b as Board & { pinned?: number }).pinned,
+      })),
+  PinBoard: (_p, scope: string, pinned: boolean) => {
+    const b = scenario.boards?.[scope] as (Board & { pinned?: number }) | undefined;
+    if (b) {
+      b.pinned = pinned ? Date.now() : undefined;
+      daemon.emit("", "snapshot.invalidate", { sections: ["boards"] });
+    }
+    return {};
+  },
   Board: (_p, scope: string) => scenario.boards?.[scope] ?? { scope: scope.startsWith("global") ? scope : "conversation", title: "", revision: 0 },
   BoardData: (_p, scope: string) => scenario.boardData?.(scope) ?? { version: "", sources: {} },
   SetBoardState: (_p, scope: string, _revision: number, state: Record<string, unknown>) => (scenario.boards?.[scope] && (scenario.boards[scope].state = state), {}),

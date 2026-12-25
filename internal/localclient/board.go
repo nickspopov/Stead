@@ -30,6 +30,11 @@ func (c *Client) BoardData(ctx context.Context, scope string, revision int64, fo
 	return get[json.RawMessage](c, ctx, c.scoped("/boards/"+url.PathEscape(scope)+"/data"), query)
 }
 
+// PinBoard pins or unpins one global board for every client.
+func (c *Client) PinBoard(ctx context.Context, scope string, pinned bool) error {
+	return c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/pin"), nil, localapi.BoardPinRequest{Pinned: pinned}, nil)
+}
+
 // SetBoardState persists the board's UI state object.
 func (c *Client) SetBoardState(ctx context.Context, scope string, revision int64, state json.RawMessage) error {
 	return c.do(ctx, http.MethodPost, c.scoped("/boards/"+url.PathEscape(scope)+"/state"), nil, localapi.BoardStateRequest{Revision: revision, State: state}, nil)

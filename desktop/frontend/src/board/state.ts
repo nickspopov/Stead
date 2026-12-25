@@ -30,10 +30,23 @@ export const globalChanges = signal<Record<string, number>>({});
 /** selectedBoard is the global board shown per profile. */
 export const selectedBoard = signal<Record<string, string>>({});
 
-/** boardEnvelope follows board.changed; payload.scope is "global", "global:<slug>" or "conversation". */
+/** phoneBoardOpen is true on a phone when a board is opened over the board list. */
+export const phoneBoardOpen = signal(false);
+
+/** boardEnvelope follows board.changed and board-list invalidations. */
 export function boardEnvelope(envelope: Envelope): void {
   const event = envelope.event;
-  if (event?.kind !== "board.changed" || !event.profile_id) {
+  if (!event?.profile_id) {
+    return;
+  }
+  if (event.kind === "snapshot.invalidate") {
+    const sections = (event.payload as { sections?: string[] } | undefined)?.sections;
+    if (sections?.includes("boards")) {
+      globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
+    }
+    return;
+  }
+  if (event.kind !== "board.changed") {
     return;
   }
   const scope = (event.payload as { scope?: string } | undefined)?.scope ?? "";

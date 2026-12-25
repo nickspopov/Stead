@@ -50,6 +50,8 @@ export interface BoardSummary {
   title: string;
   conversation_id: string;
   revision: number;
+  updated_at?: string;
+  pinned?: number;
 }
 
 export interface BoardSource {
@@ -66,6 +68,7 @@ export interface BoardData {
 }
 
 export const listBoards = (profile: string) => scoped<BoardSummary[]>("Boards", profile);
+export const pinBoard = (profile: string, scope: string, pinned: boolean) => scoped<void>("PinBoard", profile, scope, pinned);
 export const readBoard = (profile: string, scope: string) => scoped<Board>("Board", profile, scope);
 export const readBoardData = (profile: string, scope: string, revision: number, force: boolean) => scoped<BoardData>("BoardData", profile, scope, revision, force);
 export const saveBoardState = (profile: string, scope: string, revision: number, state: unknown) => scoped<unknown>("SetBoardState", profile, scope, revision, state);

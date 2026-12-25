@@ -27,6 +27,13 @@ func (a *App) BoardData(profile, scope string, revision int64, force bool) (Repl
 	})
 }
 
+// PinBoard pins or unpins one global board for every client.
+func (a *App) PinBoard(profile, scope string, pinned bool) (Reply[struct{}], error) {
+	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+		return struct{}{}, c.PinBoard(ctx, scope, pinned)
+	})
+}
+
 // SetBoardState persists SteadBoard.state for a board; state is a JSON object.
 func (a *App) SetBoardState(profile, scope string, revision int64, state json.RawMessage) (Reply[struct{}], error) {
 	return call(a, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {

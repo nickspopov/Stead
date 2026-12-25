@@ -9,6 +9,7 @@ import { palette } from "../src/palette/state";
 import { openPanel, panelStack } from "../src/panel/state";
 import { newAgentOpen } from "../src/shell/agents";
 import { installPhoneHistory, phoneBack, phoneDepth } from "../src/shell/phone";
+import { phoneBoardOpen } from "../src/board/state";
 import { viewer } from "../src/media/file";
 import { stopSheet } from "../src/stop/sheet";
 import { queueSheet } from "../src/work/cancel-queued";
@@ -168,4 +169,20 @@ test("Back dismisses the top overlay first: lightbox over a conversation, New ag
   await back;
   expect(newAgentOpen.value).toBe(false);
   expect(history.state.steadDepth).toBe(1);
+});
+
+test("Back closes an open board back to the board list, then returns to conversations", async () => {
+  phoneBoardOpen.value = false;
+  section.value = "board";
+  expect(phoneDepth.value).toBe(2);
+  phoneBoardOpen.value = true;
+  expect(phoneDepth.value).toBe(3);
+  let back = popped();
+  history.back();
+  await back;
+  expect([section.value, phoneBoardOpen.value, phoneDepth.value]).toEqual(["board", false, 2]);
+  back = popped();
+  history.back();
+  await back;
+  expect([section.value, phoneDepth.value]).toEqual(["conversations", 1]);
 });

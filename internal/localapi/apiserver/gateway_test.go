@@ -49,4 +49,15 @@ func TestGatewayHandler(t *testing.T) {
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &staged) != nil || staged.Name != "σημείωση.txt" {
 		t.Fatalf("upload with a UTF-8 name: %d %s", w.Code, w.Body)
 	}
+	if _, err := d.host.Engine.BoardCall(t.Context(), conv, "board.write", json.RawMessage(`{"scope":"global","name":"ops","title":"Ops","html":"<p>ops</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(gateway, "POST", "/v1/profiles/default/boards/global:ops/pin", `{"pinned":true}`); w.Code != http.StatusOK {
+		t.Fatalf("gateway pin board: %d %s", w.Code, w.Body)
+	}
+	w = serve(gateway, "GET", "/v1/profiles/default/boards", "")
+	var boards []localapi.BoardSummary
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &boards) != nil || len(boards) != 1 || boards[0].Pinned != 1 || boards[0].UpdatedAt == "" {
+		t.Fatalf("gateway boards: %d %s", w.Code, w.Body)
+	}
 }

@@ -11,6 +11,8 @@
 ### Added
 
 - `claude-cli/fable`: Claude Fable through the claude CLI. The activity of a run names the real model behind an alias of the CLI, such as `claude-cli/opus→claude-opus-5-6`.
+- The Board page has a list on the left instead of a row of tabs: search, pinned boards first, then the others by their last change, with a dot on what changed. A button hides the list. On a phone the list comes first, and Back returns to it. Pins are kept by the daemon and are the same on every device.
+- In the web page a board opens in a window of its own (`?board=SCOPE&profile=ID`). Signing in leads back to the page that you asked for.
 
 ### Fixed
 

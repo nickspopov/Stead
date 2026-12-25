@@ -269,3 +269,125 @@ func TestBoardAtTheBoundReadsBackWithinTheRPCBound(t *testing.T) {
 		t.Fatalf("read %d bytes (bound %d): %v", len(read), kernel.MaxBoardHostBytes, err)
 	}
 }
+
+func TestPinBoardSurvivesReopen(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	e.Config.BoardHome = t.TempDir()
+	observed := &boardEvents{}
+	e.Observer = observed
+	boardCall(t, e, parent, "board.write", `{"scope":"global","title":"Main","html":"<p>main</p>"}`)
+	boardCall(t, e, parent, "board.write", `{"name":"ops","title":"Ops","html":"<p>ops</p>"}`)
+	observed.events = nil
+
+	if err := e.PinBoard(ctx, "global:ops", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PinBoard(ctx, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PinBoard(ctx, parent, true); !errors.Is(err, ErrBoardInvalid) {
+		t.Fatalf("pin conversation board: %v", err)
+	}
+	if err := e.PinBoard(ctx, "global:missing", true); !errors.Is(err, ErrBoardNotFound) {
+		t.Fatalf("pin missing board: %v", err)
+	}
+	// Pinning emits snapshot.invalidate for boards, not board.changed (which marks unseen).
+	for _, ev := range observed.events {
+		if ev.Kind == EventBoardChanged {
+			t.Fatalf("pin emitted board.changed: %+v", ev)
+		}
+	}
+	boards, err := e.ListBoards(ctx)
+	if err != nil || len(boards) != 2 {
+		t.Fatalf("list %+v %v", boards, err)
+	}
+	pinOf := map[string]int64{}
+	for _, b := range boards {
+		pinOf[b.Scope] = b.Pinned
+		if b.UpdatedAt == "" {
+			t.Fatalf("missing updated_at on %+v", b)
+		}
+	}
+	if pinOf["global:ops"] != 1 || pinOf["global"] != 2 {
+		t.Fatalf("pin order %v", pinOf)
+	}
+	// Reopen with a fresh Engine on the same store (simulates daemon restart).
+	e2 := &Engine{Store: e.Store, Config: e.Config}
+	boards2, err := e2.ListBoards(ctx)
+	if err != nil || len(boards2) != 2 {
+		t.Fatalf("after restart: %+v %v", boards2, err)
+	}
+	pinOf2 := map[string]int64{}
+	for _, b := range boards2 {
+		pinOf2[b.Scope] = b.Pinned
+	}
+	if pinOf2["global:ops"] != 1 || pinOf2["global"] != 2 {
+		t.Fatalf("pins after restart: %v", pinOf2)
+	}
+	if err := e2.PinBoard(ctx, "global:ops", false); err != nil {
+		t.Fatal(err)
+	}
+	boards3, err := e2.ListBoards(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range boards3 {
+		if b.Scope == "global:ops" && b.Pinned != 0 {
+			t.Fatalf("still pinned after unpin: %+v", b)
+		}
+		if b.Scope == "global" && b.Pinned != 1 {
+			t.Fatalf("remaining pin order: %+v", b)
+		}
+	}
+}
+
+func TestUnreadableBoardPinsStillListsAndRefusesOverwrite(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	e.Config.BoardHome = t.TempDir()
+	boardCall(t, e, parent, "board.write", `{"scope":"global","title":"Main","html":"<p>main</p>"}`)
+	boardCall(t, e, parent, "board.write", `{"name":"ops","title":"Ops","html":"<p>ops</p>"}`)
+	corrupt := json.RawMessage(`{"wrong":"shape"}`)
+	if err := e.Store.PutState(ctx, boardPinsKey, corrupt); err != nil {
+		t.Fatal(err)
+	}
+	boards, err := e.ListBoards(ctx)
+	if err != nil || len(boards) != 2 {
+		t.Fatalf("unreadable pins hid boards: %+v %v", boards, err)
+	}
+	for _, b := range boards {
+		if b.Pinned != 0 {
+			t.Fatalf("expected unpinned on unreadable pins: %+v", b)
+		}
+	}
+	if err := e.PinBoard(ctx, "global:ops", true); err == nil {
+		t.Fatal("PinBoard overwrote unreadable pins instead of returning an error")
+	}
+	raw, err := e.Store.GetState(ctx, boardPinsKey)
+	if err != nil || string(raw) != string(corrupt) {
+		t.Fatalf("unreadable pins record was modified: %q %v", raw, err)
+	}
+}
+
+func TestBoardSummaryUsesPublishUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	e.Config.BoardHome = t.TempDir()
+	boardCall(t, e, parent, "board.write", `{"name":"feed","title":"Feed","html":"<p>{{count}}</p>"}`)
+	before, err := e.ListBoards(ctx)
+	if err != nil || len(before) != 1 || before[0].UpdatedAt == "" {
+		t.Fatalf("before publish: %+v %v", before, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	boardCall(t, e, parent, "board.publish", `{"name":"feed","data":{"count":42}}`)
+	after, err := e.ListBoards(ctx)
+	if err != nil || len(after) != 1 {
+		t.Fatalf("after publish: %+v %v", after, err)
+	}
+	tBefore, err1 := time.Parse(time.RFC3339Nano, before[0].UpdatedAt)
+	tAfter, err2 := time.Parse(time.RFC3339Nano, after[0].UpdatedAt)
+	if err1 != nil || err2 != nil || !tAfter.After(tBefore) {
+		t.Fatalf("expected publish updated_at > write updated_at: before=%q after=%q (%v %v)", before[0].UpdatedAt, after[0].UpdatedAt, err1, err2)
+	}
+}

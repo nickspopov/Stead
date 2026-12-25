@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -207,8 +206,7 @@ func TestNamedGlobalBoardListDataAndEvent(t *testing.T) {
 		}
 	}
 	boards, err := d.client.Boards(ctx)
-	want := []localapi.BoardSummary{{Scope: "global:notes", Name: "notes", Title: "Notes", ConversationID: conv, Revision: 1}}
-	if err != nil || !reflect.DeepEqual(boards, want) {
+	if err != nil || len(boards) != 1 || boards[0].Scope != "global:notes" || boards[0].Name != "notes" || boards[0].Title != "Notes" || boards[0].ConversationID != conv || boards[0].Revision != 1 || boards[0].UpdatedAt == "" {
 		t.Fatalf("boards %+v %v", boards, err)
 	}
 	if b, err := d.client.Board(ctx, "global:notes"); err != nil || b.Name != "notes" || b.HTML != "<p>x</p>" || b.Revision != 1 {
@@ -465,5 +463,31 @@ func TestBoardMediaThroughTheLocalAPI(t *testing.T) {
 	}
 	if _, code = call("GET", "1", "v.mp4", rest, ""); code != boardfiles.NoAccess {
 		t.Errorf("a piece after the revocation: %q", code)
+	}
+}
+
+func TestBoardPinRoute(t *testing.T) {
+	d := startDaemon(t)
+	ctx := context.Background()
+	conv := createLocal(t, d, "pin-board", "")
+	if _, err := d.host.Engine.BoardCall(ctx, conv, "board.write", json.RawMessage(`{"scope":"global","name":"ops","title":"Ops","html":"<p>ops</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.client.PinBoard(ctx, "global:ops", true); err != nil {
+		t.Fatal(err)
+	}
+	boards, err := d.client.Boards(ctx)
+	if err != nil || len(boards) != 1 || boards[0].Pinned != 1 || boards[0].UpdatedAt == "" {
+		t.Fatalf("after pin: %+v %v", boards, err)
+	}
+	if err := d.client.PinBoard(ctx, "global:ops", false); err != nil {
+		t.Fatal(err)
+	}
+	boards, err = d.client.Boards(ctx)
+	if err != nil || len(boards) != 1 || boards[0].Pinned != 0 {
+		t.Fatalf("after unpin: %+v %v", boards, err)
+	}
+	if err := d.client.PinBoard(ctx, conv, true); apiCode(err) != localapi.CodeInvalidRequest {
+		t.Fatalf("pin conversation board: %v", err)
 	}
 }

@@ -37,6 +37,13 @@ type BoardSummary struct {
 	Title          string `json:"title"`
 	ConversationID string `json:"conversation_id"`
 	Revision       int64  `json:"revision"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
+	Pinned         int64  `json:"pinned,omitempty"`
+}
+
+// BoardPinRequest is POST /boards/{scope}/pin.
+type BoardPinRequest struct {
+	Pinned bool `json:"pinned"`
 }
 
 // BoardPayload.Scope is "conversation" or the {scope} path segment of a global board.

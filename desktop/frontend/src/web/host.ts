@@ -47,11 +47,16 @@ export interface WebDeps {
   prompt: (message: string) => string | null;
 }
 
+export function loginURL(loc: Pick<Location, "pathname" | "search"> = window.location): string {
+  const next = `${loc.pathname}${loc.search}`;
+  return next && next !== "/" ? `${loginPath}?next=${encodeURIComponent(next)}` : loginPath;
+}
+
 export function webDeps(): WebDeps {
   return {
     fetch: window.fetch.bind(window),
     EventSource: window.EventSource,
-    login: () => location.assign(loginPath),
+    login: () => location.assign(loginURL()),
     open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     download: (url) => {
       const a = document.createElement("a");
@@ -254,6 +259,7 @@ export function createWebHost(deps: WebDeps) {
     Boards: (p) => get(`${P(p)}/boards`),
     Board: (p, scope: string) => get(`${P(p)}/boards/${enc(scope)}`),
     BoardData: (p, scope: string, revision: number, force: boolean) => get(`${P(p)}/boards/${enc(scope)}/data${query({ revision, force: force ? "true" : "" })}`),
+    PinBoard: (p, scope: string, pinned: boolean) => json(`${P(p)}/boards/${enc(scope)}/pin`, { pinned }),
     SetBoardState: (p, scope: string, revision: number, state: unknown) => json(`${P(p)}/boards/${enc(scope)}/state`, { revision, state }),
     AnswerBoardAccess: (p, scope: string, id: string, action: string) => json(`${P(p)}/boards/${enc(scope)}/access`, { id, action }),
     BoardFiles: (p, scope: string, revision: number, grant: string, op: string, args: unknown) => json(`${P(p)}/boards/${enc(scope)}/files`, { revision, grant, op, args }),

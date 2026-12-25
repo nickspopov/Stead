@@ -166,7 +166,7 @@ func (g *gateway) authenticated(next http.Handler) http.Handler {
 			if strings.HasPrefix(r.URL.Path, "/v1/") || r.Method != http.MethodGet {
 				writeError(w, http.StatusUnauthorized, CodeUnauthorized, "a valid device token is required")
 			} else {
-				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				http.Redirect(w, r, loginRedirect("", r.URL.RequestURI()), http.StatusSeeOther)
 			}
 			return
 		}
@@ -246,7 +246,8 @@ button{background:#1d1d1b;color:#fff;border-color:#1d1d1b}
 <p>On the computer that runs Stead, run this in a terminal and paste the token it prints:</p>
 <p><code>stead web token create my-browser</code></p>
 <p>If the command is not found, use <code>~/.local/bin/stead</code>.</p>
-{{if .}}<p class="err" role="alert">{{.}}</p>{{end}}
+{{if .Message}}<p class="err" role="alert">{{.Message}}</p>{{end}}
+{{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
 <input name="token" type="password" autocomplete="current-password" placeholder="steadw_…" required autofocus aria-label="Device token">
 <button type="submit">Sign in</button>
 </form>
@@ -261,20 +262,59 @@ var loginMessages = map[string]string{
 	"internal": "The gateway could not update its token list.",
 }
 
-func (g *gateway) loginPage(w http.ResponseWriter, r *http.Request) {
-	// A signed-in browser that lands here (Back, a bookmark) goes to the app.
-	if device, _, err := g.credential(r); err == nil && device != "" {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	g.renderLogin(w, loginMessages[r.URL.Query().Get("error")])
+type loginView struct {
+	Message string
+	Next    string
 }
 
-func (g *gateway) renderLogin(w http.ResponseWriter, message string) {
+// safeNext admits only a relative path on this origin so login never redirects
+// to another host.
+func safeNext(raw string) string {
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n") {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return ""
+	}
+	if raw == "/" {
+		return ""
+	}
+	return raw
+}
+
+func loginRedirect(errCode, next string) string {
+	q := url.Values{}
+	if errCode != "" {
+		q.Set("error", errCode)
+	}
+	if clean := safeNext(next); clean != "" {
+		q.Set("next", clean)
+	}
+	if len(q) == 0 {
+		return "/login"
+	}
+	return "/login?" + q.Encode()
+}
+
+func (g *gateway) loginPage(w http.ResponseWriter, r *http.Request) {
+	next := safeNext(r.URL.Query().Get("next"))
+	// A signed-in browser that lands here (Back, a bookmark) goes to the app.
+	if device, _, err := g.credential(r); err == nil && device != "" {
+		if next == "" {
+			next = "/"
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+	g.renderLogin(w, loginView{Message: loginMessages[r.URL.Query().Get("error")], Next: next})
+}
+
+func (g *gateway) renderLogin(w http.ResponseWriter, view loginView) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-	loginTemplate.Execute(w, message)
+	loginTemplate.Execute(w, view)
 }
 
 func (g *gateway) cookie(value string, maxAge int) *http.Cookie {
@@ -289,18 +329,22 @@ func (g *gateway) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	next := safeNext(r.PostFormValue("next"))
 	session, err := newSession(g.Home, strings.TrimSpace(r.PostFormValue("token")))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "web gateway: %v\n", err)
-		http.Redirect(w, r, "/login?error=internal", http.StatusSeeOther)
+		http.Redirect(w, r, loginRedirect("internal", next), http.StatusSeeOther)
 		return
 	}
 	if session == "" {
-		http.Redirect(w, r, "/login?error=invalid", http.StatusSeeOther)
+		http.Redirect(w, r, loginRedirect("invalid", next), http.StatusSeeOther)
 		return
 	}
 	http.SetCookie(w, g.cookie(session, int((400*24*time.Hour).Seconds())))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	if next == "" {
+		next = "/"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (g *gateway) logout(w http.ResponseWriter, r *http.Request) {

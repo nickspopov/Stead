@@ -58,7 +58,9 @@ func TestNamedBoardProjectWriteListClear(t *testing.T) {
 		t.Fatalf("named write touched the unnamed global board: %+v", unnamed)
 	}
 	boards, err := e.ListBoards(ctx)
-	if err != nil || len(boards) != 2 || boards[0] != (BoardSummary{Scope: "global", Title: "Old", ConversationID: parent, Revision: 1}) || boards[1] != (BoardSummary{Scope: "global:plan", Name: "plan", Title: "Plan", ConversationID: parent, Revision: 1}) {
+	if err != nil || len(boards) != 2 ||
+		boards[0].Scope != "global" || boards[0].Title != "Old" || boards[0].ConversationID != parent || boards[0].Revision != 1 || boards[0].UpdatedAt == "" ||
+		boards[1].Scope != "global:plan" || boards[1].Name != "plan" || boards[1].Title != "Plan" || boards[1].ConversationID != parent || boards[1].Revision != 1 || boards[1].UpdatedAt == "" {
 		t.Fatalf("list %+v %v", boards, err)
 	}
 

@@ -121,6 +121,69 @@ function boardScenario(kind: string): Scenario {
   return { daemon: d, selected: id, interval: 0, tick: () => {}, work: [], boards, boardData: liveData, ...(kind === "global" ? { section: "board" } : { panel: "board" }) };
 }
 
-export const boardScenarios: Record<string, () => Scenario> = Object.fromEntries(
-  ["questionnaire", "kanban", "todo", "actions", "options", "html", "files", "files-granted", "files-media", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
-);
+function listBoardsScenario(): Scenario {
+  const d = new Daemon();
+  const id = "c-board";
+  const now = Date.now();
+  const ago = (mins: number) => new Date(now - mins * 60_000).toISOString();
+  d.addConversation({ id, title: "Board design", origin: "local", writable: true, model, active: false, cwd: repo, last_activity_at: ago(5) }, [
+    { id: "run-b", status: "completed", rows: [{ t: "owner", text: "Keep the shared boards updated." }, { t: "assistant", text: "Updated the global boards." }] },
+  ]);
+  const specs: Array<{ slug: string; title: string; mins: number; pinned?: number; rev?: number; html?: string }> = [
+    { slug: "release-checklist", title: "Release checklist", mins: 12, pinned: 1, rev: 7, html: global.html },
+    { slug: "ops", title: "Service status", mins: 45, pinned: 2, rev: 4 },
+    { slug: "weekly-plan", title: "Weekly plan", mins: 180, pinned: 3, rev: 5 },
+    { slug: "api-migration", title: "API migration tracker", mins: 18, rev: 3 },
+    { slug: "build-metrics", title: "Build metrics", mins: 52, rev: 6 },
+    { slug: "open-questions", title: "Open questions", mins: 95, rev: 2 },
+    { slug: "incident-log", title: "Incident log", mins: 210, rev: 4 },
+    { slug: "design-review", title: "Design review notes", mins: 420, rev: 2 },
+    { slug: "test-coverage", title: "Test coverage report", mins: 840, rev: 8 },
+    { slug: "dependency-audit", title: "Dependency audit", mins: 1440, rev: 1 },
+    { slug: "onboarding-guide", title: "Onboarding checklist", mins: 2880, rev: 3 },
+    { slug: "latency-budget", title: "Latency budget", mins: 4320, rev: 5 },
+    { slug: "storage-layout", title: "Storage layout", mins: 5760, rev: 2 },
+    { slug: "docs-backlog", title: "Documentation backlog", mins: 7200, rev: 4 },
+    { slug: "hardware-notes", title: "Hardware benchmark notes", mins: 10080, rev: 1 },
+    { slug: "archive-policy", title: "Archive policy draft", mins: 14400, rev: 2 },
+    { slug: "quarterly-goals", title: "Quarterly goals", mins: 20160, rev: 3 },
+  ];
+  const boards: Record<string, Board & { pinned?: number }> = {};
+  for (const s of specs) {
+    const scope = `global:${s.slug}`;
+    boards[scope] = {
+      scope,
+      name: s.slug,
+      conversation_id: id,
+      title: s.title,
+      revision: s.rev ?? 1,
+      updated_at: ago(s.mins),
+      pinned: s.pinned,
+      live: s.slug === "ops",
+      html:
+        s.html ??
+        `<style>body{margin:0;padding:18px;font:14px/1.5 -apple-system,sans-serif;color:var(--text,#1d1d1b)}h2{margin:0 0 8px;font-size:16px}p{margin:0 0 12px;color:var(--text-2,#666)}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line,#e2e2dd)}</style><h2>${s.title}</h2><p>Shared global board for ${s.title.toLowerCase()}.</p><table><thead><tr><th>Item</th><th>Owner</th><th>Status</th></tr></thead><tbody><tr><td>Core implementation</td><td>Engineering</td><td>In progress</td></tr><tr><td>Verification pass</td><td>QA</td><td>Ready</td></tr><tr><td>Release notes</td><td>Docs</td><td>Pending</td></tr></tbody></table>`,
+    };
+  }
+  return {
+    daemon: d,
+    selected: id,
+    interval: 0,
+    tick: () => {},
+    work: [],
+    boards,
+    boardData: liveData,
+    section: "board",
+    after: () => {
+      d.emit("", "board.changed", { scope: "global:api-migration" });
+      d.emit("", "board.changed", { scope: "global:build-metrics" });
+    },
+  };
+}
+
+export const boardScenarios: Record<string, () => Scenario> = {
+  ...Object.fromEntries(
+    ["questionnaire", "kanban", "todo", "actions", "options", "html", "files", "files-granted", "files-media", "global"].map((k) => [`board-${k}`, () => boardScenario(k)]),
+  ),
+  "board-list": listBoardsScenario,
+};

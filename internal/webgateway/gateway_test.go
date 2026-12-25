@@ -384,3 +384,29 @@ func TestSessionExpirySlides(t *testing.T) {
 		t.Fatalf("session unused for 31 days: %d", r.StatusCode)
 	}
 }
+
+func TestLoginNextRedirectForBoardWindow(t *testing.T) {
+	home, server := newGateway(t, "")
+	token, err := CreateToken(home, "laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "/?board=global%3Aops&profile=default"
+	r := do(t, "GET", server.URL+target, nil, nil)
+	if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/login?next="+url.QueryEscape(target) {
+		t.Fatalf("unauthenticated board window: %d %q", r.StatusCode, r.Header.Get("Location"))
+	}
+	form := url.Values{"token": {token}, "next": {target}}.Encode()
+	r = do(t, "POST", server.URL+"/login", map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": server.URL}, strings.NewReader(form))
+	if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != target {
+		t.Fatalf("post login redirect: %d %q", r.StatusCode, r.Header.Get("Location"))
+	}
+	// Open redirect attempts fall back to "/".
+	for _, bad := range []string{"//evil.example/x", "https://evil.example/", "/\\evil"} {
+		form := url.Values{"token": {token}, "next": {bad}}.Encode()
+		r := do(t, "POST", server.URL+"/login", map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": server.URL}, strings.NewReader(form))
+		if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/" {
+			t.Fatalf("bad next %q: %d %q", bad, r.StatusCode, r.Header.Get("Location"))
+		}
+	}
+}

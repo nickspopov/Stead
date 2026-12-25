@@ -3,6 +3,7 @@
 // parent half of the SteadBoard bridge. Data updates reach the shown document by
 // message (SteadBoard.onData), never by rewriting it, so a running board keeps its
 // state, selection and inputs.
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { isStale, OpenBoardURL, requestID } from "../bridge/wails";
 import { announce } from "../shell/state";
@@ -16,6 +17,7 @@ import { boardDocument, boardPageURL, boardSandbox } from "./document";
 import { fileBridge, mediaOps } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
 import { activationGuard, boardTick, markSeen } from "./state";
+import { canOpenBoardWindow, openBoardWindow } from "./window";
 
 /** State saves from one board are coalesced to one per interval (trailing). */
 export const stateSaveMs = 500;
@@ -81,7 +83,19 @@ function BoardLinkBar({ url, onDismiss }: { url: string; onDismiss: () => void }
   );
 }
 
-export function BoardFrame({ profileId, scope, empty }: { profileId: string; scope: string; empty: string }) {
+export function BoardFrame({
+  profileId,
+  scope,
+  empty,
+  leading,
+  standalone = false,
+}: {
+  profileId: string;
+  scope: string;
+  empty: string;
+  leading?: ComponentChildren;
+  standalone?: boolean;
+}) {
   const tick = boardTick(profileId, scope);
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState("");
@@ -297,23 +311,45 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
     };
   }, [profileId, scope, revision, mount, frameMounted, grant.current]);
 
+  useEffect(() => {
+    if (!standalone || !shown || !board) return;
+    const prev = document.title;
+    document.title = board.title || board.name || "Board";
+    return () => {
+      document.title = prev;
+    };
+  }, [standalone, shown, board?.title, board?.name]);
+
   if (error) {
-    return <p class="board-note err">{error}</p>;
+    return (
+      <div class="board-host">
+        {leading && <div class="board-meta t3">{leading}</div>}
+        <p class="board-note err">{error}</p>
+      </div>
+    );
   }
   if (!board) {
-    return <p class="board-note">Loading board…</p>;
+    return (
+      <div class="board-host">
+        {leading && <div class="board-meta t3">{leading}</div>}
+        <p class="board-note">Loading board…</p>
+      </div>
+    );
   }
   if (!shown) {
     return (
-      <>
+      <div class="board-host">
+        {leading && <div class="board-meta t3">{leading}</div>}
         <p class="board-note board-empty">{empty}</p>
         {board.files?.grant && <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />}
-      </>
+      </div>
     );
   }
+  const canPopout = !standalone && canOpenBoardWindow() && (scope === "global" || scope.startsWith("global:"));
   return (
     <div class="board-host" ref={host} tabIndex={-1} data-revision={board.revision}>
       <div class="board-meta t3">
+        {leading}
         <b class="board-title">{board.title || board.name || "Untitled board"}</b>
         <span>
           revision {board.revision}
@@ -326,7 +362,10 @@ export function BoardFrame({ profileId, scope, empty }: { profileId: string; sco
           </span>
         )}
         <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />
-        <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
+        <span class="board-meta-actions">
+          <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
+          {canPopout && <IconButton icon="external" label="Open in new window" dense class="board-popout" onClick={() => openBoardWindow(profileId, scope)} />}
+        </span>
       </div>
       {pendingLink && <BoardLinkBar url={pendingLink} onDismiss={() => setPendingLink("")} />}
       <iframe key={`${profileId}\n${scope}\n${board.revision}\n${mount}\n${grant.current}`} ref={frame} class="board-frame" title={board.title || board.name || "Board"} sandbox={boardSandbox} src={boardPageURL} />

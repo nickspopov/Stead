@@ -4,6 +4,7 @@
 // demand, never polls, and message IDs open the Resident's conversation at that
 // message.
 import "./resident.css";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { stepAccepted } from "../agent/resource";
 import { onUpdate } from "../bridge/events";
@@ -347,7 +348,7 @@ function usePages<T>(store: ProfileStore, kind: "runs" | "folds", residentId: st
 }
 
 /** ResidentInspectionView reads the inspection of store's profile; onGone reports that the Resident is not there. */
-export function ResidentInspectionView({ store, onGone }: { store: ProfileStore; onGone: () => void }) {
+export function ResidentInspectionView({ store, onGone, leading }: { store: ProfileStore; onGone: () => void; leading?: ComponentChildren }) {
   const [data, setData] = useState<ResidentInspection | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -394,6 +395,7 @@ export function ResidentInspectionView({ store, onGone }: { store: ProfileStore;
   return (
     <div class="resident-inspection">
       <div class="board-meta t3">
+        {leading}
         <b class="board-title">Resident</b>
         <span>read-only · estimates are marked</span>
         <span class="ri-view">

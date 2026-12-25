@@ -9,13 +9,16 @@ import { BoardFrame } from "../src/board/frame";
 import type { BoardData } from "../src/board/api";
 import { dataFeed, pollMs } from "../src/board/data";
 import { GlobalBoardPage, installBoard } from "../src/board/index";
-import { activationGuard, boardEnvelope, boardUnseen, markSeen, openBoardPanel, selectedBoard } from "../src/board/state";
+import { activationGuard, boardEnvelope, boardUnseen, markSeen, openBoardPanel, phoneBoardOpen, selectedBoard } from "../src/board/state";
+import { BoardWindow, parseBoardWindow, setOpenBoardWindow } from "../src/board/window";
+import { info } from "../src/shell/data";
 import { prefs, setPref } from "../src/state/prefs";
 import { adopt } from "../src/bridge/events";
 import { SidePanel } from "../src/panel";
 import { openPanel, panelStack } from "../src/panel/state";
 import { slots } from "../src/shell/slots";
-import { sections } from "../src/shell/state";
+import { sections, windowWidth } from "../src/shell/state";
+import { openResidentBoard } from "../src/resident/open";
 import { connection, home, profileStore } from "../src/state/profile";
 
 type Handler = (...args: unknown[]) => Promise<unknown>;
@@ -286,35 +289,246 @@ test("the app CSP allows frames only for the board and Mermaid pages", async () 
 const changed = (seq: number, scope: string, conversation = "") =>
   boardEnvelope({ generation: generationNo, event: { seq, cursor: String(seq), profile_id: "default", conversation_id: conversation, kind: "board.changed", payload: { scope } } });
 
-test("the Board page shows a tab per global board; a named change marks its tab and refreshes the list", async () => {
+test("the Board page shows a list of global boards; a named change marks its row with a dot and refreshes the list", async () => {
   selectedBoard.value = {};
+  setPref("boardListHidden", false);
   const list = [
-    { scope: "global", name: "", title: "Shared", conversation_id: "c1", revision: 2 },
-    { scope: "global:ops", name: "ops", title: "", conversation_id: "c1", revision: 2 },
+    { scope: "global", name: "", title: "Shared", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T12:00:00Z" },
+    { scope: "global:ops", name: "ops", title: "", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T11:00:00Z" },
   ];
   app.Boards = vi.fn<Handler>(() => reply(list));
   window.go = { main: { App: app as unknown as Record<string, Handler> } };
   await mount(<GlobalBoardPage store={profileStore("default")} />);
-  const tabs = () => [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-  expect(tabs().map((t) => [t.textContent, t.getAttribute("aria-selected")])).toEqual([["Shared", "true"], ["ops", "false"]]);
+  const rows = () => [...root.querySelectorAll<HTMLButtonElement>("button[data-board-row]")];
+  expect(rows().map((t) => [t.textContent, t.getAttribute("aria-current")])).toEqual([["Shared", "true"], ["ops", null]]);
   expect(app.Board.mock.calls.at(-1)![1]).toBe("global");
   await act(async () => changed(1, "global:ops"));
   await flush();
   expect(app.Boards).toHaveBeenCalledTimes(2);
-  expect(tabs()[1].getAttribute("aria-label")).toBe("ops, changed");
+  expect(rows()[1].getAttribute("aria-label")).toBe("ops, changed");
+  expect(rows()[1].closest(".board-item")!.querySelector(".board-row-dot")).not.toBeNull();
+  expect(rows()[1].closest(".board-item")!.classList.contains("unseen")).toBe(true);
   const before = root.querySelector("iframe");
-  await act(async () => tabs()[1].click());
+  await act(async () => rows()[1].click());
   await flush();
   expect(app.Board.mock.calls.at(-1)![1]).toBe("global:ops");
   // Same revision, another board: a fresh frame, never the previous board's document.
   expect(root.querySelector("iframe")).not.toBe(before);
-  expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+  expect(rows()[1].getAttribute("aria-current")).toBe("true");
   expect(boardUnseen("default", "global:ops")).toBe(false);
+  expect(rows()[1].closest(".board-item")!.querySelector(".board-row-dot")).toBeNull();
   // A conversation board change does not reread the global list.
   changed(2, "conversation", "c1");
   await flush();
   expect(app.Boards).toHaveBeenCalledTimes(2);
   expect(boardUnseen("default", "c1")).toBe(true);
+});
+
+test("board list orders pinned first, then newest first, with Recently changed only when pinned", async () => {
+  selectedBoard.value = {};
+  setPref("boardListHidden", false);
+  let list: Array<{ scope: string; name: string; title: string; conversation_id: string; revision: number; updated_at: string; pinned?: number }> = [
+    { scope: "global:old", name: "old", title: "Older board", conversation_id: "c1", revision: 1, updated_at: "2026-12-24T10:00:00Z" },
+    { scope: "global:new", name: "new", title: "Newer board", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z" },
+    { scope: "global:mid", name: "mid", title: "Middle board", conversation_id: "c1", revision: 1, updated_at: "2026-12-24T18:00:00Z" },
+  ];
+  app.Boards = vi.fn<Handler>(() => reply(list));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<GlobalBoardPage store={profileStore("default")} />);
+  const labels = () => [...root.querySelectorAll<HTMLButtonElement>("button[data-board-row]")].map((b) => b.textContent);
+  const heads = () => [...root.querySelectorAll(".board-list-head")].map((h) => h.textContent);
+  expect(labels()).toEqual(["Newer board", "Middle board", "Older board"]);
+  expect(heads()).toEqual([]);
+
+  // Initial board is fixed on opening (Newer board).
+  expect(app.Board.mock.calls.at(-1)![1]).toBe("global:new");
+  const initialBoardCalls = app.Board.mock.calls.length;
+
+  // Add pins: pinned boards come first in pin order, Recently changed appears,
+  // and the shown board does NOT jump away from Newer board.
+  list = [
+    { ...list[0], pinned: 1 },
+    list[1],
+    { ...list[2], pinned: 2 },
+  ];
+  await act(async () =>
+    boardEnvelope({ generation: generationNo, event: { seq: 10, cursor: "10", profile_id: "default", conversation_id: "", kind: "snapshot.invalidate", payload: { sections: ["boards"] } } }),
+  );
+  await flush();
+  expect(labels()).toEqual(["Older board", "Middle board", "Newer board"]);
+  expect(heads()).toEqual(["Pinned", "Recently changed"]);
+  expect(app.Board.mock.calls.length).toBe(initialBoardCalls);
+  expect(root.querySelector('button[data-scope="global:new"]')?.getAttribute("aria-current")).toBe("true");
+  // Pinning invalidation must not mark boards unseen.
+  expect(boardUnseen("default", "global:old")).toBe(false);
+
+  // Another board changing and moving up does not jump away from Newer board either, and stays unseen.
+  list = [
+    { ...list[0], pinned: 1 },
+    list[1],
+    { ...list[2], pinned: 2, updated_at: "2026-12-25T12:00:00Z" },
+  ];
+  await act(async () => changed(11, "global:mid"));
+  await flush();
+  expect(root.querySelector('button[data-scope="global:new"]')?.getAttribute("aria-current")).toBe("true");
+  expect(boardUnseen("default", "global:mid")).toBe(true);
+});
+
+test("board list search filters boards and row menu pins via daemon", async () => {
+  selectedBoard.value = {};
+  setPref("boardListHidden", false);
+  info.value = { protocol_version: 2, capabilities: ["board", "board.pin"], default_model: { provider: "", model: "" }, limits: {} as never } as never;
+  let pinned = 0;
+  const list = () => [
+    { scope: "global:ops", name: "ops", title: "Service status", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z", pinned },
+    { scope: "global:plan", name: "plan", title: "Weekly plan", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T09:00:00Z" },
+  ];
+  app.Boards = vi.fn<Handler>(() => reply(list()));
+  app.PinBoard = vi.fn<Handler>((_p, _scope, next) => {
+    pinned = next ? 1 : 0;
+    return reply({});
+  });
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<GlobalBoardPage store={profileStore("default")} />);
+
+  // Search filters by title.
+  const search = root.querySelector<HTMLInputElement>('input[placeholder="Find a board"]')!;
+  await act(async () => {
+    search.value = "weekly";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect([...root.querySelectorAll("button[data-board-row]")].map((b) => b.textContent)).toEqual(["Weekly plan"]);
+  await act(async () => {
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect([...root.querySelectorAll("button[data-board-row]")].map((b) => b.textContent)).toEqual(["Service status", "Weekly plan"]);
+
+  // Row menu offers Pin, then Unpin.
+  const more = root.querySelector<HTMLButtonElement>('.board-item[data-scope="global:ops"] .board-row-more')!;
+  await act(async () => more.click());
+  const pinBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.includes("Pin"))!;
+  expect(pinBtn.textContent).toContain("Pin");
+  await act(async () => pinBtn.click());
+  await flush();
+  expect(app.PinBoard).toHaveBeenCalledWith("default", "global:ops", true);
+  expect([...root.querySelectorAll(".board-list-head")].map((h) => h.textContent)).toEqual(["Pinned", "Recently changed"]);
+});
+
+test("hide board list persists preference, keeps focus, and keyboard arrows move without opening until Enter", async () => {
+  selectedBoard.value = {};
+  setPref("boardListHidden", false);
+  info.value = { protocol_version: 2, capabilities: ["board", "board.pin"], default_model: { provider: "", model: "" }, limits: {} as never } as never;
+  const list = [
+    { scope: "global:a", name: "a", title: "Alpha", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z" },
+    { scope: "global:b", name: "b", title: "Beta", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T09:00:00Z" },
+  ];
+  app.Boards = vi.fn<Handler>(() => reply(list));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<GlobalBoardPage store={profileStore("default")} />);
+
+  const rows = () => [...root.querySelectorAll<HTMLButtonElement>("button[data-board-row]")];
+  rows()[0].focus();
+  await act(async () => {
+    rows()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(rows()[1]);
+  // List uses role="list" (never listbox/option) and action buttons are keyboard-reachable.
+  expect(root.querySelector(".board-list")?.getAttribute("role")).toBe("list");
+  expect(root.querySelector('[role="listbox"], [role="option"]')).toBeNull();
+  const moreBtns = [...root.querySelectorAll<HTMLButtonElement>(".board-row-more")];
+  expect(moreBtns.length).toBe(2);
+  expect(moreBtns.every((b) => b.tabIndex >= 0)).toBe(true);
+  // Arrow only moved focus; Alpha is still selected until Enter/click.
+  expect(rows()[0].getAttribute("aria-current")).toBe("true");
+  await act(async () => rows()[1].click());
+  await flush();
+  expect(rows()[1].getAttribute("aria-current")).toBe("true");
+
+  // Hide the list and confirm pref + focus stays on toggle button (and button has no pressed .on class).
+  const toggle = root.querySelector<HTMLButtonElement>(".board-list-toggle")!;
+  expect(toggle.classList.contains("on")).toBe(false);
+  await act(async () => toggle.click());
+  await flush();
+  expect(prefs.value.boardListHidden).toBe(true);
+  expect(root.querySelector(".board-list-col")).toBeNull();
+  expect(document.activeElement).toBe(root.querySelector(".board-list-toggle"));
+  setPref("boardListHidden", false);
+});
+
+test("board window validates scope and profile, and popout button only shows when openBoardWindow is set", async () => {
+  expect(parseBoardWindow("")).toBeNull();
+  expect(parseBoardWindow("?board=../etc&profile=default")?.error).toMatch(/not valid/i);
+  expect(parseBoardWindow("?board=global:Bad!&profile=default")?.error).toMatch(/not valid/i);
+  expect(parseBoardWindow("?board=global:ops")?.error).toMatch(/profile/i);
+  expect(parseBoardWindow("?board=global:ops&profile=default")).toEqual({ scope: "global:ops", profile: "default" });
+
+  // Wrong scope shows a normal message without calling Board.
+  await mount(<BoardWindow target={parseBoardWindow("?board=../bad&profile=default")!} />);
+  expect(root.textContent).toContain("This board address is not valid.");
+  expect(app.Board).not.toHaveBeenCalled();
+
+  // Unknown profile shows a normal message.
+  app.Home = vi.fn<Handler>(() => Promise.resolve({ home: "/tmp/h", generation: generationNo }));
+  app.Profiles = vi.fn<Handler>(() => Promise.resolve({ generation: generationNo, profile_id: "", data: { profiles: [{ id: "default", name: "Default", state: "running" }] } }));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+  await mount(<BoardWindow target={parseBoardWindow("?board=global:ops&profile=ghost")!} />);
+  await flush();
+  await flush();
+  expect(root.textContent).toContain('Unknown agent profile "ghost"');
+
+  // Valid board window mounts sandboxed iframe without popout button and sets document.title.
+  setOpenBoardWindow(vi.fn());
+  await mount(<BoardWindow target={parseBoardWindow("?board=global:ops&profile=default")!} />);
+  await flush();
+  await flush();
+  expect(root.querySelector("iframe")?.getAttribute("sandbox")).toBe(boardSandbox);
+  expect(root.querySelector(".board-popout")).toBeNull();
+  expect(document.title).toBe("Questions");
+
+  // Desktop (openBoardWindow = null): no popout button.
+  setOpenBoardWindow(null);
+  await mount(<BoardFrame profileId="default" scope="global:ops" empty="none" />);
+  expect(root.querySelector(".board-popout")).toBeNull();
+
+  // Web (openBoardWindow set): popout button beside refresh calls openBoardWindow.
+  const opened = vi.fn();
+  setOpenBoardWindow(opened);
+  await mount(<BoardFrame key="web" profileId="default" scope="global:ops" empty="none" />);
+  const popout = root.querySelector<HTMLButtonElement>(".board-popout")!;
+  expect(popout).not.toBeNull();
+  popout.click();
+  expect(opened).toHaveBeenCalledWith("default", "global:ops");
+  setOpenBoardWindow(null);
+  phoneBoardOpen.value = false;
+});
+
+test("opening Resident board on a phone opens the board view instead of landing on the list", async () => {
+  const prevWidth = windowWidth.value;
+  try {
+    windowWidth.value = 390;
+    selectedBoard.value = {};
+    info.value = { protocol_version: 2, capabilities: ["board", "board.pin", "resident.inspection"], default_model: { provider: "", model: "" }, limits: {} as never } as never;
+    app.Boards = vi.fn<Handler>(() =>
+      reply([
+        { scope: "global:a", name: "a", title: "Alpha", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z" },
+        { scope: "global:b", name: "b", title: "Beta", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T09:00:00Z" },
+      ]),
+    );
+    app.Resident = vi.fn<Handler>(() => reply({ id: "res-1" }));
+    app.ResidentInspection = vi.fn<Handler>(() => reply({ resident_id: "res-1", lifecycle: { mode: "on", epoch: 1 }, runs: { items: [] }, folds: { items: [] } }));
+    window.go = { main: { App: app as unknown as Record<string, Handler> } };
+    openResidentBoard("default");
+    expect(phoneBoardOpen.value).toBe(true);
+    await mount(<GlobalBoardPage store={profileStore("default")} />);
+    await flush();
+    expect(phoneBoardOpen.value).toBe(true);
+    expect(root.querySelector(".board-list-col")).toBeNull();
+    expect(root.querySelector(".resident-inspection")).not.toBeNull();
+  } finally {
+    windowWidth.value = prevWidth;
+    phoneBoardOpen.value = false;
+  }
 });
 
 test("new data reaches the shown frame by message without reloading it; the same version is not sent again", async () => {

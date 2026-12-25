@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { toError } from "../src/bridge/wails";
-import { createWebHost, webGeneration, type WebDeps } from "../src/web/host";
+import { createWebHost, loginURL, webGeneration, type WebDeps } from "../src/web/host";
 
 type Call = { url: string; method: string; body: unknown; headers: Record<string, string> };
 
@@ -114,9 +114,11 @@ describe("web host requests", () => {
     await App.BoardData("kira", "global:ops", 3, false);
     await App.SetBoardState("kira", "c/1", 3, { tick: true });
     const receipt = await App.BoardAction("kira", "c/1", "r9", 3, "Approve", { choice: "a" });
+    await App.PinBoard("kira", "global:ops", true);
     await App.AnswerBoardAccess("kira", "c/1", "q1", "allow");
     await App.BoardFiles("kira", "c/1", 3, "q1", "read", { path: "a.md" });
-    expect(calls.splice(-2).map((c) => [c.method, c.url, JSON.parse(String(c.body))])).toEqual([
+    expect(calls.splice(-3).map((c) => [c.method, c.url, JSON.parse(String(c.body))])).toEqual([
+      ["POST", "/v1/profiles/kira/boards/global%3Aops/pin", { pinned: true }],
       ["POST", "/v1/profiles/kira/boards/c%2F1/access", { id: "q1", action: "allow" }],
       ["POST", "/v1/profiles/kira/boards/c%2F1/files", { revision: 3, grant: "q1", op: "read", args: { path: "a.md" } }],
     ]);
@@ -143,6 +145,10 @@ describe("web host requests", () => {
     next = () => json({ code: "unauthorized", message: "no", retryable: false }, 401);
     await expect(App.Jobs("default").catch((e) => toError(e).code)).resolves.toBe("unauthorized");
     expect(deps.login).toHaveBeenCalledOnce();
+    expect(loginURL({ pathname: "/", search: "" })).toBe("/login");
+    expect(loginURL({ pathname: "/", search: "?board=global%3Aops&profile=default" })).toBe(
+      "/login?next=%2F%3Fboard%3Dglobal%253Aops%26profile%3Ddefault",
+    );
     next = () => Promise.reject(new TypeError("Failed to fetch"));
     await expect(App.Info().catch((e) => toError(e))).resolves.toMatchObject({ code: "unavailable", retryable: true });
     await expect(App.ChooseHome().then((h: any) => h.error)).resolves.toMatch(/unreachable/);
