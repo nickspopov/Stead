@@ -82,22 +82,22 @@ type streamFlags struct {
 }
 
 func (s *streamFlags) register(flags *flag.FlagSet) {
-	flags.StringVar(&s.name, "name", "", "conversation name")
-	conversationVar(flags, &s.conversation, "conversation `ID`")
+	selectorVar(flags, &s.name, "name", "conversation `name`")
+	selectorVar(flags, &s.conversation, "conversation", "conversation `ID`")
 	flags.BoolVar(&s.follow, "follow", false, "stream until the work is finished")
 	flags.BoolVar(&s.verbose, "v", false, "also print tool calls and shells")
 	flags.BoolVar(&s.json, "json", false, "print JSON lines")
 }
 
-// conversationVar defines --conversation where leaving it out has a meaning of
-// its own. An empty value, such as an unset shell variable, is an error there:
-// it must not start a new conversation or select another one.
-func conversationVar(flags *flag.FlagSet, id *string, usage string) {
-	flags.Func("conversation", usage, func(value string) error {
+// selectorVar defines a flag that selects a conversation and has a meaning of
+// its own when it is left out. An empty value, such as an unset shell variable,
+// is an error there: it must not start a new conversation or select another one.
+func selectorVar(flags *flag.FlagSet, target *string, name, usage string) {
+	flags.Func(name, usage, func(value string) error {
 		if strings.TrimSpace(value) == "" {
-			return errors.New("it is empty; give an ID or leave the flag out")
+			return errors.New("it is empty; give a value or leave the flag out")
 		}
-		*id = value
+		*target = value
 		return nil
 	})
 }

@@ -4,7 +4,7 @@
 
 ### Changes by default
 
-- An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
+- An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`, and so is an empty `--name` in `ask`, `events` and `deliver`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
 
 ### Fixed
 

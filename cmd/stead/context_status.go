@@ -94,7 +94,7 @@ func contextDump(args []string, out, diagnostic io.Writer) error {
 	flags.SetOutput(diagnostic)
 	home := flags.String("home", defaultHome(), "agent home")
 	var conversation string
-	conversationVar(flags, &conversation, "conversation `ID`; omitted selects the newest request")
+	selectorVar(flags, &conversation, "conversation", "conversation `ID`; omitted selects the newest request")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

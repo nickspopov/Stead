@@ -61,6 +61,9 @@ func TestEmptyConversationIsNotAnOmittedOne(t *testing.T) {
 		"ask": func(out io.Writer) error {
 			return askCommand(t.Context(), []string{"--home", home, "--conversation", "", "hi"}, nil, out)
 		},
+		"ask name": func(out io.Writer) error {
+			return askCommand(t.Context(), []string{"--home", home, "--name", "", "hi"}, nil, out)
+		},
 		"events": func(out io.Writer) error {
 			return eventsCommand(t.Context(), []string{"--home", home, "--name", "x", "--conversation="}, out)
 		},
