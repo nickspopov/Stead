@@ -3,8 +3,13 @@
 ## Principles
 - Go owns the loop, history, context, tasks and cancellation. CPython is the single model-visible tool (`python_repl`). Node is provider-only (`provider/`).
 - Authority: Git = memory facts, SQLite = operational state, filesystem = skills. Do not add a second source of truth.
-- Minimal dependencies. No new subsystem without a concrete requirement and an acceptance test. No fallbacks or compatibility shims.
+- Minimal dependencies. No new subsystem without a concrete requirement and an acceptance test. No fallbacks or compatibility shims; reading state that an installed release wrote is not a shim.
 - Owners roll back: an older release must open the state that a newer one wrote. Some stored records are read strictly, so one new field, also with `omitempty`, makes an older release refuse the whole record; keep new data in a new record of its own (`goalRecord` in `internal/engine/goals.go` began as one and is now as strict), or write the field only when the releases that owners can go back to already read it.
+- An effect with an unknown outcome is never repeated. After Stop, a crash or a lost answer, a tool call, run or outgoing message is reported as interrupted or unknown. Only input without a stored record goes back to the queue (`requeueUnstored` in `internal/tasks/runtime.go`), and a client repeats a request under the same request ID.
+- Where an answer goes is fixed when its work is admitted, and the work that a run starts inherits it (`internal/tasks/origin.go`). What local input causes never reaches Slack by itself; do not look the destination up from the conversation at delivery time.
+- Credentials and raw provider error text never reach the Python kernel, the model, Slack, logs or a page: show a fixed text or a known failure label. A stored login that fails never falls back to a paid API key.
+- State that a running turn also changes is checked and written under one lock or in one transaction. Never call the task service while holding `Engine.mu`: steering in `internal/tasks` takes that lock inside its transaction.
+- Clients (desktop, web, TUI) talk to the daemon through the local API only, and Stead works with none of them open.
 - No credentials, personal memory, transcripts or absolute personal paths in the repository. Scan new fixtures before committing.
 - All user interfaces (TUI, desktop, memory palace HTML, CLI output) are in English.
 - Unknown facts stay unknown. In reports, separate observed fact, inference and recommendation.
