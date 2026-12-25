@@ -179,7 +179,7 @@ func run() error {
 	var text, conversation, python, node, repo, model, selected string
 	if command == "chat" {
 		flags.StringVar(&text, "message", "", "one message instead of interactive chat")
-		flags.StringVar(&conversation, "conversation", "", "resume conversation ID")
+		conversationVar(flags, &conversation, "resume conversation `ID`")
 	}
 	if command == "init" {
 		flags.StringVar(&python, "python", "", "CPython executable (default: the one inside the release, else python3)")

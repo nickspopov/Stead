@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -45,6 +46,32 @@ func TestParseInterspersedAcceptsFlagsAfterTheMessage(t *testing.T) {
 	}
 	if positional, _ = parseInterspersed(flag.NewFlagSet("ask", flag.ContinueOnError), []string{"-"}); len(positional) != 1 || positional[0] != "-" {
 		t.Fatalf("stdin marker parsed as %v", positional)
+	}
+}
+
+func TestEmptyConversationIsNotAnOmittedOne(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "requests"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "requests", "other.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func(out io.Writer) error{
+		"ask": func(out io.Writer) error {
+			return askCommand(t.Context(), []string{"--home", home, "--conversation", "", "hi"}, nil, out)
+		},
+		"events": func(out io.Writer) error {
+			return eventsCommand(t.Context(), []string{"--home", home, "--name", "x", "--conversation="}, out)
+		},
+		"dump": func(out io.Writer) error {
+			return contextDump([]string{"--home", home, "--conversation", " "}, out, io.Discard)
+		},
+	} {
+		var out strings.Builder
+		if err := run(&out); err == nil || !strings.Contains(err.Error(), "it is empty") || out.Len() != 0 {
+			t.Errorf("%s: error %v, output %q", name, err, out.String())
+		}
 	}
 }
 

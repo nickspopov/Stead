@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
+
+### Fixed
+
+- On a phone, Back closes the text viewer, the stop sheet and the sheet for queued input instead of leaving the conversation behind them.
+
 ## v0.2.38-alpha
 
 ### Changes by default

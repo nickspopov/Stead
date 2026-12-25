@@ -36,7 +36,7 @@ func deliverCommand(ctx context.Context, args []string, stdin io.Reader, out io.
 	flags.StringVar(&p.Trust, "trust", "external", "sender trust: peer or external")
 	var s streamFlags
 	flags.StringVar(&s.name, "name", "", "conversation name")
-	flags.StringVar(&s.conversation, "conversation", "", "conversation ID")
+	conversationVar(flags, &s.conversation, "conversation `ID`")
 	flags.BoolVar(&s.json, "json", false, "print a JSON line")
 	positional, err := parseInterspersed(flags, args)
 	if err != nil {

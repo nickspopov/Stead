@@ -3,6 +3,7 @@
 // and a subagent, the side panel, an open memory file or an overlay over those.
 // Each screen is a browser history entry, so the Back gesture walks the same stack.
 import { batch, computed, effect } from "@preact/signals";
+import { viewer } from "../media/file";
 import { lightbox } from "../media/lightbox";
 import { memoryState } from "../memory/state";
 import { closePalette, palette } from "../palette/state";
@@ -10,7 +11,9 @@ import { backPanel, closePanel, panelStack } from "../panel/state";
 import { pickerQuery } from "../picker/state";
 import { residentSheet } from "../resident/open";
 import { activeStore } from "../state/profile";
+import { stopSheet } from "../stop/sheet";
 import { IconButton } from "../ui/Button";
+import { queueSheet } from "../work/cancel-queued";
 import { newAgentOpen } from "./agents";
 import { shownConversation } from "./data";
 import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen, startOpen } from "./state";
@@ -18,7 +21,10 @@ import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen, star
 /** Overlays over any screen, topmost first: Back dismisses the first one open. */
 const overlays: { open: () => boolean; close: () => void }[] = [
   { open: () => !!lightbox.value, close: () => (lightbox.value = null) },
+  { open: () => !!viewer.value, close: () => (viewer.value = null) },
   { open: () => !!palette.value, close: closePalette },
+  { open: () => !!stopSheet.value, close: () => (stopSheet.value = null) },
+  { open: () => !!queueSheet.value, close: () => (queueSheet.value = null) },
   { open: () => pickerQuery.value !== null, close: () => (pickerQuery.value = null) },
   { open: () => newAgentOpen.value, close: () => (newAgentOpen.value = false) },
   { open: () => settingsOpen.value, close: () => (settingsOpen.value = false) },

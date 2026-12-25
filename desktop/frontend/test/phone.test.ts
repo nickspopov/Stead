@@ -9,6 +9,10 @@ import { palette } from "../src/palette/state";
 import { openPanel, panelStack } from "../src/panel/state";
 import { newAgentOpen } from "../src/shell/agents";
 import { installPhoneHistory, phoneBack, phoneDepth } from "../src/shell/phone";
+import { viewer } from "../src/media/file";
+import { stopSheet } from "../src/stop/sheet";
+import { queueSheet } from "../src/work/cancel-queued";
+import type { Signal } from "@preact/signals";
 import { startConversation } from "../src/shell/data";
 import { section, startOpen, windowWidth } from "../src/shell/state";
 import { activeStore } from "../src/state/profile";
@@ -120,6 +124,21 @@ test("Back from Insights ignores the selection in Files", async () => {
   expect(section.value).toBe("conversations");
   s.selected.value = null;
   s.tab.value = "files";
+});
+
+test.each([
+  ["the text viewer", viewer],
+  ["the stop sheet", stopSheet],
+  ["the queue sheet", queueSheet],
+] as [string, Signal<unknown>][])("Back closes %s and stays in the conversation", async (_, open) => {
+  activeStore.value.selected.value = "c1";
+  open.value = {};
+  expect(phoneDepth.value).toBe(3);
+  const back = popped();
+  history.back();
+  await back;
+  expect(open.value).toBeNull();
+  expect(activeStore.value.selected.value).toBe("c1");
 });
 
 test("Back dismisses the top overlay first: lightbox over a conversation, New agent over the list", async () => {

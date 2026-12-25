@@ -93,7 +93,8 @@ func contextDump(args []string, out, diagnostic io.Writer) error {
 	flags := flag.NewFlagSet("context dump", flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
 	home := flags.String("home", defaultHome(), "agent home")
-	conversation := flags.String("conversation", "", "conversation ID; omitted selects the newest request")
+	var conversation string
+	conversationVar(flags, &conversation, "conversation `ID`; omitted selects the newest request")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -105,8 +106,8 @@ func contextDump(args []string, out, diagnostic io.Writer) error {
 	}
 	dir := filepath.Join(*home, "requests")
 	path := ""
-	if *conversation != "" {
-		if path = provider.RequestDumpPath(dir, *conversation); path == "" {
+	if conversation != "" {
+		if path = provider.RequestDumpPath(dir, conversation); path == "" {
 			return errors.New("invalid conversation ID")
 		}
 		if _, err := os.Lstat(path); err != nil {
