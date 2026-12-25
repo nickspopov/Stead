@@ -829,7 +829,8 @@ func (s *Store) PutState(ctx context.Context, key string, value json.RawMessage)
 }
 
 // ListConversations returns IDs in creation order, including empty
-// conversations and excluding archives.
+// conversations and those of subagents, which clients do not list, and
+// excluding archives.
 func (s *Store) ListConversations(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id FROM conversations WHERE substr(id,1,?)<>? ORDER BY rowid", len(archivePrefix), archivePrefix)
 	if err != nil {

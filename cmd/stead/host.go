@@ -726,6 +726,7 @@ func (h *steadHost) Stop(id string) (localapi.Profile, error) {
 }
 
 // Restart implements apiserver.Lifecycle: stop, then start with a fresh runtime.
+// It starts a profile that the owner had stopped as well.
 func (h *steadHost) Restart(id string) (localapi.Profile, error) {
 	h.ops.Lock()
 	defer h.ops.Unlock()
