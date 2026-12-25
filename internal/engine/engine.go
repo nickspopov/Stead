@@ -241,6 +241,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			prepare()
 		}
 	}()
+	t := &turn{e: e, ctx: ctx, id: id, s: s, inputKey: inputKey, next: next}
 	e.mu.Lock()
 	startConvGen, startDefGen := s.selectionGen, e.defaultSelectionGen
 	e.mu.Unlock()
@@ -254,6 +255,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	ctx = pinProjectInstructions(ctx, config.WorkingDirectory)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	t.ctx, t.config = ctx, config
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -269,21 +271,13 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	e.dropWarmLocked(id)
 	s.cancel = cancel
 	e.mu.Unlock()
-	// prepared is the state of a completed Resident run. The run's cancellation
-	// stays registered until the hand-off decision, so a Stop is never missed.
-	var prepared *store.ResidentState
-	var candidate *residentWarm
+	// The run's cancellation stays registered until the hand-off decision,
+	// so a Stop is never missed.
 	defer func() {
 		e.mu.Lock()
 		s.cancel = nil
-		if prepared != nil {
-			prepare = e.handOffLocked(ctx, id, s, prepared.Epoch, config)
-			if prepare != nil && candidate != nil &&
-				s.selectionGen == startConvGen && (!inherited || e.defaultSelectionGen == startDefGen) {
-				candidate.inherited = inherited
-				e.warm = candidate
-				s.warmReason = ""
-			}
+		if t.resident != nil {
+			prepare = t.resident.handOffLocked(t, startConvGen, startDefGen, inherited)
 		}
 		e.mu.Unlock()
 	}()
@@ -306,7 +300,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if e.Context == nil {
 			return "", started, errors.New("the Resident needs Stead's context manager")
 		}
-		resident = &state
+		t.resident = &residentTurn{state: state}
+		resident = &t.resident.state
 	} else if !errors.Is(residentErr, store.ErrNotFound) {
 		return "", started, residentErr
 	} else if incomingEpoch != 0 {
@@ -331,16 +326,14 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		// Owner text is stored unchanged below, so the offset holds.
 		source.HostTextAt = hostAt
 	}
-	facts, err := e.routeFacts(ctx, id)
-	if err != nil {
+	if t.facts, err = e.routeFacts(ctx, id); err != nil {
 		return "", started, err
 	}
-	facts.resident = resident != nil
-	route, err := e.runRoute(ctx, id, inputKey, facts)
-	if err != nil {
+	t.facts.resident = resident != nil
+	if t.route, err = e.runRoute(ctx, id, inputKey, t.facts); err != nil {
 		return "", started, err
 	}
-	if text, err = e.withEventNote(ctx, text, route, source); err != nil {
+	if text, err = e.withEventNote(ctx, text, t.route, source); err != nil {
 		return "", started, err
 	}
 	if resident != nil && e.Memory != nil {
@@ -384,10 +377,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
 	}
 	ctx = provider.WithModelWait(ctx, onWait)
-	t := &turn{e: e, ctx: ctx, id: id, s: s, config: config, run: run}
-	finished := false
+	t.ctx, t.run = ctx, run
 	defer func() {
-		if !finished {
+		if !t.finished {
 			if settleErr := e.settleGoalUsage(context.WithoutCancel(ctx), id); settleErr != nil {
 				err = errors.Join(err, settleErr)
 			}
@@ -407,41 +399,39 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				err = errors.Join(err, finishErr)
 			} else {
 				notice := ""
-				if status == "failed" && !facts.child && e.Observer != nil {
+				if status == "failed" && !t.facts.child && e.Observer != nil {
 					notice = e.failureNotice(context.WithoutCancel(ctx), run)
 				}
 				e.observeRun(ctx, EventRunFinished, id, run, status, notice)
 			}
 		}
 	}()
-	steps := config.MaxSteps
-	if steps == 0 {
-		steps = 200
+	t.steps = config.MaxSteps
+	if t.steps == 0 {
+		t.steps = 200
 	}
 	countedGoal := "" // the goal this run is counted as a turn of
-	lastText := ""
 	defer func() {
 		if !t.toolStarted.IsZero() {
 			e.recordRunEvent(ctx, run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
 		}
 	}()
 	// The base prompt is pinned for the run so its requests share one cacheable prefix.
-	var runSystem string
 	if resident != nil {
-		runSystem, err = e.residentPrompt(ctx, id, config, resident.Settings)
+		t.runSystem, err = e.residentPrompt(ctx, id, config, resident.Settings)
 	} else {
-		runSystem, err = e.basePrompt(ctx, id, config)
+		t.runSystem, err = e.basePrompt(ctx, id, config)
 	}
 	if err != nil {
 		return "", started, err
 	}
-	notes := stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
+	t.notes = stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
 	var rejectedTokens int
 	overflowRetried := false
 	// memoryPinned is set once the first step decided whether to rebase the
 	// Resident's memory snapshot.
 	memoryPinned := false
-	for step := 0; step < steps; step++ {
+	for step := 0; step < t.steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
 		}
@@ -450,7 +440,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				return "", started, err
 			}
 		}
-		if _, err = e.taskSteering(ctx, id, run, inputKey, facts, &route); err != nil {
+		if _, err = e.taskSteering(ctx, id, run, inputKey, t.facts, &t.route); err != nil {
 			return "", started, err
 		}
 		if next != nil {
@@ -461,7 +451,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if resident != nil && e.Memory != nil {
 			var start *memoryStart
 			if !memoryPinned {
-				start = &memoryStart{prefix: memoryPrefix(config, runSystem)}
+				start = &memoryStart{prefix: memoryPrefix(config, t.runSystem)}
 				if start.cold, err = e.residentCacheCold(ctx, id, config, time.Now()); err != nil {
 					return "", started, err
 				}
@@ -487,7 +477,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				return "", started, skillErr
 			}
 		}
-		system := runSystem
+		system := t.runSystem
 		var routingAccept map[string]json.RawMessage
 		if resident != nil {
 			var note string
@@ -587,7 +577,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			budget = &b
 		}
-		noticeSent, notesErr := notes.add(history, messages, goal, notice.Warning, budget)
+		noticeSent, notesErr := t.notes.add(history, messages, goal, notice.Warning, budget)
 		if notesErr != nil {
 			return "", started, notesErr
 		}
@@ -597,7 +587,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		// The provider allows the native calls of the last response next. A
 		// message that came while the request was built is read before that.
 		if t.nativeRequested {
-			steered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
+			steered, steerErr := e.taskSteering(ctx, id, run, inputKey, t.facts, &t.route)
 			if steerErr == nil && !steered && next != nil {
 				steered, steerErr = next(ctx, run, false)
 			}
@@ -674,149 +664,23 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			t.failure = store.FailureModelProvider
 			return "", started, callErr
 		}
-		if accountErr := e.AccountGoalUsage(context.WithoutCancel(ctx), id, goalID, result.Usage); accountErr != nil {
-			return "", started, accountErr
-		}
-		if e.Context != nil && resident == nil {
-			if err = e.Context.Delivered(context.WithoutCancel(ctx), id, notice); err != nil {
-				return "", started, err
-			}
-		}
-		if err = ctx.Err(); err != nil {
+		st := stepState{step: step, history: history, skillSnapshot: skillSnapshot, routingAccept: routingAccept, notice: notice, pin: pin, seenGoal: seenGoal, goalID: goalID, modelStarted: modelStarted, req: req, result: result}
+		var out phaseOutcome
+		if out, err = t.settle(&st); err != nil {
 			return "", started, err
 		}
-		// A stopping Resident keeps this completion, takes no steering or goal
-		// continuation, and ends at the next step top.
-		stopping := false
-		if resident != nil {
-			if err = e.RequireResidentEpoch(ctx, id, resident.Epoch); errors.Is(err, ErrResidentOff) {
-				stopping = true
-			} else if err != nil {
+		if out == phaseNext {
+			continue
+		}
+		if st.answered {
+			if answer, out, err = t.answer(&st); err != nil {
 				return "", started, err
 			}
+			if out == phaseDone {
+				return answer, started, nil
+			}
+			continue
 		}
-		if !stopping {
-			taskSteered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
-			if steerErr != nil {
-				return "", started, steerErr
-			}
-			if taskSteered {
-				continue
-			}
-		}
-		answered := len(result.ToolCalls) == 0 && len(result.NativeRows) == 0
-		continueGoal := false
-		finalNote := ""
-		stepLimit := false
-		if answered && !stopping {
-			var goalErr error
-			continueGoal, _, goalErr = e.GoalContinuation(ctx, id)
-			if goalErr != nil {
-				return "", started, goalErr
-			}
-			if continueGoal {
-				awaiting, awaitErr := e.goalAwaitsWork(ctx, id)
-				if awaitErr != nil {
-					return "", started, awaitErr
-				}
-				switch {
-				case awaiting:
-					continueGoal = false
-				case step == steps-1:
-					continueGoal = false
-					stepLimit = true
-				case t.textContinuations == goalTextContinuationLimit:
-					continueGoal = false
-					finalNote = goalContinuationLimitNote
-				}
-			}
-		}
-		if next != nil && !stopping {
-			var steered bool
-			steered, err = next(ctx, run, answered && !continueGoal)
-			if err != nil {
-				return "", started, err
-			}
-			if steered {
-				// No tool has been admitted. Discard this stale completion rather
-				// than executing effects or publishing an answer without new input.
-				continue
-			}
-		}
-		if err = ctx.Err(); err != nil {
-			return "", started, err
-		}
-		if u := result.Usage; resident != nil && u != nil {
-			// Transient notes or another served model make the count true for
-			// this request only: shown, but not reused as an anchor.
-			model := config.Provider + "/" + config.Model
-			if notes.size(history) != 0 || result.ServedModel != "" && result.ServedModel != config.Model {
-				model = ""
-			}
-			if err = notice.RecordResidentUsage(id, model, int(u.Input+u.CacheRead+u.CacheWrite)); err != nil {
-				return "", started, err
-			}
-		}
-		assistant := store.Message{Role: "assistant", Text: result.Text, ProviderData: result.ProviderData, Source: assistantSource, RunID: run}
-		if result.Text != "" {
-			lastText = result.Text
-		}
-		if answered {
-			if continueGoal {
-				t.textContinuations++
-				cue, cueErr := e.goalContinuationText(ctx, id, t.textContinuations)
-				if cueErr != nil {
-					return "", started, cueErr
-				}
-				cueSource := store.Source{Kind: "host", Event: "goal-continuation"}
-				if cue, err = e.withEventNote(ctx, cue, route, cueSource); err != nil {
-					return "", started, err
-				}
-				continuation := []store.Message{assistant, {Role: "user", Text: cue, Source: cueSource, RunID: run}}
-				ids, stored, cueErr := e.appendGoalCue(ctx, id, continuation, notice.Accept)
-				if cueErr != nil {
-					return "", started, cueErr
-				}
-				if stored {
-					t.overflowErr = nil
-					e.observeMessages(id, run, withIDs(continuation, ids))
-					continue
-				}
-				// The run ends like one without a goal; its intake is still open.
-				if next != nil {
-					steered, nextErr := next(ctx, run, true)
-					if nextErr != nil {
-						return "", started, nextErr
-					}
-					if steered {
-						continue
-					}
-				}
-			}
-			if stepLimit {
-				finalNote = e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, steps)
-			}
-			if finalNote != "" {
-				assistant.Text = withHostNote(result.Text, finalNote)
-				if err = e.recordHostStop(ctx, run, id, finalNote); err != nil {
-					return "", started, err
-				}
-			}
-			runNotice := replyNotice(route, assistant.Text)
-			if assistant.ID, err = e.Store.CompleteRun(ctx, run, assistant, runNotice == NoticeReply, notice.Accept); err != nil {
-				return "", started, err
-			}
-			finished = true
-			e.observeMessages(id, run, []store.Message{assistant})
-			e.observeRun(ctx, EventRunFinished, id, run, "completed", runNotice)
-			prepared = resident
-			if resident != nil && len(routingAccept) == 0 && notes.size(history) == 0 {
-				candidate = e.warmCandidate(req, result, modelStarted, *resident, notice.Manifest.MemoryBase, notice.Notes, runSystem)
-			}
-			e.maybeReflect(context.WithoutCancel(ctx), id)
-			return assistant.Text, started, nil
-		}
-		st := stepState{skillSnapshot: skillSnapshot, notice: notice, pin: pin, seenGoal: seenGoal, result: result, assistant: assistant}
 		if err = t.runTools(&st); err != nil {
 			return "", started, err
 		}
@@ -824,19 +688,21 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if err = ctx.Err(); err != nil {
 		return "", started, err
 	}
-	note := e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, steps)
+	note := e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, t.steps)
 	if err = e.recordHostStop(ctx, run, id, note); err != nil {
 		return "", started, err
 	}
-	final := store.Message{Role: "assistant", Text: withHostNote(lastText, note), Source: assistantSource}
-	runNotice := replyNotice(route, final.Text)
+	final := store.Message{Role: "assistant", Text: withHostNote(t.lastText, note), Source: assistantSource}
+	runNotice := replyNotice(t.route, final.Text)
 	if final.ID, err = e.Store.CompleteRun(ctx, run, final, runNotice == NoticeReply, nil); err != nil {
 		return "", started, err
 	}
-	finished = true
+	t.finished = true
 	e.observeMessages(id, run, []store.Message{final})
 	e.observeRun(ctx, EventRunFinished, id, run, "completed", runNotice)
-	prepared = resident
+	if t.resident != nil {
+		t.resident.completedAtLimit()
+	}
 	e.maybeReflect(context.WithoutCancel(ctx), id)
 	return final.Text, started, nil
 }

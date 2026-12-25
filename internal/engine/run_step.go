@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
@@ -25,4 +27,144 @@ func (t *turn) projectHistory(history []store.Message) ([]provider.Message, erro
 			Owner: m.Role == "user" && contextmanager.FromOwner(m.Source)}
 	}
 	return messages, nil
+}
+
+func (t *turn) settle(st *stepState) (phaseOutcome, error) {
+	if accountErr := t.e.AccountGoalUsage(context.WithoutCancel(t.ctx), t.id, st.goalID, st.result.Usage); accountErr != nil {
+		return phaseContinue, accountErr
+	}
+	if t.e.Context != nil && t.resident == nil {
+		if err := t.e.Context.Delivered(context.WithoutCancel(t.ctx), t.id, st.notice); err != nil {
+			return phaseContinue, err
+		}
+	}
+	if err := t.ctx.Err(); err != nil {
+		return phaseContinue, err
+	}
+	// A stopping Resident keeps this completion, takes no steering or goal
+	// continuation, and ends at the next step top.
+	stopping := false
+	if t.resident != nil {
+		var err error
+		if stopping, err = t.resident.stopping(t); err != nil {
+			return phaseContinue, err
+		}
+	}
+	if !stopping {
+		taskSteered, steerErr := t.e.taskSteering(t.ctx, t.id, t.run, t.inputKey, t.facts, &t.route)
+		if steerErr != nil {
+			return phaseContinue, steerErr
+		}
+		if taskSteered {
+			return phaseNext, nil
+		}
+	}
+	st.answered = len(st.result.ToolCalls) == 0 && len(st.result.NativeRows) == 0
+	st.continueGoal = false
+	st.finalNote = ""
+	st.stepLimit = false
+	if st.answered && !stopping {
+		var goalErr error
+		st.continueGoal, _, goalErr = t.e.GoalContinuation(t.ctx, t.id)
+		if goalErr != nil {
+			return phaseContinue, goalErr
+		}
+		if st.continueGoal {
+			awaiting, awaitErr := t.e.goalAwaitsWork(t.ctx, t.id)
+			if awaitErr != nil {
+				return phaseContinue, awaitErr
+			}
+			switch {
+			case awaiting:
+				st.continueGoal = false
+			case st.step == t.steps-1:
+				st.continueGoal = false
+				st.stepLimit = true
+			case t.textContinuations == goalTextContinuationLimit:
+				st.continueGoal = false
+				st.finalNote = goalContinuationLimitNote
+			}
+		}
+	}
+	if t.next != nil && !stopping {
+		steered, err := t.next(t.ctx, t.run, st.answered && !st.continueGoal)
+		if err != nil {
+			return phaseContinue, err
+		}
+		if steered {
+			// No tool has been admitted. Discard this stale completion rather
+			// than executing effects or publishing an answer without new input.
+			return phaseNext, nil
+		}
+	}
+	if err := t.ctx.Err(); err != nil {
+		return phaseContinue, err
+	}
+	if t.resident != nil {
+		if err := t.resident.recordUsage(t, st); err != nil {
+			return phaseContinue, err
+		}
+	}
+	st.assistant = store.Message{Role: "assistant", Text: st.result.Text, ProviderData: st.result.ProviderData, Source: assistantSource, RunID: t.run}
+	if st.result.Text != "" {
+		t.lastText = st.result.Text
+	}
+	return phaseContinue, nil
+}
+
+func (t *turn) answer(st *stepState) (string, phaseOutcome, error) {
+	if st.continueGoal {
+		t.textContinuations++
+		cue, cueErr := t.e.goalContinuationText(t.ctx, t.id, t.textContinuations)
+		if cueErr != nil {
+			return "", phaseContinue, cueErr
+		}
+		cueSource := store.Source{Kind: "host", Event: "goal-continuation"}
+		var err error
+		if cue, err = t.e.withEventNote(t.ctx, cue, t.route, cueSource); err != nil {
+			return "", phaseContinue, err
+		}
+		continuation := []store.Message{st.assistant, {Role: "user", Text: cue, Source: cueSource, RunID: t.run}}
+		ids, stored, cueErr := t.e.appendGoalCue(t.ctx, t.id, continuation, st.notice.Accept)
+		if cueErr != nil {
+			return "", phaseContinue, cueErr
+		}
+		if stored {
+			t.overflowErr = nil
+			t.e.observeMessages(t.id, t.run, withIDs(continuation, ids))
+			return "", phaseNext, nil
+		}
+		// The run ends like one without a goal; its intake is still open.
+		if t.next != nil {
+			steered, nextErr := t.next(t.ctx, t.run, true)
+			if nextErr != nil {
+				return "", phaseContinue, nextErr
+			}
+			if steered {
+				return "", phaseNext, nil
+			}
+		}
+	}
+	if st.stepLimit {
+		st.finalNote = t.e.suspendGoalAtStepLimit(context.WithoutCancel(t.ctx), t.id, t.steps)
+	}
+	if st.finalNote != "" {
+		st.assistant.Text = withHostNote(st.result.Text, st.finalNote)
+		if err := t.e.recordHostStop(t.ctx, t.run, t.id, st.finalNote); err != nil {
+			return "", phaseContinue, err
+		}
+	}
+	runNotice := replyNotice(t.route, st.assistant.Text)
+	var err error
+	if st.assistant.ID, err = t.e.Store.CompleteRun(t.ctx, t.run, st.assistant, runNotice == NoticeReply, st.notice.Accept); err != nil {
+		return "", phaseContinue, err
+	}
+	t.finished = true
+	t.e.observeMessages(t.id, t.run, []store.Message{st.assistant})
+	t.e.observeRun(t.ctx, EventRunFinished, t.id, t.run, "completed", runNotice)
+	if t.resident != nil {
+		t.resident.completed(t, st)
+	}
+	t.e.maybeReflect(context.WithoutCancel(t.ctx), t.id)
+	return st.assistant.Text, phaseDone, nil
 }

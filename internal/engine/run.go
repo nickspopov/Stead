@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
@@ -10,14 +11,33 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
+type phaseOutcome int
+
+const (
+	phaseContinue phaseOutcome = iota
+	phaseNext
+	phaseRetry
+	phaseDone
+)
+
 type turn struct {
 	e                 *Engine
 	ctx               context.Context
 	id                string
 	s                 *session
+	inputKey          string
+	next              func(context.Context, string, bool) (bool, error)
 	config            Config
+	resident          *residentTurn
+	facts             routeFacts
+	route             string
 	run               string
+	finished          bool
+	steps             int
 	textContinuations int
+	lastText          string
+	runSystem         string
+	notes             stepNotes
 	// A provider context overflow is retried once per run after compaction;
 	// overflowErr keeps it until a step built after it commits, so a Resident
 	// steered off the retry's answer folds again and a failure reports it.
@@ -29,10 +49,20 @@ type turn struct {
 }
 
 type stepState struct {
+	step          int
+	history       []store.Message
 	skillSnapshot skills.Catalog
+	routingAccept map[string]json.RawMessage
 	notice        contextmanager.Assembly
 	pin           *memoryPin
 	seenGoal      *goalSeen
+	goalID        string
+	modelStarted  time.Time
+	req           provider.Request
 	result        provider.Result
+	answered      bool
+	continueGoal  bool
+	finalNote     string
+	stepLimit     bool
 	assistant     store.Message
 }

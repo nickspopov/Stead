@@ -1,0 +1,61 @@
+package engine
+
+import (
+	"errors"
+
+	"github.com/nickspopov/stead/internal/store"
+)
+
+type residentTurn struct {
+	state     store.ResidentState
+	prepared  bool
+	candidate *residentWarm
+}
+
+func (r *residentTurn) stopping(t *turn) (bool, error) {
+	if err := t.e.RequireResidentEpoch(t.ctx, t.id, r.state.Epoch); errors.Is(err, ErrResidentOff) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (r *residentTurn) recordUsage(t *turn, st *stepState) error {
+	u := st.result.Usage
+	if u == nil {
+		return nil
+	}
+	// Transient notes or another served model make the count true for
+	// this request only: shown, but not reused as an anchor.
+	model := t.config.Provider + "/" + t.config.Model
+	if t.notes.size(st.history) != 0 || st.result.ServedModel != "" && st.result.ServedModel != t.config.Model {
+		model = ""
+	}
+	return st.notice.RecordResidentUsage(t.id, model, int(u.Input+u.CacheRead+u.CacheWrite))
+}
+
+func (r *residentTurn) completed(t *turn, st *stepState) {
+	r.prepared = true
+	if len(st.routingAccept) == 0 && t.notes.size(st.history) == 0 {
+		r.candidate = t.e.warmCandidate(st.req, st.result, st.modelStarted, r.state, st.notice.Manifest.MemoryBase, st.notice.Notes, t.runSystem)
+	}
+}
+
+func (r *residentTurn) completedAtLimit() {
+	r.prepared = true
+}
+
+func (r *residentTurn) handOffLocked(t *turn, startConvGen, startDefGen uint64, inherited bool) func() {
+	if !r.prepared {
+		return nil
+	}
+	prepare := t.e.handOffLocked(t.ctx, t.id, t.s, r.state.Epoch, t.config)
+	if prepare != nil && r.candidate != nil &&
+		t.s.selectionGen == startConvGen && (!inherited || t.e.defaultSelectionGen == startDefGen) {
+		r.candidate.inherited = inherited
+		t.e.warm = r.candidate
+		t.s.warmReason = ""
+	}
+	return prepare
+}
