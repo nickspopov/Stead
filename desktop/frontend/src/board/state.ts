@@ -14,23 +14,27 @@ const seen = signal<Record<string, number>>({});
 
 export const boardTick = (profileId: string, scope: string) => ticks.value[key(profileId, scope)] ?? 0;
 
-export function bumpBoardTick(profileId: string, scope: string): void {
+export function markSeen(profileId: string, scope: string, upTo?: number): void {
   const k = key(profileId, scope);
-  ticks.value = { ...ticks.value, [k]: (ticks.value[k] ?? 0) + 1 };
-}
-
-export function markSeen(profileId: string, scope: string): void {
-  const k = key(profileId, scope);
-  if ((seen.value[k] ?? 0) !== (ticks.value[k] ?? 0)) {
-    seen.value = { ...seen.value, [k]: ticks.value[k] ?? 0 };
+  const target = upTo ?? (ticks.value[k] ?? 0);
+  if ((seen.value[k] ?? 0) < target) {
+    seen.value = { ...seen.value, [k]: target };
   }
 }
 
 /** boardUnseen is true when the board changed since it was last shown. */
 export const boardUnseen = (profileId: string, scope: string) => (ticks.value[key(profileId, scope)] ?? 0) > (seen.value[key(profileId, scope)] ?? 0);
 
-/** globalChanges counts board.changed events of global boards per profile, so the board list follows them. */
+/** globalChanges counts global board list refreshes per profile. */
 export const globalChanges = signal<Record<string, number>>({});
+
+/** boardRefresh counts quiet refreshes (resync / all-section invalidation) per profile without inventing unseen ticks. */
+export const boardRefresh = signal<Record<string, number>>({});
+
+/** boardReconnect counts stream connected events so mounted lists, frames and standalone windows recover missed events. */
+export const boardReconnect = signal(0);
+
+export const boardRefreshFor = (profileId: string) => (boardRefresh.value[profileId] ?? 0) + boardReconnect.value;
 
 /** selectedBoard is the global board shown per profile. */
 export const selectedBoard = signal<Record<string, string>>({});
@@ -38,16 +42,29 @@ export const selectedBoard = signal<Record<string, string>>({});
 /** phoneBoardOpen is true on a phone when a board is opened over the board list. */
 export const phoneBoardOpen = signal(false);
 
-/** boardEnvelope follows board.changed and board-list invalidations. */
+/** boardEnvelope follows board.changed, board invalidations, resync and reconnects. */
 export function boardEnvelope(envelope: Envelope): void {
+  if (envelope.state === "connected") {
+    boardReconnect.value += 1;
+    return;
+  }
   const event = envelope.event;
   if (!event?.profile_id) {
     return;
   }
+  if (event.kind === "resync") {
+    globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
+    boardRefresh.value = { ...boardRefresh.value, [event.profile_id]: (boardRefresh.value[event.profile_id] ?? 0) + 1 };
+    return;
+  }
   if (event.kind === "snapshot.invalidate") {
     const sections = (event.payload as { sections?: string[] } | undefined)?.sections;
-    if (sections?.includes("boards")) {
+    const all = !sections || sections.length === 0;
+    if (all || sections.includes("boards")) {
       globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
+    }
+    if (all) {
+      boardRefresh.value = { ...boardRefresh.value, [event.profile_id]: (boardRefresh.value[event.profile_id] ?? 0) + 1 };
     }
     return;
   }

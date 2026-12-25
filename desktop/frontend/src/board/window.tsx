@@ -16,7 +16,7 @@ import { applyPrefs } from "../state/prefs";
 import { EmptyState } from "../ui/EmptyState";
 import { globalScope } from "./api";
 import { BoardFrame } from "./frame";
-import { boardEnvelope, bumpBoardTick } from "./state";
+import { boardEnvelope, boardReconnect } from "./state";
 
 export type BoardWindowOpener = (profileId: string, scope: string) => void;
 
@@ -75,20 +75,16 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
   const [retry, setRetry] = useState(0);
-  const statusRef = useRef(status);
-  statusRef.current = status;
-
+  const lastReconnect = useRef(boardReconnect.peek());
+  const reconnect = boardReconnect.value;
   useEffect(() => {
-    if (target.error) return;
-    return onUpdate((envelope) => {
-      if (envelope.state !== "connected" && envelope.event?.kind !== "resync") return;
-      if (statusRef.current === "ready") {
-        bumpBoardTick(target.profile, target.scope);
-      } else {
+    if (reconnect !== lastReconnect.current) {
+      lastReconnect.current = reconnect;
+      if (status === "error" && !target.error) {
         setRetry((n) => n + 1);
       }
-    });
-  }, [target.profile, target.scope, target.error]);
+    }
+  }, [reconnect, status, target.error]);
 
   useEffect(() => {
     if (target.error) {

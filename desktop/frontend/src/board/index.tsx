@@ -19,7 +19,7 @@ import { Menu, type MenuItem } from "../ui/Popover";
 import { globalScope, listBoards, pinBoard, type BoardSummary } from "./api";
 import { BoardFrame } from "./frame";
 import { ResidentInspectionView } from "./resident";
-import { boardEnvelope, boardUnseen, globalChanges, phoneBoardOpen, selectedBoard, widenForBoard } from "./state";
+import { boardEnvelope, boardReconnect, boardUnseen, globalChanges, phoneBoardOpen, selectedBoard, widenForBoard } from "./state";
 
 export interface BoardEntry {
   scope: string;
@@ -86,6 +86,7 @@ function BoardRow({
 }) {
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLSpanElement>(null);
+  const actionLabel = `Board actions for ${entry.label}`;
   const items: MenuItem[] =
     entry.pinnable && canPin
       ? [
@@ -122,9 +123,9 @@ function BoardRow({
           {unseen && <span class="board-row-dot" aria-hidden="true" />}
           {age && <span class="board-row-age num">{age}</span>}
         </span>
-        {items.length > 0 && <IconButton icon="more" label="Board actions" dense class="board-row-more" onClick={() => setMenu(true)} />}
+        {items.length > 0 && <IconButton icon="more" label={actionLabel} dense class="board-row-more" onClick={() => setMenu(true)} />}
       </span>
-      {menu && items.length > 0 && <Menu label="Board actions" items={items} anchor={more.current} onClose={() => setMenu(false)} />}
+      {menu && items.length > 0 && <Menu label={actionLabel} items={items} anchor={more.current} onClose={() => setMenu(false)} />}
     </div>
   );
 }
@@ -264,82 +265,93 @@ function useResident(store: SectionProps["store"]): [string | undefined, () => v
   return [id, () => setCheck((n) => n + 1), found.profileId === store.profileId ? found.error ?? "" : ""];
 }
 
-export function GlobalBoardPage({ store }: SectionProps) {
+function GlobalBoardPageInner({ store }: SectionProps) {
   const profileId = store.profileId;
   const changes = globalChanges.value[profileId] ?? 0;
+  const reconnect = boardReconnect.value;
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [boards, setBoards] = useState<BoardSummary[]>([]);
-  const [loadedProfile, setLoadedProfile] = useState("");
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [reloadList, setReloadList] = useState(0);
   const [resident, recheck, residentError] = useResident(store);
   const listColRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLDivElement>(null);
   const toggleWrapRef = useRef<HTMLSpanElement>(null);
-  const prevProfileRef = useRef(profileId);
+  const mountedRef = useRef(true);
+  const prevPhoneOpen = useRef(phoneBoardOpen.value);
   const onPhone = phone.value;
   const listHidden = prefs.value.boardListHidden;
   const canPin = (info.value?.capabilities ?? []).includes("board.pin");
-  const loaded = loadedProfile === profileId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
     listBoards(profileId).then(
-      (list) => live && (setBoards(list ?? []), setLoadedProfile(profileId), setError("")),
-      (e) => live && !isStale(e) && (setLoadedProfile(profileId), setError(e?.message ?? String(e))),
+      (list) => live && (setBoards(list ?? []), setStatus("ready"), setError("")),
+      (e) => live && !isStale(e) && (setError(e?.message ?? String(e)), setStatus((prev) => (prev === "ready" ? "ready" : "error"))),
     );
     return () => {
       live = false;
     };
-  }, [profileId, changes, reloadList]);
+  }, [profileId, changes, reconnect, reloadList]);
 
-  // Reset phoneBoardOpen when switching away from a profile or unmounting, never on initial mount
-  // (so deep entries like openResidentBoard keep the target board open on a phone).
-  useEffect(() => {
-    if (prevProfileRef.current !== profileId) {
-      prevProfileRef.current = profileId;
-      phoneBoardOpen.value = false;
-    }
-  }, [profileId]);
-  useEffect(
-    () => () => {
-      phoneBoardOpen.value = false;
-    },
-    [],
-  );
+  const residentSettled = resident !== undefined || residentError !== "";
+  const ready = status === "ready" && residentSettled;
 
   const entries = useMemo(() => {
+    if (!ready) return [];
     const list: BoardEntry[] = boards.length ? boards.map(boardEntry) : [{ scope: globalScope, name: "", label: "Board", pinnable: false }];
     if (resident) list.push({ scope: residentBoardScope, name: "resident", label: "Resident", pinnable: false });
     return list;
-  }, [boards, resident]);
+  }, [ready, boards, resident]);
 
   const ordered = useMemo(() => orderBoards(entries), [entries]);
   const filtered = useMemo(() => orderBoards(filterBoards(ordered.all, query)), [ordered, query]);
 
-  const hasList = entries.length > 1;
+  const hasList = ready && entries.length > 1;
   useEffect(() => {
-    if (loaded && !hasList && phoneBoardOpen.peek()) {
+    if (ready && !hasList && phoneBoardOpen.peek()) {
       phoneBoardOpen.value = false;
     }
-  }, [loaded, hasList]);
+  }, [ready, hasList]);
 
   const chosen = selectedBoard.value[profileId];
-  // A selected Resident view waits for the presence read instead of opening (and marking seen) another board.
-  const pending = chosen === residentBoardScope && resident === undefined;
+  const pendingResident = chosen === residentBoardScope && resident === undefined;
   const chosenExists = !!chosen && ordered.all.some((t) => t.scope === chosen);
-  const scope = chosenExists ? chosen : ordered.all[0].scope;
+  const scope = chosenExists ? chosen : ordered.all[0]?.scope ?? "";
 
   const showListCol = hasList && (onPhone ? !phoneBoardOpen.value : !listHidden);
-  const showMain = !onPhone || !hasList || phoneBoardOpen.value;
+  const showMain = ready && (!onPhone || !hasList || phoneBoardOpen.value);
 
   // Fix the initial board in selectedBoard once the list has loaded so later reorders or pins
   // never jump the owner away from the board they are reading.
   useEffect(() => {
-    if (!loaded || pending || !showMain || chosenExists) return;
+    if (!ready || pendingResident || !showMain || chosenExists) return;
     if (ordered.all[0]) {
       selectedBoard.value = { ...selectedBoard.value, [profileId]: ordered.all[0].scope };
     }
-  }, [loaded, pending, showMain, chosenExists, profileId, ordered.all[0]?.scope]);
+  }, [ready, pendingResident, showMain, chosenExists, profileId, ordered.all[0]?.scope]);
+
+  // Restore focus across phone list <-> board transitions when the focused element unmounts.
+  useEffect(() => {
+    const wasOpen = prevPhoneOpen.current;
+    const isOpen = phoneBoardOpen.value;
+    prevPhoneOpen.current = isOpen;
+    if (!onPhone || !hasList || !ready || wasOpen === isOpen) return;
+    if (isOpen) {
+      mainRef.current?.focus();
+    } else if (scope) {
+      const target = listColRef.current?.querySelector<HTMLButtonElement>(`button[data-scope="${scope.replaceAll('"', '\"')}"]`);
+      target?.focus();
+    }
+  }, [onPhone, hasList, ready, phoneBoardOpen.value, scope]);
 
   const select = (next: string) => {
     selectedBoard.value = { ...selectedBoard.value, [profileId]: next };
@@ -357,12 +369,11 @@ export function GlobalBoardPage({ store }: SectionProps) {
     const next = !(entry.pinned && entry.pinned > 0);
     try {
       await pinBoard(profileId, entry.scope, next);
+      if (!mountedRef.current) return;
       announce(`${next ? "Pinned" : "Unpinned"} ${entry.label}`);
-      setReloadList((n) => n + 1);
     } catch (err) {
-      if (!isStale(err)) {
-        announce((err as { message?: string })?.message || "Could not change the pin");
-      }
+      if (!mountedRef.current || isStale(err)) return;
+      announce((err as { message?: string })?.message || "Could not change the pin");
     }
   };
 
@@ -373,13 +384,6 @@ export function GlobalBoardPage({ store }: SectionProps) {
       queueMicrotask(() => toggleWrapRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
     }
   };
-
-  // If the list hides while focus is inside it, keep focus on the list toggle button.
-  useEffect(() => {
-    if (!showListCol && listColRef.current && (listColRef.current.contains(document.activeElement) || document.activeElement === document.body)) {
-      toggleWrapRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    }
-  }, [showListCol]);
 
   const leading =
     hasList && !onPhone ? (
@@ -394,6 +398,28 @@ export function GlobalBoardPage({ store }: SectionProps) {
         />
       </span>
     ) : null;
+
+  if (status === "error") {
+    return (
+      <section class="board-page" aria-label="Board" data-list="hidden" data-open="board">
+        <div class="board-main">
+          <div class="board-note err">
+            Boards not listed: {error} <Button onClick={() => setReloadList((n) => n + 1)}>Retry</Button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (!ready) {
+    return (
+      <section class="board-page" aria-label="Board" data-list="hidden" data-open="board">
+        <div class="board-main">
+          <p class="board-note">Loading…</p>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -420,9 +446,13 @@ export function GlobalBoardPage({ store }: SectionProps) {
         </div>
       )}
       {showMain && (
-        <div class="board-main">
-          {error && <p class="board-note err">Boards not listed: {error}</p>}
-          {pending ? (
+        <div class="board-main" ref={mainRef} tabIndex={-1}>
+          {error && (
+            <p class="board-note err">
+              Boards not listed: {error} <Button onClick={() => setReloadList((n) => n + 1)}>Retry</Button>
+            </p>
+          )}
+          {pendingResident ? (
             <div class="board-host">
               {leading && <div class="board-meta t3">{leading}</div>}
               <div class="board-note">{residentError ? <>{residentError} <Button onClick={recheck}>Retry</Button></> : "Loading…"}</div>
@@ -442,6 +472,25 @@ export function GlobalBoardPage({ store }: SectionProps) {
       )}
     </section>
   );
+}
+
+export function GlobalBoardPage({ store }: SectionProps) {
+  const prevProfile = useRef(store.profileId);
+  useEffect(() => {
+    if (prevProfile.current !== store.profileId) {
+      prevProfile.current = store.profileId;
+      if (selectedBoard.peek()[store.profileId] !== residentBoardScope) {
+        phoneBoardOpen.value = false;
+      }
+    }
+  }, [store.profileId]);
+  useEffect(
+    () => () => {
+      phoneBoardOpen.value = false;
+    },
+    [],
+  );
+  return <GlobalBoardPageInner key={`${store.generation}/${store.profileId}`} store={store} />;
 }
 
 export function BoardPanelView({ conversationId }: { conversationId: string }) {
