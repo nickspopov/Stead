@@ -746,9 +746,6 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 	if json.Unmarshal(ev.Message, &message) != nil {
 		return errors.New("provider failed (claude_cli_protocol): malformed assistant event")
 	}
-	if s.steer != "" {
-		return errSteerMissed
-	}
 	// The CLI reports a refusal as an assistant event with error invalid_request.
 	if err := message.refusal(); err != nil {
 		return err
@@ -756,6 +753,9 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 	if ev.Error != "" {
 		s.failure = ev.failure(ev.Error, s.output)
 		return nil
+	}
+	if s.steer != "" {
+		return errSteerMissed
 	}
 	if s.messageID != "" && message.ID != s.messageID {
 		return errors.New("provider failed (claude_cli_protocol): claude CLI produced more than one model response")

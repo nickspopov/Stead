@@ -102,32 +102,49 @@ func TestClaudeCLIOwnerMessageLeftOut(t *testing.T) {
 }
 
 // The answer itself shows a left-out message when the CLI does not announce
-// its request.
+// its request. A refusal and a failure stay what they are: nothing is sent again.
 func TestClaudeCLIOwnerMessageLeftOutUnannounced(t *testing.T) {
 	recorded, err := os.ReadFile(filepath.Join("testdata", "claude", "parked.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, rest, _ := strings.Cut(string(recorded), `"type":"message_stop"`)
-	lines := slices.DeleteFunc(strings.SplitAfter(rest, "\n"), func(line string) bool {
+	before, _, _ := strings.Cut(rest, `"status":"requesting"`)
+	before = before[:strings.LastIndex(before, "\n")+1]
+	answer := strings.Join(slices.DeleteFunc(strings.SplitAfter(rest, "\n"), func(line string) bool {
 		return strings.Contains(line, `"status":"requesting"`) || strings.Contains(line, `"type":"message_start"`)
-	})
-	fixture := filepath.Join(t.TempDir(), "unannounced.jsonl")
-	if err = os.WriteFile(fixture, []byte(first+`"type":"message_stop"`+strings.Join(lines, "")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cli, logs := fakeClaudeCLI(t, fixture, "FAKE_CLAUDE_HOLDS_MESSAGES=1")
-	messages := []Message{{Role: "user", Text: "Use python_repl to print 6*7, then add 1."}}
-	result, err := cli.Complete(context.Background(), conversationRequest(messages))
-	if err != nil {
-		t.Fatal(err)
-	}
-	messages = append(recordStep(messages, result, kernelOutput), Message{Role: "user", Text: "Be quick.", Owner: true})
-	if _, err = cli.Complete(context.Background(), conversationRequest(messages)); err != nil {
-		t.Fatal(err)
-	}
-	if processes := perProcess(logs()); len(processes) != 2 {
-		t.Fatalf("%d processes", len(processes))
+	}), "")
+	refusal := before + `{"type":"assistant","error":"invalid_request","message":{"id":"msg_cli","model":"<synthetic>","role":"assistant","content":[],"stop_reason":"refusal"}}` + "\n"
+	limit := before + `{"type":"assistant","error":"rate_limit","api_error_status":429,"api_error":"usage_limit_reached","message":{"id":"msg_cli","model":"<synthetic>","role":"assistant","content":[]}}` + "\n" +
+		`{"type":"result","subtype":"success","is_error":true,"result":"limit"}` + "\n"
+	for name, test := range map[string]struct {
+		rest, failure string
+		processes     int
+	}{
+		"answer":  {answer, "", 2},
+		"refusal": {refusal, "provider_refusal", 1},
+		"limit":   {limit, "usage limit", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := filepath.Join(t.TempDir(), "unannounced.jsonl")
+			if err := os.WriteFile(fixture, []byte(first+`"type":"message_stop"`+test.rest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cli, logs := fakeClaudeCLI(t, fixture, "FAKE_CLAUDE_HOLDS_MESSAGES=1")
+			messages := []Message{{Role: "user", Text: "Use python_repl to print 6*7, then add 1."}}
+			result, err := cli.Complete(context.Background(), conversationRequest(messages))
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages = append(recordStep(messages, result, kernelOutput), Message{Role: "user", Text: "Be quick.", Owner: true})
+			_, err = cli.Complete(context.Background(), conversationRequest(messages))
+			if test.failure == "" && err != nil || test.failure != "" && (err == nil || !strings.Contains(err.Error(), test.failure)) {
+				t.Fatalf("err = %v", err)
+			}
+			if processes := perProcess(logs()); len(processes) != test.processes {
+				t.Fatalf("%d processes", len(processes))
+			}
+		})
 	}
 }
 

@@ -358,7 +358,7 @@ func (s *claudeSession) hook(ev claudeEvent) error {
 		s.unasked, s.note = false, ""
 		return s.reply(ev.RequestID, map[string]any{"hookSpecificOutput": output})
 	case in.Event != "PreToolUse":
-		return errors.New("provider failed (claude_cli_protocol): unexpected hook " + in.Event)
+		return errors.New("provider failed (claude_cli_protocol): unexpected hook")
 	case in.Tool == claudeToolName:
 		return s.reply(ev.RequestID, map[string]any{}) // can_use_tool follows
 	}
