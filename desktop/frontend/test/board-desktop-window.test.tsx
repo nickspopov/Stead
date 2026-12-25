@@ -323,8 +323,11 @@ describe("desktop board windows", () => {
     "edit in B in flight while A saves (B waits then reconciles)",
     "focus in B defers restart until focus leaves B",
     "disconnect of B, tick in A, reconnect of B",
+    "self-saving document at startup: one edit in A restarts B once, no save by B, A never restarts",
+    "stream of 20 states in A: B restarts once after calm, then owner edits in B and it saves",
+    "refused save preserves edit across data push and reconnect, then successful save re-enables sync",
   ])("two-frame board.state sync: %s", async (scenario) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     const tickFlush = async (n = 4) => {
       for (let i = 0; i < n; i++) {
         await act(async () => {
@@ -337,6 +340,7 @@ describe("desktop board windows", () => {
     let readResolvers: Array<() => void> = [];
     let holdReads = false;
     let holdNextSave = false;
+    let failNextSave = false;
     let releaseSave: (() => void) | null = null;
     let saveCalls = 0;
     const listeners = new Set<(env: unknown) => void>();
@@ -379,6 +383,10 @@ describe("desktop board windows", () => {
           }),
           SetBoardState: vi.fn().mockImplementation((_p: string, _s: string, _r: number, st: Record<string, unknown>) => {
             saveCalls++;
+            if (failNextSave) {
+              failNextSave = false;
+              return Promise.reject(JSON.stringify({ code: "unavailable", message: "offline", retryable: true }));
+            }
             const finish = () => {
               storedState = structuredClone(st);
               emitEvent({ generation: gen, profile_id: "default", event: { kind: "board.state", profile_id: "default", payload: { scope: "global:ops" } } });
@@ -439,16 +447,25 @@ describe("desktop board windows", () => {
         window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { a: true } }, source: frameEl("A").contentWindow }));
         vi.advanceTimersByTime(500);
         await tickFlush(6);
-        // B restarted with a:true and did NOT send a bounce save.
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
+        // B restarted with a:true after calm and did NOT send a bounce save.
         expect(frameEl("B")).not.toBe(initialB);
         const docsB2 = ready(frameEl("B"));
         expect(docsB2[0]).toContain('"a":true');
         expect(saveCalls).toBe(1);
-        // Later tick in B preserves a:true and adds b:true.
-        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { a: true, b: true } }, source: frameEl("B").contentWindow }));
-        vi.advanceTimersByTime(500);
-        await tickFlush(4);
-        expect(storedState).toEqual({ a: true, b: true });
+        // Owner works in follower B (editing() true) -> B saves {a: true, b: true}.
+        const activeEl = vi.spyOn(document, "activeElement", "get").mockReturnValue(frameEl("B"));
+        const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        try {
+          window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { a: true, b: true } }, source: frameEl("B").contentWindow }));
+          vi.advanceTimersByTime(500);
+          await tickFlush(4);
+          expect(storedState).toEqual({ a: true, b: true });
+        } finally {
+          activeEl.mockRestore();
+          hasFocus.mockRestore();
+        }
       } else if (scenario === "own save makes no restart (iframe identical)") {
         window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { a: true } }, source: frameEl("A").contentWindow }));
         vi.advanceTimersByTime(500);
@@ -465,10 +482,13 @@ describe("desktop board windows", () => {
         window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { a: 2 } }, source: frameEl("A").contentWindow }));
         vi.advanceTimersByTime(500);
         await tickFlush(6);
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
         const afterSecondA = frameEl("A");
         const afterSecondB = frameEl("B");
         // Now resolve the stale first reads -> must be ignored (no restart!).
         oldResolvers.forEach((fn) => fn());
+        vi.advanceTimersByTime(2600);
         await tickFlush(4);
         expect(frameEl("A")).toBe(afterSecondA);
         expect(frameEl("B")).toBe(afterSecondB);
@@ -517,9 +537,85 @@ describe("desktop board windows", () => {
         storedState = { a: true };
         emitEvent({ generation: gen, state: "connected" });
         await tickFlush(6);
+        vi.advanceTimersByTime(600);
+        await tickFlush(6);
         expect(frameEl("B")).not.toBe(initialB);
         const docsB2 = ready(frameEl("B"));
         expect(docsB2[0]).toContain('"a":true');
+      } else if (scenario === "self-saving document at startup: one edit in A restarts B once, no save by B, A never restarts") {
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { boot: 1 } }, source: frameEl("A").contentWindow }));
+        vi.advanceTimersByTime(500);
+        await tickFlush(6);
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
+        const restartedB = frameEl("B");
+        expect(restartedB).not.toBe(initialB);
+        ready(restartedB);
+        // Self-saving document writes a new value at startup while unfocused (follower ignores it).
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { boot: 2 } }, source: restartedB.contentWindow }));
+        vi.advanceTimersByTime(3000);
+        await tickFlush(6);
+        expect(saveCalls).toBe(1);
+        expect(frameEl("B")).toBe(restartedB);
+        expect(frameEl("A")).toBe(initialA);
+      } else if (scenario === "stream of 20 states in A: B restarts once after calm, then owner edits in B and it saves") {
+        let bRestarts = 0;
+        let lastB = initialB;
+        for (let i = 1; i <= 20; i++) {
+          window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { step: i } }, source: frameEl("A").contentWindow }));
+          vi.advanceTimersByTime(500);
+          await tickFlush(3);
+          if (frameEl("B") !== lastB) {
+            bRestarts++;
+            lastB = frameEl("B");
+          }
+        }
+        // During the continuous stream, B did not restart yet.
+        expect(bRestarts).toBe(0);
+        // After 2 s of calm, B restarts exactly once with step: 20.
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
+        expect(frameEl("B")).not.toBe(initialB);
+        const docsB2 = ready(frameEl("B"));
+        expect(docsB2[0]).toContain('"step":20');
+        // Owner then works in B -> B exits follower mode and saves.
+        const activeEl = vi.spyOn(document, "activeElement", "get").mockReturnValue(frameEl("B"));
+        const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        try {
+          window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { step: 20, owner: true } }, source: frameEl("B").contentWindow }));
+          vi.advanceTimersByTime(500);
+          await tickFlush(4);
+          expect(storedState).toEqual({ step: 20, owner: true });
+        } finally {
+          activeEl.mockRestore();
+          hasFocus.mockRestore();
+        }
+      } else if (scenario === "refused save preserves edit across data push and reconnect, then successful save re-enables sync") {
+        // Save from B is refused (offline).
+        failNextSave = true;
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { draft: 1 } }, source: frameEl("B").contentWindow }));
+        vi.advanceTimersByTime(500);
+        await tickFlush(6);
+        // Data push (board.changed at same revision) and reconnect must NOT revert B's unsaved iframe.
+        emitEvent({ generation: gen, profile_id: "default", event: { kind: "board.changed", profile_id: "default", payload: { scope: "global:ops" } } });
+        emitEvent({ generation: gen, state: "connected" });
+        await tickFlush(6);
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
+        expect(frameEl("B")).toBe(initialB);
+        // A later save from B succeeds -> clears unsaved flag.
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { draft: 2 } }, source: frameEl("B").contentWindow }));
+        vi.advanceTimersByTime(500);
+        await tickFlush(6);
+        // Now an edit from A restarts B after calm.
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { draft: 2, fromA: true } }, source: frameEl("A").contentWindow }));
+        vi.advanceTimersByTime(500);
+        await tickFlush(6);
+        vi.advanceTimersByTime(2600);
+        await tickFlush(6);
+        expect(frameEl("B")).not.toBe(initialB);
+        const docsB2 = ready(frameEl("B"));
+        expect(docsB2[0]).toContain('"fromA":true');
       }
     } finally {
       unsubBoard();

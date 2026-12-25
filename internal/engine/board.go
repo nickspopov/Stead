@@ -334,14 +334,11 @@ func (e *Engine) SetBoardState(ctx context.Context, key string, revision int64, 
 	if err != nil {
 		return err
 	}
-	stateKey := boardKey(key) + "/state"
-	if prevRaw, gerr := e.Store.GetState(ctx, stateKey); gerr == nil && len(prevRaw) > 0 {
-		var prevObj map[string]any
-		if json.Unmarshal(prevRaw, &prevObj) == nil && reflect.DeepEqual(prevObj, object) {
-			return nil
-		}
+	var prevObj map[string]any
+	if len(board.State) > 0 && json.Unmarshal(board.State, &prevObj) == nil && reflect.DeepEqual(prevObj, object) {
+		return nil
 	}
-	if err := e.Store.PutState(ctx, stateKey, state); err != nil {
+	if err := e.Store.PutState(ctx, boardKey(key)+"/state", state); err != nil {
 		return err
 	}
 	conversation := key

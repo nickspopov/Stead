@@ -21,6 +21,8 @@ import { canOpenBoardWindow, openBoardWindow } from "./window";
 
 /** State saves from one board are coalesced to one per interval (trailing). */
 export const stateSaveMs = 500;
+/** Another copy's state restarts this frame only after no board.state arrived for this long. */
+export const stateCalmMs = 2000;
 
 /** How often a held back state of another copy of the board looks whether the owner has left this one. */
 export const focusPollMs = 500;
@@ -154,6 +156,14 @@ export function BoardFrame({
   const readSeq = useRef(0);
   const saveBusy = useRef({ timer: false, inFlight: 0, recheck: false });
   const deferredState = useRef<Board | null>(null);
+  const follower = useRef(false);
+  const unsaved = useRef(false);
+  const lastStateAt = useRef(0);
+  const seenStateTick = useRef(stateTick);
+  if (stateTick !== seenStateTick.current) {
+    seenStateTick.current = stateTick;
+    lastStateAt.current = Date.now();
+  }
   /** The newest data of the shown revision. */
   const latest = useRef<{ revision: number; version: string; data: unknown }>({ revision: 0, version: "", data: undefined });
   const feed = useRef<DataFeed | null>(null);
@@ -176,19 +186,17 @@ export function BoardFrame({
           if (remoteState !== docState.current) {
             if (saveBusy.current.timer || saveBusy.current.inFlight > 0) {
               saveBusy.current.recheck = true;
-            } else if (editing()) {
-              // Do not restart while the owner is typing in the frame; an edit made before focus leaves may still overwrite the other copy.
+            } else if (!unsaved.current) {
+              // One place (applyDeferred) decides when to restart (not editing, not unsaved, calm); an edit before restart may still win.
               deferredState.current = b;
-            } else {
-              deferredState.current = null;
-              setLoaded({ id: boardIdentity, board: b });
-              setError("");
-              setMount((m) => m + 1);
-              return;
             }
           } else {
             deferredState.current = null;
           }
+        } else if (prev?.revision !== b.revision) {
+          follower.current = false;
+          unsaved.current = false;
+          deferredState.current = null;
         }
         setLoaded({ id: boardIdentity, board: b });
         setError("");
@@ -342,10 +350,20 @@ export function BoardFrame({
       saveBusy.current.inFlight += 1;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
       saveBoardState(profileId, scope, revision, toSave)
-        .catch((err) => err?.code !== "conflict" && announce(`Board state not saved: ${err?.message ?? err}`))
+        .then(
+          () => {
+            unsaved.current = false;
+          },
+          (err) => {
+            if (err?.code !== "conflict") {
+              unsaved.current = true;
+              announce(`Board state not saved: ${err?.message ?? err}`);
+            }
+          },
+        )
         .finally(() => {
           saveBusy.current.inFlight = Math.max(0, saveBusy.current.inFlight - 1);
-          if (saveBusy.current.recheck && !saveBusy.current.timer && saveBusy.current.inFlight === 0) {
+          if (saveBusy.current.recheck && !saveBusy.current.timer && saveBusy.current.inFlight === 0 && !unsaved.current) {
             saveBusy.current.recheck = false;
             setStateRecheck((n) => n + 1);
           }
@@ -381,6 +399,10 @@ export function BoardFrame({
         setPendingLink("");
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
+        if (follower.current) {
+          if (!editing()) return;
+          follower.current = false;
+        }
         pending = e.data.state;
         docState.current = canonicalState(e.data.state);
         saveBusy.current.timer = true;
@@ -434,14 +456,16 @@ export function BoardFrame({
     };
     const applyDeferred = () => {
       const b = deferredState.current;
-      if (!b || editing()) return;
+      if (!b || editing() || unsaved.current) return;
       if (saveBusy.current.timer || saveBusy.current.inFlight > 0) {
         deferredState.current = null;
         saveBusy.current.recheck = true;
         return;
       }
+      if (Date.now() - lastStateAt.current < stateCalmMs) return;
       deferredState.current = null;
       if (b.revision === current.current?.revision && canonicalState(b.state) !== docState.current) {
+        follower.current = true;
         setLoaded({ id: boardIdentity, board: b });
         setMount((m) => m + 1);
       }
