@@ -401,8 +401,8 @@ func TestLoginNextRedirectForBoardWindow(t *testing.T) {
 	if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != target {
 		t.Fatalf("post login redirect: %d %q", r.StatusCode, r.Header.Get("Location"))
 	}
-	// Open redirect attempts fall back to "/".
-	for _, bad := range []string{"//evil.example/x", "https://evil.example/", "/\\evil"} {
+	// Open redirect attempts and non-page destinations fall back to "/".
+	for _, bad := range []string{"//evil.example/x", "https://evil.example/", "/\\evil", "/login", "/logout", "/v1/info", "/%2f", "/?board=global#frag"} {
 		form := url.Values{"token": {token}, "next": {bad}}.Encode()
 		r := do(t, "POST", server.URL+"/login", map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": server.URL}, strings.NewReader(form))
 		if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/" {

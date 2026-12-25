@@ -6,7 +6,7 @@ import "../ui/base.css";
 import "../ui/shell.css";
 import "../ui/board.css";
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { adopt, onUpdate } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import { NoticeBar } from "../shell/notice";
@@ -15,7 +15,7 @@ import { applyPrefs } from "../state/prefs";
 import { EmptyState } from "../ui/EmptyState";
 import { globalScope } from "./api";
 import { BoardFrame } from "./frame";
-import { boardEnvelope } from "./state";
+import { boardEnvelope, boardReconnect } from "./state";
 
 export type BoardWindowOpener = (profileId: string, scope: string) => void;
 
@@ -73,6 +73,17 @@ export function parseBoardWindow(search: string): BoardWindowTarget | null {
 export function BoardWindow({ target }: { target: BoardWindowTarget }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
+  const [retry, setRetry] = useState(0);
+  const lastReconnect = useRef(boardReconnect.peek());
+  const reconnect = boardReconnect.value;
+  useEffect(() => {
+    if (reconnect !== lastReconnect.current) {
+      lastReconnect.current = reconnect;
+      if (status === "error" && !target.error) {
+        setRetry((n) => n + 1);
+      }
+    }
+  }, [reconnect, status, target.error]);
 
   useEffect(() => {
     if (target.error) {
@@ -111,7 +122,7 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
     return () => {
       live = false;
     };
-  }, [target.profile, target.scope, target.error]);
+  }, [target.profile, target.scope, target.error, retry]);
 
   return (
     <main class="board-window" aria-label="Board">

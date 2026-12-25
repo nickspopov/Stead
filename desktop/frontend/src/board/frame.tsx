@@ -16,7 +16,7 @@ import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
 import { fileBridge, mediaOps } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
-import { activationGuard, boardTick, markSeen } from "./state";
+import { activationGuard, boardRefreshFor, boardTick, markSeen } from "./state";
 import { canOpenBoardWindow, openBoardWindow } from "./window";
 
 /** State saves from one board are coalesced to one per interval (trailing). */
@@ -97,7 +97,10 @@ export function BoardFrame({
   standalone?: boolean;
 }) {
   const tick = boardTick(profileId, scope);
+  const refresh = boardRefreshFor(profileId);
   const [board, setBoard] = useState<Board | null>(null);
+  const boardIdentity = `${profileId}\n${scope}`;
+  const [displayed, setDisplayed] = useState<{ id: string; tick: number }>({ id: "", tick: -1 });
   const [error, setError] = useState("");
   const [dataError, setDataError] = useState("");
   const [sources, setSources] = useState<Record<string, BoardSource>>({});
@@ -118,18 +121,29 @@ export function BoardFrame({
 
   useEffect(() => {
     let live = true;
+    const readTick = tick;
     readBoard(profileId, scope).then(
-      (b) => live && (setBoard(b), setError("")),
+      (b) => live && (setBoard(b), setError(""), setDisplayed({ id: boardIdentity, tick: readTick })),
       (e) => live && !isStale(e) && setError(e?.message ?? String(e)),
     );
-    markSeen(profileId, scope);
     return () => {
       live = false;
     };
-  }, [profileId, scope, tick, reload]);
+  }, [profileId, scope, tick, refresh, reload]);
 
   const revision = board?.revision ?? 0;
   const shown = !!revision && !!(board?.html || board?.template);
+  useEffect(() => {
+    if (displayed.id !== boardIdentity || displayed.tick < 0) return;
+    const ack = () => {
+      if (visible() && (!shown || frame.current)) {
+        markSeen(profileId, scope, displayed.tick);
+      }
+    };
+    ack();
+    document.addEventListener("visibilitychange", ack);
+    return () => document.removeEventListener("visibilitychange", ack);
+  }, [profileId, scope, boardIdentity, displayed, shown]);
   useEffect(() => {
     if (!shown) {
       return;

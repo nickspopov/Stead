@@ -267,20 +267,17 @@ type loginView struct {
 	Next    string
 }
 
-// safeNext admits only a relative path on this origin so login never redirects
-// to another host.
+// safeNext admits only "/" with a query string (no other path or fragment),
+// because "/" is the only HTML page the gateway serves.
 func safeNext(raw string) string {
-	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n") {
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.ContainsAny(raw, "\\\r\n#") {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "" || u.Host != "" {
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Path != "/" || u.RawPath != "" || u.RawQuery == "" {
 		return ""
 	}
-	if raw == "/" {
-		return ""
-	}
-	return raw
+	return "/?" + u.RawQuery
 }
 
 func loginRedirect(errCode, next string) string {
