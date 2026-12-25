@@ -5,8 +5,6 @@ import (
 	"errors"
 	"slices"
 	"time"
-
-	"github.com/nickspopov/stead/internal/store"
 )
 
 // ErrStaleRun rejects a stop whose expected run is no longer the active run.
@@ -14,22 +12,6 @@ var ErrStaleRun = errors.New("engine: expected run is not the active run")
 
 // ErrStopping refuses a blocking run admission while StopConversation runs.
 var ErrStopping = errors.New("engine: conversation stop in progress; retry")
-
-// refuseResidentOff fails only for an Off Resident: an explicit stop stays
-// allowed while Stopping, since it is how a Stopping turn may end.
-func (e *Engine) refuseResidentOff(ctx context.Context, id string) error {
-	state, err := e.Store.Resident(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if state.Mode == store.ResidentOff {
-		return ErrResidentOff
-	}
-	return nil
-}
 
 // StopConversation is Cancel fenced by an optional expected run (stopFenced).
 func (e *Engine) StopConversation(ctx context.Context, id, expectedRun string) (runID string, active bool, err error) {

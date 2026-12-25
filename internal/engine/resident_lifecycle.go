@@ -17,41 +17,6 @@ var ErrResidentRoutingBackup = errors.New("resident stop: Slack routing backup f
 
 var errBeforeResidentOn = fmt.Errorf("job occurrence scheduled before the resident turned on: %w", tasks.ErrFenced)
 
-func (e *Engine) ResidentEpoch(ctx context.Context, id string) (int64, error) {
-	return e.ResidentEpochAt(ctx, id, 0)
-}
-
-// ResidentEpochAt is tasks.Config.ResidentEpoch. It may run inside a task
-// transaction; never call back into tasks.
-func (e *Engine) ResidentEpochAt(ctx context.Context, id string, scheduledNS int64) (int64, error) {
-	state, err := e.Store.Resident(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if state.Mode != store.ResidentOn {
-		return 0, ErrResidentOff
-	}
-	if scheduledNS != 0 && scheduledNS < state.OnSinceNS {
-		return 0, errBeforeResidentOn
-	}
-	return state.Epoch, nil
-}
-
-// RequireResidentEpoch is ErrResidentOff unless Resident id is On at epoch.
-func (e *Engine) RequireResidentEpoch(ctx context.Context, id string, epoch int64) error {
-	state, err := e.Store.Resident(ctx, id)
-	if err != nil {
-		return err
-	}
-	if state.Mode != store.ResidentOn || state.Epoch != epoch {
-		return ErrResidentOff
-	}
-	return nil
-}
-
 // AdmitHostStop keeps the host's stop marker, cancellation and receipt on
 // the same side of the Off transition. A stop never waits for the run gate.
 func (e *Engine) AdmitHostStop(ctx context.Context, id string) (func(), error) {

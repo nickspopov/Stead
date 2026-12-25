@@ -18,33 +18,6 @@ func isResidentPreparation(ctx context.Context) bool {
 	return ctx.Value(residentPreparationKey{}) != nil
 }
 
-// preemptPreparation cancels background preparation holding the gate of s.
-func (e *Engine) preemptPreparation(s *session) {
-	e.mu.Lock()
-	if s.prep {
-		s.cancel()
-	}
-	e.mu.Unlock()
-}
-
-// awaitGate takes the gate of s for foreground work. While it waits, a
-// finishing run releases the gate instead of handing it to preparation.
-func (e *Engine) awaitGate(ctx context.Context, s *session) error {
-	e.mu.Lock()
-	if s.prep {
-		s.cancel()
-	}
-	s.waiting++
-	e.mu.Unlock()
-	defer func() { e.mu.Lock(); s.waiting--; e.mu.Unlock() }()
-	select {
-	case s.gate <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // handOffLocked passes the gate of s from a completed Resident run to
 // background preparation unless the run was cancelled (Stop), the engine is
 // closing, a stop is in progress or a caller waits for the gate. It requires
