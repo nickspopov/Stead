@@ -570,22 +570,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			system += "\n\n" + snapshot.Text
 		}
 		pin := &memoryPin{view: memory.Pinned(memoryRevision)}
-		messages := make([]provider.Message, len(history))
-		for i, m := range history {
-			native, projectionErr := projectProviderData(m.ProviderData, config.Provider, config.Model)
-			if projectionErr != nil {
-				return "", started, projectionErr
-			}
-			projected, mediaErr := projectHistoryMedia(config, m)
-			if mediaErr != nil {
-				return "", started, mediaErr
-			}
-			text, images, audio := projected.Text, projected.Images, projected.Audio
-			if m.Role == "user" {
-				text += contextmanager.OwnerNotes(m)
-			}
-			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio,
-				Owner: m.Role == "user" && contextmanager.FromOwner(m.Source)}
+		var messages []provider.Message
+		if messages, err = t.projectHistory(history); err != nil {
+			return "", started, err
 		}
 		goal, promptGoal, goalErr := e.goalPrompt(ctx, id)
 		seenGoal := &goalSeen{promptGoal}
