@@ -502,6 +502,26 @@ func ContextOverflow(err error) bool {
 // About eight minutes in all: provider and network outages of several minutes were seen.
 var transientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second}
 
+// retryTransient repeats attempt after each of transientRetryDelays while it
+// fails. Only explicit transient failures are retryable. A first-output timeout
+// is not evidence that the upstream request was rejected.
+func retryTransient(ctx context.Context, attempt func() error) error {
+	err := attempt()
+	for _, delay := range transientRetryDelays {
+		var failure *bridgeFailure
+		if !errors.As(err, &failure) || !failure.transient() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		err = attempt()
+	}
+	return err
+}
+
 func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 	if req.Purpose != "" && (req.Purpose != "summary" || !req.ToolsDisabled) {
 		return Result{}, errors.New("purpose must be summary with tools disabled, or omitted")
@@ -513,21 +533,11 @@ func (b *Bridge) Complete(ctx context.Context, req Request) (Result, error) {
 	if b.DumpDir != "" && req.Purpose == "" {
 		req.DumpFile = RequestDumpPath(b.DumpDir, req.Conversation)
 	}
-	raw, err := b.request(ctx, "complete", &req)
-	// Only explicit transient failures are retryable. A first-output timeout
-	// is not evidence that the upstream request was rejected.
-	for _, delay := range transientRetryDelays {
-		var failure *bridgeFailure
-		if !errors.As(err, &failure) || !failure.transient() {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return Result{}, ctx.Err()
-		case <-time.After(delay):
-		}
+	var raw json.RawMessage
+	err := retryTransient(ctx, func() (err error) {
 		raw, err = b.request(ctx, "complete", &req)
-	}
+		return err
+	})
 	if err != nil {
 		return Result{}, err
 	}

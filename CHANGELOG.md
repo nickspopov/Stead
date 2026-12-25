@@ -5,9 +5,17 @@
 ### Changes by default
 
 - An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`, and so is an empty `--name` in `ask`, `events` and `deliver`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
+- An error of the claude CLI is now shown as a fixed text with its status and class; the CLI's own sentence is dropped.
+
+### Added
+
+- `claude-cli/fable`: Claude Fable through the claude CLI. The activity of a run names the real model behind an alias of the CLI, such as `claude-cli/opus→claude-opus-5-6`.
 
 ### Fixed
 
+- A conversation on `claude-cli` that fills the model's window is compacted once and goes on in the same step, like on the other providers. Until now the run failed.
+- A short overload (429, 5xx) or a lost connection on `claude-cli` is repeated with the same waits as on the other providers, about eight minutes in all, if the model had not begun to answer. The CLI's process and its prompt cache stay. Until now the run failed at the first one.
+- The usage limit of your Claude plan on `claude-cli` is shown as a limit, not as a general error, and is not retried. The error in the local diagnostics has the reset time.
 - On a phone, Back closes the text viewer, the stop sheet and the sheet for queued input instead of leaving the conversation behind them.
 
 ## v0.2.38-alpha

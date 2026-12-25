@@ -44,6 +44,7 @@ var claudeCLIModels = []Model{
 	{Provider: ClaudeCLIProvider, ID: "opus", Name: "Claude Opus (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
 	{Provider: ClaudeCLIProvider, ID: "sonnet", Name: "Claude Sonnet (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
 	{Provider: ClaudeCLIProvider, ID: "haiku", Name: "Claude Haiku (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
+	{Provider: ClaudeCLIProvider, ID: "fable", Name: "Claude Fable (claude CLI alias)", ContextWindow: 200000, Input: []string{"text", "image"}, Reasoning: true},
 }
 
 // The CLI's --effort choices, lowest first. Unsupported Stead levels fail instead of being clamped.
@@ -448,6 +449,7 @@ type claudeEvent struct {
 	Response  json.RawMessage `json:"response"`
 	// ParentToolUseID marks events of a subagent the CLI runs itself.
 	ParentToolUseID string `json:"parent_tool_use_id"`
+	claudeAPIError
 	// result fields
 	claudeStop
 	IsError    bool `json:"is_error"`
@@ -455,10 +457,74 @@ type claudeEvent struct {
 	ModelUsage map[string]struct {
 		ContextWindow int `json:"contextWindow"`
 	} `json:"modelUsage"`
-	RateLimit *struct {
-		Status        string `json:"status"`
-		RateLimitType string `json:"rateLimitType"`
-	} `json:"rate_limit_info"`
+}
+
+// claudeAPIError is what an assistant event with an error says about the
+// failed model request, beside the CLI's own sentence.
+type claudeAPIError struct {
+	APIStatus int             `json:"api_error_status"`
+	APIType   string          `json:"api_error_type"` // the API's class, such as overloaded_error
+	APIError  string          `json:"api_error"`      // the CLI's class
+	APIParams json.RawMessage `json:"api_error_params"`
+}
+
+var failureName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+// failure is the error of a failed model request in the bridge's form, so that
+// its retry, limit, sign-in and overflow rules hold here too. It has names and
+// numbers only: the CLI's sentences are upstream text. kind is the event's
+// error. After output of the model nothing is sent again.
+func (e claudeAPIError) failure(kind string, output bool) error {
+	var params struct {
+		ConnectionCode string `json:"connection_code"`
+		RateLimit      struct {
+			Type     string `json:"rateLimitType"`
+			ResetsAt int64  `json:"resetsAt"`
+		} `json:"rate_limit_info"`
+	}
+	_ = json.Unmarshal(e.APIParams, &params)
+	var details []string
+	name := func(names ...string) {
+		for _, name := range names {
+			if failureName.MatchString(name) {
+				details = append(details, name)
+			}
+		}
+	}
+	code := "provider_failed"
+	if e.APIError == "usage_limit_reached" {
+		// Without its status 429, which stands for a passing limit.
+		details = append(details, "usage limit")
+		name(params.RateLimit.Type)
+		if at := params.RateLimit.ResetsAt; at > 0 {
+			details = append(details, "resets "+time.Unix(at, 0).UTC().Format(time.RFC3339))
+		}
+	} else {
+		if e.APIStatus > 0 {
+			details = append(details, fmt.Sprintf("HTTP %d", e.APIStatus))
+		}
+		name(e.APIType)
+		switch {
+		case output:
+			code = "claude_cli_failed"
+			name(e.APIError)
+		case e.APIError == "prompt_too_long" || e.APIError == "request_too_large":
+			name("context_overflow")
+		case e.APIError == "connection_failed":
+			details = append(details, "Connection error")
+			name(params.ConnectionCode)
+		default:
+			name(e.APIError)
+		}
+		if len(details) == 0 {
+			name(kind)
+		}
+	}
+	message := "The claude CLI's model request failed"
+	if len(details) > 0 {
+		message += " (" + strings.Join(details, ", ") + ")"
+	}
+	return &bridgeFailure{code: code, message: message}
 }
 
 // claudeHeld is a can_use_tool request left unanswered while Stead runs the call.
@@ -482,7 +548,7 @@ type claudeSession struct {
 	stopReason    string
 	usage         *claudeUsage
 	failure       error
-	rateLimit     string
+	output        bool // the model has begun to answer
 	window        int
 	offered       []string // tools the CLI has
 	native        *NativeTools
@@ -530,12 +596,6 @@ func (s *claudeSession) next() (claudeEvent, error) {
 			return claudeEvent{}, errors.New("provider failed (claude_cli_protocol): claude CLI returned malformed stream-json")
 		}
 		return ev, s.initialized(ev)
-	}
-}
-
-func (s *claudeSession) fail(code, message string) {
-	if s.failure == nil {
-		s.failure = fmt.Errorf("provider failed (%s): %s", code, message)
 	}
 }
 
@@ -674,16 +734,7 @@ func (s *claudeSession) assistant(ev claudeEvent) error {
 		return err
 	}
 	if ev.Error != "" {
-		var text []string
-		for _, raw := range message.Content {
-			var block struct {
-				Text string `json:"text"`
-			}
-			if json.Unmarshal(raw, &block) == nil && block.Text != "" {
-				text = append(text, block.Text)
-			}
-		}
-		s.fail(ev.Error, strings.Join(text, " "))
+		s.failure = ev.failure(ev.Error, s.output)
 		return nil
 	}
 	if s.messageID != "" && message.ID != s.messageID {
@@ -780,6 +831,7 @@ func (s *claudeSession) await() (claudeEvent, error) {
 			}
 			switch stream.Type {
 			case "message_start":
+				s.output = true
 				err = s.requesting()
 			case "message_delta":
 				if err := stream.Delta.refusal(); err != nil {
@@ -804,10 +856,6 @@ func (s *claudeSession) await() (claudeEvent, error) {
 				err = s.native.hasTools(s.offered)
 			} else if ev.Subtype == "status" && ev.Status == "requesting" {
 				err = s.requesting()
-			}
-		case "rate_limit_event":
-			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
-				s.rateLimit = ev.RateLimit.RateLimitType + " " + ev.RateLimit.Status
 			}
 		case "result":
 			return ev, ev.refusal()
@@ -858,9 +906,6 @@ func (s *claudeSession) finish(model string) (Result, error) {
 		return Result{}, err
 	}
 	if s.failure != nil {
-		if s.rateLimit != "" {
-			return Result{}, fmt.Errorf("%w (rate limit: %s)", s.failure, s.rateLimit)
-		}
 		return Result{}, s.failure
 	}
 	if s.messageID == "" {
@@ -894,7 +939,7 @@ func (s *claudeSession) finish(model string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Text: blocksText(s.blocks), ToolCalls: s.calls, ProviderData: data}
+	result := Result{Text: blocksText(s.blocks), ToolCalls: s.calls, ProviderData: data, ServedModel: s.nativeModel}
 	if result.ToolCalls == nil {
 		result.ToolCalls = []ToolCall{}
 	}
@@ -1336,7 +1381,18 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 	}
 	var result Result
 	if err == nil {
-		result, err = s.finish(req.Model)
+		err = retryTransient(ctx, func() (err error) {
+			if s.failure != nil {
+				// A user message without content makes the CLI send the failed
+				// request again, unchanged and from the same cache.
+				s.failure = nil
+				if err = s.send(claudeFrame{Type: "user", Message: claudeMessage{Role: "user", Content: []any{}}}); err != nil {
+					return err
+				}
+			}
+			result, err = s.finish(req.Model)
+			return err
+		})
 	}
 	if !stopped() && err == nil {
 		err = ctx.Err()

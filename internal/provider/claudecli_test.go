@@ -288,6 +288,9 @@ func TestClaudeCLITextReplaysHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if result.ServedModel != "claude-haiku-5-5" {
+		t.Fatalf("served model = %q", result.ServedModel)
+	}
 	if len(result.ToolCalls) != 0 || !strings.Contains(result.Text, "42") || result.Usage == nil || result.Usage.CacheRead != 1183 || result.Usage.Output != 157 {
 		t.Fatalf("result = %+v usage=%+v", result, result.Usage)
 	}
@@ -344,11 +347,17 @@ func TestClaudeCLIEffortFlag(t *testing.T) {
 	}
 }
 
-func TestClaudeCLIErrorWithRateLimit(t *testing.T) {
-	cli, _ := fakeClaudeCLI(t, "error")
+// The plan's limit is a limit failure with its reset time, is not retried and
+// has no text of the CLI.
+func TestClaudeCLIPlanLimit(t *testing.T) {
+	shortenRetries(t)
+	cli, logs := fakeClaudeCLI(t, "error")
 	_, err := cli.Complete(context.Background(), claudeRequest())
-	if err == nil || !strings.Contains(err.Error(), "(rate_limit)") || !strings.Contains(err.Error(), "session limit") || !strings.Contains(err.Error(), "five_hour rejected") {
+	if !LimitFailure(err) || FailureClass(err) != "provider_failed: usage limit, five_hour, resets 2026-11-29T07:00:00Z" || strings.Contains(err.Error(), "hit your") {
 		t.Fatalf("err = %v", err)
+	}
+	if n := modelRequests(logs()); n != 1 {
+		t.Fatalf("asked %d times", n)
 	}
 }
 
@@ -378,7 +387,7 @@ func TestClaudeCLIRefusal(t *testing.T) {
 		"result only":        {start + `{"type":"result","stop_reason":"refusal"}` + "\n", "provider_refusal: refusal"},
 		"after a tool call":  {called + delta(`null`) + result, "provider_refusal: refusal"},
 		"unknown category":   {called + errorEvent("refusal", `{"type":"refusal","category":"private explanation"}`) + result, "provider_refusal: refusal"},
-		"refusal only named": {start + errorEvent("stop_sequence", "null") + result, "invalid_request"},
+		"refusal only named": {start + errorEvent("stop_sequence", "null") + result, "provider_failed: invalid_request"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := filepath.Join(t.TempDir(), "refusal.jsonl")
@@ -525,7 +534,7 @@ func TestClaudeCLIStatusAndValidation(t *testing.T) {
 	if err != nil || status != (ClaudeCLIStatus{Version: "2.1.332", Tested: true, LoggedIn: true, AuthMethod: "claude.ai", SubscriptionType: "max"}) {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
-	if err = cli.ValidateAuthorization(context.Background(), ClaudeCLIProvider, "sonnet", "max"); err != nil {
+	if err = cli.ValidateAuthorization(context.Background(), ClaudeCLIProvider, "fable", "max"); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range [][2]string{{"gpt-5", ""}, {"sonnet", "minimal"}} {
