@@ -38,6 +38,13 @@ export interface HomeState {
   generation: number;
   connection?: "connected" | "reconnecting";
   error?: string;
+  /** Desktop host supports opening a board in a separate native window (macOS). */
+  board_windows?: boolean;
+}
+
+export interface BoardWindowPrefs {
+  appearance: "system" | "light" | "dark";
+  textSize: number;
 }
 
 /** A root or home the launcher found on this machine (desktop/app.go KnownHomes). */

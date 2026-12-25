@@ -29,26 +29,28 @@ type App struct {
 
 	emit func(Update) // sends one envelope to the page
 
-	notices    notifications
-	mu         sync.Mutex
-	home       string // the attached root or single home
-	root       bool   // home is a host root (host.json): one socket for every profile
-	profile    string // profile to select first: set when a profile directory under a root was chosen
-	generation uint64 // bumped on every attach; scopes updates and responses
-	client     *localclient.Client
-	cancel     context.CancelFunc // stops the current event subscription
-	state      string             // last connection state of the subscription
+	notices      notifications
+	boardWindows *boardWindowManager
+	mu           sync.Mutex
+	home         string // the attached root or single home
+	root         bool   // home is a host root (host.json): one socket for every profile
+	profile      string // profile to select first: set when a profile directory under a root was chosen
+	generation   uint64 // bumped on every attach; scopes updates and responses
+	client       *localclient.Client
+	cancel       context.CancelFunc // stops the current event subscription
+	state        string             // last connection state of the subscription
 }
 
 // HomeState tells the page which home the window is attached to and which
 // connection generation is current.
 type HomeState struct {
-	Home       string `json:"home"`
-	Root       bool   `json:"root,omitempty"`
-	Profile    string `json:"profile,omitempty"`
-	Generation uint64 `json:"generation"`
-	Connection string `json:"connection,omitempty"` // connected|reconnecting; empty before the first answer
-	Error      string `json:"error,omitempty"`
+	Home         string `json:"home"`
+	Root         bool   `json:"root,omitempty"`
+	Profile      string `json:"profile,omitempty"`
+	Generation   uint64 `json:"generation"`
+	Connection   string `json:"connection,omitempty"` // connected|reconnecting; empty before the first answer
+	Error        string `json:"error,omitempty"`
+	BoardWindows bool   `json:"board_windows,omitempty"`
 }
 
 // Update is the envelope of one item of the event stream. Generation is the
@@ -77,6 +79,7 @@ const codeStaleGeneration = "stale_generation"
 func newApp(home, configPath string) *App {
 	a := &App{home: home, configPath: configPath}
 	a.notices.init(configPath)
+	a.boardWindows = newBoardWindowManager(newDefaultBoardWindowDriver(a))
 	a.emit = func(u Update) { runtime.EventsEmit(a.ctx, updateEvent, u) }
 	return a
 }
@@ -104,10 +107,11 @@ func (a *App) shutdown(context.Context) {
 	a.notices.change++
 	a.notices.enabled = false
 	a.notices.resetHome()
-	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
 	}
+	a.mu.Unlock()
+	a.boardWindows.closeAll()
 }
 
 func (a *App) rememberedHome() string {
@@ -169,6 +173,7 @@ func resolveHome(home string) (target, error) {
 // attach connects to the daemon of home and starts forwarding its events.
 // It never starts a daemon.
 func (a *App) attach(home string) error {
+	a.boardWindows.closeAll()
 	t, err := resolveHome(home)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -214,7 +219,8 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 			out.Error = u.Err.Error()
 		}
 		a.mu.Lock()
-		if a.generation == generation {
+		current := a.generation == generation
+		if current {
 			if u.State != "" {
 				// The page may load after the first update; Home() reports it then.
 				a.state = u.State
@@ -227,6 +233,9 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 			a.emit(out)
 		}
 		a.mu.Unlock()
+		if current {
+			a.boardWindows.broadcast(out)
+		}
 	}
 }
 
@@ -243,7 +252,7 @@ func (a *App) current() (*localclient.Client, uint64, error) {
 func (a *App) Home() HomeState {
 	a.mu.Lock()
 	home, client, connection, generation := a.home, a.client, a.state, a.generation
-	state := HomeState{Home: home, Root: a.root, Profile: a.profile, Generation: generation, Connection: connection}
+	state := HomeState{Home: home, Root: a.root, Profile: a.profile, Generation: generation, Connection: connection, BoardWindows: a.boardWindows.supported()}
 	a.mu.Unlock()
 	if client == nil {
 		if _, err := resolveHome(home); err != nil {

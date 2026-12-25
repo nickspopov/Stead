@@ -30,8 +30,9 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 		NSString *token = [response.notification.request.identifier copy];
 		dispatch_async(dispatch_get_main_queue(), ^{
 			[NSApp unhide:nil];
+			Class boardWindowClass = NSClassFromString(@"SteadBoardNSWindow");
 			for (NSWindow *window in [NSApp windows]) {
-				if (![window canBecomeMainWindow]) {
+				if (![window canBecomeMainWindow] || (boardWindowClass != Nil && [window isKindOfClass:boardWindowClass])) {
 					continue;
 				}
 				if ([window isMiniaturized]) {

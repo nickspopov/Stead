@@ -5,8 +5,9 @@ import "../ui/tokens.css";
 import "../ui/base.css";
 import "../ui/shell.css";
 import "../ui/board.css";
+import { signal } from "@preact/signals";
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { adopt, onUpdate } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import { NoticeBar } from "../shell/notice";
@@ -15,21 +16,21 @@ import { applyPrefs } from "../state/prefs";
 import { EmptyState } from "../ui/EmptyState";
 import { globalScope } from "./api";
 import { BoardFrame } from "./frame";
-import { boardEnvelope } from "./state";
+import { boardEnvelope, bumpBoardTick } from "./state";
 
 export type BoardWindowOpener = (profileId: string, scope: string) => void;
 
-const boardWindowHost: { open: BoardWindowOpener | null } = { open: null };
+const boardWindowHost = signal<BoardWindowOpener | null>(null);
 
 export function setOpenBoardWindow(fn: BoardWindowOpener | null): void {
-  boardWindowHost.open = fn;
+  boardWindowHost.value = fn;
 }
 
-export const canOpenBoardWindow = (): boolean => boardWindowHost.open !== null;
+export const canOpenBoardWindow = (): boolean => boardWindowHost.value !== null;
 
-/** openBoardWindow opens a single board in its own window; installed by the web entry for now. */
+/** openBoardWindow opens a single board in its own window; installed by the web or macOS desktop entry. */
 export function openBoardWindow(profileId: string, scope: string): void {
-  boardWindowHost.open?.(profileId, scope);
+  boardWindowHost.value?.(profileId, scope);
 }
 
 const boardSlugRe = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -73,6 +74,21 @@ export function parseBoardWindow(search: string): BoardWindowTarget | null {
 export function BoardWindow({ target }: { target: BoardWindowTarget }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
+  const [retry, setRetry] = useState(0);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  useEffect(() => {
+    if (target.error) return;
+    return onUpdate((envelope) => {
+      if (envelope.state !== "connected" && envelope.event?.kind !== "resync") return;
+      if (statusRef.current === "ready") {
+        bumpBoardTick(target.profile, target.scope);
+      } else {
+        setRetry((n) => n + 1);
+      }
+    });
+  }, [target.profile, target.scope, target.error]);
 
   useEffect(() => {
     if (target.error) {
@@ -111,7 +127,7 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
     return () => {
       live = false;
     };
-  }, [target.profile, target.scope, target.error]);
+  }, [target.profile, target.scope, target.error, retry]);
 
   return (
     <main class="board-window" aria-label="Board">

@@ -96,6 +96,22 @@ export async function OpenBoardURL(url: string): Promise<boolean> {
   }
 }
 
+export async function OpenBoardWindow(profile: string, scope: string, prefs: api.BoardWindowPrefs): Promise<void> {
+  try {
+    await window.go.main.App.OpenBoardWindow(profile, scope, prefs);
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
+export async function SetBoardWindowPrefs(prefs: api.BoardWindowPrefs): Promise<void> {
+  try {
+    await window.go.main.App.SetBoardWindowPrefs(prefs);
+  } catch (err) {
+    throw toError(err);
+  }
+}
+
 /** ChooseDirectory opens the native folder dialog; "" means cancelled. */
 export async function ChooseDirectory(): Promise<string> {
   try {

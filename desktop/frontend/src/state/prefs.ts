@@ -55,6 +55,18 @@ function load(): Prefs {
 
 export const prefs = signal<Prefs>(load());
 
+/** applyExternalPrefs updates visual preferences in memory without touching localStorage (standalone board windows). */
+export function applyExternalPrefs(partial: Partial<Pick<Prefs, "appearance" | "textSize">>): void {
+  const next = { ...prefs.value };
+  if (partial.appearance === "system" || partial.appearance === "light" || partial.appearance === "dark") {
+    next.appearance = partial.appearance;
+  }
+  if (typeof partial.textSize === "number" && Number.isFinite(partial.textSize)) {
+    next.textSize = clamp(partial.textSize, limits.textSize);
+  }
+  prefs.value = next;
+}
+
 /** setPref stores one preference; sizes are clamped to their ranges. */
 export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void {
   let v = value;

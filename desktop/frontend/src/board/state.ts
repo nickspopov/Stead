@@ -14,6 +14,11 @@ const seen = signal<Record<string, number>>({});
 
 export const boardTick = (profileId: string, scope: string) => ticks.value[key(profileId, scope)] ?? 0;
 
+export function bumpBoardTick(profileId: string, scope: string): void {
+  const k = key(profileId, scope);
+  ticks.value = { ...ticks.value, [k]: (ticks.value[k] ?? 0) + 1 };
+}
+
 export function markSeen(profileId: string, scope: string): void {
   const k = key(profileId, scope);
   if ((seen.value[k] ?? 0) !== (ticks.value[k] ?? 0)) {

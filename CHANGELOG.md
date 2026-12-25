@@ -13,6 +13,7 @@
 - `claude-cli/fable`: Claude Fable through the claude CLI. The activity of a run names the real model behind an alias of the CLI, such as `claude-cli/opus→claude-opus-5-6`.
 - The Board page has a list on the left instead of a row of tabs: search, pinned boards first, then the others by their last change, with a dot on what changed. A button hides the list. On a phone the list comes first, and Back returns to it. Pins are kept by the daemon and are the same on every device.
 - In the web page a board opens in a window of its own (`?board=SCOPE&profile=ID`). Signing in leads back to the page that you asked for.
+- In the macOS desktop app, a global board can open in its own native window from the board header button, keeping live updates, theme, and the same sandboxed frame. Each board reuses one window per agent and scope, closes with Cmd+W, and closes automatically when you switch homes or quit Stead.
 
 ### Fixed
 

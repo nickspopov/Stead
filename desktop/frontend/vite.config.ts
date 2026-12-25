@@ -12,7 +12,7 @@ export default defineConfig({
     sourcemap: false,
     license: { fileName: "THIRD-PARTY-LICENSES.md" },
     rollupOptions: {
-      input: { index: "index.html", mermaid: "mermaid.html", board: "board.html", web: "web.html" },
+      input: { index: "index.html", mermaid: "mermaid.html", board: "board.html", web: "web.html", boardWindow: "board-window.html" },
     },
   },
 });
