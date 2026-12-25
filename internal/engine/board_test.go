@@ -348,7 +348,7 @@ func TestPinBoardSurvivesReopen(t *testing.T) {
 	}
 }
 
-func TestUnreadableBoardPinsStillListsAndRefusesOverwrite(t *testing.T) {
+func TestDamagedBoardPinsStillListAndOneNewPinReplacesThem(t *testing.T) {
 	ctx := context.Background()
 	e, _, parent := roleEngine(t)
 	e.Config.BoardHome = t.TempDir()
@@ -367,12 +367,19 @@ func TestUnreadableBoardPinsStillListsAndRefusesOverwrite(t *testing.T) {
 			t.Fatalf("expected unpinned on unreadable pins: %+v", b)
 		}
 	}
-	if err := e.PinBoard(ctx, "global:ops", true); err == nil {
-		t.Fatal("PinBoard overwrote unreadable pins instead of returning an error")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := e.PinBoard(cancelled, "global:ops", true); err == nil {
+		t.Fatal("a pin without a read of the record succeeded")
 	}
-	raw, err := e.Store.GetState(ctx, boardPinsKey)
-	if err != nil || string(raw) != string(corrupt) {
-		t.Fatalf("unreadable pins record was modified: %q %v", raw, err)
+	if raw, err := e.Store.GetState(ctx, boardPinsKey); err != nil || string(raw) != string(corrupt) {
+		t.Fatalf("the record was replaced without being read: %q %v", raw, err)
+	}
+	if err := e.PinBoard(ctx, "global:ops", true); err != nil {
+		t.Fatal(err)
+	}
+	if pins, err := e.boardPins(ctx); err != nil || len(pins) != 1 || pins[0] != "global:ops" {
+		t.Fatalf("pins %v %v", pins, err)
 	}
 }
 

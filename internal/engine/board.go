@@ -240,6 +240,9 @@ func (e *Engine) boardSummary(ctx context.Context, key string, b Board, pinned i
 	return BoardSummary{Scope: b.Scope, Name: b.Name, Title: b.Title, ConversationID: b.ConversationID, Revision: b.Revision, UpdatedAt: updated, Pinned: pinned}
 }
 
+// errBoardPinsDamaged: the record was read but is no list of pins, so a new pin may replace it.
+var errBoardPinsDamaged = errors.New("board pins are damaged")
+
 func (e *Engine) boardPins(ctx context.Context) ([]string, error) {
 	raw, err := e.Store.GetState(ctx, boardPinsKey)
 	if err != nil || raw == nil {
@@ -247,7 +250,7 @@ func (e *Engine) boardPins(ctx context.Context) ([]string, error) {
 	}
 	var pins []string
 	if err := json.Unmarshal(raw, &pins); err != nil {
-		return nil, fmt.Errorf("read board pins: %w", err)
+		return nil, fmt.Errorf("%w: %v", errBoardPinsDamaged, err)
 	}
 	return pins, nil
 }
@@ -286,9 +289,10 @@ func (e *Engine) PinBoard(ctx context.Context, key string, pinned bool) error {
 		}
 	}
 	pins, err := e.boardPins(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "board: replacing unreadable pins record: %v\n", err)
-		pins = nil
+	if errors.Is(err, errBoardPinsDamaged) {
+		fmt.Fprintf(os.Stderr, "board: replacing the pins record: %v\n", err)
+	} else if err != nil {
+		return err
 	}
 	idx := -1
 	for i, s := range pins {
