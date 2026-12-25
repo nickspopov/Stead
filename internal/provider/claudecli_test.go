@@ -17,7 +17,9 @@ import (
 // transcript files where the CLI keeps them. FAKE_CLAUDE_EXTRA adds an
 // assistant event Stead did not ask for after the fixture. {"_await": id} waits for the host's
 // control_response; {"_await_user": true} waits for the next user turn;
-// {"_sleep": s} stalls; {"_exit": n} exits as a crash.
+// {"_sleep": s} stalls; {"_exit": n} exits as a crash. A user message with a
+// uuid counts as part of the next model request, unless
+// FAKE_CLAUDE_HOLDS_MESSAGES keeps it for a turn of its own.
 const fakeClaude = `import json, os, re, signal, sys, time
 log = open(os.environ["FAKE_CLAUDE_LOG"], "a")
 def record(kind, value):
@@ -81,9 +83,14 @@ elif not os.environ.get("FAKE_CLAUDE_TERM_FLUSH"):
     signal.signal(signal.SIGTERM, lambda *_: (ended("SIGTERM"), os._exit(143)))
 def emit(event):
     sys.stdout.write(json.dumps(event) + "\n"); sys.stdout.flush()
+queued = []
 def frames():
     for line in sys.stdin:
-        frame = json.loads(line); record("frame", frame); yield frame
+        frame = json.loads(line); record("frame", frame)
+        if frame["type"] == "user" and "uuid" in frame:
+            queued.append(frame["uuid"])
+            emit({"type": "command_lifecycle", "command_uuid": frame["uuid"], "state": "queued"})
+        yield frame
     ended("end of input")
     if os.environ.get("FAKE_CLAUDE_SLOW_EXIT"):
         time.sleep(60)
@@ -114,6 +121,8 @@ for line in open(os.environ["FAKE_CLAUDE_FIXTURE"]):
     elif "_exit" in event:
         sys.exit(event["_exit"])
     else:
+        while queued and event.get("status") == "requesting" and not os.environ.get("FAKE_CLAUDE_HOLDS_MESSAGES"):
+            emit({"type": "command_lifecycle", "command_uuid": queued.pop(0), "state": "started"})
         emit(event)
 if os.environ.get("FAKE_CLAUDE_EXTRA"):
     emit(unrecorded)

@@ -652,6 +652,10 @@ func requester(source store.Source) string {
 	return ""
 }
 
+// FromOwner reports whether a user row with this source is the owner's own
+// message.
+func FromOwner(source store.Source) bool { return requester(source) == "the owner" }
+
 // requestBody locates the part of a request row its sender wrote, text[start:
 // end], without what the host or a transport added around it: a Slack row's
 // escaped thread history and location header, a parent message's label and

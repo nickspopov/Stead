@@ -149,8 +149,14 @@ func TestClaudeCLIParkedProcessServesStepsFromCache(t *testing.T) {
 
 func TestClaudeCLIParkedDivergenceStartsFresh(t *testing.T) {
 	for name, change := range map[string]func([]Message, *Request){
-		"steer row": func(m []Message, req *Request) {
-			req.Messages = append(m, Message{Role: "user", Text: "Also print 2."})
+		"host message": func(m []Message, req *Request) {
+			req.Messages = append(m, Message{Role: "user", Text: "[bash-done] Also print 2."})
+		},
+		"owner's and host's message": func(m []Message, req *Request) {
+			req.Messages = append(m, Message{Role: "user", Text: "[bash-done]"}, Message{Role: "user", Text: "Also print 2.", Owner: true})
+		},
+		"owner's message like a command": func(m []Message, req *Request) {
+			req.Messages = append(m, Message{Role: "user", Text: "See this.", Owner: true}, Message{Role: "user", Text: " /tmp/x is broken", Owner: true})
 		},
 		"compaction": func(m []Message, req *Request) {
 			req.Messages = append([]Message{{Role: "user", Text: "Summary: the user asked for 6*7."}}, m[1:]...)
@@ -183,6 +189,9 @@ func TestClaudeCLIParkedDivergenceStartsFresh(t *testing.T) {
 			}
 			if permissions, _ := hostFrames(rows); len(permissions) != 0 {
 				t.Fatalf("stale process got permissions %v", permissions)
+			}
+			if n := modelRequests(perProcess(rows)[0]); n != 1 {
+				t.Fatalf("stale process got %d messages", n)
 			}
 			cli.Close()
 			assertGone(t, rows)

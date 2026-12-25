@@ -5,6 +5,7 @@
 ### Changes by default
 
 - An empty `--conversation`, such as an unset shell variable, is an error in `stead ask`, `chat`, `events`, `deliver` and `context dump`, and so is an empty `--name` in `ask`, `events` and `deliver`. Until now `ask` and `chat` started a new conversation, and `context dump` named the newest request of any conversation.
+- A message of yours that arrives on `claude-cli` while Python runs goes to the running CLI process beside the result; until now it started a new process and wrote the whole conversation to the prompt cache again. The CLI puts "The user sent a new message while you were working" above it. Because of that heading, host events and messages of other agents still start a new process, and so do a message that begins with `/` and one that arrives while the model is writing.
 - An error of the claude CLI is now shown as a fixed text with its status and class; the CLI's own sentence is dropped.
 
 ### Added

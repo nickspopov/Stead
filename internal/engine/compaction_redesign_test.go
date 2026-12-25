@@ -308,11 +308,11 @@ func TestStepNotesDropRetainedNotesThenNotice(t *testing.T) {
 	budget := &contextmanager.Budget{EstimatedInputTokens: 900, InputLimit: 1000}
 	sent, err := notes.add(history, messages, strings.Repeat("G", 40), strings.Repeat("N", 20), budget)
 	if err != nil || !sent || messages[0].Text != "" || !strings.Contains(messages[1].Text, "NNN") || !strings.Contains(messages[1].Text, "GGG") {
-		t.Fatalf("retained notes kept or current dropped: %v %q", err, messages)
+		t.Fatalf("retained notes kept or current dropped: %v %+v", err, messages)
 	}
 	messages = make([]provider.Message, 2)
 	if sent, err = notes.add(history, messages, strings.Repeat("G", 40), strings.Repeat("N", 80), budget); err != nil || sent || strings.Contains(messages[1].Text, "NNN") {
-		t.Fatalf("notice not dropped: %v %q", err, messages)
+		t.Fatalf("notice not dropped: %v %+v", err, messages)
 	}
 	if _, err = notes.add(history, make([]provider.Message, 2), strings.Repeat("G", 120), "", budget); !errors.Is(err, contextmanager.ErrBudget) {
 		t.Fatalf("over-limit goal block: %v", err)

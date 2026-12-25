@@ -205,13 +205,19 @@ func nativeHooks() map[string]any {
 
 // requesting is the start of a model request. A step has one; after tool calls
 // it needs the answered PostToolBatch. The CLI accepts a hook that it does not
-// know without a word, so this is where a version without it shows.
+// know without a word, so this is where a version without it shows. A request
+// without the owner's message would leave that to a turn of its own.
 func (s *claudeSession) requesting() error {
+	if s.steer != "" {
+		return errSteerMissed
+	}
 	if s.native != nil && (s.unasked || s.messageID != "") {
 		return fmt.Errorf("%w: the claude CLI (version %s) asked the model again without waiting for Stead; turn off the native tools of this conversation or use another claude CLI version", errNativeUnavailable, s.version)
 	}
 	return nil
 }
+
+var errSteerMissed = errors.New("provider failed (claude_cli_protocol): the claude CLI asked the model without the owner's message")
 
 // questionTimeout bounds the wait for the first question about a response
 // with tool calls, which the CLI asks at once.

@@ -645,7 +645,7 @@ func TestClaudeCLINativeRunIsOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := p.resume(history, claudeConfigOf(req)); ok {
+	if _, ok := p.resume(history, claudeConfigOf(req), true); ok {
 		t.Fatal("a later run may answer")
 	}
 	p.reap()

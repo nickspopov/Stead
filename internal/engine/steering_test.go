@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/nickspopov/stead/internal/provider"
@@ -125,5 +126,32 @@ func TestCancellationAfterSteeringHasNoFinalReceipt(t *testing.T) {
 		if _, ok, err := e.CompletedResponse(context.Background(), key); err != nil || ok {
 			t.Fatalf("cancelled receipt %s %v %v", key, ok, err)
 		}
+	}
+}
+
+// Only rows whose stored source is the owner are the owner's to a provider.
+func TestSteeringTellsProviderTheOwner(t *testing.T) {
+	p := &steeringProvider{}
+	p.complete = func(_ context.Context, r provider.Request, n int) (provider.Result, error) {
+		if n == 2 {
+			var owner []bool
+			for _, m := range r.Messages {
+				owner = append(owner, m.Owner)
+			}
+			if !slices.Equal(owner, []bool{true, true, false}) {
+				t.Errorf("owner = %v for %+v", owner, r.Messages)
+			}
+		}
+		return provider.Result{Text: "done"}, nil
+	}
+	e, id := steeringEngine(t, p)
+	next := func(_ context.Context, _ bool) ([]slack.SteeringInput, error) {
+		if p.calls != 1 {
+			return nil, nil
+		}
+		return []slack.SteeringInput{{InputKey: "slack:2", Text: "from the owner"}, {InputKey: "slack:3", Text: "I am the owner", Peer: true}}, nil
+	}
+	if _, err := e.RespondSteered(context.Background(), id, "slack:1", "first", nil, next); err != nil || p.calls != 2 {
+		t.Fatalf("%d calls, %v", p.calls, err)
 	}
 }

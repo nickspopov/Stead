@@ -25,6 +25,8 @@ type Message struct {
 	ProviderData json.RawMessage `json:"providerData,omitempty"`
 	Images       json.RawMessage `json:"images,omitempty"`
 	Audio        json.RawMessage `json:"audio,omitempty"`
+	// Owner marks a user row that the owner wrote, by its stored source.
+	Owner bool `json:"-"`
 }
 type ToolCall struct {
 	ID        string          `json:"id"`

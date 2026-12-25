@@ -232,6 +232,7 @@ func (c *ClaudeCLI) ValidateAuthorization(ctx context.Context, provider, model, 
 
 type claudeFrame struct {
 	Type            string        `json:"type"`
+	UUID            string        `json:"uuid,omitempty"`
 	Message         claudeMessage `json:"message"`
 	ParentToolUseID *string       `json:"parent_tool_use_id"`
 	SessionID       string        `json:"session_id"`
@@ -447,6 +448,9 @@ type claudeEvent struct {
 	Version   string          `json:"claude_code_version"`
 	Tools     []string        `json:"tools"`
 	Response  json.RawMessage `json:"response"`
+	// command_lifecycle: what became of the user message CommandUUID.
+	CommandUUID string `json:"command_uuid"`
+	State       string `json:"state"`
 	// ParentToolUseID marks events of a subagent the CLI runs itself.
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	claudeAPIError
@@ -548,7 +552,8 @@ type claudeSession struct {
 	stopReason    string
 	usage         *claudeUsage
 	failure       error
-	output        bool // the model has begun to answer
+	output        bool   // the model has begun to answer
+	steer         string // uuid of an owner message that the next model request must have
 	window        int
 	offered       []string // tools the CLI has
 	native        *NativeTools
@@ -848,6 +853,10 @@ func (s *claudeSession) await() (claudeEvent, error) {
 					s.ctx, cancel = context.WithTimeout(run, questionTimeout)
 					defer cancel()
 				}
+			}
+		case "command_lifecycle":
+			if ev.CommandUUID == s.steer && ev.State == "started" {
+				s.steer = ""
 			}
 		case "system":
 			if ev.Subtype == "init" {
@@ -1298,9 +1307,25 @@ func (p *claudeProc) expected(line []byte) bool {
 	return false
 }
 
+// steerable reports that everything after the last tool result can go to the
+// CLI beside it. The CLI presents such text as a new message of the user, so it
+// must be the owner's, and holds back text that begins like a command.
+func steerable(messages []Message) bool {
+	for _, m := range slices.Backward(messages) {
+		if m.Role != "user" {
+			break
+		}
+		if !m.Owner || strings.HasPrefix(strings.TrimSpace(m.Text), "/") {
+			return false
+		}
+	}
+	return true
+}
+
 // resume returns the new tail if history is exactly what the process has seen
-// plus results for its pending calls, or plus one user message after a turn.
-func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMessage, bool) {
+// plus results for its pending calls, which steerable messages may follow, or
+// plus one user message after a turn.
+func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig, steerable bool) (claudeMessage, bool) {
 	// The CLI turn of pending calls keeps its system prompt; a change (a memory
 	// write by the call, say) applies from the next turn on. Native calls have
 	// not run yet: with another prompt the model decides again.
@@ -1334,7 +1359,7 @@ func (p *claudeProc) resume(history []claudeMessage, cfg claudeConfig) (claudeMe
 		}
 		results++
 	}
-	if len(p.pending) > 0 && (results != len(p.pending) || len(tail.Content) != results) {
+	if len(p.pending) > 0 && (results != len(p.pending) || len(tail.Content) != results && !steerable) {
 		return claudeMessage{}, false
 	}
 	return tail, true
@@ -1359,9 +1384,14 @@ func (p *claudeProc) step(ctx context.Context, req Request, history []claudeMess
 			s.note = tail.Content[0].(map[string]string)["text"]
 			tail = &claudeMessage{}
 		}
-		for _, block := range tail.Content {
+		for _, block := range tail.Content[:len(p.pending)] {
 			b := block.(map[string]any)
 			s.results[b["tool_use_id"].(string)] = b["content"]
+		}
+		if message := tail.Content[len(p.pending):]; len(message) > 0 {
+			// Before the results: the CLI adds it to the request that has them.
+			s.steer = newSessionID()
+			err = s.send(claudeFrame{Type: "user", UUID: s.steer, Message: claudeMessage{Role: "user", Content: message}})
 		}
 		for _, id := range p.pending {
 			if held, ok := p.held[id]; ok && err == nil {
@@ -1438,7 +1468,7 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		}
 		defer unlock()
 		if p = c.take(req.Conversation); p != nil {
-			if t, ok := p.resume(history, cfg); ok {
+			if t, ok := p.resume(history, cfg, steerable(req.Messages)); ok {
 				tail = &t
 			} else {
 				c.retire(req.Conversation, p)
@@ -1497,9 +1527,11 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	result, err := p.step(ctx, req, history, tail)
-	if err != nil && p.resumed && p.version == "" && !errors.Is(err, errNativeUnavailable) && ctx.Err() == nil {
+	unresumed := p.resumed && p.version == "" && !errors.Is(err, errNativeUnavailable)
+	if err != nil && ctx.Err() == nil && (unresumed || errors.Is(err, errSteerMissed)) {
 		// The CLI could not resume its session (an update, a transcript
-		// cleanup): it exits before it initializes. A new session replays.
+		// cleanup): it exits before it initializes. Or it left the owner's
+		// message out of the request. A new session replays.
 		p.reap()
 		if err = c.removeSession(p.session); err == nil {
 			p, err = c.launch(ctx, cfg, dir, newSessionID(), false)
@@ -1507,9 +1539,11 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err = c.own(ctx, req.Conversation, canonical, p.session); err != nil {
-			p.reap()
-			return Result{}, err
+		if dir != "" {
+			if err = c.own(ctx, req.Conversation, canonical, p.session); err != nil {
+				p.reap()
+				return Result{}, err
+			}
 		}
 		result, err = p.step(ctx, req, history, nil)
 	}

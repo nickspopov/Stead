@@ -593,7 +593,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if m.Role == "user" {
 				text += contextmanager.OwnerNotes(m)
 			}
-			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio}
+			messages[i] = provider.Message{Role: m.Role, Text: text, ToolCallID: m.ToolCallID, ToolName: m.ToolName, Arguments: m.Arguments, ProviderData: native, Images: images, Audio: audio,
+				Owner: m.Role == "user" && contextmanager.FromOwner(m.Source)}
 		}
 		goal, promptGoal, goalErr := e.goalPrompt(ctx, id)
 		seenGoal := &goalSeen{promptGoal}
