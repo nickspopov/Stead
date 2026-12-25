@@ -16,16 +16,32 @@ import { dataFeed, type DataFeed } from "./data";
 import { boardDocument, boardPageURL, boardSandbox } from "./document";
 import { fileBridge, mediaOps } from "./files";
 import { boardLinkHost, displayBoardLink, parseExternalBoardURL } from "./link";
-import { activationGuard, boardRefreshFor, boardTick, markSeen } from "./state";
+import { activationGuard, boardRefreshFor, boardStateTick, boardTick, markSeen } from "./state";
 import { canOpenBoardWindow, openBoardWindow } from "./window";
 
 /** State saves from one board are coalesced to one per interval (trailing). */
 export const stateSaveMs = 500;
 
+/** How often a held back state of another copy of the board looks whether the owner has left this one. */
+export const focusPollMs = 500;
+
 const stateFlushers = new Set<() => Promise<void>>();
-if (typeof window !== "undefined") {
-  (window as Window & { __steadFlushBoardState?: () => Promise<void> }).__steadFlushBoardState = () =>
-    Promise.all([...stateFlushers].map((fn) => fn())).then(() => undefined);
+(window as Window & { __steadFlushBoardState?: () => Promise<void> }).__steadFlushBoardState = () =>
+  Promise.all([...stateFlushers].map((fn) => fn())).then(() => undefined);
+
+function canonicalState(value: unknown): string {
+  const sort = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+        out[k] = sort((v as Record<string, unknown>)[k]);
+      }
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(sort(value && typeof value === "object" ? value : {}));
 }
 
 const scheme = (): "light" | "dark" | "" => {
@@ -110,6 +126,7 @@ export function BoardFrame({
   pinControl?: BoardPinControl;
 }) {
   const tick = boardTick(profileId, scope);
+  const stateTick = boardStateTick(profileId, scope);
   const refresh = boardRefreshFor(profileId);
   const boardIdentity = `${profileId}\n${scope}`;
   const [loaded, setLoaded] = useState<{ id: string; board: Board } | null>(null);
@@ -124,12 +141,19 @@ export function BoardFrame({
   const [dataError, setDataError] = useState("");
   const [sources, setSources] = useState<Record<string, BoardSource>>({});
   const [reload, setReload] = useState(0);
+  const [stateRecheck, setStateRecheck] = useState(0);
   const [mount, setMount] = useState(0);
   const [pendingLink, setPendingLink] = useState("");
   const frame = useRef<HTMLIFrameElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<Board | null>(null);
   const rendered = useRef(false);
+  const docState = useRef<string>("");
+  /** The owner works in this copy: the focus is in the frame and in this window, not only left behind in the page. */
+  const editing = () => visible() && document.hasFocus() && document.activeElement === frame.current;
+  const readSeq = useRef(0);
+  const saveBusy = useRef({ timer: false, inFlight: 0, recheck: false });
+  const deferredState = useRef<Board | null>(null);
   /** The newest data of the shown revision. */
   const latest = useRef<{ revision: number; version: string; data: unknown }>({ revision: 0, version: "", data: undefined });
   const feed = useRef<DataFeed | null>(null);
@@ -140,10 +164,32 @@ export function BoardFrame({
 
   useEffect(() => {
     let live = true;
+    const seq = ++readSeq.current;
     const readTick = tick;
     readBoard(profileId, scope).then(
       (b) => {
-        if (!live) return;
+        if (!live || seq !== readSeq.current) return;
+        const prev = current.current;
+        const sameShownRev = rendered.current && prev && prev.revision > 0 && prev.revision === b.revision && (b.html || b.template);
+        if (sameShownRev) {
+          const remoteState = canonicalState(b.state);
+          if (remoteState !== docState.current) {
+            if (saveBusy.current.timer || saveBusy.current.inFlight > 0) {
+              saveBusy.current.recheck = true;
+            } else if (editing()) {
+              // Do not restart while the owner is typing in the frame; an edit made before focus leaves may still overwrite the other copy.
+              deferredState.current = b;
+            } else {
+              deferredState.current = null;
+              setLoaded({ id: boardIdentity, board: b });
+              setError("");
+              setMount((m) => m + 1);
+              return;
+            }
+          } else {
+            deferredState.current = null;
+          }
+        }
         setLoaded({ id: boardIdentity, board: b });
         setError("");
         if (!b.revision || !(b.html || b.template)) {
@@ -151,7 +197,7 @@ export function BoardFrame({
         }
       },
       (e) => {
-        if (!live || isStale(e)) return;
+        if (!live || seq !== readSeq.current || isStale(e)) return;
         const err = e as { code?: string; message?: string };
         if (err?.code === "not_found") setLoaded(null);
         setError(err?.message ?? String(e));
@@ -160,7 +206,7 @@ export function BoardFrame({
     return () => {
       live = false;
     };
-  }, [profileId, scope, tick, refresh, reload]);
+  }, [profileId, scope, tick, stateTick, refresh, reload, stateRecheck]);
 
   const revision = board?.revision ?? 0;
   const shown = !!revision && !!(board?.html || board?.template);
@@ -290,10 +336,20 @@ export function BoardFrame({
       if (!timer) return;
       clearTimeout(timer);
       timer = undefined;
+      saveBusy.current.timer = false;
       const toSave = pending;
       pending = undefined;
+      saveBusy.current.inFlight += 1;
       // A conflict means the board was rewritten; its old state is obsolete, not lost work.
-      saveBoardState(profileId, scope, revision, toSave).catch((err) => err?.code !== "conflict" && announce(`Board state not saved: ${err?.message ?? err}`));
+      saveBoardState(profileId, scope, revision, toSave)
+        .catch((err) => err?.code !== "conflict" && announce(`Board state not saved: ${err?.message ?? err}`))
+        .finally(() => {
+          saveBusy.current.inFlight = Math.max(0, saveBusy.current.inFlight - 1);
+          if (saveBusy.current.recheck && !saveBusy.current.timer && saveBusy.current.inFlight === 0) {
+            saveBusy.current.recheck = false;
+            setStateRecheck((n) => n + 1);
+          }
+        });
     };
     const onMessage = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow || e.data?.steadBoard !== 1) {
@@ -302,6 +358,7 @@ export function BoardFrame({
       if (e.data.type === "ready") {
         if (!rendered.current && current.current) {
           rendered.current = true;
+          docState.current = canonicalState(current.current.state);
           const fresh = latest.current.revision === revision && latest.current.version !== "";
           renderedVersion = fresh ? latest.current.version : "";
           const doc = boardDocument(fresh ? { ...current.current, data: latest.current.data } : current.current, scheme());
@@ -325,6 +382,12 @@ export function BoardFrame({
         setMount((n) => n + 1);
       } else if (e.data.type === "state") {
         pending = e.data.state;
+        docState.current = canonicalState(e.data.state);
+        saveBusy.current.timer = true;
+        if (deferredState.current) {
+          deferredState.current = null;
+          saveBusy.current.recheck = true;
+        }
         timer ??= setTimeout(flush, stateSaveMs);
       } else if (e.data.type === "drained" && drainWaiters.length) {
         flush();
@@ -369,13 +432,31 @@ export function BoardFrame({
         reply({ type: "drain" });
       });
     };
+    const applyDeferred = () => {
+      const b = deferredState.current;
+      if (!b || editing()) return;
+      if (saveBusy.current.timer || saveBusy.current.inFlight > 0) {
+        deferredState.current = null;
+        saveBusy.current.recheck = true;
+        return;
+      }
+      deferredState.current = null;
+      if (b.revision === current.current?.revision && canonicalState(b.state) !== docState.current) {
+        setLoaded({ id: boardIdentity, board: b });
+        setMount((m) => m + 1);
+      }
+    };
+    // Asked by time: no event reaches this page when the window loses the focus while the frame has it.
+    const focusPoll = setInterval(applyDeferred, focusPollMs);
     window.addEventListener("pagehide", flush);
     stateFlushers.add(drainAndFlush);
     return () => {
       el?.removeEventListener("load", onLoad);
+      clearInterval(focusPoll);
       window.removeEventListener("message", onMessage);
       window.removeEventListener("pagehide", flush);
       stateFlushers.delete(drainAndFlush);
+      deferredState.current = null;
       resolveDrain();
       closePorts();
       setPendingLink("");

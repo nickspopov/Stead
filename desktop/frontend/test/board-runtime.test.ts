@@ -133,3 +133,34 @@ test("nested frames are removed with captured DOM methods, also inside shadow ro
   }
 });
 
+
+test("boardRuntime coalesces 50ms bursts, flushes pending state before send, and answers drain with state then drained", () => {
+  vi.useFakeTimers();
+  const posted: Record<string, unknown>[] = [];
+  const spy = vi.spyOn(window, "postMessage").mockImplementation((msg: Record<string, unknown>) => {
+    posted.push(msg);
+  });
+  try {
+    const sb = (window as unknown as { SteadBoard: { state: { set(v: unknown): void }; send(p: unknown, o?: { label?: string }): void } }).SteadBoard;
+
+    for (let i = 1; i <= 20; i++) sb.state.set({ n: i });
+    expect(posted.filter((m) => m.type === "state")).toHaveLength(0);
+    vi.advanceTimersByTime(50);
+    expect(posted.filter((m) => m.type === "state")).toEqual([{ steadBoard: 1, type: "state", state: { n: 20 } }]);
+
+    posted.length = 0;
+    sb.state.set({ n: 21 });
+    sb.send({ ok: true }, { label: "Go" });
+    expect(posted.map((m) => m.type)).toEqual(["state", "send"]);
+    expect(posted[0].state).toEqual({ n: 21 });
+
+    posted.length = 0;
+    sb.state.set({ n: 22 });
+    window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "drain" }, source: window }));
+    expect(posted.map((m) => m.type)).toEqual(["state", "drained"]);
+    expect(posted[0].state).toEqual({ n: 22 });
+  } finally {
+    spy.mockRestore();
+    vi.useRealTimers();
+  }
+});

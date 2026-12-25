@@ -960,6 +960,7 @@ export type EventKind =
   | "tool.finished"
   | "child.changed"
   | "board.changed"
+  | "board.state"
   | "job.occurred"
   | "shell.changed"
   | "memory.committed"

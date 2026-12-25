@@ -1,4 +1,4 @@
-// Standalone board window (web only for now): opens a single board via
+// Standalone board window (web and macOS desktop): opens a single board via
 // ?board=SCOPE&profile=ID without sidebar or board list, keeping its sandbox,
 // live data updates and actions.
 import "../ui/tokens.css";
@@ -71,10 +71,10 @@ export function parseBoardWindow(search: string): BoardWindowTarget | null {
   return { scope, profile };
 }
 
-export function BoardWindow({ target }: { target: BoardWindowTarget }) {
+export function BoardWindow({ target, allowPin = false }: { target: BoardWindowTarget; allowPin?: boolean }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
-  const hasAlwaysOnTop = typeof window.go?.main?.App?.WindowAlwaysOnTop === "function";
+  const hasAlwaysOnTop = allowPin;
   const [pinned, setPinned] = useState(false);
   useEffect(() => onUpdate(boardEnvelope), []);
 
@@ -172,9 +172,9 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
 }
 
 /** bootBoardWindow mounts a single board without sidebar or board list; returns the disposer. */
-export function bootBoardWindow(root: HTMLElement, target: BoardWindowTarget): () => void {
+export function bootBoardWindow(root: HTMLElement, target: BoardWindowTarget, options?: { allowPin?: boolean }): () => void {
   const disposePrefs = applyPrefs();
-  render(<BoardWindow target={target} />, root);
+  render(<BoardWindow target={target} allowPin={options?.allowPin} />, root);
   return () => {
     disposePrefs();
     render(null, root);

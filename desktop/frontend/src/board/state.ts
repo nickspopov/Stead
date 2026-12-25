@@ -14,6 +14,10 @@ const seen = signal<Record<string, number>>({});
 
 export const boardTick = (profileId: string, scope: string) => ticks.value[key(profileId, scope)] ?? 0;
 
+/** stateTicks counts quiet board.state updates per board without marking it unseen or reloading the list. */
+const stateTicks = signal<Record<string, number>>({});
+export const boardStateTick = (profileId: string, scope: string) => stateTicks.value[key(profileId, scope)] ?? 0;
+
 export function markSeen(profileId: string, scope: string, upTo?: number): void {
   const k = key(profileId, scope);
   const target = upTo ?? (ticks.value[k] ?? 0);
@@ -75,12 +79,16 @@ export function boardEnvelope(envelope: Envelope): void {
     }
     return;
   }
-  if (event.kind !== "board.changed") {
+  if (event.kind !== "board.changed" && event.kind !== "board.state") {
     return;
   }
   const scope = (event.payload as { scope?: string } | undefined)?.scope ?? "";
   const global = scope === globalScope || scope.startsWith(`${globalScope}:`);
   const k = key(event.profile_id, global ? scope : event.conversation_id || globalScope);
+  if (event.kind === "board.state") {
+    stateTicks.value = { ...stateTicks.value, [k]: (stateTicks.value[k] ?? 0) + 1 };
+    return;
+  }
   ticks.value = { ...ticks.value, [k]: (ticks.value[k] ?? 0) + 1 };
   if (global) {
     globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };

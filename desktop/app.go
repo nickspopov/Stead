@@ -371,14 +371,12 @@ func call[T any](a *App, profile string, do func(context.Context, *localclient.C
 // expectedGen under the same lock acquisition that captures the client so a
 // request from an older window can never hit a newly attached home.
 func callAtGeneration[T any](a *App, expectedGen uint64, profile string, do func(context.Context, *localclient.Client) (T, error)) (Reply[T], error) {
-	a.mu.Lock()
-	client, generation := a.client, a.generation
-	a.mu.Unlock()
+	client, generation, err := a.current()
 	if expectedGen > 0 && generation != expectedGen {
 		return Reply[T]{}, pageError(&localclient.Error{Code: codeStaleGeneration, Message: "the window reconnected while this request ran"})
 	}
-	if client == nil {
-		return Reply[T]{}, pageError(errors.New("not connected to the agent: choose an Stead root or home directory"))
+	if err != nil {
+		return Reply[T]{}, pageError(err)
 	}
 	if profile != "" {
 		client = client.Profile(profile)

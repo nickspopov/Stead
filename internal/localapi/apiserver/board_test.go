@@ -71,6 +71,18 @@ func TestBoardRoutesStateActionAndEvent(t *testing.T) {
 	if err := d.client.SetBoardState(ctx, conv, 1, json.RawMessage(`{"answers":{"q1":"b"}}`)); err != nil {
 		t.Fatal(err)
 	}
+	stateDeadline := time.After(5 * time.Second)
+	for seen := false; !seen; {
+		select {
+		case u := <-updates:
+			if u.Event != nil && u.Event.Kind == localapi.EventBoardState {
+				var p localapi.BoardPayload
+				seen = json.Unmarshal(u.Event.Payload, &p) == nil && p.Scope == "conversation" && u.Event.ConversationID == conv
+			}
+		case <-stateDeadline:
+			t.Fatal("no board.state event")
+		}
+	}
 	if err := d.client.SetBoardState(ctx, conv, 1, json.RawMessage(`[1]`)); apiCode(err) != localapi.CodeInvalidRequest {
 		t.Fatalf("array state: %v", err)
 	}

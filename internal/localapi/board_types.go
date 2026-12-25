@@ -3,7 +3,11 @@ package localapi
 import "encoding/json"
 
 // EventBoardChanged carries BoardPayload; ConversationID is empty for global boards.
-const EventBoardChanged = "board.changed"
+const (
+	EventBoardChanged = "board.changed"
+	// EventBoardState carries BoardPayload when a board's UI state changes; older clients ignore it.
+	EventBoardState = "board.state"
+)
 
 // BoardGlobal is the {scope} path segment of the unnamed global board. A named
 // global board is BoardGlobal+":"+slug; any other value is a conversation ID.

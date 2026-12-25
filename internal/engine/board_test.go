@@ -87,8 +87,14 @@ func TestBoardWriteReadStateClearAndChildReadOnly(t *testing.T) {
 	if last.Kind != EventBoardChanged || last.ConversationID != parent || last.Status != "conversation" {
 		t.Fatalf("event %+v", last)
 	}
-	if n := len(observed.events); n != 5 || observed.events[3].ConversationID != "" {
-		t.Fatalf("one board.changed per write, global with empty conversation: %+v", observed.events)
+	var changed []Event
+	for _, ev := range observed.events {
+		if ev.Kind == EventBoardChanged {
+			changed = append(changed, ev)
+		}
+	}
+	if len(changed) != 5 || changed[3].ConversationID != "" {
+		t.Fatalf("one board.changed per write, global with empty conversation: %+v", changed)
 	}
 }
 
@@ -389,5 +395,49 @@ func TestBoardSummaryUsesPublishUpdatedAt(t *testing.T) {
 	tAfter, err2 := time.Parse(time.RFC3339Nano, after[0].UpdatedAt)
 	if err1 != nil || err2 != nil || !tAfter.After(tBefore) {
 		t.Fatalf("expected publish updated_at > write updated_at: before=%q after=%q (%v %v)", before[0].UpdatedAt, after[0].UpdatedAt, err1, err2)
+	}
+}
+
+func TestSetBoardStateEmitsEventOnlyWhenChangedAndUnreadablePinsReplaced(t *testing.T) {
+	ctx := context.Background()
+	e, _, parent := roleEngine(t)
+	observed := &boardEvents{}
+	e.Observer = observed
+	if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"scope":"global","title":"G","html":"<p>g</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.capability(ctx, parent, "board.write", json.RawMessage(`{"scope":"conversation","title":"C","html":"<p>c</p>"}`)); err != nil {
+		t.Fatal(err)
+	}
+	observed.events = nil
+
+	if err := e.SetBoardState(ctx, "", 1, json.RawMessage(`{"a":1,"b":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed.events) != 1 || observed.events[0].Kind != EventBoardState || observed.events[0].ConversationID != "" || observed.events[0].Status != BoardScopeGlobal {
+		t.Fatalf("unexpected global board.state event: %+v", observed.events)
+	}
+	if err := e.SetBoardState(ctx, "", 1, json.RawMessage(`{"b":2,"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed.events) != 1 {
+		t.Fatalf("equal state should not emit event, got %d events", len(observed.events))
+	}
+	if err := e.SetBoardState(ctx, parent, 1, json.RawMessage(`{"x":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed.events) != 2 || observed.events[1].Kind != EventBoardState || observed.events[1].ConversationID != parent || observed.events[1].Status != "conversation" {
+		t.Fatalf("unexpected conversation board.state event: %+v", observed.events)
+	}
+
+	if err := e.Store.PutState(ctx, boardPinsKey, []byte(`{"pins":123}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PinBoard(ctx, "", true); err != nil {
+		t.Fatalf("PinBoard should replace unreadable pins record: %v", err)
+	}
+	list, err := e.ListBoards(ctx)
+	if err != nil || len(list) != 1 || list[0].Pinned != 1 {
+		t.Fatalf("expected pinned board after recovery, got %+v err=%v", list, err)
 	}
 }

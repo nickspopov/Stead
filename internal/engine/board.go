@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +27,7 @@ const (
 	MaxBoardBytes      = 1 << 20
 	MaxBoardStateBytes = 256 << 10
 	EventBoardChanged  = "board.changed"
+	EventBoardState    = "board.state"
 	BoardScopeGlobal   = "global"
 	boardNamedPrefix   = BoardScopeGlobal + ":"
 	boardScopeConv     = "conversation"
@@ -175,12 +177,8 @@ func (e *Engine) ListBoards(ctx context.Context) ([]BoardSummary, error) {
 	pinOrder := map[string]int64{}
 	pins, err := e.boardPins(ctx)
 	if err != nil {
-		if !e.boardPinsWarned {
-			e.boardPinsWarned = true
-			fmt.Fprintf(os.Stderr, "board: pins unreadable: %v\n", err)
-		}
+		fmt.Fprintf(os.Stderr, "board: pins unreadable: %v\n", err)
 	} else {
-		e.boardPinsWarned = false
 		for i, scope := range pins {
 			pinOrder[scope] = int64(i + 1)
 		}
@@ -289,7 +287,8 @@ func (e *Engine) PinBoard(ctx context.Context, key string, pinned bool) error {
 	}
 	pins, err := e.boardPins(ctx)
 	if err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "board: replacing unreadable pins record: %v\n", err)
+		pins = nil
 	}
 	idx := -1
 	for i, s := range pins {
@@ -327,10 +326,26 @@ func (e *Engine) SetBoardState(ctx context.Context, key string, revision int64, 
 	}
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
-	if _, err := e.currentBoard(ctx, key, revision); err != nil {
+	board, err := e.currentBoard(ctx, key, revision)
+	if err != nil {
 		return err
 	}
-	return e.Store.PutState(ctx, boardKey(key)+"/state", state)
+	stateKey := boardKey(key) + "/state"
+	if prevRaw, gerr := e.Store.GetState(ctx, stateKey); gerr == nil && len(prevRaw) > 0 {
+		var prevObj map[string]any
+		if json.Unmarshal(prevRaw, &prevObj) == nil && reflect.DeepEqual(prevObj, object) {
+			return nil
+		}
+	}
+	if err := e.Store.PutState(ctx, stateKey, state); err != nil {
+		return err
+	}
+	conversation := key
+	if board.Scope == BoardScopeGlobal || strings.HasPrefix(board.Scope, BoardScopeGlobal+":") {
+		conversation = ""
+	}
+	e.observe(Event{Kind: EventBoardState, ConversationID: conversation, Status: board.Scope})
+	return nil
 }
 
 // currentBoard returns the board when it has content at exactly revision; the caller holds boardMu.

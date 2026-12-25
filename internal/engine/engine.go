@@ -106,7 +106,6 @@ type Engine struct {
 	kernelMu            sync.Mutex
 	reflectMu           sync.Mutex // the home's single reflection run, reflection.go
 	boardMu             sync.Mutex
-	boardPinsWarned     bool
 	boardData           boardDataRuntime
 	compactMu           sync.Mutex             // compaction request state, compaction.go
 	boardFileRates      map[string]boardRate   // file calls per board, board_files.go

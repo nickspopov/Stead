@@ -348,7 +348,7 @@ function GlobalBoardPageInner({ store }: SectionProps) {
     if (isOpen) {
       mainRef.current?.focus();
     } else if (scope) {
-      const target = listColRef.current?.querySelector<HTMLButtonElement>(`button[data-scope="${scope.replaceAll('"', '\"')}"]`);
+      const target = listColRef.current?.querySelector<HTMLButtonElement>(`button[data-scope="${scope}"]`);
       target?.focus();
     }
   }, [onPhone, hasList, ready, phoneBoardOpen.value, scope]);
@@ -361,7 +361,7 @@ function GlobalBoardPageInner({ store }: SectionProps) {
   };
 
   const togglePin = async (entry: BoardEntry) => {
-    const block = canPin ? mutationBlock.value : "Pins need a newer host.";
+    const block = mutationBlock.value;
     if (block) {
       announce(block);
       return;

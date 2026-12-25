@@ -214,9 +214,7 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 	}
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
-	if (@available(macOS 10.14, *)) {
-		panel.canChooseDirectories = parameters.allowsDirectories;
-	}
+	panel.canChooseDirectories = parameters.allowsDirectories;
 	self.openPanel = panel;
 	uint64_t wid = self.winID;
 	[panel beginSheetModalForWindow:webView.window completionHandler:^(NSInteger result) {

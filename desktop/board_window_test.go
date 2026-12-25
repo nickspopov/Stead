@@ -218,21 +218,13 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 	if ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
 		t.Fatalf("expected invalid_request for non-object state, got ok=%v payload=%s", ok, payload)
 	}
-	// Oversized or malformed RPC with an id MUST still reply with an error (never hang the bridge).
-	app.boardWindows.acceptRPC(app, winID, `{"id":99,"method":"SetBoardState","pad":"`+strings.Repeat("a", maxBoardRPCBytes)+`"}`)()
-	rid, ok, payload := parseRPCReply(t, driver.lastEval(winID))
-	if rid != 99 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
-		t.Fatalf("oversized RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
-	}
-	app.boardWindows.acceptRPC(app, winID, `{"id":100,"method":`)()
-	rid, ok, payload = parseRPCReply(t, driver.lastEval(winID))
-	if rid != 100 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
-		t.Fatalf("malformed RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
-	}
+	// Oversized, malformed, or id=0 RPCs are dropped silently (bundled page already caps size).
 	evalCountBefore := len(driver.evals[winID])
+	app.boardWindows.acceptRPC(app, winID, `{"id":99,"method":"SetBoardState","pad":"`+strings.Repeat("a", maxBoardRPCBytes)+`"}`)()
+	app.boardWindows.acceptRPC(app, winID, `{"id":100,"method":`)()
 	app.boardWindows.acceptRPC(app, winID, `{"id":0,"method":"Home","args":[]}`)()
 	if len(driver.evals[winID]) != evalCountBefore {
-		t.Fatalf("id=0 RPC should be dropped silently")
+		t.Fatalf("oversized/malformed/id=0 RPC should be dropped silently")
 	}
 
 	// Profiles is filtered to only this window's profile.
@@ -376,19 +368,29 @@ func TestBoardWindowBroadcastAndConcurrentClose(t *testing.T) {
 		t.Fatalf("expected stale_generation on old gen open, got %v", err)
 	}
 
-	// board.changed for default/global:ops reaches only w1.
+	// board.changed and board.state for default/global:ops reach only w1 (not other profiles or scopes).
 	broadcast(Update{
 		Generation: gen,
 		ProfileID:  "default",
 		Event:      &localapi.Event{Kind: localapi.EventBoardChanged, ProfileID: "default", Payload: json.RawMessage(`{"scope":"global:ops"}`)},
 	})
-	if len(driver.evals[w1]) != 1 || len(driver.evals[w2]) != 0 {
-		t.Fatalf("board.changed routing wrong: w1=%d w2=%d", len(driver.evals[w1]), len(driver.evals[w2]))
+	broadcast(Update{
+		Generation: gen,
+		ProfileID:  "default",
+		Event:      &localapi.Event{Kind: localapi.EventBoardState, ProfileID: "default", Payload: json.RawMessage(`{"scope":"global:ops"}`)},
+	})
+	broadcast(Update{
+		Generation: gen,
+		ProfileID:  "default",
+		Event:      &localapi.Event{Kind: localapi.EventBoardState, ProfileID: "default", Payload: json.RawMessage(`{"scope":"global:other"}`)},
+	})
+	if len(driver.evals[w1]) != 2 || len(driver.evals[w2]) != 0 {
+		t.Fatalf("board event routing wrong: w1=%d w2=%d", len(driver.evals[w1]), len(driver.evals[w2]))
 	}
 
 	// Connection state reaches both windows.
 	broadcast(Update{Generation: gen, State: "connected"})
-	if len(driver.evals[w1]) != 2 || len(driver.evals[w2]) != 1 {
+	if len(driver.evals[w1]) != 3 || len(driver.evals[w2]) != 1 {
 		t.Fatalf("connection state should reach both windows: w1=%d w2=%d", len(driver.evals[w1]), len(driver.evals[w2]))
 	}
 
@@ -431,7 +433,7 @@ func TestBoardWindowMinimizationPinAndOpenRace(t *testing.T) {
 	}
 	winID := driver.opened[0]
 
-	// N5: Home does not leak filesystem path; Profiles strips metadata and never serializes null.
+	// Home does not leak filesystem path; Profiles strips metadata and never serializes null.
 	app.boardWindows.acceptRPC(app, winID, `{"id":1,"method":"Home","args":[]}`)()
 	_, ok, payload := parseRPCReply(t, driver.lastEval(winID))
 	if !ok || strings.Contains(payload, home) || !strings.Contains(payload, `"connected"`) {
@@ -470,14 +472,14 @@ func TestBoardWindowMinimizationPinAndOpenRace(t *testing.T) {
 		t.Fatalf("reload read of alwaysOnTop should stay true, got ok=%v payload=%s", ok, payload)
 	}
 
-	// N4: SetBoardWindowPrefs uses dedicated driver.setPrefs, not evalJS.
+	// SetBoardWindowPrefs uses dedicated driver.setPrefs, not evalJS.
 	evalBefore := len(driver.evals[winID])
 	app.SetBoardWindowPrefs(BoardWindowPrefs{Appearance: "dark", TextSize: 16})
 	if len(driver.prefs[winID]) == 0 || len(driver.evals[winID]) != evalBefore {
 		t.Fatalf("SetBoardWindowPrefs should use driver.setPrefs: prefs=%v evals=%d", driver.prefs[winID], len(driver.evals[winID]))
 	}
 
-	// N1: draining during driver.open closes the just-queued window; shutdown blocks new opens.
+	// Draining during driver.open closes the just-queued window; shutdown blocks new opens.
 	driver.onOpen = func(id uint64) {
 		app.boardWindows.setGeneration(app.Home().Generation + 1)
 	}

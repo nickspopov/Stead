@@ -555,7 +555,7 @@ test("opening Resident board on a phone opens the board view instead of landing 
   }
 });
 
-test("B1: before list loads shows Loading without phantom read; hidden document or failed read keeps unseen dot (global & panel)", async () => {
+test("before list loads shows Loading without phantom read; hidden document or failed read keeps unseen dot (global & panel)", async () => {
   const prevWidth = windowWidth.value;
   try {
     windowWidth.value = 390;
@@ -606,7 +606,7 @@ test("B1: before list loads shows Loading without phantom read; hidden document 
   }
 });
 
-test("B2: switching agents isolates state and failed initial list shows Retry without touching remembered choice", async () => {
+test("switching agents isolates state and failed initial list shows Retry without touching remembered choice", async () => {
   selectedBoard.value = { b: "global:saved" };
   setPref("boardListHidden", false);
   let failB = true;
@@ -651,7 +651,7 @@ test("B2: switching agents isolates state and failed initial list shows Retry wi
   expect(app.Board.mock.calls.at(-1)).toEqual(["b", "global:saved"]);
 });
 
-test("B3: reconnect, resync and all-section invalidation refresh list and frame without unseen dot or iframe remount; window retries on reconnect", async () => {
+test("reconnect, resync and all-section invalidation refresh list and frame without unseen dot or iframe remount; window retries on reconnect", async () => {
   selectedBoard.value = {};
   setPref("boardListHidden", false);
   app.Boards = vi.fn<Handler>(() =>
@@ -700,7 +700,7 @@ test("B3: reconnect, resync and all-section invalidation refresh list and frame 
   expect(root.querySelector("iframe")?.getAttribute("sandbox")).toBe(boardSandbox);
 });
 
-test("B4 & N2: one-board delayed Resident keeps phoneBoardOpen; phone tap and Back restore focus", async () => {
+test("one-board delayed Resident keeps phoneBoardOpen; phone tap and Back restore focus", async () => {
   const prevWidth = windowWidth.value;
   try {
     windowWidth.value = 390;
@@ -737,7 +737,7 @@ test("B4 & N2: one-board delayed Resident keeps phoneBoardOpen; phone tap and Ba
   }
 });
 
-test("state table: transient read failure keeps iframe mounted (global, panel, window); not_found replaces it", async () => {
+test("transient read failure keeps iframe mounted (global, panel, window); not_found replaces it", async () => {
   const boardDoc = { scope: "global:a", name: "a", title: "Alpha", html: "<p>a</p>", revision: 2, updated_at: "2026-12-25T10:00:00Z" };
   let boardMode: "ok" | "transient" | "not_found" = "ok";
   app.Boards = vi.fn<Handler>(() => reply([{ scope: "global:a", name: "a", title: "Alpha", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T10:00:00Z" }]));
@@ -785,7 +785,7 @@ test("state table: transient read failure keeps iframe mounted (global, panel, w
   }
 });
 
-test("state table: general resync without profile_id refreshes BoardData on global, panel and window; failed data or earlier tick never clears unseen", async () => {
+test("general resync without profile_id refreshes BoardData on global, panel and window; failed data or earlier tick never clears unseen", async () => {
   let version = "v1";
   let failData = false;
   app.Boards = vi.fn<Handler>(() =>
@@ -876,7 +876,7 @@ test("state table: general resync without profile_id refreshes BoardData on glob
   }
 });
 
-test("state table: own pin with lost invalidation event reloads list once without repeating write; ordinary phone agent switch starts at list", async () => {
+test("own pin with lost invalidation event reloads list once without repeating write; ordinary phone agent switch starts at list", async () => {
   const prevWidth = windowWidth.value;
   try {
     // 1. Own pin with NO invalidation event reloads list once, never repeats PinBoard.

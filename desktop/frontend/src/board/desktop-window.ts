@@ -109,7 +109,7 @@ export function installBoardWindowBridge(): () => void {
 export function bootDesktopBoardWindow(root: HTMLElement, search: string = window.location.search): () => void {
   const disposeBridge = installBoardWindowBridge();
   const target = parseBoardWindow(search) ?? { scope: "", profile: "", error: "This board address is not valid." };
-  const disposeView = bootBoardWindow(root, target);
+  const disposeView = bootBoardWindow(root, target, { allowPin: true });
   return () => {
     disposeView();
     disposeBridge();

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +28,6 @@ const (
 
 var (
 	boardSlugPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	rpcIDPrefix        = regexp.MustCompile(`"id"\s*:\s*([1-9][0-9]{0,17})`)
 	boardScopedMethods = map[string]bool{
 		"Board": true, "BoardData": true, "SetBoardState": true,
 		"BoardAction": true, "BoardFiles": true, "AnswerBoardAccess": true,
@@ -242,7 +240,7 @@ func (m *boardWindowManager) prepareBroadcast(u Update) ([]uint64, string) {
 	}
 	isConn := u.State != ""
 	isResync := u.Event != nil && u.Event.Kind == localapi.EventResync
-	isBoard := u.Event != nil && u.Event.Kind == localapi.EventBoardChanged && u.Event.ProfileID != ""
+	isBoard := u.Event != nil && (u.Event.Kind == localapi.EventBoardChanged || u.Event.Kind == localapi.EventBoardState) && u.Event.ProfileID != ""
 	if !isConn && !isResync && !isBoard {
 		return nil, ""
 	}
@@ -291,18 +289,6 @@ func (m *boardWindowManager) lookup(id uint64) (boardWindow, bool) {
 	return *w, true
 }
 
-func extractRPCID(raw string) int64 {
-	if len(raw) > 128 {
-		raw = raw[:128]
-	}
-	if match := rpcIDPrefix.FindStringSubmatch(raw); len(match) == 2 {
-		if id, err := strconv.ParseInt(match[1], 10, 64); err == nil && id > 0 {
-			return id
-		}
-	}
-	return 0
-}
-
 func isSetBoardStateRPC(raw string) bool {
 	if len(raw) > maxBoardRPCBytes {
 		return false
@@ -346,9 +332,6 @@ func (m *boardWindowManager) acceptRPC(a *App, winID uint64, raw string) (run fu
 func (m *boardWindowManager) handleRPC(a *App, win boardWindow, raw string) {
 	winID := win.id
 	if len(raw) > maxBoardRPCBytes {
-		if id := extractRPCID(raw); id > 0 {
-			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "request too large"))
-		}
 		return
 	}
 	var req struct {
@@ -357,9 +340,6 @@ func (m *boardWindowManager) handleRPC(a *App, win boardWindow, raw string) {
 		Args   []json.RawMessage `json:"args"`
 	}
 	if err := json.Unmarshal([]byte(raw), &req); err != nil || req.ID <= 0 || req.Method == "" {
-		if id := max(req.ID, extractRPCID(raw)); id > 0 {
-			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "malformed board request"))
-		}
 		return
 	}
 	if m.beforeDispatch != nil {
