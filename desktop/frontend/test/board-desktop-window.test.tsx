@@ -5,6 +5,7 @@ import { installDesktopBoardWindows } from "../src/board/desktop-opener";
 import { installBoardWindowBridge, maxBoardRPCBytes } from "../src/board/desktop-window";
 import { announcement } from "../src/shell/state";
 import { BoardFrame } from "../src/board/frame";
+import { boardRuntime } from "../src/board/runtime";
 import { BoardWindow, canOpenBoardWindow, parseBoardWindow, setOpenBoardWindow } from "../src/board/window";
 import { adopt } from "../src/bridge/events";
 import { prefs, setPref } from "../src/state/prefs";
@@ -282,5 +283,42 @@ describe("desktop board windows", () => {
     });
     await flush(5);
     expect(root.querySelector(".board-window-pin")).toBeNull();
+  });
+
+  test("boardRuntime coalesces 50ms bursts, flushes pending state before send, and answers drain with state then drained", async () => {
+    vi.useFakeTimers();
+    const posted: Record<string, unknown>[] = [];
+    const origParent = Object.getOwnPropertyDescriptor(window, "parent");
+    Object.defineProperty(window, "parent", {
+      configurable: true,
+      value: { postMessage: (msg: Record<string, unknown>) => posted.push(msg) },
+    });
+    try {
+      boardRuntime({ state: {}, data: {} });
+      const sb = (window as unknown as { SteadBoard: { state: { set(v: unknown): void }; send(p: unknown, o?: { label?: string }): void } }).SteadBoard;
+
+      // Burst of 20 updates -> only 1 state post after 50ms with newest value.
+      for (let i = 1; i <= 20; i++) sb.state.set({ n: i });
+      expect(posted.filter((m) => m.type === "state")).toHaveLength(0);
+      vi.advanceTimersByTime(50);
+      expect(posted.filter((m) => m.type === "state")).toEqual([{ steadBoard: 1, type: "state", state: { n: 20 } }]);
+
+      // Pending state flushes immediately before send.
+      posted.length = 0;
+      sb.state.set({ n: 21 });
+      sb.send({ ok: true }, { label: "Go" });
+      expect(posted.map((m) => m.type)).toEqual(["state", "send"]);
+      expect(posted[0].state).toEqual({ n: 21 });
+
+      // Drain flushes pending state then posts drained.
+      posted.length = 0;
+      sb.state.set({ n: 22 });
+      window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "drain" }, source: window.parent }));
+      expect(posted.map((m) => m.type)).toEqual(["state", "drained"]);
+      expect(posted[0].state).toEqual({ n: 22 });
+    } finally {
+      vi.useRealTimers();
+      if (origParent) Object.defineProperty(window, "parent", origParent);
+    }
   });
 });

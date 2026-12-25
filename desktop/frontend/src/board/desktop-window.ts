@@ -37,11 +37,7 @@ const allowedMethods = [
 
 function randomStartId(): number {
   const buf = new Uint32Array(1);
-  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-    crypto.getRandomValues(buf);
-  } else {
-    buf[0] = Math.floor(Math.random() * 0xffffffff);
-  }
+  crypto.getRandomValues(buf);
   return (buf[0] % 1_000_000_000) * 1000 + 1;
 }
 

@@ -14,6 +14,14 @@ export function boardRuntime(boot: BoardBoot): void {
   const up = parent; // board code may shadow window.parent
   const post = (message: Record<string, unknown>) => up.postMessage({ steadBoard: 1, ...message }, "*");
   let state: Record<string, any> = boot.state && typeof boot.state === "object" ? boot.state : {};
+  let stateTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushState = () => {
+    if (stateTimer !== undefined) {
+      clearTimeout(stateTimer);
+      stateTimer = undefined;
+      post({ type: "state", state });
+    }
+  };
   let data: any = boot.data;
   let results: ((m: any) => void)[] = [];
   const watchers: ((data: any) => void)[] = [];
@@ -43,6 +51,9 @@ export function boardRuntime(boot: BoardBoot): void {
       results.forEach((l) => l(e.data));
       awaiting = false;
       settled();
+    } else if (e.data.type === "drain") {
+      flushState();
+      post({ type: "drained" });
     }
   });
   if (filesPort) {
@@ -77,11 +88,13 @@ export function boardRuntime(boot: BoardBoot): void {
       get: (): Record<string, any> => JSON.parse(JSON.stringify(state)),
       set(next: Record<string, any>) {
         state = JSON.parse(JSON.stringify(next ?? {}));
-        post({ type: "state", state });
+        clearTimeout(stateTimer);
+        stateTimer = setTimeout(flushState, 50);
       },
     },
     /** send forwards a click-initiated action to Stead; the host drops sends without a recent owner click. */
     send(payload: unknown, options?: { label?: string }) {
+      flushState();
       awaiting = true;
       post({ type: "send", payload: payload === undefined ? {} : payload, label: str(options?.label) || "Action" });
     },

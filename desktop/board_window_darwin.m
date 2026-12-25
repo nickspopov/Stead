@@ -229,26 +229,38 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
-	if (self.closing || self.flushedOnClose || self.webView == nil) {
+	if (self.closing || self.webView == nil) {
 		return YES;
 	}
-	// Flush any coalesced board state save before detaching the bridge on ordinary close.
+	if (self.flushedOnClose) {
+		// Drain already in flight; only its completion or the bounded fallback closes.
+		return NO;
+	}
+	// Drain the board frame and flush any pending state before detaching the bridge.
 	self.flushedOnClose = YES;
 	uint64_t wid = self.winID;
-	[self.webView evaluateJavaScript:@"window.__steadFlushBoardState&&window.__steadFlushBoardState();"
-	               completionHandler:^(id res, NSError *err) {
+	void (^finishClose)(void) = ^{
 		SteadBoardWindowController *ctrl = boardWindows[@(wid)];
 		if (ctrl != nil && !ctrl.closing && ctrl.window != nil) {
 			[ctrl.window close];
 		}
-	}];
-	// Safety fallback if WebContent is unresponsive.
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-		SteadBoardWindowController *ctrl = boardWindows[@(wid)];
-		if (ctrl != nil && !ctrl.closing && ctrl.window != nil) {
-			[ctrl.window close];
-		}
-	});
+	};
+	if (@available(macOS 11.0, *)) {
+		[self.webView callAsyncJavaScript:@"if (window.__steadFlushBoardState) await window.__steadFlushBoardState();"
+		                        arguments:nil
+		                          inFrame:nil
+		                   inContentWorld:[WKContentWorld pageWorld]
+		                completionHandler:^(id res, NSError *err) {
+			finishClose();
+		}];
+	} else {
+		[self.webView evaluateJavaScript:@"window.__steadFlushBoardState&&window.__steadFlushBoardState();"
+		               completionHandler:^(id res, NSError *err) {
+			finishClose();
+		}];
+	}
+	// Bounded fallback so an untrusted or wedged board cannot hold close open.
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), finishClose);
 	return NO;
 }
 

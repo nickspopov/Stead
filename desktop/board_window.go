@@ -62,6 +62,7 @@ type (
 		id, generation uint64
 		profile, scope string
 		alwaysOnTop    bool
+		saveDone       chan struct{}
 	}
 	boardWindowDriver interface {
 		supported() bool
@@ -113,6 +114,8 @@ func (m *boardWindowManager) drainLocked() []uint64 {
 }
 
 // setGeneration advances the active generation and drains older windows; callers close them outside App.mu.
+// Home switch and quit close immediately without waiting for the frame drain so old-home state never crosses
+// homes; an un-flushed edit within the 500 ms coalescing window can be lost on those closes.
 func (m *boardWindowManager) setGeneration(gen uint64) []uint64 {
 	if m == nil {
 		return nil
@@ -278,8 +281,8 @@ func (m *boardWindowManager) deliver(ids []uint64, script string) {
 
 func (m *boardWindowManager) lookup(id uint64) (boardWindow, bool) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	w, ok := m.byID[id]
-	m.mu.Unlock()
 	if !ok {
 		return boardWindow{}, false
 	}
@@ -298,14 +301,44 @@ func extractRPCID(raw string) int64 {
 	return 0
 }
 
-// acceptRPC takes one message of a window. It finds the window before it returns, so
-// that the last save of a window that is closing runs although the window is gone by then.
+func isSetBoardStateRPC(raw string) bool {
+	if len(raw) > maxBoardRPCBytes {
+		return false
+	}
+	var hdr struct {
+		Method string `json:"method"`
+	}
+	return json.Unmarshal([]byte(raw), &hdr) == nil && hdr.Method == "SetBoardState"
+}
+
+// acceptRPC takes one message of a window in arrival order. It copies the window
+// before returning so the last save of a closing window still runs, and chains
+// SetBoardState calls per window without holding a lock across I/O.
 func (m *boardWindowManager) acceptRPC(a *App, winID uint64, raw string) (run func()) {
-	win, ok := m.lookup(winID)
+	chainSave := isSetBoardStateRPC(raw)
+	m.mu.Lock()
+	w, ok := m.byID[winID]
 	if !ok {
+		m.mu.Unlock()
 		return func() {}
 	}
-	return func() { m.handleRPC(a, win, raw) }
+	win := *w
+	var prev, done chan struct{}
+	if chainSave {
+		prev = w.saveDone
+		done = make(chan struct{})
+		w.saveDone = done
+	}
+	m.mu.Unlock()
+	return func() {
+		if done != nil {
+			defer close(done)
+			if prev != nil {
+				<-prev
+			}
+		}
+		m.handleRPC(a, win, raw)
+	}
 }
 
 func (m *boardWindowManager) handleRPC(a *App, win boardWindow, raw string) {

@@ -22,11 +22,10 @@ import { canOpenBoardWindow, openBoardWindow } from "./window";
 /** State saves from one board are coalesced to one per interval (trailing). */
 export const stateSaveMs = 500;
 
-const stateFlushers = new Set<() => void>();
+const stateFlushers = new Set<() => Promise<void>>();
 if (typeof window !== "undefined") {
-  (window as Window & { __steadFlushBoardState?: () => void }).__steadFlushBoardState = () => {
-    stateFlushers.forEach((fn) => fn());
-  };
+  (window as Window & { __steadFlushBoardState?: () => Promise<void> }).__steadFlushBoardState = () =>
+    Promise.all([...stateFlushers].map((fn) => fn())).then(() => undefined);
 }
 
 const scheme = (): "light" | "dark" | "" => {
@@ -247,6 +246,12 @@ export function BoardFrame({
     let renderedVersion = "";
     let pending: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let drainWaiters: (() => void)[] = [];
+    const resolveDrain = () => {
+      const list = drainWaiters;
+      drainWaiters = [];
+      list.forEach((fn) => fn());
+    };
     // One port per document: an answer to a call of a replaced document has nowhere to go,
     // while the frame's window would be the same for whatever it shows next.
     let filesPort: MessagePort | null = null;
@@ -321,6 +326,9 @@ export function BoardFrame({
       } else if (e.data.type === "state") {
         pending = e.data.state;
         timer ??= setTimeout(flush, stateSaveMs);
+      } else if (e.data.type === "drained") {
+        flush();
+        resolveDrain();
       } else if (e.data.type === "send") {
         // Only an owner click or key inside this board counts: the page is activated and focus is in this frame.
         const refused = guard.allow(userActive() && document.activeElement === frame.current);
@@ -353,13 +361,24 @@ export function BoardFrame({
     const el = frame.current;
     el?.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);
+    const drainAndFlush = (): Promise<void> => {
+      if (!rendered.current || !frame.current?.contentWindow) {
+        flush();
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        drainWaiters.push(resolve);
+        reply({ type: "drain" });
+      });
+    };
     window.addEventListener("pagehide", flush);
-    stateFlushers.add(flush);
+    stateFlushers.add(drainAndFlush);
     return () => {
       el?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
       window.removeEventListener("pagehide", flush);
-      stateFlushers.delete(flush);
+      stateFlushers.delete(drainAndFlush);
+      resolveDrain();
       closePorts();
       setPendingLink("");
       flush();

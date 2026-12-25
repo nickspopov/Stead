@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/service"
@@ -572,4 +573,88 @@ func TestBoardWindowLastSaveSurvivesItsClose(t *testing.T) {
 	if writes != 1 {
 		t.Fatalf("the save sent before the close reached the daemon %d times, want 1", writes)
 	}
+}
+
+func TestBoardWindowSaveOrderAcrossClose(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		received []string
+		firstIn  = make(chan struct{})
+		release1 = make(chan struct{})
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/v1/profiles/default/boards/global:ops/state", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s := strings.TrimSpace(string(b))
+		if strings.Contains(s, `"v":1`) {
+			close(firstIn)
+			<-release1
+		}
+		mu.Lock()
+		received = append(received, s)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	app, driver, _ := newTestAppWithFakeDaemon(t, mux)
+	if err := app.OpenBoardWindow("default", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	winID := driver.opened[0]
+
+	run1 := app.boardWindows.acceptRPC(app, winID, `{"id":1,"method":"SetBoardState","args":["default","global:ops",3,{"v":1}]}`)
+	run2 := app.boardWindows.acceptRPC(app, winID, `{"id":2,"method":"SetBoardState","args":["default","global:ops",3,{"v":2}]}`)
+	// Window closes right after accepting save 2.
+	app.boardWindows.onClosed(winID)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); run1() }()
+	<-firstIn
+	go func() { defer wg.Done(); run2() }()
+	// Give run2 a chance to race ahead if chaining were broken.
+	time.Sleep(15 * time.Millisecond)
+	close(release1)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 2 || !strings.Contains(received[0], `"v":1`) || !strings.Contains(received[1], `"v":2`) {
+		t.Fatalf("saves arrived out of order: %v", received)
+	}
+}
+
+func TestBoardWindowPinAndLookupConcurrentRace(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-r.Context().Done()
+	})
+	app, driver, _ := newTestAppWithFakeDaemon(t, mux)
+	if err := app.OpenBoardWindow("default", "global:ops", BoardWindowPrefs{}); err != nil {
+		t.Fatal(err)
+	}
+	winID := driver.opened[0]
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func(k int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				app.boardWindows.setAlwaysOnTop(winID, (j+k)%2 == 0)
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_, _ = app.boardWindows.lookup(winID)
+				_ = app.boardWindows.acceptRPC(app, winID, `{"id":1,"method":"Home","args":[]}`)
+			}
+		}()
+	}
+	wg.Wait()
 }
