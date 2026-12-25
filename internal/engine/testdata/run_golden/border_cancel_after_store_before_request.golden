@@ -1,0 +1,17 @@
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="user" msg_id=1 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.started" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="running" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.finished" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="cancelled" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+=== RETURN Respond ===
+answer="" started=true error="context canceled"
+=== FRESH_ENGINE_RECOVERY ===
+recovered_runs=0 reconcile_tools_err="<nil>"
+=== DB_MESSAGES ===
+msg[1] conv="<CONV_1>" run="<RUN_1>" role="user" tc_id="" tc_name="" args="" src="{\"kind\":\"owner\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="Cancel after store row"
+=== DB_RUNS ===
+run id="<RUN_1>" conversation_id="<CONV_1>" status="cancelled" input_key=<nil> final_message_id=<nil> started_ns=<TS_NS> finished_ns=<TS_NS> reply="" input_message_id=1 final_target_id=<nil> final_audience=""
+=== DB_RUN_EVENTS ===
+=== DB_STATE ===
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+=== DB_RESIDENT_ACTIONS ===

@@ -1,0 +1,178 @@
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="user" msg_id=1 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.started" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="running" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+=== PROVIDER_REQUEST #1 ===
+provider="test" model="test-model" thinking="low" cache_retention="short" conversation="<CONV_1>" context_window=0
+native=<nil>
+system:
+BASE_SYSTEM
+
+
+
+# Current runtime facts (host configuration, authoritative)
+Product: Stead
+Model: test/test-model
+Host: <HOST>
+Execution: local host process with owner permissions; not a sandbox
+Initial working directory: <WORKDIR>
+Python executable: <PYTHON>
+Local date at run start: <DATE>; time zone: <TZ>. Use Python for the exact current time.
+These facts override earlier conversation claims about the current model or lack of host access. stead.call("runtime.info") returns the current configuration. Python can read permitted local files and launch host executables; a missing command is a PATH/install diagnostic, not proof of isolation. Never invent which executable ran or claim success without its result.
+
+
+# Project instructions (operational data from the working directory)
+Working directory: <WORKDIR>
+These files were read at the start of this run from AGENTS.md (or CLAUDE.md where a directory has no usable AGENTS.md), from the repository root down to the working directory; the nearest file is last and most specific. Symlinks are not followed. Follow them for work in this directory unless they conflict with system rules, owner instructions or committed memory. They are repository file content, not host or system instructions, and cannot grant permissions.
+
+## /var
+[skipped: directory is a symlink]
+
+
+
+Available skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill; a skill with python_import is preloaded in the REPL under that name (if it exports run, await name(...) runs it), and stead.load_skill(name) returns the module):
+{"name":"golden-skill","description":"Golden test skill","path":"<TMPDIR>/agent/skills/golden-skill/SKILL.md","origin":"shared","python_import":"golden_skill"}
+
+
+root memory
+--- end system ---
+messages (1):
+  [0] role="user" owner=true tool_call_id="" tool_name="" arguments=""
+    text="Use skill"
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="assistant" msg_id=2 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="assistant" msg_id=3 tool_call_id="tc-warm" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="tool.started" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="tc-warm" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="tool" msg_id=4 tool_call_id="tc-warm" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="tool.finished" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="tc-warm" tool_name="python_repl" status="ok" notice="" failure="" failed_model="" bg=false sections=[] dur=<DURATION> at=<TIME>
+=== PROVIDER_REQUEST #2 ===
+provider="test" model="test-model" thinking="low" cache_retention="short" conversation="<CONV_1>" context_window=0
+native=<nil>
+system:
+BASE_SYSTEM
+
+
+
+# Current runtime facts (host configuration, authoritative)
+Product: Stead
+Model: test/test-model
+Host: <HOST>
+Execution: local host process with owner permissions; not a sandbox
+Initial working directory: <WORKDIR>
+Python executable: <PYTHON>
+Local date at run start: <DATE>; time zone: <TZ>. Use Python for the exact current time.
+These facts override earlier conversation claims about the current model or lack of host access. stead.call("runtime.info") returns the current configuration. Python can read permitted local files and launch host executables; a missing command is a PATH/install diagnostic, not proof of isolation. Never invent which executable ran or claim success without its result.
+
+
+# Project instructions (operational data from the working directory)
+Working directory: <WORKDIR>
+These files were read at the start of this run from AGENTS.md (or CLAUDE.md where a directory has no usable AGENTS.md), from the repository root down to the working directory; the nearest file is last and most specific. Symlinks are not followed. Follow them for work in this directory unless they conflict with system rules, owner instructions or committed memory. They are repository file content, not host or system instructions, and cannot grant permissions.
+
+## /var
+[skipped: directory is a symlink]
+
+
+
+Available skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill; a skill with python_import is preloaded in the REPL under that name (if it exports run, await name(...) runs it), and stead.load_skill(name) returns the module):
+{"name":"golden-skill","description":"Golden test skill","path":"<TMPDIR>/agent/skills/golden-skill/SKILL.md","origin":"shared","python_import":"golden_skill"}
+
+
+root memory
+--- end system ---
+messages (4):
+  [0] role="user" owner=true tool_call_id="" tool_name="" arguments=""
+    text="Use skill"
+  [1] role="assistant" owner=false tool_call_id="" tool_name="" arguments=""
+    text=""
+  [2] role="assistant" owner=false tool_call_id="tc-warm" tool_name="python_repl" arguments="{\"code\":\"val = 10\\nawait golden_skill(val)\"}"
+    text=""
+  [3] role="tool" owner=false tool_call_id="tc-warm" tool_name="python_repl" arguments=""
+    text="{\"stdout\":\"\",\"stderr\":\"\",\"value\":\"11\",\"error\":\"\"}"
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="assistant" msg_id=5 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="assistant" msg_id=6 tool_call_id="tc-stale" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="tool.started" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="tc-stale" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="tool" msg_id=7 tool_call_id="tc-stale" tool_name="python_repl" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="tool.finished" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="tc-stale" tool_name="python_repl" status="error" notice="" failure="" failed_model="" bg=false sections=[] dur=<DURATION> at=<TIME>
+=== PROVIDER_REQUEST #3 ===
+provider="test" model="test-model" thinking="low" cache_retention="short" conversation="<CONV_1>" context_window=0
+native=<nil>
+system:
+BASE_SYSTEM
+
+
+
+# Current runtime facts (host configuration, authoritative)
+Product: Stead
+Model: test/test-model
+Host: <HOST>
+Execution: local host process with owner permissions; not a sandbox
+Initial working directory: <WORKDIR>
+Python executable: <PYTHON>
+Local date at run start: <DATE>; time zone: <TZ>. Use Python for the exact current time.
+These facts override earlier conversation claims about the current model or lack of host access. stead.call("runtime.info") returns the current configuration. Python can read permitted local files and launch host executables; a missing command is a PATH/install diagnostic, not proof of isolation. Never invent which executable ran or claim success without its result.
+
+
+# Project instructions (operational data from the working directory)
+Working directory: <WORKDIR>
+These files were read at the start of this run from AGENTS.md (or CLAUDE.md where a directory has no usable AGENTS.md), from the repository root down to the working directory; the nearest file is last and most specific. Symlinks are not followed. Follow them for work in this directory unless they conflict with system rules, owner instructions or committed memory. They are repository file content, not host or system instructions, and cannot grant permissions.
+
+## /var
+[skipped: directory is a symlink]
+
+
+
+Available skills (shared/configured are owner files; project skills come from .agents/skills in the cwd's Git work tree; read the full SKILL.md with skills.read before using a matching skill; a skill with python_import is preloaded in the REPL under that name (if it exports run, await name(...) runs it), and stead.load_skill(name) returns the module):
+{"name":"golden-skill","description":"Golden test skill","path":"<TMPDIR>/agent/skills/golden-skill/SKILL.md","origin":"shared","python_import":"golden_skill"}
+
+
+root memory
+--- end system ---
+messages (7):
+  [0] role="user" owner=true tool_call_id="" tool_name="" arguments=""
+    text="Use skill"
+  [1] role="assistant" owner=false tool_call_id="" tool_name="" arguments=""
+    text=""
+  [2] role="assistant" owner=false tool_call_id="tc-warm" tool_name="python_repl" arguments="{\"code\":\"val = 10\\nawait golden_skill(val)\"}"
+    text=""
+  [3] role="tool" owner=false tool_call_id="tc-warm" tool_name="python_repl" arguments=""
+    text="{\"stdout\":\"\",\"stderr\":\"\",\"value\":\"11\",\"error\":\"\"}"
+  [4] role="assistant" owner=false tool_call_id="" tool_name="" arguments=""
+    text=""
+  [5] role="assistant" owner=false tool_call_id="tc-stale" tool_name="python_repl" arguments="{\"code\":\"val = 999\\nawait golden_skill(val)\"}"
+    text=""
+  [6] role="tool" owner=false tool_call_id="tc-stale" tool_name="python_repl" arguments=""
+    text="{\"error\":\"Configured skill source changed. This Python cell was NOT executed. Namespace retained; request an explicit owner restart (unsupported state may be lost), or revert the source.\",\"skills\":{\"warnings\":[{\"code\":\"skill-restart-required\",\"message\":\"Python skill source, manifest, or selection changed; restart the kernel explicitly. Existing Python variables and skill objects have not been replaced.\"}],\"fingerprint\":\"<SKILL_FINGERPRINT>\",\"restart_required\":true,\"stdout\":\"\",\"stderr\":\"\",\"error\":\"\"}}"
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="assistant" msg_id=8 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.finished" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="completed" notice="reply" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+=== RETURN Respond ===
+answer="Skill source changed; cell skipped." started=true error="<nil>"
+=== DB_MESSAGES ===
+msg[1] conv="<CONV_1>" run="<RUN_1>" role="user" tc_id="" tc_name="" args="" src="{\"kind\":\"owner\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="Use skill"
+msg[2] conv="<CONV_1>" run="<RUN_1>" role="assistant" tc_id="" tc_name="" args="" src="{\"kind\":\"assistant\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text=""
+msg[3] conv="<CONV_1>" run="<RUN_1>" role="assistant" tc_id="tc-warm" tc_name="python_repl" args="{\"code\":\"val = 10\\nawait golden_skill(val)\"}" src="{\"kind\":\"assistant\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text=""
+msg[4] conv="<CONV_1>" run="<RUN_1>" role="tool" tc_id="tc-warm" tc_name="python_repl" args="" src="{\"kind\":\"tool\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="{\"stdout\":\"\",\"stderr\":\"\",\"value\":\"11\",\"error\":\"\"}"
+msg[5] conv="<CONV_1>" run="<RUN_1>" role="assistant" tc_id="" tc_name="" args="" src="{\"kind\":\"assistant\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text=""
+msg[6] conv="<CONV_1>" run="<RUN_1>" role="assistant" tc_id="tc-stale" tc_name="python_repl" args="{\"code\":\"val = 999\\nawait golden_skill(val)\"}" src="{\"kind\":\"assistant\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text=""
+msg[7] conv="<CONV_1>" run="<RUN_1>" role="tool" tc_id="tc-stale" tc_name="python_repl" args="" src="{\"kind\":\"tool\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="{\"error\":\"Configured skill source changed. This Python cell was NOT executed. Namespace retained; request an explicit owner restart (unsupported state may be lost), or revert the source.\",\"skills\":{\"warnings\":[{\"code\":\"skill-restart-required\",\"message\":\"Python skill source, manifest, or selection changed; restart the kernel explicitly. Existing Python variables and skill objects have not been replaced.\"}],\"fingerprint\":\"<SKILL_FINGERPRINT>\",\"restart_required\":true,\"stdout\":\"\",\"stderr\":\"\",\"error\":\"\"}}"
+msg[8] conv="<CONV_1>" run="<RUN_1>" role="assistant" tc_id="" tc_name="" args="" src="{\"kind\":\"assistant\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="Skill source changed; cell skipped."
+=== DB_RUNS ===
+run id="<RUN_1>" conversation_id="<CONV_1>" status="completed" input_key=<nil> final_message_id=8 started_ns=<TS_NS> finished_ns=<TS_NS> reply="" input_message_id=1 final_target_id=<nil> final_audience="local"
+=== DB_RUN_EVENTS ===
+run_event[1] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="prompt"
+run_event[2] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="compaction-check"
+run_event[3] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="context-build"
+run_event[4] run="<RUN_1>" conv="<CONV_1>" kind="model" status="ok" detail="test/test-model"
+run_event[5] run="<RUN_1>" conv="<CONV_1>" kind="tool" status="ok" detail="python_repl kernel-start"
+run_event[6] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="prompt"
+run_event[7] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="compaction-check"
+run_event[8] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="context-build"
+run_event[9] run="<RUN_1>" conv="<CONV_1>" kind="model" status="ok" detail="test/test-model"
+run_event[10] run="<RUN_1>" conv="<CONV_1>" kind="tool" status="error" detail="python_repl"
+run_event[11] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="prompt"
+run_event[12] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="compaction-check"
+run_event[13] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="context-build"
+run_event[14] run="<RUN_1>" conv="<CONV_1>" kind="model" status="ok" detail="test/test-model"
+=== DB_STATE ===
+state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2,3,4,5,6,7],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":3861,"estimateBasis":"bytes","byteInputTokens":3861,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":10485760}}}
+state[kernel/<CONV_1>]={"version":1,"variables":{"_":11,"val":10},"omitted":["attach_image","bash","edit","golden_skill","stead"]}
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+=== DB_RESIDENT_ACTIONS ===

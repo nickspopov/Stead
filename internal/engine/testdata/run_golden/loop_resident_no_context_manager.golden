@@ -1,0 +1,11 @@
+=== RETURN Respond ===
+answer="" started=true error="the Resident needs Stead's context manager"
+=== DB_MESSAGES ===
+=== DB_RUNS ===
+=== DB_RUN_EVENTS ===
+=== DB_STATE ===
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+resident singleton=1 conversation_id="<CONV_1>" mode="on" epoch=1 settings="{\"slack\":{\"dm\":false,\"mentions\":false},\"autoReply\":true,\"prompt\":\"\",\"agreement\":false,\"budgetTokens\":300000,\"tailTokens\":120000,\"segmentTokens\":3000,\"foldTokens\":2000,\"mergeFanIn\":6,\"instructions\":{\"communication\":true,\"folding\":true,\"recall\":true,\"memory\":true,\"heartbeat\":true,\"selfManagement\":true},\"prewarmDailyLimit\":0,\"prewarmMinutes\":0,\"voiceInstructions\":\"\"}" on_since_ns=0 fold_target_tokens=2000
+=== DB_RESIDENT_ACTIONS ===

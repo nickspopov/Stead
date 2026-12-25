@@ -1,0 +1,12 @@
+EVENT kind="resident.changed" conv="<CONV_1>" run="" role="" msg_id=0 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME> lifecycle={mode:"stopping" epoch:1}
+=== RETURN Respond(withEpoch) ===
+answer="" started=true error="resident input fenced: its epoch is no longer on"
+=== DB_MESSAGES ===
+=== DB_RUNS ===
+=== DB_RUN_EVENTS ===
+=== DB_STATE ===
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+resident singleton=1 conversation_id="<CONV_1>" mode="stopping" epoch=1 settings="{\"slack\":{\"dm\":false,\"mentions\":false},\"autoReply\":true,\"prompt\":\"\",\"agreement\":false,\"budgetTokens\":300000,\"tailTokens\":120000,\"segmentTokens\":3000,\"foldTokens\":2000,\"mergeFanIn\":6,\"instructions\":{\"communication\":true,\"folding\":true,\"recall\":true,\"memory\":true,\"heartbeat\":true,\"selfManagement\":true},\"prewarmDailyLimit\":0,\"prewarmMinutes\":0,\"voiceInstructions\":\"\"}" on_since_ns=0 fold_target_tokens=2000
+=== DB_RESIDENT_ACTIONS ===

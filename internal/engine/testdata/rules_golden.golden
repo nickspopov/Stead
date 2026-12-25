@@ -1,0 +1,235 @@
+# Resident Rules Matrix Golden
+# Rows: ordinary_root, child, slack_root, resident_on, resident_stopping, resident_off
+
+## admission
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## respond
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## input_stale_epoch
+  ordinary_root      : ERR: resident input fenced: its epoch is no longer on
+  child              : ERR: resident input fenced: its epoch is no longer on
+  slack_root         : ERR: resident input fenced: its epoch is no longer on
+  resident_on        : ERR: resident input fenced: its epoch is no longer on
+  resident_stopping  : ERR: resident input fenced: its epoch is no longer on
+  resident_off       : ERR: resident input fenced: its epoch is no longer on
+
+## tasks_fence
+  ordinary_root      : ok (epoch=0)
+  child              : ok (epoch=0)
+  slack_root         : ok (epoch=0)
+  resident_on        : ok (epoch=1)
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## stop_cancel
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## stop_host_admit
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## stop_conversation
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## stop_subtree
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## compaction_request
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+  resident_stopping  : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+  resident_off       : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+
+## compaction_pending
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+  resident_stopping  : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+  resident_off       : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+
+## reflection_auto
+  ordinary_root      : ok (started)
+  child              : ok (skipped)
+  slack_root         : ok (started)
+  resident_on        : ok (skipped)
+  resident_stopping  : ok (skipped)
+  resident_off       : ok (skipped)
+
+## reflection_manual
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## jobs_create_heartbeat_dest
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ERR: jobs.schedule: a Resident heartbeat has no destination; send what must be seen explicitly
+  resident_stopping  : ERR: jobs.schedule: a Resident heartbeat has no destination; send what must be seen explicitly
+  resident_off       : ERR: jobs.schedule: a Resident heartbeat has no destination; send what must be seen explicitly
+
+## jobs_create_heartbeat_nodest
+  ordinary_root      : ok (missed=run_once dest=self)
+  child              : ok (missed=run_once dest=none)
+  slack_root         : ok (missed=run_once dest=self)
+  resident_on        : ok (missed=skip dest=none)
+  resident_stopping  : ok (missed=skip dest=none)
+  resident_off       : ok (missed=skip dest=none)
+
+## jobs_update_dest_to_hb
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ERR: jobs.update: this job has a destination; cancel it and schedule the Resident heartbeat
+  resident_stopping  : ERR: jobs.update: this job has a destination; cancel it and schedule the Resident heartbeat
+  resident_off       : ERR: jobs.update: this job has a destination; cancel it and schedule the Resident heartbeat
+
+## agreement_edit
+  ordinary_root      : ERR: memory.write: AGREEMENT.md is edited only by the active Resident
+  child              : ERR: memory.write: AGREEMENT.md is edited only by the active Resident
+  slack_root         : ERR: memory.write: AGREEMENT.md is edited only by the active Resident
+  resident_on        : ok
+  resident_stopping  : ERR: memory.write: AGREEMENT.md is edited only by the active Resident
+  resident_off       : ERR: memory.write: AGREEMENT.md is edited only by the active Resident
+
+## sessions_list
+  ordinary_root      : ok
+  child              : ERR: sessions: lifecycle operations require a root conversation
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## sessions_peers
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## goal_set
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ok
+
+## goal_resume
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## kernel_close
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ok
+
+## kernel_checkpoint
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ok
+
+## context_inspect
+  ordinary_root      : ok (prompt_version="context-v2")
+  child              : ok (prompt_version="context-v2")
+  slack_root         : ok (prompt_version="context-v2")
+  resident_on        : ok (prompt_version="")
+  resident_stopping  : ok (prompt_version="")
+  resident_off       : ok (prompt_version="")
+
+## model_change
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ok
+  resident_off       : ok
+
+## slack_reply
+  ordinary_root      : ok
+  child              : ok
+  slack_root         : ok
+  resident_on        : ERR: slack.reply is not available to the Resident; use resident.reply, which answers a specific input
+  resident_stopping  : ERR: slack.reply is not available to the Resident; use resident.reply, which answers a specific input
+  resident_off       : ERR: slack.reply is not available to the Resident; use resident.reply, which answers a specific input
+
+## reminder_create
+  ordinary_root      : ok
+  child              : ERR: reminders.create: a subagent has no reminders; tell your parent what the owner should be reminded of
+  slack_root         : ok
+  resident_on        : ok
+  resident_stopping  : ERR: reminders.create: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: reminders.create: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## process_notice
+  ordinary_root      : ERR: process completion deferred until foreground turn ends
+  child              : ERR: process completion deferred until foreground turn ends
+  slack_root         : ERR: process completion deferred until foreground turn ends
+  resident_on        : ERR: process completion deferred until foreground turn ends
+  resident_stopping  : ok (fenced/dropped)
+  resident_off       : ok (fenced/dropped)
+
+## resident_settings
+  ordinary_root      : ERR: resident.settings: only the Resident conversation has settings
+  child              : ERR: resident.settings: only the Resident conversation has settings
+  slack_root         : ERR: resident.settings: only the Resident conversation has settings
+  resident_on        : ok
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+
+## resident_turn_off
+  ordinary_root      : ERR: resident.turn_off: only the Resident conversation can use it
+  child              : ERR: resident.turn_off: only the Resident conversation can use it
+  slack_root         : ERR: resident.turn_off: only the Resident conversation can use it
+  resident_on        : ERR: resident.turn_off: the calling run is not a running Resident run of this epoch: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced
+

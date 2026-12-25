@@ -1,0 +1,12 @@
+=== RETURN respondAdmitted(try=false) ===
+answer="" started=true error="engine: conversation stop in progress; retry"
+=== RETURN TryRespondInput(try=true) ===
+answer="" started=false error="<nil>"
+=== DB_MESSAGES ===
+=== DB_RUNS ===
+=== DB_RUN_EVENTS ===
+=== DB_STATE ===
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+=== DB_RESIDENT_ACTIONS ===

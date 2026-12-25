@@ -1,0 +1,20 @@
+EVENT kind="message.appended" conv="<CONV_1>" run="<RUN_1>" role="user" msg_id=2 tool_call_id="" tool_name="" status="" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.started" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="running" notice="" failure="" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+EVENT kind="run.finished" conv="<CONV_1>" run="<RUN_1>" role="" msg_id=0 tool_call_id="" tool_name="" status="failed" notice="failed" failure="host/internal" failed_model="" bg=false sections=[] dur=0 at=<TIME>
+=== RETURN Respond ===
+answer="" started=true error="invalid history image metadata: invalid character 'i' looking for beginning of object key string"
+=== DB_MESSAGES ===
+msg[1] conv="<CONV_1>" run="" role="user" tc_id="" tc_name="" args="" src="{\"kind\":\"owner\"}" pdata="" imgs="{invalid images json" aud="" files="" created=0 text="bad img"
+msg[2] conv="<CONV_1>" run="<RUN_1>" role="user" tc_id="" tc_name="" args="" src="{\"kind\":\"owner\"}" pdata="" imgs="" aud="" files="" created=<TS_NS> text="Invalid history media"
+=== DB_RUNS ===
+run id="<RUN_1>" conversation_id="<CONV_1>" status="failed" input_key=<nil> final_message_id=<nil> started_ns=<TS_NS> finished_ns=<TS_NS> reply="" input_message_id=2 final_target_id=<nil> final_audience=""
+=== DB_RUN_EVENTS ===
+run_event[1] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="prompt"
+run_event[2] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="compaction-check"
+run_event[3] run="<RUN_1>" conv="<CONV_1>" kind="host" status="error" detail="context-build"
+run_event[4] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="failure: host/internal"
+=== DB_STATE ===
+state[memory_reads.tracking_since]=<TS_SEC>
+=== DB_SUMMARIES ===
+=== DB_RESIDENT ===
+=== DB_RESIDENT_ACTIONS ===
