@@ -426,6 +426,7 @@ export function BoardFrame({
           reply({ type: "rejected", reason: refused });
           return;
         }
+        follower.current = false; // a click in this copy; the focus is gone when the answer changes the state
         const label = String(e.data.label ?? "Action").slice(0, 200);
         sendBoardAction(profileId, scope, requestID(), revision, label, e.data.payload ?? {}).then(
           () => (reply({ type: "sent" }), announce(`Board: ${label} sent`)),

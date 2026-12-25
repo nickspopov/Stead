@@ -578,7 +578,21 @@ describe("desktop board windows", () => {
         expect(frameEl("B")).not.toBe(initialB);
         const docsB2 = ready(frameEl("B"));
         expect(docsB2[0]).toContain('"step":20');
-        // Owner then works in B -> B exits follower mode and saves.
+        // A choice in the following copy: the send takes the focus out of the frame, and the template saves the choice on the answer.
+        const activation = Object.getOwnPropertyDescriptor(navigator, "userActivation");
+        Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true });
+        (window.go.main.App as Record<string, unknown>).BoardAction = vi.fn(() => Promise.resolve({ generation: gen, profile_id: "default", data: { status: "accepted" } }));
+        const focusB = vi.spyOn(document, "activeElement", "get").mockReturnValue(frameEl("B"));
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "send", label: "Go", payload: {} }, source: frameEl("B").contentWindow }));
+        focusB.mockRestore();
+        await tickFlush(4);
+        window.dispatchEvent(new MessageEvent("message", { data: { steadBoard: 1, type: "state", state: { step: 20, choice: "x" } }, source: frameEl("B").contentWindow }));
+        vi.advanceTimersByTime(500);
+        await tickFlush(4);
+        expect(storedState).toEqual({ step: 20, choice: "x" });
+        if (activation) Object.defineProperty(navigator, "userActivation", activation);
+        else delete (navigator as unknown as Record<string, unknown>).userActivation;
+        // Owner then works in B -> B saves.
         const activeEl = vi.spyOn(document, "activeElement", "get").mockReturnValue(frameEl("B"));
         const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
         try {
