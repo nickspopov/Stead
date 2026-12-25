@@ -418,7 +418,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if steps == 0 {
 		steps = 200
 	}
-	textContinuations := 0
 	countedGoal := "" // the goal this run is counted as a turn of
 	lastText := ""
 	defer func() {
@@ -437,16 +436,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		return "", started, err
 	}
 	notes := stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
-	// A provider context overflow is retried once per run after compaction;
-	// overflowErr keeps it until a step built after it commits, so a Resident
-	// steered off the retry's answer folds again and a failure reports it.
-	var overflowErr error
 	var rejectedTokens int
 	overflowRetried := false
 	// memoryPinned is set once the first step decided whether to rebase the
 	// Resident's memory snapshot.
 	memoryPinned := false
-	nativeRequested := false // the last response has native calls to allow
 	for step := 0; step < steps; step++ {
 		if err = ctx.Err(); err != nil {
 			return "", started, err
@@ -527,7 +521,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				switch {
 				case resident == nil:
 					a, err = e.Context.Build(ctx, id, baseSystem)
-				case overflowErr != nil:
+				case t.overflowErr != nil:
 					a, err = e.Context.BuildOverflowStep(ctx, id, baseSystem, resident.Settings, rejectedTokens)
 				default:
 					a, err = e.Context.BuildStep(ctx, id, baseSystem, resident.Settings)
@@ -558,7 +552,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			}
 			if buildErr != nil {
 				t.failure = contextFailure(buildErr, store.FailureHostInternal)
-				return "", started, errors.Join(overflowErr, buildErr)
+				return "", started, errors.Join(t.overflowErr, buildErr)
 			}
 			history = assembly.History
 			system = assembly.System
@@ -615,7 +609,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		// The provider allows the native calls of the last response next. A
 		// message that came while the request was built is read before that.
-		if nativeRequested {
+		if t.nativeRequested {
 			steered, steerErr := e.taskSteering(ctx, id, run, inputKey, facts, &route)
 			if steerErr == nil && !steered && next != nil {
 				steered, steerErr = next(ctx, run, false)
@@ -623,7 +617,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			if steerErr != nil {
 				return "", started, steerErr
 			}
-			nativeRequested = false
+			t.nativeRequested = false
 			if steered {
 				continue
 			}
@@ -669,7 +663,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if callErr != nil && provider.ContextOverflow(callErr) && !overflowRetried && e.Context != nil {
 			// The provider counted more than the estimate: compact once and send
 			// the request again in the same step.
-			overflowErr, overflowRetried = callErr, true
+			t.overflowErr, overflowRetried = callErr, true
 			if resident != nil {
 				rejectedTokens = notice.Manifest.Resolution.Tokens
 				// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
@@ -687,8 +681,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			continue
 		}
 		if callErr != nil {
-			if overflowErr != nil {
-				callErr = errors.Join(overflowErr, callErr)
+			if t.overflowErr != nil {
+				callErr = errors.Join(t.overflowErr, callErr)
 			}
 			t.failure = store.FailureModelProvider
 			return "", started, callErr
@@ -744,7 +738,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				case step == steps-1:
 					continueGoal = false
 					stepLimit = true
-				case textContinuations == goalTextContinuationLimit:
+				case t.textContinuations == goalTextContinuationLimit:
 					continueGoal = false
 					finalNote = goalContinuationLimitNote
 				}
@@ -782,8 +776,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		if answered {
 			if continueGoal {
-				textContinuations++
-				cue, cueErr := e.goalContinuationText(ctx, id, textContinuations)
+				t.textContinuations++
+				cue, cueErr := e.goalContinuationText(ctx, id, t.textContinuations)
 				if cueErr != nil {
 					return "", started, cueErr
 				}
@@ -797,7 +791,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 					return "", started, cueErr
 				}
 				if stored {
-					overflowErr = nil
+					t.overflowErr = nil
 					e.observeMessages(id, run, withIDs(continuation, ids))
 					continue
 				}
@@ -835,48 +829,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			e.maybeReflect(context.WithoutCancel(ctx), id)
 			return assistant.Text, started, nil
 		}
-		textContinuations = 0
-		var batch []store.Message
-		if len(result.ToolCalls) > 0 || assistant.Text != "" {
-			batch = append(batch, assistant)
-		}
-		nativeRows := make([]store.Message, len(result.NativeRows))
-		for i, m := range result.NativeRows {
-			nativeRows[i] = nativeToolRow(m, run)
-		}
-		if nativeRequested = len(nativeRows) > 0 && len(result.ToolCalls) == 0; nativeRequested {
-			batch = append(batch, nativeRows...)
-		} else {
-			batch = append(nativeRows, batch...) // a call and its result stay together
-		}
-		seen := map[string]bool{}
-		for _, call := range result.ToolCalls {
-			if seen[call.ID] {
-				return "", started, errors.New("duplicate tool call ID")
-			}
-			seen[call.ID] = true
-			if call.ID == "" || call.Name != "python_repl" {
-				return "", started, errors.New("invalid tool batch")
-			}
-			var args struct {
-				Code *string `json:"code"`
-			}
-			if json.Unmarshal(call.Arguments, &args) != nil || args.Code == nil {
-				return "", started, errors.New("invalid tool batch arguments")
-			}
-			batch = append(batch, store.Message{Role: "assistant", ToolCallID: call.ID, ToolName: call.Name, Arguments: string(call.Arguments), Source: assistantSource, RunID: run})
-		}
-		var ids []int64
-		if ids, err = e.Store.AppendBatchStates(ctx, id, batch, notice.Accept); err != nil {
+		st := stepState{skillSnapshot: skillSnapshot, notice: notice, pin: pin, seenGoal: seenGoal, result: result, assistant: assistant}
+		if err = t.runTools(&st); err != nil {
 			return "", started, err
-		}
-		overflowErr = nil
-		e.observeMessages(id, run, withIDs(batch, ids))
-		st := stepState{skillSnapshot: skillSnapshot, pin: pin, seenGoal: seenGoal}
-		for i, call := range result.ToolCalls {
-			if err = t.runToolCell(&st, call, result.ToolCalls[i:]); err != nil {
-				return "", started, err
-			}
 		}
 	}
 	if err = ctx.Err(); err != nil {

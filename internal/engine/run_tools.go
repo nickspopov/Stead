@@ -13,6 +13,52 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
+func (t *turn) runTools(st *stepState) error {
+	t.textContinuations = 0
+	var batch []store.Message
+	if len(st.result.ToolCalls) > 0 || st.assistant.Text != "" {
+		batch = append(batch, st.assistant)
+	}
+	nativeRows := make([]store.Message, len(st.result.NativeRows))
+	for i, m := range st.result.NativeRows {
+		nativeRows[i] = nativeToolRow(m, t.run)
+	}
+	if t.nativeRequested = len(nativeRows) > 0 && len(st.result.ToolCalls) == 0; t.nativeRequested {
+		batch = append(batch, nativeRows...)
+	} else {
+		batch = append(nativeRows, batch...) // a call and its result stay together
+	}
+	seen := map[string]bool{}
+	for _, call := range st.result.ToolCalls {
+		if seen[call.ID] {
+			return errors.New("duplicate tool call ID")
+		}
+		seen[call.ID] = true
+		if call.ID == "" || call.Name != "python_repl" {
+			return errors.New("invalid tool batch")
+		}
+		var args struct {
+			Code *string `json:"code"`
+		}
+		if json.Unmarshal(call.Arguments, &args) != nil || args.Code == nil {
+			return errors.New("invalid tool batch arguments")
+		}
+		batch = append(batch, store.Message{Role: "assistant", ToolCallID: call.ID, ToolName: call.Name, Arguments: string(call.Arguments), Source: assistantSource, RunID: t.run})
+	}
+	ids, err := t.e.Store.AppendBatchStates(t.ctx, t.id, batch, st.notice.Accept)
+	if err != nil {
+		return err
+	}
+	t.overflowErr = nil
+	t.e.observeMessages(t.id, t.run, withIDs(batch, ids))
+	for i, call := range st.result.ToolCalls {
+		if err := t.runToolCell(st, call, st.result.ToolCalls[i:]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []provider.ToolCall) error {
 	if call.Name != "python_repl" || call.ID == "" {
 		return errors.New("invalid model tool call")
