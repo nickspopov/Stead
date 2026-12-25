@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -647,6 +648,17 @@ type goldenEnv struct {
 	convID         string
 }
 
+// The recordings hold token estimates made from byte counts, so the text that
+// changes with the day and the platform is balanced by other text of the prompt.
+func init() { time.Local = time.FixedZone("CET", 3600) }
+
+func goldenSystem(name string) string {
+	const recordedDay = "2026-12-25 (Friday)"
+	size := len(name) + len(recordedDay) - len(time.Now().Format("2006-01-02 (Monday)"))
+	stem, _, _ := strings.Cut(name, "_")
+	return stem + strings.Repeat("_", size-len(stem))
+}
+
 func newGoldenEnv(t *testing.T, opts goldenOpts, fn func(context.Context, int, provider.Request) (provider.Result, error)) *goldenEnv {
 	t.Helper()
 	python := os.Getenv("STEAD_TEST_PYTHON")
@@ -662,9 +674,10 @@ func newGoldenEnv(t *testing.T, opts goldenOpts, fn func(context.Context, int, p
 	workDir := fixedLenDir(t, dir, "work", fixedPathLen)
 	pyDirAlias := fixedLenSymlink(t, dir, "pydir", filepath.Join(repoRoot, "python"), fixedPathLen-len("/stead_repl.py"))
 	script := filepath.Join(pyDirAlias, "stead_repl.py")
-	pythonPath := fixedLenDummy(dir, "python", fixedPathLen)
+	pythonLen := fixedPathLen + len("darwin/arm64") - len(runtime.GOOS+"/"+runtime.GOARCH)
+	pythonPath := fixedLenDummy(dir, "python", pythonLen)
 	if opts.withKernel {
-		pythonPath = fixedLenSymlink(t, dir, "python", python, fixedPathLen)
+		pythonPath = fixedLenSymlink(t, dir, "python", python, pythonLen)
 	}
 	dbPath := filepath.Join(dir, "state.sqlite")
 	db, err := store.Open(dbPath)
@@ -672,6 +685,8 @@ func newGoldenEnv(t *testing.T, opts goldenOpts, fn func(context.Context, int, p
 		t.Fatal(err)
 	}
 	norm := newGoldenNormalizer(dir, python, repoRoot)
+	norm.addPathAlias(goldenSystem("BASE_SYSTEM"), "BASE_SYSTEM")
+	norm.addPathAlias(goldenSystem("CHILD_SYSTEM"), "CHILD_SYSTEM")
 	norm.addPathAlias(workDir, "<WORKDIR>")
 	norm.addPathAlias(pythonPath, "<PYTHON>")
 	norm.addPathAlias(pyDirAlias, "<REPO>/python")
@@ -681,8 +696,8 @@ func newGoldenEnv(t *testing.T, opts goldenOpts, fn func(context.Context, int, p
 	cfg := Config{
 		Provider:         "test",
 		Model:            "test-model",
-		System:           "BASE_SYSTEM",
-		ChildSystem:      "CHILD_SYSTEM",
+		System:           goldenSystem("BASE_SYSTEM"),
+		ChildSystem:      goldenSystem("CHILD_SYSTEM"),
 		ResidentSystem:   "RESIDENT_SYSTEM",
 		WorkingDirectory: workDir,
 		Python:           pythonPath,
