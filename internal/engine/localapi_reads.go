@@ -95,9 +95,9 @@ func (e *Engine) ContextInspection(ctx context.Context, id string) (contextmanag
 	}
 	// Resident inspection reports the accepted layout, never a speculative
 	// ordinary projection. In particular Off must not rebuild context.
-	if resident, err := e.Store.IsResident(ctx, id); err != nil {
+	if folds, err := e.foldsOwnContext(ctx, id); err != nil {
 		return contextmanager.Inspection{}, err
-	} else if resident {
+	} else if folds {
 		last, err := e.Context.LastManifest(ctx, id)
 		last.Budget = last.InspectionBudget()
 		return contextmanager.Inspection{Current: last, LastManifest: last}, err

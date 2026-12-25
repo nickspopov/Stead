@@ -12,7 +12,6 @@ import (
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/kernel"
-	"github.com/nickspopov/stead/internal/store"
 )
 
 // standaloneCompactionTimeout bounds CompactPending once it holds the gate.
@@ -94,10 +93,10 @@ func (e *Engine) requestCompaction(ctx context.Context, id, instructions string)
 	if e.Context == nil {
 		return CompactionStatus{}, errors.New("context unavailable")
 	}
-	if _, err := e.Store.Resident(ctx, id); err == nil {
-		return CompactionStatus{}, errors.New("context.compact: the Resident's context is folded with its steps, not compacted on request")
-	} else if !errors.Is(err, store.ErrNotFound) {
+	if folds, err := e.foldsOwnContext(ctx, id); err != nil {
 		return CompactionStatus{}, err
+	} else if folds {
+		return CompactionStatus{}, errors.New("context.compact: the Resident's context is folded with its steps, not compacted on request")
 	}
 	if len(instructions) > contextmanager.MaxCompactionInstructionsBytes {
 		return CompactionStatus{}, fmt.Errorf("compaction instructions exceed %d UTF-8 bytes", contextmanager.MaxCompactionInstructionsBytes)
@@ -172,7 +171,7 @@ func (e *Engine) CompactPending(ctx context.Context, id string) error {
 	if err != nil || !status.Pending {
 		return err
 	}
-	if resident, err := e.Store.IsResident(ctx, id); err != nil || resident {
+	if folds, err := e.foldsOwnContext(ctx, id); err != nil || folds {
 		return err
 	}
 	system, err := e.basePrompt(ctx, id, config)

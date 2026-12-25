@@ -130,20 +130,20 @@ func (e *Engine) taskCapability(ctx context.Context, conversation, method string
 		}
 		missed := "run_once"
 		if a.Kind == "heartbeat" {
-			resident, residentErr := e.Store.IsResident(ctx, conversation)
-			if residentErr != nil {
-				return nil, residentErr
+			silent, silentErr := e.silentHeartbeat(ctx, conversation)
+			if silentErr != nil {
+				return nil, silentErr
 			}
 			// A Resident heartbeat is a turn that may stay silent: it never runs as
 			// catch-up after sleep or restart and the host posts nothing for it.
-			if resident {
+			if silent {
 				if a.Destination != "" {
 					return nil, errors.New(method + ": a Resident heartbeat has no destination; send what must be seen explicitly")
 				}
 				missed = "skip"
 			}
 			// UpdateJob keeps a stored destination when the spec has none.
-			if resident && method == "jobs.update" {
+			if silent && method == "jobs.update" {
 				jobs, jobsErr := e.Tasks.AgentJobs(ctx, conversation)
 				if jobsErr != nil {
 					return nil, jobsErr

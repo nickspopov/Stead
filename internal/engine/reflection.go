@@ -115,7 +115,7 @@ func (e *Engine) reflectAtTurnEnd(ctx context.Context, id string) error {
 		return err
 	}
 	// Resident turns never trigger automatic reflection.
-	if resident, err := e.Store.IsResident(ctx, id); err != nil || resident {
+	if manual, err := e.reflectsOnlyOnRequest(ctx, id); err != nil || manual {
 		return err
 	}
 	settings, err := e.reflectionSettings(ctx)
@@ -517,7 +517,7 @@ func (e *Engine) continueReflection(ctx context.Context, run reflectionRun) erro
 		return nil
 	}
 	// A manual Resident reflection authorizes one slice, never an automatic chain.
-	if resident, err := e.Store.IsResident(ctx, run.Conversation); err != nil || resident {
+	if manual, err := e.reflectsOnlyOnRequest(ctx, run.Conversation); err != nil || manual {
 		return err
 	}
 	settings, err := e.reflectionSettings(ctx)

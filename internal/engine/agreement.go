@@ -2,11 +2,8 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/nickspopov/stead/internal/store"
 )
 
 const agreementPath = "AGREEMENT.md"
@@ -19,21 +16,11 @@ func (e *Engine) agreementGuard(ctx context.Context, id, method, path string) er
 	if !strings.EqualFold(path, agreementPath) {
 		return nil
 	}
-	resident, err := e.Store.ResidentID(ctx)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
+	attached, allowed, err := e.editsAgreement(ctx, id)
+	if err != nil || !attached {
 		return err
 	}
-	state, err := e.Store.Resident(ctx, resident)
-	if err != nil {
-		return err
-	}
-	if !state.Settings.Agreement {
-		return nil
-	}
-	if id != resident || state.Mode != store.ResidentOn {
+	if !allowed {
 		return fmt.Errorf("%s: %s is edited only by the active Resident", method, agreementPath)
 	}
 	if path != agreementPath {
