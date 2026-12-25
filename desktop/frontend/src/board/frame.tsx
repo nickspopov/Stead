@@ -326,7 +326,7 @@ export function BoardFrame({
       } else if (e.data.type === "state") {
         pending = e.data.state;
         timer ??= setTimeout(flush, stateSaveMs);
-      } else if (e.data.type === "drained") {
+      } else if (e.data.type === "drained" && drainWaiters.length) {
         flush();
         resolveDrain();
       } else if (e.data.type === "send") {
@@ -362,10 +362,8 @@ export function BoardFrame({
     el?.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);
     const drainAndFlush = (): Promise<void> => {
-      if (!rendered.current || !frame.current?.contentWindow) {
-        flush();
-        return Promise.resolve();
-      }
+      flush();
+      if (!rendered.current || !frame.current?.contentWindow) return Promise.resolve();
       return new Promise<void>((resolve) => {
         drainWaiters.push(resolve);
         reply({ type: "drain" });

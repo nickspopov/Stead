@@ -245,20 +245,13 @@ completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
 			[ctrl.window close];
 		}
 	};
-	if (@available(macOS 11.0, *)) {
-		[self.webView callAsyncJavaScript:@"if (window.__steadFlushBoardState) await window.__steadFlushBoardState();"
-		                        arguments:nil
-		                          inFrame:nil
-		                   inContentWorld:[WKContentWorld pageWorld]
-		                completionHandler:^(id res, NSError *err) {
-			finishClose();
-		}];
-	} else {
-		[self.webView evaluateJavaScript:@"window.__steadFlushBoardState&&window.__steadFlushBoardState();"
-		               completionHandler:^(id res, NSError *err) {
-			finishClose();
-		}];
-	}
+	[self.webView callAsyncJavaScript:@"if (window.__steadFlushBoardState) await window.__steadFlushBoardState();"
+	                        arguments:nil
+	                          inFrame:nil
+	                   inContentWorld:[WKContentWorld pageWorld]
+	                completionHandler:^(id res, NSError *err) {
+		finishClose();
+	}];
 	// Bounded fallback so an untrusted or wedged board cannot hold close open.
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), finishClose);
 	return NO;

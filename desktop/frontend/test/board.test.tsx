@@ -162,6 +162,26 @@ test("state saves are coalesced and carry the shown revision; leaving the board 
   expect(root.querySelector("iframe")).not.toBe(second);
 });
 
+test("an unasked drained does not bypass the save interval; a drain saves what has already arrived at once", async () => {
+  await mount(<BoardFrame profileId="default" scope="c1" empty="none" />);
+  const frame = root.querySelector("iframe")!;
+  fromFrame(frame, { steadBoard: 1, type: "ready" });
+  app.SetBoardState.mockClear();
+  fromFrame(frame, { steadBoard: 1, type: "state", state: { n: 1 } });
+  fromFrame(frame, { steadBoard: 1, type: "drained" });
+  await flush();
+  expect(app.SetBoardState).not.toHaveBeenCalled();
+  let done = false;
+  const drained = (window as Window & { __steadFlushBoardState?: () => Promise<void> }).__steadFlushBoardState!().then(() => (done = true));
+  await flush();
+  expect(app.SetBoardState.mock.calls.map((c) => c[3])).toEqual([{ n: 1 }]);
+  expect(done).toBe(false);
+  fromFrame(frame, { steadBoard: 1, type: "state", state: { n: 2 } });
+  fromFrame(frame, { steadBoard: 1, type: "drained" });
+  await drained;
+  expect(app.SetBoardState.mock.calls.map((c) => c[3])).toEqual([{ n: 1 }, { n: 2 }]);
+});
+
 test("a rewritten board renders when its frame is ready before effects run (hidden window, no frames)", async () => {
   await mount(<BoardFrame profileId="default" scope="c1" empty="none" />);
   const first = root.querySelector("iframe")!;

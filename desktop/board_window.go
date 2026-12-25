@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localclient"
@@ -23,6 +24,7 @@ const (
 	boardWindowScheme = "stead-board"
 	boardWindowHost   = "board"
 	maxBoardRPCBytes  = 8 << 20
+	boardSaveTimeout  = 10 * time.Second
 )
 
 var (
@@ -492,6 +494,9 @@ func (m *boardWindowManager) dispatchRPC(a *App, win boardWindow, method string,
 	case "SetBoardState":
 		if err = decodeArgs(args, &rev, &obj); err == nil {
 			return callAtGeneration(a, win.generation, profile, func(ctx context.Context, c *localclient.Client) (struct{}, error) {
+				// A save that hangs must not hold the later saves of the window.
+				ctx, cancel := context.WithTimeout(ctx, boardSaveTimeout)
+				defer cancel()
 				return struct{}{}, c.SetBoardState(ctx, scope, rev, json.RawMessage(obj))
 			})
 		}
