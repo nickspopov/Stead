@@ -84,6 +84,7 @@ The screenshots show the real interface with invented data (`desktop/frontend/pr
 - **[Web, phone, voice and Slack](docs/interfaces.md).** What you have read and pinned is the same on every device. Voice calls need an OpenAI API key.
 - **Several agents.** Each has its own memory, model and Slack app, under one service.
 - **[Scripts](docs/agent-api.md).** `stead ask` lets another program give the agent work and wait for the result.
+- **[Your own client](docs/clients.md).** The interfaces are separate from the daemon, so yours can be anything. [Hearth](https://github.com/nickspopov/hearth) shows agents as houses on a winter street; it is a native macOS app in its own repository and uses only the local API.
 
 ## How it works
 
@@ -126,6 +127,7 @@ flowchart LR
 | [Web, phone, voice and Slack](docs/interfaces.md) | Setting up each of them |
 | [Linux and Raspberry Pi](docs/linux.md) | Headless installation and service |
 | [Driving an agent from another program](docs/agent-api.md) | `stead ask`, `stead events` |
+| [Build your own client](docs/clients.md) | The local API, which is not stable, and what is easy to get wrong |
 | [Building from source](docs/building.md) | Development build, desktop app, release archive |
 
 ## Known limitations
