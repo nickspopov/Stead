@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -21,88 +21,74 @@ import (
 const (
 	boardWindowScheme = "stead-board"
 	boardWindowHost   = "board"
-	// maxBoardRPCBytes bounds one WKScriptMessage JSON payload from a board window.
-	maxBoardRPCBytes = 8 << 20
-	// maxBoardMediaBodyBytes lets the daemon enforce MaxNewPictureBytes (20 MiB)
-	// and return its structured TooLarge error rather than truncating silently.
-	maxBoardMediaBodyBytes = (20 << 20) + 1
+	maxBoardRPCBytes  = 8 << 20
 )
 
-var boardSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	boardSlugPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	rpcIDPrefix        = regexp.MustCompile(`"id"\s*:\s*([1-9][0-9]{0,17})`)
+	boardScopedMethods = map[string]bool{
+		"Board": true, "BoardData": true, "SetBoardState": true,
+		"BoardAction": true, "BoardFiles": true, "AnswerBoardAccess": true,
+	}
+)
 
-// BoardWindowPrefs carries the visual preferences a standalone board window
-// cannot read from the main window's localStorage (different origin).
+// BoardWindowPrefs carries visual preferences a board window cannot read from
+// the main window's localStorage (different origin).
 type BoardWindowPrefs struct {
 	Appearance string `json:"appearance,omitempty"`
 	TextSize   int    `json:"textSize,omitempty"`
 }
 
 func normalizeBoardPrefs(p BoardWindowPrefs) BoardWindowPrefs {
-	switch p.Appearance {
-	case "light", "dark", "system":
-	default:
+	if p.Appearance != "light" && p.Appearance != "dark" && p.Appearance != "system" {
 		p.Appearance = "system"
 	}
 	if p.TextSize == 0 {
 		p.TextSize = 14
-	} else if p.TextSize < 12 {
-		p.TextSize = 12
-	} else if p.TextSize > 18 {
-		p.TextSize = 18
 	}
+	p.TextSize = max(12, min(18, p.TextSize))
 	return p
 }
 
-func isGlobalBoardScope(scope string) bool {
-	if scope == "global" {
-		return true
+func rpcErr(code, msg string) error {
+	return pageError(&localclient.Error{Code: code, Message: msg})
+}
+
+type (
+	boardWindowKey struct{ profile, scope string }
+	boardWindow    struct {
+		id, generation uint64
+		profile, scope string
 	}
-	return strings.HasPrefix(scope, "global:") && boardSlugPattern.MatchString(scope[len("global:"):])
-}
-
-type boardWindowKey struct {
-	profile string
-	scope   string
-}
-
-type boardWindow struct {
-	id      uint64
-	profile string
-	scope   string
-}
-
-type boardWindowDriver interface {
-	supported() bool
-	open(id uint64, targetURL, title, prefsJSON string) error
-	focus(id uint64)
-	evalJS(id uint64, script string)
-	close(id uint64)
-}
-
-type boardWindowManager struct {
-	mu         sync.Mutex
-	driver     boardWindowDriver
-	nextID     uint64
-	byID       map[uint64]*boardWindow
-	byKey      map[boardWindowKey]uint64
-	prefs      BoardWindowPrefs
-	distFS     fs.FS
-	fileServer http.Handler
-}
+	boardWindowDriver interface {
+		supported() bool
+		open(id uint64, targetURL, title, prefsJSON string) error
+		focus(id uint64)
+		evalJS(id uint64, script string)
+		close(id uint64)
+	}
+	boardWindowManager struct {
+		mu         sync.Mutex
+		driver     boardWindowDriver
+		generation uint64
+		nextID     uint64
+		byID       map[uint64]*boardWindow
+		byKey      map[boardWindowKey]uint64
+		distFS     fs.FS
+		fileServer http.Handler
+	}
+)
 
 func newBoardWindowManager(driver boardWindowDriver) *boardWindowManager {
 	sub, _ := fs.Sub(assets, "frontend/dist")
-	var fileServer http.Handler
+	var fsrv http.Handler
 	if sub != nil {
-		fileServer = allowModuleScripts(http.FileServer(http.FS(sub)))
+		fsrv = allowModuleScripts(http.FileServer(http.FS(sub)))
 	}
 	return &boardWindowManager{
-		driver:     driver,
-		byID:       make(map[uint64]*boardWindow),
-		byKey:      make(map[boardWindowKey]uint64),
-		prefs:      normalizeBoardPrefs(BoardWindowPrefs{}),
-		distFS:     sub,
-		fileServer: fileServer,
+		driver: driver, byID: make(map[uint64]*boardWindow), byKey: make(map[boardWindowKey]uint64),
+		distFS: sub, fileServer: fsrv,
 	}
 }
 
@@ -110,24 +96,54 @@ func (m *boardWindowManager) supported() bool {
 	return m != nil && m.driver != nil && m.driver.supported()
 }
 
-func (m *boardWindowManager) open(profile, scope string, prefs BoardWindowPrefs) error {
-	if !m.supported() {
-		return pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "separate board windows are not supported on this platform"})
+// setGeneration advances the active generation and drains older windows; callers close them outside App.mu.
+func (m *boardWindowManager) setGeneration(gen uint64) []uint64 {
+	if m == nil {
+		return nil
 	}
-	profile = strings.TrimSpace(profile)
-	scope = strings.TrimSpace(scope)
-	if !profilePattern.MatchString(profile) {
-		return pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "invalid agent profile"})
-	}
-	if !isGlobalBoardScope(scope) {
-		return pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "only global boards can open in a separate window"})
-	}
-	norm := normalizeBoardPrefs(prefs)
-	prefsRaw, _ := json.Marshal(norm)
-
-	key := boardWindowKey{profile: profile, scope: scope}
 	m.mu.Lock()
-	m.prefs = norm
+	if gen > 0 {
+		m.generation = gen
+	}
+	ids := make([]uint64, 0, len(m.byID))
+	for id := range m.byID {
+		ids = append(ids, id)
+	}
+	clear(m.byID)
+	clear(m.byKey)
+	m.mu.Unlock()
+	return ids
+}
+
+func (m *boardWindowManager) closeIDs(ids []uint64) {
+	if m == nil || m.driver == nil {
+		return
+	}
+	for _, id := range ids {
+		m.driver.close(id)
+	}
+}
+
+func (m *boardWindowManager) closeAll() { m.closeIDs(m.setGeneration(0)) }
+
+func (m *boardWindowManager) open(gen uint64, profile, scope string, prefs BoardWindowPrefs) error {
+	if !m.supported() {
+		return rpcErr(localapi.CodeInvalidRequest, "separate board windows are not supported on this platform")
+	}
+	profile, scope = strings.TrimSpace(profile), strings.TrimSpace(scope)
+	if !profilePattern.MatchString(profile) {
+		return rpcErr(localapi.CodeInvalidRequest, "invalid agent profile")
+	}
+	if scope != "global" && (!strings.HasPrefix(scope, "global:") || !boardSlugPattern.MatchString(scope[len("global:"):])) {
+		return rpcErr(localapi.CodeInvalidRequest, "only global boards can open in a separate window")
+	}
+	prefsRaw, _ := json.Marshal(normalizeBoardPrefs(prefs))
+	key := boardWindowKey{profile, scope}
+	m.mu.Lock()
+	if gen != m.generation {
+		m.mu.Unlock()
+		return rpcErr(codeStaleGeneration, "home changed while opening board window")
+	}
 	if existingID, ok := m.byKey[key]; ok {
 		m.mu.Unlock()
 		m.driver.evalJS(existingID, "window.__steadBoardPrefs&&window.__steadBoardPrefs("+string(prefsRaw)+");")
@@ -136,13 +152,11 @@ func (m *boardWindowManager) open(profile, scope string, prefs BoardWindowPrefs)
 	}
 	m.nextID++
 	id := m.nextID
-	m.byID[id] = &boardWindow{id: id, profile: profile, scope: scope}
+	m.byID[id] = &boardWindow{id: id, generation: gen, profile: profile, scope: scope}
 	m.byKey[key] = id
 	m.mu.Unlock()
 
-	q := url.Values{}
-	q.Set("board", scope)
-	q.Set("profile", profile)
+	q := url.Values{"board": {scope}, "profile": {profile}}
 	targetURL := fmt.Sprintf("%s://%s/board-window.html?%s", boardWindowScheme, boardWindowHost, q.Encode())
 	if err := m.driver.open(id, targetURL, "Board", string(prefsRaw)); err != nil {
 		m.onClosed(id)
@@ -155,97 +169,71 @@ func (m *boardWindowManager) setPrefs(prefs BoardWindowPrefs) {
 	if m == nil || m.driver == nil {
 		return
 	}
-	norm := normalizeBoardPrefs(prefs)
-	raw, _ := json.Marshal(norm)
-	script := "window.__steadBoardPrefs&&window.__steadBoardPrefs(" + string(raw) + ");"
+	raw, _ := json.Marshal(normalizeBoardPrefs(prefs))
 	m.mu.Lock()
-	m.prefs = norm
 	ids := make([]uint64, 0, len(m.byID))
 	for id := range m.byID {
 		ids = append(ids, id)
 	}
 	m.mu.Unlock()
-	for _, id := range ids {
-		m.driver.evalJS(id, script)
-	}
+	m.deliver(ids, "window.__steadBoardPrefs&&window.__steadBoardPrefs("+string(raw)+");")
 }
 
 func (m *boardWindowManager) onClosed(id uint64) {
 	m.mu.Lock()
 	if w, ok := m.byID[id]; ok {
 		delete(m.byID, id)
-		key := boardWindowKey{profile: w.profile, scope: w.scope}
-		if m.byKey[key] == id {
+		if key := (boardWindowKey{w.profile, w.scope}); m.byKey[key] == id {
 			delete(m.byKey, key)
 		}
 	}
 	m.mu.Unlock()
 }
 
-func (m *boardWindowManager) closeAll() {
+// prepareBroadcast collects target windows of u's generation without calling AppKit.
+func (m *boardWindowManager) prepareBroadcast(u Update) ([]uint64, string) {
 	if m == nil || m.driver == nil {
-		return
-	}
-	m.mu.Lock()
-	ids := make([]uint64, 0, len(m.byID))
-	for id := range m.byID {
-		ids = append(ids, id)
-	}
-	clear(m.byID)
-	clear(m.byKey)
-	m.mu.Unlock()
-	for _, id := range ids {
-		m.driver.close(id)
-	}
-}
-
-func (m *boardWindowManager) broadcast(u Update) {
-	if m == nil || m.driver == nil {
-		return
+		return nil, ""
 	}
 	isConn := u.State != ""
 	isResync := u.Event != nil && u.Event.Kind == localapi.EventResync
-	isBoardChanged := u.Event != nil && u.Event.Kind == localapi.EventBoardChanged && u.Event.ProfileID != ""
-	if !isConn && !isResync && !isBoardChanged {
-		return
+	isBoard := u.Event != nil && u.Event.Kind == localapi.EventBoardChanged && u.Event.ProfileID != ""
+	if !isConn && !isResync && !isBoard {
+		return nil, ""
 	}
-	var changedScope string
-	if isBoardChanged && len(u.Event.Payload) > 0 {
-		var p struct {
-			Scope string `json:"scope"`
-		}
+	var p struct {
+		Scope string `json:"scope"`
+	}
+	if isBoard && len(u.Event.Payload) > 0 {
 		_ = json.Unmarshal(u.Event.Payload, &p)
-		changedScope = p.Scope
 	}
 	m.mu.Lock()
 	var targets []uint64
 	for id, w := range m.byID {
-		if isConn || isResync || (w.profile == u.Event.ProfileID && (changedScope == "" || changedScope == w.scope)) {
+		if w.generation == u.Generation && (isConn || isResync || (w.profile == u.Event.ProfileID && (p.Scope == "" || p.Scope == w.scope))) {
 			targets = append(targets, id)
 		}
 	}
 	m.mu.Unlock()
 	if len(targets) == 0 {
-		return
+		return nil, ""
 	}
 	raw, err := json.Marshal(u)
 	if err != nil {
-		return
+		return nil, ""
 	}
-	script := "window.__steadBoardEvent&&window.__steadBoardEvent(" + string(raw) + ");"
-	for _, id := range targets {
-		m.evalIfOpen(id, script)
-	}
+	return targets, "window.__steadBoardEvent&&window.__steadBoardEvent(" + string(raw) + ");"
 }
 
-func (m *boardWindowManager) evalIfOpen(id uint64, script string) {
-	m.mu.Lock()
-	_, ok := m.byID[id]
-	m.mu.Unlock()
-	if !ok {
+func (m *boardWindowManager) deliver(ids []uint64, script string) {
+	if m == nil || m.driver == nil || script == "" {
 		return
 	}
-	m.driver.evalJS(id, script)
+	for _, id := range ids {
+		if _, ok := m.lookup(id); ok {
+			m.driver.evalJS(id, script)
+		}
+	}
 }
 
 func (m *boardWindowManager) lookup(id uint64) (boardWindow, bool) {
@@ -258,10 +246,16 @@ func (m *boardWindowManager) lookup(id uint64) (boardWindow, bool) {
 	return *w, true
 }
 
-type boardRPCRequest struct {
-	ID     int64             `json:"id"`
-	Method string            `json:"method"`
-	Args   []json.RawMessage `json:"args"`
+func extractRPCID(raw string) int64 {
+	if len(raw) > 128 {
+		raw = raw[:128]
+	}
+	if match := rpcIDPrefix.FindStringSubmatch(raw); len(match) == 2 {
+		if id, err := strconv.ParseInt(match[1], 10, 64); err == nil && id > 0 {
+			return id
+		}
+	}
+	return 0
 }
 
 func (m *boardWindowManager) handleRPC(a *App, winID uint64, raw string) {
@@ -270,10 +264,20 @@ func (m *boardWindowManager) handleRPC(a *App, winID uint64, raw string) {
 		return
 	}
 	if len(raw) > maxBoardRPCBytes {
+		if id := extractRPCID(raw); id > 0 {
+			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "request too large"))
+		}
 		return
 	}
-	var req boardRPCRequest
+	var req struct {
+		ID     int64             `json:"id"`
+		Method string            `json:"method"`
+		Args   []json.RawMessage `json:"args"`
+	}
 	if err := json.Unmarshal([]byte(raw), &req); err != nil || req.ID <= 0 || req.Method == "" {
+		if id := max(req.ID, extractRPCID(raw)); id > 0 {
+			m.sendRPCReply(winID, id, nil, rpcErr(localapi.CodeInvalidRequest, "malformed board request"))
+		}
 		return
 	}
 	res, err := m.dispatchRPC(a, win, req.Method, req.Args)
@@ -281,289 +285,185 @@ func (m *boardWindowManager) handleRPC(a *App, winID uint64, raw string) {
 }
 
 func (m *boardWindowManager) sendRPCReply(winID uint64, reqID int64, res any, err error) {
+	okFlag := "true"
+	var payload []byte
+	if err == nil {
+		payload, err = json.Marshal(res)
+	}
 	if err != nil {
-		msg, _ := json.Marshal(err.Error())
-		m.evalIfOpen(winID, fmt.Sprintf("window.__steadBoardReply&&window.__steadBoardReply(%d,false,%s);", reqID, msg))
-		return
+		okFlag = "false"
+		payload, _ = json.Marshal(err.Error())
 	}
-	payload, merr := json.Marshal(res)
-	if merr != nil {
-		msg, _ := json.Marshal(merr.Error())
-		m.evalIfOpen(winID, fmt.Sprintf("window.__steadBoardReply&&window.__steadBoardReply(%d,false,%s);", reqID, msg))
-		return
-	}
-	m.evalIfOpen(winID, fmt.Sprintf("window.__steadBoardReply&&window.__steadBoardReply(%d,true,%s);", reqID, payload))
+	m.deliver([]uint64{winID}, fmt.Sprintf("window.__steadBoardReply&&window.__steadBoardReply(%d,%s,%s);", reqID, okFlag, payload))
 }
 
-func decodeArg[T any](args []json.RawMessage, idx int) (T, error) {
-	var zero T
-	if idx >= len(args) {
-		return zero, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "missing argument"})
-	}
-	dec := json.NewDecoder(bytes.NewReader(args[idx]))
-	if err := dec.Decode(&zero); err != nil {
-		return zero, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "invalid argument type"})
-	}
-	return zero, nil
-}
+type jsonObject json.RawMessage
 
-func checkBoardScope(win boardWindow, profile, scope string) error {
-	if profile != win.profile || scope != win.scope {
-		return pageError(&localclient.Error{Code: localapi.CodeForbidden, Message: "board window may access only its own board"})
+func decodeArgs(args []json.RawMessage, dst ...any) error {
+	if len(args) != len(dst) {
+		return rpcErr(localapi.CodeInvalidRequest, "wrong argument count")
+	}
+	for i, d := range dst {
+		switch p := d.(type) {
+		case *json.RawMessage:
+			if !json.Valid(args[i]) {
+				return rpcErr(localapi.CodeInvalidRequest, "invalid JSON argument")
+			}
+			*p = args[i]
+		case *jsonObject:
+			t := bytes.TrimSpace(args[i])
+			if len(t) < 2 || t[0] != '{' || t[len(t)-1] != '}' || !json.Valid(t) {
+				return rpcErr(localapi.CodeInvalidRequest, "argument must be a JSON object")
+			}
+			*p = jsonObject(args[i])
+		default:
+			if err := json.Unmarshal(args[i], d); err != nil {
+				return rpcErr(localapi.CodeInvalidRequest, "invalid argument type")
+			}
+		}
 	}
 	return nil
 }
 
-func isJSONObject(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' && json.Valid(trimmed)
-}
-
 func (m *boardWindowManager) dispatchRPC(a *App, win boardWindow, method string, args []json.RawMessage) (any, error) {
+	var profile, scope, s1, s2 string
+	var rev int64
+	var flag bool
+	var raw json.RawMessage
+	var obj jsonObject
+	if boardScopedMethods[method] {
+		if len(args) < 2 {
+			return nil, rpcErr(localapi.CodeInvalidRequest, "wrong argument count")
+		}
+		if err := decodeArgs(args[:2], &profile, &scope); err != nil {
+			return nil, err
+		}
+		if profile != win.profile || scope != win.scope {
+			return nil, rpcErr(localapi.CodeForbidden, "board window may access only its own board")
+		}
+		args = args[2:]
+	}
+	var err error
 	switch method {
 	case "Home":
-		if len(args) != 0 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "Home takes no arguments"})
+		if err = decodeArgs(args); err == nil {
+			return a.Home(), nil
 		}
-		return a.Home(), nil
-
 	case "Profiles":
-		if len(args) != 0 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "Profiles takes no arguments"})
-		}
-		reply, err := a.Profiles()
-		if err != nil {
-			return nil, err
-		}
-		// Expose only this window's own profile so it cannot enumerate other agents.
-		filtered := make([]localapi.Profile, 0, 1)
-		for _, p := range reply.Data.Profiles {
-			if p.ID == win.profile {
-				filtered = append(filtered, p)
-				break
+		if err = decodeArgs(args); err == nil {
+			reply, rerr := a.Profiles()
+			if rerr != nil {
+				return nil, rerr
 			}
+			var own []localapi.Profile
+			for _, p := range reply.Data.Profiles {
+				if p.ID == win.profile {
+					own = append(own, p)
+					break
+				}
+			}
+			reply.Data.Profiles = own
+			return reply, nil
 		}
-		reply.Data.Profiles = filtered
-		return reply, nil
-
-	case "Board":
-		if len(args) != 2 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "Board takes 2 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		return a.Board(profile, scope)
-
-	case "BoardData":
-		if len(args) != 4 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "BoardData takes 4 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		revision, err := decodeArg[int64](args, 2)
-		if err != nil {
-			return nil, err
-		}
-		force, err := decodeArg[bool](args, 3)
-		if err != nil {
-			return nil, err
-		}
-		return a.BoardData(profile, scope, revision, force)
-
-	case "SetBoardState":
-		if len(args) != 4 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "SetBoardState takes 4 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		revision, err := decodeArg[int64](args, 2)
-		if err != nil {
-			return nil, err
-		}
-		if !isJSONObject(args[3]) {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "board state must be a JSON object"})
-		}
-		return a.SetBoardState(profile, scope, revision, args[3])
-
-	case "BoardAction":
-		if len(args) != 6 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "BoardAction takes 6 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		requestID, err := decodeArg[string](args, 2)
-		if err != nil {
-			return nil, err
-		}
-		revision, err := decodeArg[int64](args, 3)
-		if err != nil {
-			return nil, err
-		}
-		label, err := decodeArg[string](args, 4)
-		if err != nil {
-			return nil, err
-		}
-		if !json.Valid(args[5]) {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "invalid action payload"})
-		}
-		return a.BoardAction(profile, scope, requestID, revision, label, args[5])
-
-	case "BoardFiles":
-		if len(args) != 6 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "BoardFiles takes 6 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		revision, err := decodeArg[int64](args, 2)
-		if err != nil {
-			return nil, err
-		}
-		grant, err := decodeArg[string](args, 3)
-		if err != nil {
-			return nil, err
-		}
-		op, err := decodeArg[string](args, 4)
-		if err != nil {
-			return nil, err
-		}
-		if !isJSONObject(args[5]) {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "board files args must be a JSON object"})
-		}
-		return a.BoardFiles(profile, scope, revision, grant, op, args[5])
-
-	case "AnswerBoardAccess":
-		if len(args) != 4 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "AnswerBoardAccess takes 4 arguments"})
-		}
-		profile, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
-		}
-		scope, err := decodeArg[string](args, 1)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkBoardScope(win, profile, scope); err != nil {
-			return nil, err
-		}
-		id, err := decodeArg[string](args, 2)
-		if err != nil {
-			return nil, err
-		}
-		action, err := decodeArg[string](args, 3)
-		if err != nil {
-			return nil, err
-		}
-		return a.AnswerBoardAccess(profile, scope, id, action)
-
 	case "OpenBoardURL":
-		if len(args) != 1 {
-			return nil, pageError(&localclient.Error{Code: localapi.CodeInvalidRequest, Message: "OpenBoardURL takes 1 argument"})
+		if err = decodeArgs(args, &s1); err == nil {
+			return a.OpenBoardURL(s1)
 		}
-		rawURL, err := decodeArg[string](args, 0)
-		if err != nil {
-			return nil, err
+	case "Board":
+		if err = decodeArgs(args); err == nil {
+			return a.Board(profile, scope)
 		}
-		return a.OpenBoardURL(rawURL)
-
+	case "BoardData":
+		if err = decodeArgs(args, &rev, &flag); err == nil {
+			return a.BoardData(profile, scope, rev, flag)
+		}
+	case "SetBoardState":
+		if err = decodeArgs(args, &rev, &obj); err == nil {
+			return a.SetBoardState(profile, scope, rev, json.RawMessage(obj))
+		}
+	case "BoardAction":
+		if err = decodeArgs(args, &s1, &rev, &s2, &raw); err == nil {
+			return a.BoardAction(profile, scope, s1, rev, s2, raw)
+		}
+	case "BoardFiles":
+		if err = decodeArgs(args, &rev, &s1, &s2, &obj); err == nil {
+			return a.BoardFiles(profile, scope, rev, s1, s2, json.RawMessage(obj))
+		}
+	case "AnswerBoardAccess":
+		if err = decodeArgs(args, &s1, &s2); err == nil {
+			return a.AnswerBoardAccess(profile, scope, s1, s2)
+		}
 	default:
-		return nil, pageError(&localclient.Error{Code: localapi.CodeForbidden, Message: "method not allowed in board window"})
+		return nil, rpcErr(localapi.CodeForbidden, "method not allowed in board window")
 	}
+	return nil, err
 }
 
-// serveRequest handles stead-board://board/* requests from one board window:
-// built assets (GET only) and that window's own board media routes (GET/POST).
+type memResponseWriter struct {
+	header http.Header
+	code   int
+	buf    bytes.Buffer
+}
+
+func (w *memResponseWriter) Header() http.Header         { return w.header }
+func (w *memResponseWriter) WriteHeader(statusCode int)  { w.code = statusCode }
+func (w *memResponseWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+func (w *memResponseWriter) finish() (int, map[string]string, []byte) {
+	hdrs := make(map[string]string, len(w.header))
+	for k, vals := range w.header {
+		if len(vals) > 0 {
+			hdrs[k] = strings.Join(vals, ", ")
+		}
+	}
+	return w.code, hdrs, w.buf.Bytes()
+}
+
+func plainResp(code int, msg string) (int, map[string]string, []byte) {
+	return code, map[string]string{"Content-Type": "text/plain"}, []byte(msg)
+}
+
 func (m *boardWindowManager) serveRequest(a *App, winID uint64, method, rawURL string, body []byte) (int, map[string]string, []byte) {
 	win, ok := m.lookup(winID)
 	if !ok {
-		return http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, []byte("window closed")
+		return plainResp(http.StatusNotFound, "window closed")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != boardWindowScheme || u.Host != boardWindowHost {
-		return http.StatusForbidden, map[string]string{"Content-Type": "text/plain"}, []byte("forbidden")
+		return plainResp(http.StatusForbidden, "forbidden")
 	}
 	escaped := u.EscapedPath()
+	w := &memResponseWriter{header: make(http.Header), code: http.StatusOK}
 	if strings.HasPrefix(escaped, "/media/") {
 		if method != http.MethodGet && method != http.MethodPost {
-			return http.StatusMethodNotAllowed, map[string]string{"Content-Type": "text/plain"}, []byte("method not allowed")
+			return plainResp(http.StatusMethodNotAllowed, "method not allowed")
 		}
 		if !isOwnBoardMediaPath(escaped, win) {
-			return http.StatusForbidden, map[string]string{"Content-Type": "text/plain"}, []byte("forbidden")
+			return plainResp(http.StatusForbidden, "forbidden")
 		}
 		req, err := http.NewRequest(method, rawURL, bytes.NewReader(body))
 		if err != nil {
-			return http.StatusBadRequest, map[string]string{"Content-Type": "text/plain"}, []byte("bad request")
+			return plainResp(http.StatusBadRequest, "bad request")
 		}
-		rec := httptest.NewRecorder()
-		mediaHandler{a}.ServeHTTP(rec, req)
-		return recordResponse(rec)
+		mediaHandler{a}.ServeHTTP(w, req)
+		return w.finish()
 	}
 	if method != http.MethodGet {
-		return http.StatusMethodNotAllowed, map[string]string{"Content-Type": "text/plain"}, []byte("method not allowed")
-	}
-	if m.fileServer == nil || strings.Contains(escaped, "..") {
-		return http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, []byte("not found")
+		return plainResp(http.StatusMethodNotAllowed, "method not allowed")
 	}
 	clean := strings.TrimPrefix(path.Clean("/"+u.Path), "/")
-	if clean == "" {
-		return http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, []byte("not found")
+	if m.fileServer == nil || strings.Contains(escaped, "..") || clean == "" {
+		return plainResp(http.StatusNotFound, "not found")
 	}
 	if _, err := fs.Stat(m.distFS, clean); err != nil {
-		return http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, []byte("not found")
+		return plainResp(http.StatusNotFound, "not found")
 	}
 	req, err := http.NewRequest(http.MethodGet, "/"+clean, nil)
 	if err != nil {
-		return http.StatusBadRequest, map[string]string{"Content-Type": "text/plain"}, []byte("bad request")
+		return plainResp(http.StatusBadRequest, "bad request")
 	}
-	rec := httptest.NewRecorder()
-	rec.Header().Set("X-Content-Type-Options", "nosniff")
-	m.fileServer.ServeHTTP(rec, req)
-	return recordResponse(rec)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	m.fileServer.ServeHTTP(w, req)
+	return w.finish()
 }
 
 func isOwnBoardMediaPath(escapedPath string, win boardWindow) bool {
@@ -578,27 +478,17 @@ func isOwnBoardMediaPath(escapedPath string, win boardWindow) bool {
 	return err == nil && scope == win.scope
 }
 
-func recordResponse(rec *httptest.ResponseRecorder) (int, map[string]string, []byte) {
-	headers := make(map[string]string, len(rec.Header()))
-	for k, vals := range rec.Header() {
-		if len(vals) > 0 {
-			headers[k] = strings.Join(vals, ", ")
-		}
-	}
-	return rec.Code, headers, rec.Body.Bytes()
-}
-
-// OpenBoardWindow opens one global board in its own native window (macOS only),
-// or focuses the existing window for that profile and scope.
 func (a *App) OpenBoardWindow(profile, scope string, prefs BoardWindowPrefs) error {
 	if a.boardWindows == nil {
 		return errors.New("board windows unavailable")
 	}
-	return a.boardWindows.open(profile, scope, prefs)
+	_, gen, err := a.current()
+	if err != nil {
+		return pageError(err)
+	}
+	return a.boardWindows.open(gen, profile, scope, prefs)
 }
 
-// SetBoardWindowPrefs updates visual preferences (theme, text size) on open
-// standalone board windows.
 func (a *App) SetBoardWindowPrefs(prefs BoardWindowPrefs) {
 	if a.boardWindows != nil {
 		a.boardWindows.setPrefs(prefs)

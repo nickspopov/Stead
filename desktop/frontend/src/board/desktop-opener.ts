@@ -2,6 +2,7 @@
 // preference changes to open board windows. Non-macOS hosts leave the opener unset.
 import { effect } from "@preact/signals";
 import * as bridge from "../bridge/wails";
+import { announce } from "../shell/state";
 import { prefs } from "../state/prefs";
 import { setOpenBoardWindow } from "./window";
 
@@ -23,7 +24,9 @@ export function installDesktopBoardWindows(): () => void {
       }
       installed = true;
       setOpenBoardWindow((profileId, scope) => {
-        void bridge.OpenBoardWindow(profileId, scope, currentBoardPrefs()).catch(() => {});
+        void bridge.OpenBoardWindow(profileId, scope, currentBoardPrefs()).catch((err: { message?: string }) => {
+          announce(err?.message || "Could not open board window.");
+        });
       });
       let first = true;
       stopSync = effect(() => {

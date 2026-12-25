@@ -193,11 +193,21 @@ func TestBoardWindowAllowlistAndScopePinning(t *testing.T) {
 	if ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
 		t.Fatalf("expected invalid_request for non-object state, got ok=%v payload=%s", ok, payload)
 	}
+	// Oversized or malformed RPC with an id MUST still reply with an error (never hang the bridge).
+	app.boardWindows.handleRPC(app, winID, `{"id":99,"method":"SetBoardState","pad":"`+strings.Repeat("a", maxBoardRPCBytes)+`"}`)
+	rid, ok, payload := parseRPCReply(t, driver.lastEval(winID))
+	if rid != 99 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
+		t.Fatalf("oversized RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
+	}
+	app.boardWindows.handleRPC(app, winID, `{"id":100,"method":`)
+	rid, ok, payload = parseRPCReply(t, driver.lastEval(winID))
+	if rid != 100 || ok || !strings.Contains(payload, localapi.CodeInvalidRequest) {
+		t.Fatalf("malformed RPC with id should reply with error, got id=%d ok=%v payload=%s", rid, ok, payload)
+	}
 	evalCountBefore := len(driver.evals[winID])
-	app.boardWindows.handleRPC(app, winID, strings.Repeat("a", maxBoardRPCBytes+1))
 	app.boardWindows.handleRPC(app, winID, `{"id":0,"method":"Home","args":[]}`)
 	if len(driver.evals[winID]) != evalCountBefore {
-		t.Fatalf("oversized or id=0 RPC should be dropped silently")
+		t.Fatalf("id=0 RPC should be dropped silently")
 	}
 
 	// Profiles is filtered to only this window's profile.
@@ -324,9 +334,26 @@ func TestBoardWindowBroadcastAndConcurrentClose(t *testing.T) {
 	_ = app.OpenBoardWindow("other", "global:ops", BoardWindowPrefs{})
 	w1, w2 := driver.opened[0], driver.opened[1]
 
+	gen := app.Home().Generation
+	broadcast := func(u Update) {
+		ids, script := app.boardWindows.prepareBroadcast(u)
+		app.boardWindows.deliver(ids, script)
+	}
+
+	// Event of an older generation never targets a window of the current generation.
+	broadcast(Update{Generation: gen - 1, State: "connected"})
+	if len(driver.evals[w1]) != 0 || len(driver.evals[w2]) != 0 {
+		t.Fatalf("stale generation event should be dropped: w1=%d w2=%d", len(driver.evals[w1]), len(driver.evals[w2]))
+	}
+
+	// Stale generation open() is refused.
+	if err := app.boardWindows.open(gen-1, "default", "global:other", BoardWindowPrefs{}); err == nil || !strings.Contains(err.Error(), codeStaleGeneration) {
+		t.Fatalf("expected stale_generation on old gen open, got %v", err)
+	}
+
 	// board.changed for default/global:ops reaches only w1.
-	app.boardWindows.broadcast(Update{
-		Generation: 1,
+	broadcast(Update{
+		Generation: gen,
 		ProfileID:  "default",
 		Event:      &localapi.Event{Kind: localapi.EventBoardChanged, ProfileID: "default", Payload: json.RawMessage(`{"scope":"global:ops"}`)},
 	})
@@ -335,7 +362,7 @@ func TestBoardWindowBroadcastAndConcurrentClose(t *testing.T) {
 	}
 
 	// Connection state reaches both windows.
-	app.boardWindows.broadcast(Update{Generation: 1, State: "connected"})
+	broadcast(Update{Generation: gen, State: "connected"})
 	if len(driver.evals[w1]) != 2 || len(driver.evals[w2]) != 1 {
 		t.Fatalf("connection state should reach both windows: w1=%d w2=%d", len(driver.evals[w1]), len(driver.evals[w2]))
 	}
@@ -347,7 +374,7 @@ func TestBoardWindowBroadcastAndConcurrentClose(t *testing.T) {
 		go func(n int) {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
-				app.boardWindows.broadcast(Update{Generation: 1, State: "connected"})
+				broadcast(Update{Generation: gen, State: "connected"})
 				app.boardWindows.handleRPC(app, w1, `{"id":1,"method":"Home","args":[]}`)
 				if j == 10 && n == 0 {
 					app.boardWindows.onClosed(w1)

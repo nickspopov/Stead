@@ -24,7 +24,7 @@ static const NSUInteger kMaxBoardMediaBodyBytes = (20u << 20) + 1u;
 }
 @end
 
-@interface SteadBoardWindowController : NSObject <NSWindowDelegate, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate>
+@interface SteadBoardWindowController : NSObject <NSWindowDelegate, WKScriptMessageHandler, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, assign) uint64_t winID;
 @property (nonatomic, assign) BOOL closing;
 @property (nonatomic, assign) BOOL observingTitle;
@@ -44,6 +44,25 @@ static void ensureMaps(void) {
 	}
 	if (activeSchemeTasks == nil) {
 		activeSchemeTasks = [[NSMutableDictionary alloc] init];
+	}
+}
+
+static void applyWindowAppearance(NSWindow *win, NSString *prefsJSON) {
+	if (win == nil || prefsJSON == nil) {
+		return;
+	}
+	NSData *d = [prefsJSON dataUsingEncoding:NSUTF8StringEncoding];
+	NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+	if (![obj isKindOfClass:[NSDictionary class]]) {
+		return;
+	}
+	NSString *ap = obj[@"appearance"];
+	if ([ap isEqualToString:@"dark"]) {
+		[win setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+	} else if ([ap isEqualToString:@"light"]) {
+		[win setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+	} else {
+		[win setAppearance:nil];
 	}
 }
 
@@ -164,6 +183,30 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 	decisionHandler(WKNavigationActionPolicyCancel);
 }
 
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	if (!self.closing && webView != nil) {
+		[webView reload];
+	}
+}
+
+- (void)webView:(WKWebView *)webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
+	if (self.closing || webView.window == nil) {
+		completionHandler(nil);
+		return;
+	}
+	NSOpenPanel *panel = [NSOpenPanel openPanel];
+	panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+	if (@available(macOS 10.14, *)) {
+		panel.canChooseDirectories = parameters.allowsDirectories;
+	}
+	[panel beginSheetModalForWindow:webView.window completionHandler:^(NSInteger result) {
+		completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
+	}];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
 	if (self.closing) {
 		return;
@@ -182,11 +225,17 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 	if (self.webView != nil) {
 		[self.webView stopLoading];
 		self.webView.navigationDelegate = nil;
+		self.webView.UIDelegate = nil;
 		[self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"external"];
 	}
 	self.window.delegate = nil;
 	uint64_t wid = self.winID;
+	// Keep controller + NSWindow alive past NSWindow's own -close/-performClose:.
+	SteadBoardWindowController *keepAlive = [self retain];
 	[boardWindows removeObjectForKey:@(wid)];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[keepAlive release];
+	});
 	steadBoardWindowClosed(wid);
 }
 
@@ -246,12 +295,16 @@ void steadBoardWindowOpen(uint64_t winID, const char *urlC, const char *titleC, 
 			[win setReleasedWhenClosed:NO];
 			[win setMinSize:NSMakeSize(480, 360)];
 			[win setTitle:titleStr];
+			[win setBackgroundColor:[NSColor windowBackgroundColor]];
+			applyWindowAppearance(win, prefsStr);
 			[win setDelegate:ctrl];
 
 			WKWebView *wv = [[WKWebView alloc] initWithFrame:[[win contentView] bounds] configuration:cfg];
 			[cfg release];
 			[wv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+			[wv setValue:@NO forKey:@"drawsBackground"];
 			[wv setNavigationDelegate:ctrl];
+			[wv setUIDelegate:ctrl];
 			[wv addObserver:ctrl forKeyPath:@"title" options:NSKeyValueObservingOptionNew context:NULL];
 			ctrl.observingTitle = YES;
 			[win setContentView:wv];
@@ -302,6 +355,11 @@ void steadBoardWindowEvalJS(uint64_t winID, const char *scriptC) {
 		@autoreleasepool {
 			SteadBoardWindowController *ctrl = boardWindows[@(winID)];
 			if (ctrl != nil && !ctrl.closing && ctrl.webView != nil) {
+				NSString *prefix = @"window.__steadBoardPrefs&&window.__steadBoardPrefs(";
+				if ([script hasPrefix:prefix] && [script hasSuffix:@");"]) {
+					NSString *json = [script substringWithRange:NSMakeRange(prefix.length, script.length - prefix.length - 2)];
+					applyWindowAppearance(ctrl.window, json);
+				}
 				[ctrl.webView evaluateJavaScript:script completionHandler:nil];
 			}
 		}

@@ -6,6 +6,7 @@ import { effect, signal } from "@preact/signals";
 import { adopt, generation } from "../bridge/events";
 import * as bridge from "../bridge/wails";
 import type { ApiError, Conversation, Envelope, HomeState, Info, KnownHome, Profile, WorkAgent, WorkTree } from "../bridge/types";
+import { phoneBoardOpen } from "../board/state";
 import { markShown, unseen } from "../state/attention";
 import { activeProfileId, activeStore, connection, home, homeScope, isCurrent, profiles, profileStore, type ProfileStore } from "../state/profile";
 import { handOverPins } from "../state/pins";
@@ -584,6 +585,7 @@ export function switchProfile(id: string): void {
   const store = activeStore.value;
   // On a phone the start screen was open for the agent before; this one shows its list, if it has one.
   startOpen.value = phone.value && listsLoaded.value.includes(listKey(store)) && !store.conversations.value.length;
+  phoneBoardOpen.value = false;
   restoreLoaded(store);
   renameTarget.value = null;
   rememberProfile(id, from);

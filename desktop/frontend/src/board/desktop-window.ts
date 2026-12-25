@@ -20,6 +20,8 @@ declare global {
   }
 }
 
+export const maxBoardRPCBytes = 8 << 20;
+
 const allowedMethods = [
   "Home",
   "Profiles",
@@ -45,8 +47,13 @@ export function installBoardWindowBridge(): () => void {
         return;
       }
       const id = nextId++;
+      const wire = JSON.stringify({ id, method, args });
+      if (new TextEncoder().encode(wire).byteLength > maxBoardRPCBytes) {
+        reject(JSON.stringify({ code: "invalid_request", message: "request too large", retryable: false }));
+        return;
+      }
       pending.set(id, { resolve, reject });
-      handler.postMessage(JSON.stringify({ id, method, args }));
+      handler.postMessage(wire);
     });
 
   const app: Record<string, (...args: unknown[]) => Promise<unknown>> = {};

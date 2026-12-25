@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { installDesktopBoardWindows } from "../src/board/desktop-opener";
-import { installBoardWindowBridge } from "../src/board/desktop-window";
+import { installBoardWindowBridge, maxBoardRPCBytes } from "../src/board/desktop-window";
+import { announcement } from "../src/shell/state";
 import { BoardFrame } from "../src/board/frame";
 import { BoardWindow, canOpenBoardWindow, parseBoardWindow, setOpenBoardWindow } from "../src/board/window";
 import { adopt } from "../src/bridge/events";
@@ -165,8 +166,43 @@ describe("desktop board windows", () => {
     await flush(2);
     expect(boardCalls).toBe(2);
 
+    // Oversized RPC is rejected on the page side without calling postMessage.
+    const beforePost = posted.length;
+    await expect(window.go.main.App.SetBoardState("default", "global:ops", 1, { big: "x".repeat(maxBoardRPCBytes) })).rejects.toContain("request too large");
+    expect(posted.length).toBe(beforePost);
+
     disposeBridge();
     setPref("appearance", "system");
     setPref("textSize", 14);
+  });
+
+  test("OpenBoardWindow failure is announced instead of swallowed", async () => {
+    announcement.value = "";
+    window.runtime = { EventsOn: () => () => {} };
+    window.go = {
+      main: {
+        App: {
+          Home: vi.fn().mockResolvedValue({ home: "/tmp/h", generation: 1, board_windows: true }),
+          Board: vi.fn().mockResolvedValue({ generation: 1, profile_id: "default", data: { scope: "global:ops", title: "Ops", html: "<p>x</p>", revision: 1 } }),
+          OpenBoardWindow: vi.fn().mockRejectedValue(JSON.stringify({ code: "invalid_request", message: "board window failed", retryable: false })),
+          SetBoardWindowPrefs: vi.fn().mockResolvedValue(undefined),
+        },
+      },
+    };
+    adopt(1);
+
+    const dispose = installDesktopBoardWindows();
+    await flush();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    await act(async () => {
+      render(<BoardFrame profileId="default" scope="global:ops" empty="empty" />, root!);
+    });
+    await flush();
+
+    root.querySelector<HTMLButtonElement>(".board-popout")!.click();
+    await flush();
+    expect(announcement.value).toContain("board window failed");
+    dispose();
   });
 });

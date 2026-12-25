@@ -367,10 +367,14 @@ function GlobalBoardPageInner({ store }: SectionProps) {
       return;
     }
     const next = !(entry.pinned && entry.pinned > 0);
+    const before = (globalChanges.peek()[profileId] ?? 0) + boardReconnect.peek();
     try {
       await pinBoard(profileId, entry.scope, next);
       if (!mountedRef.current) return;
       announce(`${next ? "Pinned" : "Unpinned"} ${entry.label}`);
+      if ((globalChanges.peek()[profileId] ?? 0) + boardReconnect.peek() === before) {
+        setReloadList((n) => n + 1);
+      }
     } catch (err) {
       if (!mountedRef.current || isStale(err)) return;
       announce((err as { message?: string })?.message || "Could not change the pin");
@@ -475,15 +479,6 @@ function GlobalBoardPageInner({ store }: SectionProps) {
 }
 
 export function GlobalBoardPage({ store }: SectionProps) {
-  const prevProfile = useRef(store.profileId);
-  useEffect(() => {
-    if (prevProfile.current !== store.profileId) {
-      prevProfile.current = store.profileId;
-      if (selectedBoard.peek()[store.profileId] !== residentBoardScope) {
-        phoneBoardOpen.value = false;
-      }
-    }
-  }, [store.profileId]);
   useEffect(
     () => () => {
       phoneBoardOpen.value = false;

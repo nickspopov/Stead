@@ -74,6 +74,7 @@ export function parseBoardWindow(search: string): BoardWindowTarget | null {
 export function BoardWindow({ target }: { target: BoardWindowTarget }) {
   const [status, setStatus] = useState<"checking" | "ready" | "error">(target.error ? "error" : "checking");
   const [message, setMessage] = useState(target.error ?? "");
+  useEffect(() => onUpdate(boardEnvelope), []);
   const [retry, setRetry] = useState(0);
   const lastReconnect = useRef(boardReconnect.peek());
   const reconnect = boardReconnect.value;
@@ -145,10 +146,8 @@ export function BoardWindow({ target }: { target: BoardWindowTarget }) {
 /** bootBoardWindow mounts a single board without sidebar or board list; returns the disposer. */
 export function bootBoardWindow(root: HTMLElement, target: BoardWindowTarget): () => void {
   const disposePrefs = applyPrefs();
-  const unsubscribe = onUpdate(boardEnvelope);
   render(<BoardWindow target={target} />, root);
   return () => {
-    unsubscribe();
     disposePrefs();
     render(null, root);
   };

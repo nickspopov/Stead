@@ -11,7 +11,7 @@ import { dataFeed, pollMs } from "../src/board/data";
 import { GlobalBoardPage, installBoard } from "../src/board/index";
 import { activationGuard, boardEnvelope, boardUnseen, markSeen, openBoardPanel, phoneBoardOpen, selectedBoard } from "../src/board/state";
 import { BoardWindow, parseBoardWindow, setOpenBoardWindow } from "../src/board/window";
-import { info } from "../src/shell/data";
+import { info, switchProfile } from "../src/shell/data";
 import { prefs, setPref } from "../src/state/prefs";
 import { adopt } from "../src/bridge/events";
 import { SidePanel } from "../src/panel";
@@ -571,6 +571,7 @@ test("B1: before list loads shows Loading without phantom read; hidden document 
     expect(boardUnseen("default", "c-panel")).toBe(true);
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
     expect(boardUnseen("default", "c-panel")).toBe(false);
 
     // Failed read does not clear unseen.
@@ -710,6 +711,208 @@ test("B4 & N2: one-board delayed Resident keeps phoneBoardOpen; phone tap and Ba
     await act(async () => onlyRow.click());
     await flush();
     expect(document.activeElement).toBe(root.querySelector(".board-main"));
+  } finally {
+    windowWidth.value = prevWidth;
+    phoneBoardOpen.value = false;
+  }
+});
+
+test("state table: transient read failure keeps iframe mounted (global, panel, window); not_found replaces it", async () => {
+  const boardDoc = { scope: "global:a", name: "a", title: "Alpha", html: "<p>a</p>", revision: 2, updated_at: "2026-12-25T10:00:00Z" };
+  let boardMode: "ok" | "transient" | "not_found" = "ok";
+  app.Boards = vi.fn<Handler>(() => reply([{ scope: "global:a", name: "a", title: "Alpha", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T10:00:00Z" }]));
+  app.Board = vi.fn<Handler>(() => {
+    if (boardMode === "transient") return Promise.reject(JSON.stringify({ code: "unavailable", message: "daemon reconnecting", retryable: true }));
+    if (boardMode === "not_found") return Promise.reject(JSON.stringify({ code: "not_found", message: "board removed", retryable: false }));
+    return reply(boardDoc);
+  });
+  app.Home = vi.fn<Handler>(() => Promise.resolve({ home: "/tmp/h", generation: generationNo }));
+  app.Profiles = vi.fn<Handler>(() => Promise.resolve({ generation: generationNo, profile_id: "", data: { profiles: [{ id: "default", name: "Default", state: "running" }] } }));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+
+  for (const surface of ["global", "panel", "window"] as const) {
+    boardMode = "ok";
+    selectedBoard.value = {};
+    if (surface === "global") await mount(<GlobalBoardPage store={profileStore("default")} />);
+    else if (surface === "panel") await mount(<BoardFrame key="panel-t" profileId="default" scope="c-panel" empty="none" />);
+    else {
+      await mount(<BoardWindow target={parseBoardWindow("?board=global:a&profile=default")!} />);
+      await flush();
+    }
+    const frameBefore = root.querySelector("iframe")!;
+    expect(frameBefore).not.toBeNull();
+
+    // Transient background read failure keeps the exact same iframe mounted and shows a non-destructive notice.
+    boardMode = "transient";
+    await act(async () => boardEnvelope({ generation: generationNo, state: "connected" }));
+    await flush();
+    expect(root.querySelector("iframe")).toBe(frameBefore);
+    expect(root.querySelector(".board-source-err")?.textContent).toContain("daemon reconnecting");
+
+    // Next successful read clears the notice and still keeps the same iframe at the same revision.
+    boardMode = "ok";
+    await act(async () => boardEnvelope({ generation: generationNo, state: "connected" }));
+    await flush();
+    expect(root.querySelector("iframe")).toBe(frameBefore);
+    expect(root.querySelector(".board-source-err")).toBeNull();
+
+    // Confirmed removal (not_found) replaces the shown document.
+    boardMode = "not_found";
+    await act(async () => boardEnvelope({ generation: generationNo, state: "connected" }));
+    await flush();
+    expect(root.querySelector("iframe")).toBeNull();
+    expect(root.textContent).toContain("board removed");
+  }
+});
+
+test("state table: general resync without profile_id refreshes BoardData on global, panel and window; failed data or earlier tick never clears unseen", async () => {
+  let version = "v1";
+  let failData = false;
+  app.Boards = vi.fn<Handler>(() =>
+    reply([
+      { scope: "global:a", name: "a", title: "Alpha", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T10:00:00Z" },
+      { scope: "global:b", name: "b", title: "Beta", conversation_id: "c1", revision: 2, updated_at: "2026-12-25T09:00:00Z" },
+    ]),
+  );
+  app.BoardData = vi.fn<Handler>(() => {
+    if (failData) return Promise.reject(new Error("network down"));
+    return reply({ version, data: { v: version }, sources: {} });
+  });
+  app.Home = vi.fn<Handler>(() => Promise.resolve({ home: "/tmp/h", generation: generationNo }));
+  app.Profiles = vi.fn<Handler>(() => Promise.resolve({ generation: generationNo, profile_id: "", data: { profiles: [{ id: "default", name: "Default", state: "running" }] } }));
+  window.go = { main: { App: app as unknown as Record<string, Handler> } };
+
+  // General resync without profile_id refreshes Boards, Board and BoardData without remounting iframe.
+  for (const surface of ["global", "panel", "window"] as const) {
+    version = "v1";
+    failData = false;
+    selectedBoard.value = {};
+    if (surface === "global") await mount(<GlobalBoardPage store={profileStore("default")} />);
+    else if (surface === "panel") await mount(<BoardFrame key="panel-r" profileId="default" scope="c-resync" empty="none" />);
+    else {
+      await mount(<BoardWindow target={parseBoardWindow("?board=global:a&profile=default")!} />);
+      await flush();
+    }
+    const frame = root.querySelector("iframe")!;
+    const posted = vi.spyOn(frame.contentWindow!, "postMessage");
+    fromFrame(frame, { steadBoard: 1, type: "ready" });
+    const dataCallsBefore = app.BoardData.mock.calls.length;
+    const listCallsBefore = app.Boards.mock.calls.length;
+
+    version = "v2";
+    await act(async () => boardEnvelope({ generation: generationNo, event: { seq: 50, cursor: "50", profile_id: "", conversation_id: "", kind: "resync" } }));
+    await flush();
+    expect(app.BoardData.mock.calls.length).toBeGreaterThan(dataCallsBefore);
+    expect(posted).toHaveBeenLastCalledWith({ steadBoard: 1, type: "data", data: { v: "v2" } }, "*");
+    expect(root.querySelector("iframe")).toBe(frame);
+    if (surface === "global") {
+      expect(app.Boards.mock.calls.length).toBeGreaterThan(listCallsBefore);
+    }
+  }
+
+  // Hidden page + failing BoardData on return keeps unseen=true on both global and panel boards.
+  try {
+    for (const [scope, conv] of [
+      ["global:a", ""],
+      ["conversation", "c-hidden-fail"],
+    ] as const) {
+      const targetScope = conv || scope;
+      failData = false;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await mount(<BoardFrame key={targetScope} profileId="default" scope={targetScope} empty="none" />);
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      await act(async () => changed(60, scope, conv));
+      await act(async () => changed(61, scope, conv));
+      await flush();
+      expect(boardUnseen("default", targetScope)).toBe(true);
+
+      failData = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await flush();
+      expect(boardUnseen("default", targetScope)).toBe(true);
+    }
+
+    // Earlier data completion must not clear a later tick that arrived while it was in flight.
+    let resolveFirst!: (v: unknown) => void;
+    let first = true;
+    app.BoardData = vi.fn<Handler>(() => {
+      if (first) {
+        first = false;
+        return new Promise((r) => (resolveFirst = r));
+      }
+      return Promise.reject(new Error("second failed"));
+    });
+    changed(70, "conversation", "c-race");
+    await mount(<BoardFrame key="c-race" profileId="default" scope="c-race" empty="none" />);
+    // While tick 1's BoardData is in flight, tick 2 arrives.
+    await act(async () => changed(71, "conversation", "c-race"));
+    resolveFirst(await reply({ version: "v1", data: { n: 1 }, sources: {} }));
+    await flush();
+    // Tick 1 resolved, tick 2's fetch failed -> still unseen!
+    expect(boardUnseen("default", "c-race")).toBe(true);
+  } finally {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  }
+});
+
+test("state table: own pin with lost invalidation event reloads list once without repeating write; ordinary phone agent switch starts at list", async () => {
+  const prevWidth = windowWidth.value;
+  try {
+    // 1. Own pin with NO invalidation event reloads list once, never repeats PinBoard.
+    selectedBoard.value = {};
+    setPref("boardListHidden", false);
+    info.value = { protocol_version: 2, capabilities: ["board", "board.pin"], default_model: { provider: "", model: "" }, limits: {} as never } as never;
+    let pinned = 0;
+    app.Boards = vi.fn<Handler>(() =>
+      reply([
+        { scope: "global:first", name: "first", title: "First", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z" },
+        { scope: "global:second", name: "second", title: "Second", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T09:00:00Z", pinned },
+      ]),
+    );
+    app.PinBoard = vi.fn<Handler>((_p, _scope, next) => {
+      pinned = next ? 1 : 0;
+      return reply({}); // No snapshot.invalidate emitted!
+    });
+    window.go = { main: { App: app as unknown as Record<string, Handler> } };
+    await mount(<GlobalBoardPage store={profileStore("default")} />);
+    const callsBefore = app.Boards.mock.calls.length;
+    const more = root.querySelector<HTMLButtonElement>('.board-item[data-scope="global:second"] .board-row-more')!;
+    await act(async () => more.click());
+    const pinBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.includes("Pin"))!;
+    await act(async () => pinBtn.click());
+    await flush();
+    expect(app.PinBoard).toHaveBeenCalledTimes(1);
+    expect(app.Boards).toHaveBeenCalledTimes(callsBefore + 1);
+    expect([...root.querySelectorAll(".board-list-head")].map((h) => h.textContent)).toEqual(["Pinned", "Recently changed"]);
+
+    // 2. Ordinary agent switch on phone to agent C whose remembered selection is Resident starts at C's list, not detail.
+    windowWidth.value = 390;
+    selectedBoard.value = { a: "global:a1", c: "system:resident" };
+    phoneBoardOpen.value = false;
+    info.value = { protocol_version: 2, capabilities: ["board", "board.pin", "resident.inspection"], default_model: { provider: "", model: "" }, limits: {} as never } as never;
+    app.Boards = vi.fn<Handler>((p) =>
+      Promise.resolve({
+        generation: generationNo,
+        profile_id: p,
+        data: [
+          { scope: "global:a1", name: "a1", title: "Board 1", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T10:00:00Z" },
+          { scope: "global:a2", name: "a2", title: "Board 2", conversation_id: "c1", revision: 1, updated_at: "2026-12-25T09:00:00Z" },
+        ],
+      }),
+    );
+    app.Resident = vi.fn<Handler>((p) => Promise.resolve({ generation: generationNo, profile_id: p, data: { id: "res-c" } }));
+    app.Board = vi.fn<Handler>((p) => Promise.resolve({ generation: generationNo, profile_id: p, data: { scope: "global:a1", title: "Board 1", html: "<p>1</p>", revision: 1 } }));
+    await mount(<GlobalBoardPage store={profileStore("a")} />);
+    await act(async () => root.querySelector<HTMLButtonElement>('button[data-scope="global:a1"]')!.click());
+    await flush();
+    expect(phoneBoardOpen.value).toBe(true);
+    // Switch from A to C (ordinary agent switch, not openResidentBoard): must land on C's list!
+    await act(async () => switchProfile("c"));
+    await mount(<GlobalBoardPage store={profileStore("c")} />);
+    expect(phoneBoardOpen.value).toBe(false);
+    expect(root.querySelector(".board-list-col")).not.toBeNull();
+    expect(root.querySelector(".resident-inspection")).toBeNull();
   } finally {
     windowWidth.value = prevWidth;
     phoneBoardOpen.value = false;

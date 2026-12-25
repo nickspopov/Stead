@@ -98,9 +98,15 @@ export function BoardFrame({
 }) {
   const tick = boardTick(profileId, scope);
   const refresh = boardRefreshFor(profileId);
-  const [board, setBoard] = useState<Board | null>(null);
   const boardIdentity = `${profileId}\n${scope}`;
-  const [displayed, setDisplayed] = useState<{ id: string; tick: number }>({ id: "", tick: -1 });
+  const [loaded, setLoaded] = useState<{ id: string; board: Board } | null>(null);
+  const board = loaded?.id === boardIdentity ? loaded.board : null;
+  /** Highest tick whose content (empty board or delivered data) is actually on screen for boardIdentity. */
+  const [onScreen, setOnScreen] = useState<{ id: string; tick: number }>({ id: "", tick: -1 });
+  const latestTick = useRef(tick);
+  latestTick.current = tick;
+  const noteOnScreen = (id: string, t: number) =>
+    setOnScreen((prev) => (prev.id === id && prev.tick >= t ? prev : { id, tick: t }));
   const [error, setError] = useState("");
   const [dataError, setDataError] = useState("");
   const [sources, setSources] = useState<Record<string, BoardSource>>({});
@@ -123,8 +129,20 @@ export function BoardFrame({
     let live = true;
     const readTick = tick;
     readBoard(profileId, scope).then(
-      (b) => live && (setBoard(b), setError(""), setDisplayed({ id: boardIdentity, tick: readTick })),
-      (e) => live && !isStale(e) && setError(e?.message ?? String(e)),
+      (b) => {
+        if (!live) return;
+        setLoaded({ id: boardIdentity, board: b });
+        setError("");
+        if (!b.revision || !(b.html || b.template)) {
+          noteOnScreen(boardIdentity, readTick);
+        }
+      },
+      (e) => {
+        if (!live || isStale(e)) return;
+        const err = e as { code?: string; message?: string };
+        if (err?.code === "not_found") setLoaded(null);
+        setError(err?.message ?? String(e));
+      },
     );
     return () => {
       live = false;
@@ -134,16 +152,16 @@ export function BoardFrame({
   const revision = board?.revision ?? 0;
   const shown = !!revision && !!(board?.html || board?.template);
   useEffect(() => {
-    if (displayed.id !== boardIdentity || displayed.tick < 0) return;
+    if (onScreen.id !== boardIdentity || onScreen.tick < 0) return;
     const ack = () => {
       if (visible() && (!shown || frame.current)) {
-        markSeen(profileId, scope, displayed.tick);
+        markSeen(profileId, scope, onScreen.tick);
       }
     };
     ack();
     document.addEventListener("visibilitychange", ack);
     return () => document.removeEventListener("visibilitychange", ack);
-  }, [profileId, scope, boardIdentity, displayed, shown]);
+  }, [profileId, scope, boardIdentity, onScreen, shown]);
   useEffect(() => {
     if (!shown) {
       return;
@@ -151,18 +169,22 @@ export function BoardFrame({
     latest.current = { revision, version: "", data: undefined };
     setSources({});
     setDataError("");
+    let fetchTick = latestTick.current;
     const f = dataFeed(
-      (force) => readBoardData(profileId, scope, revision, force),
+      (force) => {
+        fetchTick = latestTick.current;
+        return readBoardData(profileId, scope, revision, force);
+      },
       (d) => {
         setDataError("");
         setSources((prev) => (JSON.stringify(prev) === JSON.stringify(d.sources ?? {}) ? prev : (d.sources ?? {})));
-        if (d.data === undefined || d.version === latest.current.version) {
-          return;
+        if (d.data !== undefined && d.version !== latest.current.version) {
+          latest.current = { ...latest.current, version: d.version, data: d.data };
+          if (rendered.current) {
+            frame.current?.contentWindow?.postMessage({ steadBoard: 1, type: "data", data: d.data }, "*");
+          }
         }
-        latest.current = { ...latest.current, version: d.version, data: d.data };
-        if (rendered.current) {
-          frame.current?.contentWindow?.postMessage({ steadBoard: 1, type: "data", data: d.data }, "*");
-        }
+        noteOnScreen(boardIdentity, fetchTick);
       },
       (err) => {
         const e = err as { code?: string; message?: string };
@@ -184,21 +206,21 @@ export function BoardFrame({
     };
   }, [profileId, scope, revision, shown]);
 
-  // A board.changed of the shown revision may be a data push or a new live flag.
-  const seenTick = useRef(tick);
+  // A board.changed or quiet reconnect/resync on the shown revision may carry a data push or live flag.
+  const lastFeedTrigger = useRef({ tick, refresh });
   useEffect(() => {
     feed.current?.poll(!!board?.live && visible());
     // A hidden page asks when it is shown again (visibilitychange).
-    if (tick !== seenTick.current) {
-      seenTick.current = tick;
+    if (tick !== lastFeedTrigger.current.tick || refresh !== lastFeedTrigger.current.refresh) {
+      lastFeedTrigger.current = { tick, refresh };
       if (visible()) feed.current?.request();
     }
-  }, [tick, board?.live]);
+  }, [tick, refresh, board?.live]);
 
   // A layout effect installs the bridge of a new frame at commit. A plain effect runs after the next animation
   // frame (late in a hidden window, and after a cached board.html is ready in WebKit); the frame's "ready" then
   // reached the previous bridge, which had already rendered, and the board stayed on the blank loader.
-  const frameMounted = shown && !error;
+  const frameMounted = shown;
   useLayoutEffect(() => {
     rendered.current = false;
     setPendingLink("");
@@ -334,7 +356,7 @@ export function BoardFrame({
     };
   }, [standalone, shown, board?.title, board?.name]);
 
-  if (error) {
+  if (!board && error) {
     return (
       <div class="board-host">
         {leading && <div class="board-meta t3">{leading}</div>}
@@ -370,6 +392,11 @@ export function BoardFrame({
           {board.updated_at ? ` · ${relative(board.updated_at)}` : ""}
         </span>
         <Sources sources={sources} />
+        {error && (
+          <span class="board-source-err" role="status">
+            {error}
+          </span>
+        )}
         {dataError && (
           <span class="board-source-err" role="status">
             {dataError}
@@ -377,7 +404,7 @@ export function BoardFrame({
         )}
         <BoardAccessControl profileId={profileId} scope={scope} board={board} onChange={() => setReload((n) => n + 1)} />
         <span class="board-meta-actions">
-          <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => feed.current?.request(true)} />
+          <IconButton icon="refresh" label="Refresh data" dense class="board-refresh" onClick={() => (error && setReload((n) => n + 1), feed.current?.request(true))} />
           {canPopout && <IconButton icon="external" label="Open in new window" dense class="board-popout" onClick={() => openBoardWindow(profileId, scope)} />}
         </span>
       </div>

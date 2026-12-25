@@ -39,7 +39,7 @@ export const boardRefreshFor = (profileId: string) => (boardRefresh.value[profil
 /** selectedBoard is the global board shown per profile. */
 export const selectedBoard = signal<Record<string, string>>({});
 
-/** phoneBoardOpen is true on a phone when a board is opened over the board list. */
+/** phoneBoardOpen is true on a phone when a board is opened over the board list; switchProfile resets it. */
 export const phoneBoardOpen = signal(false);
 
 /** boardEnvelope follows board.changed, board invalidations, resync and reconnects. */
@@ -49,12 +49,19 @@ export function boardEnvelope(envelope: Envelope): void {
     return;
   }
   const event = envelope.event;
-  if (!event?.profile_id) {
+  if (!event) {
     return;
   }
   if (event.kind === "resync") {
-    globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
-    boardRefresh.value = { ...boardRefresh.value, [event.profile_id]: (boardRefresh.value[event.profile_id] ?? 0) + 1 };
+    if (event.profile_id) {
+      globalChanges.value = { ...globalChanges.value, [event.profile_id]: (globalChanges.value[event.profile_id] ?? 0) + 1 };
+      boardRefresh.value = { ...boardRefresh.value, [event.profile_id]: (boardRefresh.value[event.profile_id] ?? 0) + 1 };
+    } else {
+      boardReconnect.value += 1;
+    }
+    return;
+  }
+  if (!event.profile_id) {
     return;
   }
   if (event.kind === "snapshot.invalidate") {

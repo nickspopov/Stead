@@ -173,10 +173,8 @@ func resolveHome(home string) (target, error) {
 // attach connects to the daemon of home and starts forwarding its events.
 // It never starts a daemon.
 func (a *App) attach(home string) error {
-	a.boardWindows.closeAll()
 	t, err := resolveHome(home)
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
 		a.cancel = nil
@@ -190,20 +188,22 @@ func (a *App) attach(home string) error {
 		a.home = home
 	}
 	a.generation++
+	closing := a.boardWindows.setGeneration(a.generation)
 	a.notices.resetHome()
 	a.state = ""
-	if err != nil {
-		return err
+	if err == nil {
+		var client *localclient.Client
+		client, err = localclient.New(t.dir)
+		if err == nil {
+			a.client = client
+			ctx, cancel := context.WithCancel(a.ctx)
+			a.cancel = cancel
+			go a.forward(a.generation, client.Subscribe(ctx, ""))
+		}
 	}
-	client, err := localclient.New(t.dir)
-	if err != nil {
-		return err
-	}
-	a.client = client
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.cancel = cancel
-	go a.forward(a.generation, client.Subscribe(ctx, ""))
-	return nil
+	a.mu.Unlock()
+	a.boardWindows.closeIDs(closing)
+	return err
 }
 
 // forward emits the updates of one attach. An update that arrives after a
@@ -218,9 +218,10 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 		if u.Err != nil {
 			out.Error = u.Err.Error()
 		}
+		var boardTargets []uint64
+		var boardScript string
 		a.mu.Lock()
-		current := a.generation == generation
-		if current {
+		if a.generation == generation {
 			if u.State != "" {
 				// The page may load after the first update; Home() reports it then.
 				a.state = u.State
@@ -231,11 +232,10 @@ func (a *App) forward(generation uint64, updates <-chan localclient.Update) {
 			a.observeNotice(generation, u.Event)
 			a.observeReminders(u)
 			a.emit(out)
+			boardTargets, boardScript = a.boardWindows.prepareBroadcast(out)
 		}
 		a.mu.Unlock()
-		if current {
-			a.boardWindows.broadcast(out)
-		}
+		a.boardWindows.deliver(boardTargets, boardScript)
 	}
 }
 
