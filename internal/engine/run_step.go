@@ -185,11 +185,12 @@ func (t *turn) ask(st *stepState) (phaseOutcome, error) {
 	st.modelStarted = time.Now()
 	st.req = provider.Request{Provider: t.config.Provider, Model: t.config.Model, Thinking: t.config.Thinking, CacheRetention: t.config.CacheRetention, System: st.system, Messages: st.messages, Conversation: t.id, ContextWindow: t.config.ContextWindow}
 	if len(t.config.NativeTools) > 0 {
+		e, ctx, id, run := t.e, t.ctx, t.id, t.run
 		st.req.Native = &provider.NativeTools{Names: t.config.NativeTools, Record: func(m provider.Message) error {
-			rows := []store.Message{nativeToolRow(m, t.run)}
-			ids, err := t.e.Store.AppendBatch(context.WithoutCancel(t.ctx), t.id, rows)
+			rows := []store.Message{nativeToolRow(m, run)}
+			ids, err := e.Store.AppendBatch(context.WithoutCancel(ctx), id, rows)
 			if err == nil {
-				t.e.observeMessages(t.id, t.run, withIDs(rows, ids))
+				e.observeMessages(id, run, withIDs(rows, ids))
 			}
 			return err
 		}}

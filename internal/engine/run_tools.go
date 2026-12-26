@@ -104,14 +104,16 @@ func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []pr
 	}
 	capturedImages := t.e.newCellImages(t.config)
 	cellStarted := t.toolStarted
+	e, ctx, id, run := t.e, t.ctx, t.id, t.run
+	pin, seenGoal, callID := st.pin, st.seenGoal, call.ID
 	t.s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
-		callCtx = context.WithValue(callCtx, memoryPinKey{}, st.pin)
-		callCtx = carryProjectInstructions(callCtx, t.ctx)
-		callCtx = context.WithValue(callCtx, goalSeenKey{}, st.seenGoal)
-		callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: call.ID, runID: t.run})
-		result, err := t.e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), t.id, method, arguments)
+		callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
+		callCtx = carryProjectInstructions(callCtx, ctx)
+		callCtx = context.WithValue(callCtx, goalSeenKey{}, seenGoal)
+		callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: callID, runID: run})
+		result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)
 		if slices.Contains(reflectionSignalMethods, method) {
-			t.e.recordMemorySignal(callCtx, t.run, t.id, cellStarted, method, result, err)
+			e.recordMemorySignal(callCtx, run, id, cellStarted, method, result, err)
 		}
 		return result, err
 	})
