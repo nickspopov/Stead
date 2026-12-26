@@ -495,6 +495,11 @@ func (d *daemonRuntime) startWork(ctx context.Context) error {
 			}
 		}
 	})
+	if d.command != "chat" {
+		d.background(ctx, func(ctx context.Context) {
+			watchMemoryRemote(ctx, d.home, d.host.Memory, d.host.Memory.PushPrivateGitHub, 30*time.Second)
+		})
+	}
 	d.every(ctx, host.ReminderPoll, func(tickCtx context.Context) {
 		if err := d.host.CheckReminders(tickCtx, time.Now()); err != nil && tickCtx.Err() == nil {
 			fmt.Fprintln(os.Stderr, "Reminders check failed:", err)

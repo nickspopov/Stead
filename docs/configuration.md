@@ -20,6 +20,23 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
+## Private memory backup (optional)
+
+By default, memory commits stay local. To back up one agent, create a **dedicated, empty private repository on github.com** without a README. Use a separate repository for each agent. Both the CLI and the background service need `gh` on PATH and a stored GitHub CLI login with push access. Do not put credentials in the repository name.
+
+**Review the entire history first.** Enabling this sends all commits reachable from memory's `main`, including old versions, deleted files, author information and commit messages. Anyone with access to the repository can read them. It is not a backup of chats, credentials, the whole home or uncommitted files. The daemon checks the repository's name, numeric ID, private visibility and write access before each push. The check and the transfer are separate: do not change visibility or transfer the repository. Making it public later exposes previous backups too.
+
+```sh
+home="$HOME/.stead/agents/example"
+stead memory remote status --home "$home"
+# After reviewing the history, use the full local main SHA shown by status:
+stead memory remote set --home "$home" --repo OWNER/NAME --confirm-history SHA
+stead memory remote status --home "$home"
+stead memory remote off --home "$home"
+```
+
+Use an explicit absolute home path. The daemon checks for configuration changes every 30 seconds. Local writes never wait for the network. The daemon checks for missed commits at startup and retries failures with increasing delays up to five minutes. It only pushes fast-forward updates to `main`; it never pulls, merges or forces an update. If histories diverge, inspect them manually. Status reports the last attempt, not a live check of GitHub. Turning backup off prevents new attempts; an attempt already underway can finish, and remote data is not deleted. A copy of the home at a different path cannot start uploading with the copied configuration.
+
 ## Owner instructions
 
 Each agent home has an optional **Instructions** text (up to 8,000 characters, edited in **Agent → Instructions** on desktop or the web gateway). When non-empty, Stead inserts it as `# Instructions from the owner` directly after the house prompt on every run of root conversations, subagents at any depth (including memory `"none"`, roles, `claude-cli`, and `agy`), and the Resident (before `# Resident prompt`). Background house tasks — the reflector, compaction summaries, Resident fold and merge authors, and voice calls — do not read it. Changes apply from the next run, and the agent has no command to read or edit this text; what it learns itself stays in Memory. If you roll back to an older release that predates this feature, it opens the home normally and ignores the text without saying so.

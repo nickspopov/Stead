@@ -23,7 +23,11 @@ func memoryCommand(args []string) error {
 // memoryCommandIO runs one-shot memory maintenance. Writes go through the
 // memory lock and compare-and-swap, so a running runtime is fenced, not raced.
 func memoryCommandIO(ctx context.Context, args []string, out, diagnostic io.Writer) error {
+	if len(args) > 0 && args[0] == "remote" {
+		return memoryRemoteCommand(ctx, args[1:], out, diagnostic, memory.PrivateGitHubID)
+	}
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(diagnostic, memoryRemoteUsage)
 		fmt.Fprintln(diagnostic, "Usage: stead memory drop-dreams [--home PATH]\nRemoves deferred/dreams/ from committed memory and the old dreaming state keys.")
 		return nil
 	}
