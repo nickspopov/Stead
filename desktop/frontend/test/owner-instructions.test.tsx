@@ -566,3 +566,177 @@ test("N3: failed background visibility refresh keeps good view and never shows r
   expect(getTextarea().value).toBe("good text");
   expect(root.textContent).not.toContain("TypeError: Load failed");
 });
+
+test("Round 5 B1: superseding background GET clears loading on failure and success", async () => {
+  const get1 = deferred<unknown>();
+  const get2 = deferred<unknown>();
+  let n = 0;
+  mockApp({
+    OwnerInstructions: () => (++n === 1 ? get1.promise : get2.promise),
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  expect(root.textContent).toContain("Loading instructions…");
+
+  // Trigger background visibility refresh while initial GET is still pending.
+  await act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // GET #2 fails, then stale GET #1 resolves.
+  await act(async () => {
+    get2.reject(JSON.stringify({ code: "unavailable", message: "offline", retryable: true }));
+    await flush();
+  });
+  await act(async () => {
+    get1.resolve({ generation: 1, profile_id: "default", data: { text: "A" } });
+    await flush();
+  });
+  expect(root.textContent).not.toContain("Loading instructions…");
+  expect(getButton("Retry")).toBeDefined();
+});
+
+test("Round 5 B2: unmounted old POST ack and old confirmation GET never delete an unresolved draft on a newer mount", async () => {
+  const delayedPost = deferred<unknown>();
+  let server = { text: "A" };
+  let posts = 0;
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => {
+      posts++;
+      if (posts === 1) return delayedPost.promise;
+      return reply(server);
+    },
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => { getButton("Save")!.click(); });
+
+  // Another device saves C; switch away and back -> conflict shown, owner does NOT click any button yet.
+  server = { text: "C" };
+  await act(() => { agentTab.value = "identity"; });
+  await flush();
+  await act(() => { agentTab.value = "instructions"; });
+  await flush();
+  expect(getTextarea().value).toBe("B");
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("C");
+
+  // Old unmounted POST resolves now: must NOT delete B from draft cache.
+  await act(async () => {
+    delayedPost.resolve({ generation: 1, profile_id: "default", data: { text: "B" } });
+    await flush();
+  });
+
+  // Switch away and back again: B must still be preserved!
+  await act(() => { agentTab.value = "identity"; });
+  await flush();
+  await act(() => { agentTab.value = "instructions"; });
+  await flush();
+  expect(getTextarea().value).toBe("B");
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("C");
+});
+
+test("Round 5 N1: background refresh clears outdated Saved or lost-save notice when value changes or draft resolves", async () => {
+  const post1 = deferred<unknown>();
+  let server = { text: "A" };
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => post1.promise,
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  // Case 1: Save B with deferred visibility refresh; remote then becomes C -> Saved. must clear.
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => { getButton("Save")!.click(); });
+  await act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  server = { text: "C" };
+  await act(async () => {
+    post1.resolve({ generation: 1, profile_id: "default", data: { text: "B" } });
+    await flush();
+  });
+  expect(getTextarea().value).toBe("C");
+  expect(root.textContent).not.toContain("Saved.");
+
+  // Case 2: Lost POST answer (first read sees C), then visibility refresh sees D (draft landed) -> lost-save notice must clear.
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => Promise.reject(JSON.stringify({ code: "unavailable", message: "dropped", retryable: true })),
+  });
+  await act(() => {
+    getTextarea().value = "D";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  expect(root.textContent).toContain("Stead has not confirmed the save. Your draft is kept.");
+
+  server = { text: "D" };
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+  });
+  expect(getButton("Save")!.disabled).toBe(true);
+  expect(root.textContent).not.toContain("Stead has not confirmed the save.");
+});
+
+test("Round 5 N2: visibility refresh arriving during 409 reconciliation GET triggers a follow-up read", async () => {
+  const reconGet = deferred<unknown>();
+  let reads = 0;
+  let server = { text: "A" };
+  mockApp({
+    OwnerInstructions: () => {
+      reads++;
+      if (reads === 2) return reconGet.promise;
+      return reply(server);
+    },
+    SaveOwnerInstructions: () =>
+      Promise.reject(JSON.stringify({ code: "conflict", message: "changed", retryable: false })),
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // Trigger 409; reconciliation GET #2 is now in flight.
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  // While reconciliation GET #2 is in flight, remote advances to D and visibilitychange fires.
+  server = { text: "D" };
+  await act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+
+  // Release reconciliation GET #2 with C -> follow-up GET #3 must run and show D!
+  await act(async () => {
+    reconGet.resolve({ generation: 1, profile_id: "default", data: { text: "C" } });
+    await flush();
+  });
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("D");
+});
