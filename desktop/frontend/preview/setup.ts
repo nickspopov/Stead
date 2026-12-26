@@ -57,17 +57,13 @@ const size: ContextSize = {
   price_note: "Above 272k input tokens, API prices are 2× for input and 1.5× for output.",
 };
 
-const sampleInstructions = `Always answer in plain English.
-Never push, publish, delete files outside the working tree, or send messages to other people without asking me first.
-When a command fails, show the exact command and exit code.
-When you are unsure between two approaches, state the trade-off in two lines and ask.`;
+const sampleInstructions = `Answer in English. Keep reports short: outcome first, then what failed.
+Do not run git push, send Slack messages or delete files outside the repo without asking.
+Never claim a command worked without showing its exit code.
+When a file is big, inspect the relevant part instead of dumping it all.`;
 const instParam = params.get("instructions") ?? "filled";
 let ownerInstructionsDamaged = instParam === "damaged";
-let ownerInstructions = {
-  text: instParam === "empty" ? "" : sampleInstructions,
-  revision: instParam === "empty" ? 0 : 1,
-  max_chars: 8000,
-};
+let ownerInstructions = { text: instParam === "empty" ? "" : sampleInstructions };
 
 const conv = (id: string) => daemon.conversations.get(id)!;
 const dropReminder = (id: string, reminder: string) => (conv(id).meta.reminders = conv(id).meta.reminders?.filter((r) => r.id !== reminder));
@@ -188,30 +184,29 @@ install(daemon, {
     }
     return { ...ownerInstructions };
   },
-  SaveOwnerInstructions: (_p: string, req: { text: string; revision: number; replace_damaged?: boolean }) => {
-    if (req.replace_damaged) {
+  SaveOwnerInstructions: (_p: string, req: { text: string; base: string | null }) => {
+    const text = req.text.trim() === "" ? "" : req.text;
+    if (req.base === null) {
       if (!ownerInstructionsDamaged) {
         return Promise.reject(JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false }));
       }
       ownerInstructionsDamaged = false;
-      ownerInstructions = { text: req.text, revision: 1, max_chars: 8000 };
+      ownerInstructions = { text };
       return { ...ownerInstructions };
     }
     if (ownerInstructionsDamaged) {
       return Promise.reject(JSON.stringify({ code: "internal", message: "owner instructions are unreadable", retryable: false, details: { reason: "damaged" } }));
     }
-    if (instParam === "refused" || req.revision !== ownerInstructions.revision) {
+    if (instParam === "refused" || req.base !== ownerInstructions.text) {
       ownerInstructions = {
-        text: "Always answer in plain English.\nCheck exit codes before claiming a command succeeded.",
-        revision: ownerInstructions.revision + 1,
-        max_chars: 8000,
+        text: "Answer in English. Keep reports short.\nNever push without asking.",
       };
       return Promise.reject(JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false }));
     }
-    if (Array.from(req.text).length > ownerInstructions.max_chars) {
+    if (Array.from(req.text).length > 8000) {
       return Promise.reject(JSON.stringify({ code: "invalid_request", message: "owner instructions must be at most 8000 characters", retryable: false }));
     }
-    ownerInstructions = { text: req.text, revision: ownerInstructions.revision + 1, max_chars: 8000 };
+    ownerInstructions = { text };
     return { ...ownerInstructions };
   },
   ...mcpBindings,

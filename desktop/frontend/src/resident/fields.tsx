@@ -442,6 +442,7 @@ export function ResidentFields({ profileId, view, settings, onChange, disabled, 
         <p class={promptBytes > PROMPT_LIMIT ? "as-note err" : "as-note"}>
           {promptBytes.toLocaleString("en-US")} of {PROMPT_LIMIT.toLocaleString("en-US")} bytes
         </p>
+        <p class="as-note">The Resident also reads the agent&apos;s Instructions.</p>
       </section>
 
       <div hidden={!!page && page !== "voice"}>

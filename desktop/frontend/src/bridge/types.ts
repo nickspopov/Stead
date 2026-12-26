@@ -428,18 +428,15 @@ export interface ResidentSettings {
 /** Cache maintenance on the Resident's current route; "unsupported" also without a selected model. */
 export type ResidentPrewarmRoute = "unsupported" | "retention_required" | "available";
 
-/** GET/POST …/instructions: per-agent owner instructions and revision. */
+/** GET/POST …/instructions: per-agent owner instructions text. */
 export interface OwnerInstructionsView {
   text: string;
-  revision: number;
-  max_chars: number;
 }
 
-/** POST …/instructions: text to save against the expected revision. */
+/** POST …/instructions: text to save against base (or null to replace a damaged record). */
 export interface OwnerInstructionsRequest {
   text: string;
-  revision: number;
-  replace_damaged?: boolean;
+  base: string | null;
 }
 
 /** GET/POST …/resident/settings; mode "absent" with defaults before creation. */

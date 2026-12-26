@@ -22,7 +22,7 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 ## Owner instructions
 
-Each agent home has an optional **Instructions** text (up to 8,000 characters, edited in **Agent → Instructions** on desktop or the web gateway). When non-empty, Stead inserts it as `# Instructions from the owner` directly after the house prompt on every run: root conversations, subagents at any depth (including memory `"none"` and roles), and the Resident (before `# Resident prompt`). Background house tasks — the reflector, compaction summaries, Resident folds, and voice calls — do not read it. Changes apply from the next run. The agent has no command to read or edit this text; what it learns itself stays in Memory.
+Each agent home has an optional **Instructions** text (up to 8,000 characters, edited in **Agent → Instructions** on desktop or the web gateway). When non-empty, Stead inserts it as `# Instructions from the owner` directly after the house prompt on every run of root conversations, subagents at any depth (including memory `"none"`, roles, `claude-cli`, and `agy`), and the Resident (before `# Resident prompt`). Background house tasks — the reflector, compaction summaries, Resident fold and merge authors, and voice calls — do not read it. Changes apply from the next run, and the agent has no command to read or edit this text; what it learns itself stays in Memory. If you roll back to an older release that predates this feature, it opens the home normally and ignores the text without saying so.
 
 ## Context size
 

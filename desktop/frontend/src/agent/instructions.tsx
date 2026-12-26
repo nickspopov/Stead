@@ -1,262 +1,186 @@
-// Per-agent owner instructions section in the Agent sheet.
-
+import { effect } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ApiError, OwnerInstructionsView } from "../bridge/types";
+import type { ApiError } from "../bridge/types";
 import * as bridge from "../bridge/wails";
 import { isStale } from "../bridge/wails";
 import type { SectionProps } from "../shell/slots";
 import { announce, mutationBlock } from "../shell/state";
+import { connection } from "../state/profile";
 import { Button } from "../ui/Button";
 import "./instructions.css";
 
-const DEFAULT_MAX_CHARS = 8000;
+export const INSTRUCTIONS_LIMIT = 8000;
 
-interface CachedDraft {
+type ServerState = { kind: "unknown" } | { kind: "damaged" } | { kind: "text"; text: string };
+interface Draft {
   text: string;
-  /** The revision the draft was started from, or null when replacing a damaged record. */
-  revision: number | null;
+  base: string | null;
 }
 
-/** Unsaved drafts keyed by generation:profileId so switching Agent sections keeps edits and their base revision. */
-const drafts = new Map<string, CachedDraft>();
+const drafts = new Map<string, Draft>();
 
 const runeCount = (s: string) => Array.from(s).length;
 const formatCount = (n: number) => n.toLocaleString("en-US");
-const errorMessage = (err: unknown, fallback: string) => (err as ApiError | undefined)?.message || fallback;
-const isDamagedError = (err: ApiError | undefined) => err?.details?.reason === "damaged";
-const isUnknownOutcome = (err: ApiError | undefined) =>
+const normalize = (s: string) => (s.trim() === "" ? "" : s);
+const isDamaged = (err: ApiError | undefined) => err?.details?.reason === "damaged";
+const isUnknown = (err: ApiError | undefined) =>
   !!(err && (err.retryable || err.code === "unavailable" || err.code === "unknown"));
 
-/** Clear cached drafts (used by tests). */
 export function clearInstructionDrafts() {
   drafts.clear();
 }
 
 export function InstructionsView({ store }: SectionProps) {
   const key = `${store.generation}:${store.profileId}`;
-  const [saved, setSaved] = useState<OwnerInstructionsView | null>(null);
-  const [latest, setLatest] = useState<OwnerInstructionsView | null>(null);
-  const [draft, setDraftState] = useState<string>(() => drafts.get(key)?.text ?? "");
-  const [damaged, setDamaged] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const [server, setServer] = useState<ServerState>({ kind: "unknown" });
+  const [draft, setDraftState] = useState<Draft | null>(() => drafts.get(key) ?? null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState("");
-  const [saveError, setSaveError] = useState("");
-  const [conflict, setConflict] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; err?: boolean } | null>(null);
   const alive = useRef(true);
-  const readSeq = useRef(0);
+  const seq = useRef(0);
+  const saveSeq = useRef(0);
 
-  const updateDraft = (next: string, base: OwnerInstructionsView | null, isDamaged: boolean) => {
+  const setDraft = (next: Draft | null) => {
     setDraftState(next);
-    if (isDamaged) {
-      if (next === "") {
-        drafts.delete(key);
-      } else {
-        drafts.set(key, { text: next, revision: null });
-      }
-      return;
-    }
-    if (base !== null && next === base.text) {
-      drafts.delete(key);
-    } else if (base !== null) {
-      drafts.set(key, { text: next, revision: base.revision });
-    }
+    if (next === null) drafts.delete(key);
+    else drafts.set(key, next);
   };
 
-  const applyLoaded = (view: OwnerInstructionsView, replaceDraft: boolean) => {
-    setDamaged(false);
-    setLoadError("");
-    setSaveError("");
-    setLatest(view);
-    const cached = replaceDraft ? undefined : drafts.get(key);
-    if (!cached) {
-      drafts.delete(key);
-      setSaved(view);
-      setDraftState(view.text);
-      setConflict(false);
-      return;
+  const acceptText = (text: string, savedNow = false) => {
+    setServer({ kind: "text", text });
+    const cur = drafts.get(key);
+    if (savedNow || (cur && normalize(cur.text) === text)) {
+      setDraft(null);
     }
-    if (cached.text === view.text) {
-      drafts.delete(key);
-      setSaved(view);
-      setDraftState(view.text);
-      setConflict(false);
-      return;
-    }
-    if (cached.revision === view.revision) {
-      setSaved(view);
-      setDraftState(cached.text);
-      setConflict(false);
-      return;
-    }
-    // Draft was started from an older revision (or damaged state): open in conflict so nothing is silently overwritten.
-    setSaved({ ...view, revision: cached.revision ?? -1 });
-    setDraftState(cached.text);
-    setConflict(true);
+    if (savedNow) setNotice({ text: "Saved." });
   };
 
-  const load = async (replaceDraft: boolean) => {
-    const seq = ++readSeq.current;
+  const refresh = async (confirmText?: string, lostSave = false) => {
+    const id = ++seq.current;
     setLoading(true);
-    setLoadError("");
     try {
       const view = await bridge.OwnerInstructions(store.profileId);
-      if (!alive.current || seq !== readSeq.current) return;
-      applyLoaded(view, replaceDraft);
+      if (confirmText !== undefined && view.text === normalize(confirmText) && drafts.get(key)?.text === confirmText) {
+        drafts.delete(key);
+      }
+      if (!alive.current || id !== seq.current) return;
+      const confirmed = confirmText !== undefined && view.text === normalize(confirmText);
+      acceptText(view.text, confirmed);
+      const cur = drafts.get(key);
+      const hasConflict = cur !== undefined && cur.base !== view.text && normalize(cur.text) !== view.text;
+      if (!confirmed && lostSave && !hasConflict) {
+        setNotice({ text: "Stead has not confirmed the save. Your draft is kept." });
+      } else if (!confirmed) {
+        setNotice(null);
+      }
     } catch (err) {
-      if (!alive.current || seq !== readSeq.current || isStale(err)) return;
+      if (!alive.current || id !== seq.current || isStale(err)) return;
       const apiErr = err as ApiError | undefined;
-      if (isDamagedError(apiErr)) {
-        setDamaged(true);
-        setSaved(null);
-        setLatest(null);
-        setConflict(false);
-        const cached = replaceDraft ? undefined : drafts.get(key);
-        setDraftState(cached?.text ?? "");
+      if (isDamaged(apiErr)) {
+        setServer({ kind: "damaged" });
+        setNotice(null);
       } else {
-        setLoadError(errorMessage(err, "Could not load instructions."));
+        setServer({ kind: "unknown" });
+        setNotice({
+          text: lostSave
+            ? "Stead has not confirmed the save. Your draft is kept."
+            : apiErr?.message || "Could not load instructions.",
+          err: !lostSave,
+        });
       }
     } finally {
-      if (alive.current && seq === readSeq.current) setLoading(false);
+      if (alive.current && id === seq.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     alive.current = true;
-    void load(false);
+    void refresh();
+    let prev = connection.value;
+    const stopConn = effect(() => {
+      const next = connection.value;
+      if (next === "connected" && prev !== "connected" && alive.current) void refresh();
+      prev = next;
+    });
+    const onVisible = () => {
+      if (!document.hidden && alive.current) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive.current = false;
+      stopConn();
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [key]);
 
-  const maxChars = saved?.max_chars || latest?.max_chars || DEFAULT_MAX_CHARS;
-  const count = runeCount(draft);
-  const tooLong = count > maxChars;
-  const dirty = damaged || (saved !== null && draft !== saved.text);
+  const shown = draft ? draft.text : server.kind === "text" ? server.text : "";
+  const count = runeCount(shown);
+  const tooLong = count > INSTRUCTIONS_LIMIT;
+  const conflict = server.kind === "text" && draft !== null && draft.base !== server.text && normalize(draft.text) !== server.text;
+  const dirty = server.kind === "damaged" || (server.kind === "text" && draft !== null && normalize(draft.text) !== server.text);
   const block = mutationBlock.value;
-  const canSave = (damaged || saved !== null) && dirty && !tooLong && !saving && !block && !conflict;
+  const canSave = server.kind !== "unknown" && dirty && !tooLong && !saving && !block && !conflict;
 
   const onInput = (value: string) => {
-    updateDraft(value, saved, damaged);
-    setStatus("");
-    setSaveError("");
-  };
-
-  const clearDraftIfMatching = (sentText: string) => {
-    if (drafts.get(key)?.text === sentText) {
-      drafts.delete(key);
+    setNotice(null);
+    if (server.kind === "text" && normalize(value) === server.text && (!draft || draft.base === server.text)) {
+      setDraft(null);
+      return;
     }
+    const base = draft ? draft.base : server.kind === "text" ? server.text : null;
+    setDraft({ text: value, base });
   };
 
   const save = async () => {
     if (!canSave) return;
-    const sentText = draft;
-    const sentRevision = saved?.revision ?? 0;
-    const replacing = damaged;
-    const seq = ++readSeq.current;
+    const sentText = shown;
+    const base = server.kind === "damaged" ? null : server.text;
+    const id = ++seq.current;
+    const sid = ++saveSeq.current;
     setSaving(true);
-    setStatus("Saving…");
-    setSaveError("");
-    setConflict(false);
+    setNotice({ text: "Saving…" });
     try {
-      const next = await bridge.SaveOwnerInstructions(
-        store.profileId,
-        replacing ? { text: sentText, revision: 0, replace_damaged: true } : { text: sentText, revision: sentRevision },
-      );
-      clearDraftIfMatching(sentText);
-      if (!alive.current || seq !== readSeq.current) return;
-      setDamaged(false);
-      setSaved(next);
-      setLatest(next);
-      setDraftState(next.text);
-      setStatus("Saved. Applies from the next run.");
+      const next = await bridge.SaveOwnerInstructions(store.profileId, { text: sentText, base });
+      if (drafts.get(key)?.text === sentText) drafts.delete(key);
+      if (!alive.current || id !== seq.current) return;
+      setServer({ kind: "text", text: next.text });
+      setDraft(null);
+      setNotice({ text: "Saved." });
       announce("Instructions saved");
     } catch (err) {
       if (isStale(err)) return;
       const apiErr = err as ApiError | undefined;
-      if (isUnknownOutcome(apiErr)) {
-        if (alive.current && seq === readSeq.current) {
-          setStatus("Outcome unknown. Checking what is saved…");
+      if (isUnknown(apiErr)) {
+        if (alive.current && id === seq.current) {
+          setServer({ kind: "unknown" });
+          setNotice({ text: "Stead has not confirmed the save. Your draft is kept." });
         }
-        try {
-          const fresh = await bridge.OwnerInstructions(store.profileId);
-          if (fresh.text === sentText) {
-            clearDraftIfMatching(sentText);
-          }
-          if (!alive.current || seq !== readSeq.current) return;
-          if (fresh.text === sentText) {
-            setDamaged(false);
-            setSaved(fresh);
-            setLatest(fresh);
-            setDraftState(fresh.text);
-            setConflict(false);
-            setStatus("Saved. Applies from the next run.");
-            announce("Instructions saved");
-          } else if (replacing || fresh.revision !== sentRevision) {
-            setDamaged(false);
-            setLatest(fresh);
-            setConflict(true);
-            setStatus("");
-          } else {
-            setSaved(fresh);
-            setLatest(fresh);
-            setStatus("The save did not reach Stead. Your draft is kept.");
-          }
-        } catch (readErr) {
-          if (!alive.current || seq !== readSeq.current || isStale(readErr)) return;
-          setStatus("Outcome unknown. Stead could not be reached to check what is saved; your draft is kept.");
-        }
-      } else if (apiErr?.code === "conflict") {
-        if (!alive.current || seq !== readSeq.current) return;
-        setStatus("");
-        setConflict(true);
-        try {
-          const fresh = await bridge.OwnerInstructions(store.profileId);
-          if (alive.current && seq === readSeq.current) {
-            setDamaged(false);
-            setLatest(fresh);
-          }
-        } catch {
-          // Keep conflict state; user can still retry or load.
-        }
+        await refresh(sentText, true);
+      } else if (apiErr?.code === "conflict" || isDamaged(apiErr)) {
+        if (!alive.current || id !== seq.current) return;
+        setServer({ kind: "unknown" });
+        setNotice(null);
+        await refresh(apiErr?.code === "conflict" ? sentText : undefined);
       } else {
-        if (!alive.current || seq !== readSeq.current) return;
-        setStatus("");
-        setSaveError(errorMessage(err, "Could not save instructions."));
+        if (!alive.current || id !== seq.current) return;
+        setNotice({ text: apiErr?.message || "Could not save instructions.", err: true });
       }
     } finally {
-      if (alive.current && seq === readSeq.current) setSaving(false);
+      if (alive.current && sid === saveSeq.current) setSaving(false);
     }
-  };
-
-  const loadSavedText = async () => {
-    setStatus("");
-    setSaveError("");
-    setConflict(false);
-    if (latest) {
-      drafts.delete(key);
-      setSaved(latest);
-      setDraftState(latest.text);
-      return;
-    }
-    await load(true);
   };
 
   const keepMyDraft = () => {
-    if (!latest) {
-      void load(false);
-      return;
-    }
-    setSaved(latest);
-    setConflict(false);
-    setSaveError("");
-    setStatus("");
-    if (draft === latest.text) {
-      drafts.delete(key);
-    } else {
-      drafts.set(key, { text: draft, revision: latest.revision });
-    }
+    if (server.kind !== "text") return;
+    setDraft({ text: shown, base: server.text });
+    setNotice({ text: "Press Save to replace the saved text with your draft." });
+  };
+
+  const loadSaved = () => {
+    if (server.kind !== "text") return;
+    setDraft(null);
+    setNotice(null);
   };
 
   return (
@@ -264,24 +188,24 @@ export function InstructionsView({ store }: SectionProps) {
       <header class="as-sec-h">
         <h3 class="t1">Instructions</h3>
       </header>
-      <p class="as-note">
+      <p id="owner-instructions-desc" class="as-note">
         Your own part of the system prompt. Every conversation of this agent reads it, and so does every subagent it starts, even one without memory.
       </p>
-      {loading && saved === null && !damaged ? (
+      {server.kind === "unknown" && loading && draft === null ? (
         <p class="as-note" role="status">Loading instructions…</p>
-      ) : loadError && saved === null && !damaged ? (
-        <div class="inst-conflict" role="alert">
-          <p class="as-note err">Could not load instructions: {loadError}</p>
+      ) : server.kind === "unknown" && draft === null ? (
+        <div class="inst-conflict">
+          <p class="as-note err" role="alert">{notice?.text || "Could not load instructions."}</p>
           <div class="inst-conflict-acts">
-            <Button size="sm" onClick={() => void load(false)}>Retry</Button>
+            <Button size="sm" onClick={() => void refresh()}>Retry</Button>
           </div>
         </div>
       ) : (
         <>
-          {damaged && (
-            <div class="inst-conflict" role="alert">
-              <p class="as-note err">
-                The stored instructions record is damaged. Every run of this agent fails until you replace it below.
+          {server.kind === "damaged" && (
+            <div class="inst-conflict">
+              <p class="as-note err" role="alert">
+                The stored instructions record is damaged; the old text cannot be shown. Every run of this agent fails until you replace it below.
               </p>
             </div>
           )}
@@ -289,47 +213,51 @@ export function InstructionsView({ store }: SectionProps) {
             id="owner-instructions-text"
             class="field inst-text"
             aria-label="Instructions"
+            aria-describedby="owner-instructions-desc"
             rows={9}
-            value={draft}
-            disabled={saving}
+            value={shown}
+            readOnly={saving}
             onInput={(e) => onInput(e.currentTarget.value)}
           />
-          <p class={`as-note${tooLong ? " err" : ""}`} aria-live="polite">
-            {formatCount(count)} of {formatCount(maxChars)} characters
+          <p class={`as-note${tooLong ? " err" : ""}`}>
+            {formatCount(count)} of {formatCount(INSTRUCTIONS_LIMIT)} characters
           </p>
           {tooLong && (
             <p class="as-note err" role="alert">
-              Instructions must be at most {formatCount(maxChars)} characters.
+              Instructions must be at most {formatCount(INSTRUCTIONS_LIMIT)} characters.
             </p>
           )}
-          {conflict && (
-            <div class="inst-conflict" role="alert">
-              <p class="as-note err">This text was changed in another window. Your draft is kept.</p>
-              {latest !== null && (
-                <>
-                  <p class="as-note">Saved text:</p>
-                  <pre class="inst-saved">{latest.text || "(empty)"}</pre>
-                </>
-              )}
+          {server.kind === "unknown" && !loading && (
+            <div class="inst-conflict">
+              <p class="as-note err" role="alert">{notice?.text || "Could not load instructions."}</p>
               <div class="inst-conflict-acts">
-                <Button size="sm" variant="primary" onClick={keepMyDraft}>Keep my draft</Button>
-                <Button size="sm" onClick={() => void loadSavedText()}>Load the saved text</Button>
+                <Button size="sm" onClick={() => void refresh()}>Retry</Button>
               </div>
             </div>
           )}
-          {!conflict && saveError && (
-            <p class="as-note err" role="alert">{saveError}</p>
+          {conflict && (
+            <div class="inst-conflict">
+              <p class="as-note err" role="alert">This text was changed in another window. Your draft is kept.</p>
+              <p class="as-note">Saved text:</p>
+              <pre class="inst-saved" tabIndex={0}>{server.text || "(empty)"}</pre>
+              <div class="inst-conflict-acts">
+                <Button size="sm" variant="primary" onClick={keepMyDraft}>Keep my draft</Button>
+                <Button size="sm" onClick={loadSaved}>Load the saved text</Button>
+              </div>
+            </div>
           )}
           <div class="inst-actions">
             <Button variant="primary" disabled={!canSave} tip={block || undefined} onClick={() => void save()}>
-              {saving ? "Saving…" : damaged ? "Replace the damaged text" : "Save"}
+              {saving ? "Saving…" : server.kind === "damaged" ? "Replace the damaged text" : "Save"}
             </Button>
           </div>
           <p class="as-note">
             Applies from the next run. The agent has no command to change this text; what it learns itself stays in Memory.
           </p>
-          {status && (
-            <p class="as-note" role="status">{status}</p>
+          {notice && server.kind !== "unknown" && (
+            <p class={notice.err ? "as-note err" : "as-note"} role={notice.err ? "alert" : "status"}>
+              {notice.text}
+            </p>
           )}
         </>
       )}

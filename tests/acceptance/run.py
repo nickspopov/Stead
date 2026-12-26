@@ -605,7 +605,7 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
 
         # An empty profile: no Resident, only reads, and defaults to start from.
         self.assertTrue({"resident.manage", "resident.inspection", "owner.instructions"} <= set(self.host_request(socket_path, "GET", "/v1/info")[1]["capabilities"]))
-        self.assertEqual(ok("GET", "/instructions"), {"text": "", "revision": 0, "max_chars": 8000})
+        self.assertEqual(ok("GET", "/instructions"), {"text": ""})
         self.assertEqual(refused("GET", "/resident", None, 404, "not_found")["details"]["reason"], "no_resident")
         self.assertEqual(refused("GET", "/resident/inspection", None, 404, "not_found")["details"]["reason"], "no_resident")
         absent = ok("GET", "/resident/settings")
@@ -618,9 +618,9 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         ordinary_history = messages(ordinary)
 
         # Owner instructions: save, refuse stale revision, and keep in state.sqlite for rollback checks.
-        saved_inst = ok("POST", "/instructions", {"text": "OWNER-RULES-MARKER", "revision": 0})
-        self.assertEqual(saved_inst, {"text": "OWNER-RULES-MARKER", "revision": 1, "max_chars": 8000})
-        refused("POST", "/instructions", {"text": "STALE-OVERWRITE", "revision": 0}, 409, "conflict")
+        saved_inst = ok("POST", "/instructions", {"text": "OWNER-RULES-MARKER", "base": ""})
+        self.assertEqual(saved_inst, {"text": "OWNER-RULES-MARKER"})
+        refused("POST", "/instructions", {"text": "STALE-OVERWRITE", "base": ""}, 409, "conflict")
         self.assertEqual(ok("GET", "/instructions"), saved_inst)
 
         # Explicit create: exactly one Resident, On at epoch 1, and no model call.

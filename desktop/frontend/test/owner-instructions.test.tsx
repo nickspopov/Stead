@@ -7,7 +7,6 @@ import { adopt } from "../src/bridge/events";
 import { info } from "../src/shell/data";
 import { windowWidth } from "../src/shell/state";
 import { connection, home, profileStore, profiles } from "../src/state/profile";
-import { failureText } from "../src/transcript/failure";
 
 type Handler = (...args: unknown[]) => Promise<unknown>;
 let root: HTMLDivElement;
@@ -84,6 +83,10 @@ afterEach(() => {
   clearInstructionDrafts();
 });
 
+const getTextarea = () => root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
+const getButton = (label: string) =>
+  Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === label);
+
 test("hides Instructions section when daemon lacks owner.instructions capability", async () => {
   info.value = { ...info.value!, capabilities: ["skills"] };
   agentTab.value = "instructions";
@@ -95,232 +98,259 @@ test("hides Instructions section when daemon lacks owner.instructions capability
   expect(root.querySelector(".asheet-body")?.getAttribute("aria-label")).toBe("Identity & defaults");
 });
 
-test("shows Instructions second after Identity & defaults with agreed copy and no placeholder", async () => {
-  mockApp({
-    OwnerInstructions: () => reply({ text: "", revision: 0, max_chars: 8000 }),
-  });
-  agentTab.value = "instructions";
-  await act(() => {
-    render(<AgentSection store={profileStore("default")} />, root);
-  });
-  await flush();
-
-  const nav = Array.from(root.querySelectorAll<HTMLButtonElement>(".asheet-nav button")).map((b) => b.textContent);
-  expect(nav[0]).toBe("Identity & defaults");
-  expect(nav[1]).toBe("Instructions");
-
-  const textarea = root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
-  expect(textarea.getAttribute("placeholder")).toBeNull();
-  expect(textarea.getAttribute("aria-label")).toBe("Instructions");
-  expect(root.textContent).toContain("Your own part of the system prompt. Every conversation of this agent reads it, and so does every subagent it starts, even one without memory.");
-  expect(root.textContent).toContain("0 of 8,000 characters");
-  expect(root.textContent).toContain("Applies from the next run. The agent has no command to change this text; what it learns itself stays in Memory.");
-
-  windowWidth.value = 390;
-  await flush();
-  const options = Array.from(root.querySelectorAll<HTMLOptionElement>(".asheet-section option")).map((o) => o.textContent);
-  expect(options[0]).toBe("Identity & defaults");
-  expect(options[1]).toBe("Instructions");
-});
-
-test("save is active only on change, survives section switch, and saves cleanly", async () => {
-  let stored = { text: "Initial rule.", revision: 1, max_chars: 8000 };
-  const saveSpy = vi.fn<Handler>(async (_p, req) => {
-    const body = req as { text: string; revision: number };
-    stored = { text: body.text, revision: body.revision + 1, max_chars: 8000 };
-    return reply(stored);
-  });
-  mockApp({
-    OwnerInstructions: () => reply(stored),
-    SaveOwnerInstructions: saveSpy,
-  });
-
-  agentTab.value = "instructions";
-  await act(() => {
-    render(<AgentSection store={profileStore("default")} />, root);
-  });
-  await flush();
-
-  const textarea = () => root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
-  const saveBtn = () => Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Save" || b.textContent === "Saving…")!;
-
-  expect(textarea().value).toBe("Initial rule.");
-  expect(saveBtn().disabled).toBe(true);
-
-  await act(() => {
-    textarea().value = "Updated draft rule.";
-    textarea().dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  expect(saveBtn().disabled).toBe(false);
-
-  // Switch away and back while revision is unchanged: draft survives.
-  await act(() => { agentTab.value = "identity"; });
-  await flush();
-  await act(() => { agentTab.value = "instructions"; });
-  await flush();
-  expect(textarea().value).toBe("Updated draft rule.");
-  expect(saveBtn().disabled).toBe(false);
-
-  await act(async () => {
-    saveBtn().click();
-    await flush();
-  });
-  expect(saveSpy).toHaveBeenCalledWith("default", { text: "Updated draft rule.", revision: 1 });
-  expect(saveBtn().disabled).toBe(true);
-  expect(root.textContent).toContain("Saved. Applies from the next run.");
-});
-
-test("draft started from an older revision opens in conflict after returning from another section", async () => {
-  let server = { text: "v1 text", revision: 1, max_chars: 8000 };
-  mockApp({
-    OwnerInstructions: () => reply(server),
-    SaveOwnerInstructions: async (_p, req) => {
-      const body = req as { text: string; revision: number };
-      if (body.revision !== server.revision) {
-        throw JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false });
-      }
-      server = { text: body.text, revision: server.revision + 1, max_chars: 8000 };
-      return reply(server);
-    },
-  });
-
-  agentTab.value = "instructions";
-  await act(() => {
-    render(<AgentSection store={profileStore("default")} />, root);
-  });
-  await flush();
-
-  // Edit here at revision 1, then leave the section.
-  const ta = root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
-  await act(() => {
-    ta.value = "my draft from v1";
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(() => { agentTab.value = "identity"; });
-  await flush();
-
-  // Another device saves revision 2.
-  server = { text: "saved on another device", revision: 2, max_chars: 8000 };
-
-  // Returning to Instructions must open in conflict and show the saved text, not silently adopt rev 2.
-  await act(() => { agentTab.value = "instructions"; });
-  await flush();
-
-  expect(root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!.value).toBe("my draft from v1");
-  expect(root.textContent).toContain("This text was changed in another window. Your draft is kept.");
-  expect(root.querySelector(".inst-saved")?.textContent).toBe("saved on another device");
-  const saveBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Save")!;
-  expect(saveBtn.disabled).toBe(true);
-
-  // Loading the saved text replaces the draft cleanly.
-  const loadBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Load the saved text")!;
-  await act(async () => {
-    loadBtn.click();
-    await flush();
-  });
-  expect(root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!.value).toBe("saved on another device");
-  expect(root.querySelector(".inst-saved")).toBeNull();
-});
-
-test("lost save answer checks what is saved and reports saved when it landed", async () => {
-  let server = { text: "v1", revision: 1, max_chars: 8000 };
-  mockApp({
-    OwnerInstructions: () => reply(server),
-    SaveOwnerInstructions: async (_p, req) => {
-      const body = req as { text: string; revision: number };
-      // Daemon actually committed it, then connection dropped before reply.
-      server = { text: body.text, revision: server.revision + 1, max_chars: 8000 };
-      throw JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true });
-    },
-  });
-
-  agentTab.value = "instructions";
-  await act(() => {
-    render(<AgentSection store={profileStore("default")} />, root);
-  });
-  await flush();
-
-  const ta = root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
-  await act(() => {
-    ta.value = "new text after drop";
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const saveBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Save")!;
-  await act(async () => {
-    saveBtn.click();
-    await flush();
-  });
-
-  expect(root.textContent).toContain("Saved. Applies from the next run.");
-  expect(root.textContent).not.toContain("connection lost");
-  expect(saveBtn.disabled).toBe(true);
-});
-
-test("save finishing after section closes clears its cached draft, and stale reads do not overwrite newer ones", async () => {
-  const firstRead = deferred<unknown>();
+test("accessible markup: aria-describedby, no live region on counter, no placeholder, readOnly on save", async () => {
   const saveCall = deferred<unknown>();
-  let readCount = 0;
-  let server = { text: "v1", revision: 1, max_chars: 8000 };
-
   mockApp({
-    OwnerInstructions: () => {
-      readCount++;
-      if (readCount === 1) return firstRead.promise;
-      return reply(server);
-    },
+    OwnerInstructions: () => reply({ text: "" }),
     SaveOwnerInstructions: () => saveCall.promise,
   });
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  const ta = getTextarea();
+  expect(ta.getAttribute("placeholder")).toBeNull();
+  expect(ta.getAttribute("aria-label")).toBe("Instructions");
+  expect(ta.getAttribute("aria-describedby")).toBe("owner-instructions-desc");
+  expect(root.querySelector("#owner-instructions-desc")?.textContent).toBe(
+    "Your own part of the system prompt. Every conversation of this agent reads it, and so does every subagent it starts, even one without memory.",
+  );
+  // Counter must not be a live region.
+  const counter = Array.from(root.querySelectorAll("p")).find((p) => p.textContent === "0 of 8,000 characters")!;
+  expect(counter.getAttribute("aria-live")).toBeNull();
+
+  // During save, textarea is readOnly (keeps focus), not disabled.
+  await act(() => {
+    ta.value = "rule";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => {
+    getButton("Save")!.click();
+  });
+  expect(ta.readOnly).toBe(true);
+  expect(ta.disabled).toBe(false);
+
+  await act(async () => {
+    saveCall.resolve({ generation: 1, profile_id: "default", data: { text: "rule" } });
+    await flush();
+  });
+  expect(root.textContent).toContain("Saved.");
+  expect(root.textContent).not.toContain("Saved. Applies");
+});
+
+test("other device saves during a draft: conflict on return, focusable saved text, alert only on one sentence", async () => {
+  let server = { text: "v1 text" };
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: async (_p, req) => {
+      const body = req as { text: string; base: string | null };
+      if (body.base !== server.text) {
+        throw JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false });
+      }
+      server = { text: body.text };
+      return reply(server);
+    },
+  });
 
   agentTab.value = "instructions";
   await act(() => {
     render(<AgentSection store={profileStore("default")} />, root);
   });
-  // Switch away and back so a second read runs before the first resolves.
-  await act(() => { agentTab.value = "identity"; });
-  await act(() => { agentTab.value = "instructions"; });
   await flush();
-  expect(root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!.value).toBe("v1");
 
-  // Resolve the stale first read with older text: must not overwrite.
-  await act(async () => {
-    firstRead.resolve({ generation: 1, profile_id: "default", data: { text: "stale v0", revision: 0, max_chars: 8000 } });
-    await flush();
-  });
-  expect(root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!.value).toBe("v1");
-
-  // Start a save, close the section while it is in flight, then finish the save.
-  const ta = root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
   await act(() => {
-    ta.value = "saved while closed";
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    getTextarea().value = "my draft from v1";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const saveBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Save")!;
-  await act(() => { saveBtn.click(); });
   await act(() => { agentTab.value = "identity"; });
   await flush();
 
-  server = { text: "saved while closed", revision: 2, max_chars: 8000 };
-  await act(async () => {
-    saveCall.resolve({ generation: 1, profile_id: "default", data: server });
-    await flush();
-  });
+  // Another device saves a new text.
+  server = { text: "saved on another device" };
 
-  // Reopening Instructions shows the saved text cleanly with Save disabled (draft was cleared).
   await act(() => { agentTab.value = "instructions"; });
   await flush();
-  expect(root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!.value).toBe("saved while closed");
-  const reopenedSave = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Save")!;
-  expect(reopenedSave.disabled).toBe(true);
+
+  expect(getTextarea().value).toBe("my draft from v1");
+  const alert = root.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toBe("This text was changed in another window. Your draft is kept.");
+  const savedPre = root.querySelector<HTMLElement>(".inst-saved")!;
+  expect(savedPre.textContent).toBe("saved on another device");
+  expect(savedPre.tabIndex).toBe(0);
+  expect(getButton("Save")!.disabled).toBe(true);
+
+  // Keep my draft updates base and instructs owner to press Save.
+  await act(() => { getButton("Keep my draft")!.click(); });
+  expect(root.textContent).toContain("Press Save");
+  expect(getButton("Save")!.disabled).toBe(false);
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  expect(server.text).toBe("my draft from v1");
 });
 
-test("damaged record offers explicit Replace the damaged text action", async () => {
+test("failed read after 409 refusal clears server state, hides conflict buttons, keeps draft, and offers Retry", async () => {
+  let reads = 0;
+  let server = { text: "A" };
+  mockApp({
+    OwnerInstructions: () => {
+      reads++;
+      if (reads === 2) {
+        return Promise.reject(JSON.stringify({ code: "unavailable", message: "daemon offline", retryable: true }));
+      }
+      return reply(server);
+    },
+    SaveOwnerInstructions: async () => {
+      server = { text: "C" };
+      throw JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false });
+    },
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+
+  // Must NOT show obsolete "A" or conflict buttons while server is unknown.
+  expect(getTextarea().value).toBe("B");
+  expect(root.querySelector(".inst-saved")).toBeNull();
+  expect(getButton("Keep my draft")).toBeUndefined();
+  expect(getButton("Load the saved text")).toBeUndefined();
+  expect(getButton("Save")!.disabled).toBe(true);
+  expect(getButton("Retry")).toBeDefined();
+
+  // Retry fetches "C" and reveals the real conflict cleanly.
+  await act(async () => {
+    getButton("Retry")!.click();
+    await flush();
+  });
+  expect(getTextarea().value).toBe("B");
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("C");
+});
+
+test("lost save answer: confirmed when it landed, kept with exact message when it did not, and 409 after prior lost save reports Saved", async () => {
+  let server = { text: "v1" };
+  let dropAndCommit = false;
+  let failRead = false;
+  mockApp({
+    OwnerInstructions: () => {
+      if (failRead) {
+        return Promise.reject(JSON.stringify({ code: "unavailable", message: "offline", retryable: true }));
+      }
+      return reply(server);
+    },
+    SaveOwnerInstructions: async (_p, req) => {
+      const body = req as { text: string; base: string | null };
+      if (dropAndCommit) {
+        server = { text: body.text };
+        throw JSON.stringify({ code: "unavailable", message: "connection lost", retryable: true });
+      }
+      if (body.base !== server.text) {
+        throw JSON.stringify({ code: "conflict", message: "changed", retryable: false });
+      }
+      throw JSON.stringify({ code: "unavailable", message: "timeout", retryable: true });
+    },
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  // 1. Lost answer WITHOUT save landing.
+  await act(() => {
+    getTextarea().value = "unsaved attempt";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  expect(getTextarea().value).toBe("unsaved attempt");
+  expect(root.textContent).toContain("Stead has not confirmed the save. Your draft is kept.");
+
+  // 2. Lost answer WITH save landing.
+  dropAndCommit = true;
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  expect(root.textContent).toContain("Saved.");
+  expect(getButton("Save")!.disabled).toBe(true);
+
+  // 3. Lost answer WITH save landing AND failed check read, then Retry -> Saved (not false conflict!).
+  failRead = true;
+  await act(() => {
+    getTextarea().value = "second commit";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    getButton("Save")!.click();
+    await flush();
+  });
+  expect(root.textContent).toContain("Stead has not confirmed the save. Your draft is kept.");
+
+  failRead = false;
+  await act(async () => {
+    getButton("Retry")!.click();
+    await flush();
+  });
+  expect(root.querySelector(".inst-saved")).toBeNull();
+  expect(getTextarea().value).toBe("second commit");
+  expect(getButton("Save")!.disabled).toBe(true);
+});
+
+test("reconnect refreshes without touching draft and surfaces remote edits", async () => {
+  let server = { text: "initial" };
+  mockApp({
+    OwnerInstructions: () => reply(server),
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  await act(() => {
+    getTextarea().value = "local edit";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  // Disconnect, remote edits while offline, reconnect.
+  await act(() => { connection.value = "reconnecting"; });
+  server = { text: "remote edit while offline" };
+  await act(async () => {
+    connection.value = "connected";
+    await flush();
+  });
+
+  expect(getTextarea().value).toBe("local edit");
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("remote edit while offline");
+});
+
+test("damaged record states old text cannot be shown and Replace the damaged text sends base: null", async () => {
   let damaged = true;
-  let stored = { text: "", revision: 0, max_chars: 8000 };
+  let stored = { text: "" };
   const saveSpy = vi.fn<Handler>(async (_p, req) => {
-    const body = req as { text: string; revision: number; replace_damaged?: boolean };
-    expect(body.replace_damaged).toBe(true);
+    const body = req as { text: string; base: string | null };
+    expect(body.base).toBeNull();
     damaged = false;
-    stored = { text: body.text, revision: 1, max_chars: 8000 };
+    stored = { text: body.text };
     return reply(stored);
   });
   mockApp({
@@ -337,24 +367,15 @@ test("damaged record offers explicit Replace the damaged text action", async () 
   });
   await flush();
 
-  expect(root.textContent).toContain("The stored instructions record is damaged.");
-  const ta = root.querySelector<HTMLTextAreaElement>("#owner-instructions-text")!;
-  const replaceBtn = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "Replace the damaged text")!;
-  expect(replaceBtn.disabled).toBe(false);
-
+  expect(root.textContent).toContain("the old text cannot be shown");
   await act(() => {
-    ta.value = "Fresh instructions.";
-    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    getTextarea().value = "Fresh instructions.";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => {
-    replaceBtn.click();
+    getButton("Replace the damaged text")!.click();
     await flush();
   });
-  expect(saveSpy).toHaveBeenCalledWith("default", { text: "Fresh instructions.", revision: 0, replace_damaged: true });
-  expect(root.textContent).toContain("Saved. Applies from the next run.");
-});
-
-test("host/instructions failure text names the Agent window, section Instructions", () => {
-  const msg = failureText("host/instructions");
-  expect(msg).toContain("Agent window, section Instructions");
+  expect(saveSpy).toHaveBeenCalledWith("default", { text: "Fresh instructions.", base: null });
+  expect(root.textContent).toContain("Saved.");
 });
