@@ -10,10 +10,36 @@ import (
 )
 
 type residentTurn struct {
-	state          store.ResidentState
+	state store.ResidentState
+	// memoryPinned is set once the first step decided whether to rebase the
+	// Resident's memory snapshot.
+	memoryPinned   bool
 	rejectedTokens int
 	prepared       bool
 	candidate      *residentWarm
+}
+
+func (r *residentTurn) requireEpoch(t *turn) error {
+	return t.e.RequireResidentEpoch(t.ctx, t.id, r.state.Epoch)
+}
+
+func (r *residentTurn) reconcileMemory(t *turn) error {
+	if t.e.Memory == nil {
+		return nil
+	}
+	var start *memoryStart
+	if !r.memoryPinned {
+		start = &memoryStart{prefix: memoryPrefix(t.config, t.runSystem)}
+		var err error
+		if start.cold, err = t.e.residentCacheCold(t.ctx, t.id, t.config, time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := t.e.reconcileMemory(t.ctx, t.id, t.run, start); err != nil {
+		return err
+	}
+	r.memoryPinned = true
+	return nil
 }
 
 func (r *residentTurn) routingNote(t *turn) (string, map[string]json.RawMessage, error) {

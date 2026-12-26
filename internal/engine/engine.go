@@ -425,38 +425,9 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		return "", started, err
 	}
 	t.notes = stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
-	// memoryPinned is set once the first step decided whether to rebase the
-	// Resident's memory snapshot.
-	memoryPinned := false
 	for step := 0; step < t.steps; step++ {
-		if err = ctx.Err(); err != nil {
+		if err = t.beforeStep(); err != nil {
 			return "", started, err
-		}
-		if resident != nil {
-			if err = e.RequireResidentEpoch(ctx, id, resident.Epoch); err != nil {
-				return "", started, err
-			}
-		}
-		if _, err = e.taskSteering(ctx, id, run, inputKey, t.facts, &t.route); err != nil {
-			return "", started, err
-		}
-		if next != nil {
-			if _, err = next(ctx, run, false); err != nil {
-				return "", started, err
-			}
-		}
-		if resident != nil && e.Memory != nil {
-			var start *memoryStart
-			if !memoryPinned {
-				start = &memoryStart{prefix: memoryPrefix(config, t.runSystem)}
-				if start.cold, err = e.residentCacheCold(ctx, id, config, time.Now()); err != nil {
-					return "", started, err
-				}
-			}
-			if err = e.reconcileMemory(ctx, id, run, start); err != nil {
-				return "", started, err
-			}
-			memoryPinned = true
 		}
 		st := stepState{step: step}
 		if err = t.build(&st); err != nil {

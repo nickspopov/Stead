@@ -12,6 +12,31 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
+func (t *turn) beforeStep() error {
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+	if t.resident != nil {
+		if err := t.resident.requireEpoch(t); err != nil {
+			return err
+		}
+	}
+	if _, err := t.e.taskSteering(t.ctx, t.id, t.run, t.inputKey, t.facts, &t.route); err != nil {
+		return err
+	}
+	if t.next != nil {
+		if _, err := t.next(t.ctx, t.run, false); err != nil {
+			return err
+		}
+	}
+	if t.resident != nil {
+		if err := t.resident.reconcileMemory(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *turn) build(st *stepState) error {
 	hostStarted := time.Now()
 	if t.e.Context == nil {
