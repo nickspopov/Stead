@@ -17,21 +17,31 @@ import (
 // already prepared. It writes nothing else: the proposed projection is in
 // Assembly.Accept, for the caller to commit together with a valid step.
 func (m *Manager) BuildStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings) (Assembly, error) {
+	return m.BuildStepWithAuthor(ctx, id, baseSystem, baseSystem, settings)
+}
+
+// BuildStepWithAuthor is BuildStep with a separate owner-free base for fold and merge authors.
+func (m *Manager) BuildStepWithAuthor(ctx context.Context, id, baseSystem, authorBase string, settings store.ResidentSettings) (Assembly, error) {
 	unlock := m.lock(id)
 	defer unlock()
-	return m.buildStep(ctx, id, baseSystem, settings, 0)
+	return m.buildStep(ctx, id, baseSystem, authorBase, settings, 0)
 }
 
 // BuildOverflowStep is BuildStep after the provider rejected a request as too
 // long. The retry must cost less than the rejected selection in the same
 // units, even if the rejected layout was never accepted.
 func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
+	return m.BuildOverflowStepWithAuthor(ctx, id, baseSystem, baseSystem, settings, rejected)
+}
+
+// BuildOverflowStepWithAuthor is BuildOverflowStep with a separate owner-free base for fold and merge authors.
+func (m *Manager) BuildOverflowStepWithAuthor(ctx context.Context, id, baseSystem, authorBase string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	unlock := m.lock(id)
 	defer unlock()
 	if rejected <= 0 {
 		return Assembly{}, ErrBudget
 	}
-	return m.buildStep(ctx, id, baseSystem, settings, rejected)
+	return m.buildStep(ctx, id, baseSystem, authorBase, settings, rejected)
 }
 
 // carry holds the times of the newest owner message and assistant turn at
@@ -376,7 +386,7 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	}
 }
 
-func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
+func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	if err := settings.Validate(); err != nil {
 		return Assembly{}, err
 	}
@@ -404,7 +414,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem string, settings
 	}
 	system := residentHeader(baseSystem, snapshot, notes)
 	resolve := func(settings store.ResidentSettings) (Assembly, error) {
-		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: baseSystem}
+		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: authorBase}
 		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	}
 	a, err := resolve(settings)

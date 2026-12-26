@@ -172,7 +172,22 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			e.recordRunEvent(t.ctx, t.run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
 		}
 	}()
-	// The base prompt is pinned for the run so its requests share one cacheable prefix.
+	// The base prompt and owner instructions are pinned for the run so its
+	// requests and in-run context.inspect share one cacheable prefix.
+	ownerSection, err := e.ownerInstructionsSection(t.ctx)
+	if err != nil {
+		return "", started, err
+	}
+	if ownerSection != "" && t.resident == nil {
+		_, reflector, reflErr := e.reflectorRun(t.ctx, id)
+		if reflErr != nil {
+			return "", started, reflErr
+		}
+		if reflector {
+			ownerSection = ""
+		}
+	}
+	t.ctx = withPinnedOwnerInstructions(t.ctx, ownerSection)
 	if t.resident != nil {
 		t.runSystem, err = t.resident.prompt(t)
 	} else {

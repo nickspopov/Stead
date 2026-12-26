@@ -18,6 +18,7 @@ type residentTurn struct {
 	rejectedTokens int
 	prepared       bool
 	candidate      *residentWarm
+	authorSystem   string
 }
 
 func admitResident(t *turn, incomingEpoch int64) (*residentTurn, error) {
@@ -66,7 +67,16 @@ func (r *residentTurn) startError(err error, incomingEpoch int64) error {
 }
 
 func (r *residentTurn) prompt(t *turn) (string, error) {
-	return t.e.residentPrompt(t.ctx, t.id, t.config, r.state.Settings)
+	live, err := t.e.residentPrompt(t.ctx, t.id, t.config, r.state.Settings)
+	if err != nil {
+		return "", err
+	}
+	author, err := t.e.residentAuthorPrompt(t.ctx, t.id, t.config, r.state.Settings)
+	if err != nil {
+		return "", err
+	}
+	r.authorSystem = author
+	return live, nil
 }
 
 func (r *residentTurn) requireEpoch(t *turn) error {
@@ -102,9 +112,9 @@ func (r *residentTurn) buildContext(t *turn, baseSystem string) (contextmanager.
 		var a contextmanager.Assembly
 		var err error
 		if t.overflowErr != nil {
-			a, err = t.e.Context.BuildOverflowStep(t.ctx, t.id, baseSystem, r.state.Settings, r.rejectedTokens)
+			a, err = t.e.Context.BuildOverflowStepWithAuthor(t.ctx, t.id, baseSystem, r.authorSystem, r.state.Settings, r.rejectedTokens)
 		} else {
-			a, err = t.e.Context.BuildStep(t.ctx, t.id, baseSystem, r.state.Settings)
+			a, err = t.e.Context.BuildStepWithAuthor(t.ctx, t.id, baseSystem, r.authorSystem, r.state.Settings)
 		}
 		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "context-build", buildStarted, runEventStatus(err))
 		return a, err

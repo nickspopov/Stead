@@ -74,7 +74,7 @@ func (e *Engine) prepareFolds(ctx context.Context, id string, epoch int64, confi
 	if current.Provider != config.Provider || current.Model != config.Model {
 		return 0, nil
 	}
-	base, err := e.residentPrompt(ctx, id, config, state.Settings)
+	base, err := e.residentAuthorPrompt(ctx, id, config, state.Settings)
 	if err != nil {
 		return 0, err
 	}

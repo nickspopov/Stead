@@ -113,6 +113,7 @@ func (t *turn) runToolCell(pin *memoryPin, seenGoal *goalSeen, skillSnapshot ski
 	t.s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
 		callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
 		callCtx = carryProjectInstructions(callCtx, ctx)
+		callCtx = carryOwnerInstructions(callCtx, ctx)
 		callCtx = context.WithValue(callCtx, goalSeenKey{}, seenGoal)
 		callCtx = context.WithValue(callCtx, artifactCellKey{}, artifactCell{toolCallID: callID, runID: run})
 		result, err := e.capability(context.WithValue(callCtx, cellImagesKey{}, capturedImages), id, method, arguments)

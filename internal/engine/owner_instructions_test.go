@@ -15,76 +15,9 @@ import (
 	"github.com/nickspopov/stead/internal/tasks"
 )
 
-func TestOwnerInstructionsPromptPlacementAndEmptyIdentity(t *testing.T) {
-	ctx := context.Background()
-	var reqs []provider.Request
-	e, id, _ := harnessTestEngine(t, harnessTestProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
-		reqs = append(reqs, r)
-		return provider.Result{Text: "ok", Usage: &provider.Usage{Input: 5, Output: 2, TotalTokens: 7}}, nil
-	}))
-	e.Config.System = "HOUSE ROOT TEXT"
-	e.Config.ChildSystem = "HOUSE CHILD TEXT"
-	e.Config.ResidentSystem = "HOUSE RESIDENT TEXT"
+func strPtr(s string) *string { return &s }
 
-	// Baseline with no record stored.
-	emptyPrompt, err := e.basePrompt(ctx, id, e.Config)
-	if err != nil {
-		t.Fatalf("empty basePrompt: %v", err)
-	}
-	if strings.Contains(emptyPrompt, ownerInstructionsHeading) {
-		t.Fatalf("empty prompt should not contain owner heading")
-	}
-
-	// Explicitly saving empty text yields the exact same bytes.
-	saved, err := e.SetOwnerInstructions(ctx, 0, "")
-	if err != nil {
-		t.Fatalf("save empty: %v", err)
-	}
-	emptySavedPrompt, err := e.basePrompt(ctx, id, e.Config)
-	if err != nil {
-		t.Fatalf("empty saved basePrompt: %v", err)
-	}
-	if emptySavedPrompt != emptyPrompt {
-		t.Fatalf("empty saved prompt differs from baseline")
-	}
-
-	// Non-empty owner instructions appear directly after house text and before runtime facts.
-	const rules = "Write in plain English, outcome first."
-	if _, err := e.SetOwnerInstructions(ctx, saved.Revision, rules); err != nil {
-		t.Fatalf("save rules: %v", err)
-	}
-	if _, err := e.Respond(ctx, id, "hello"); err != nil {
-		t.Fatalf("root respond: %v", err)
-	}
-	if len(reqs) != 1 {
-		t.Fatalf("expected 1 request, got %d", len(reqs))
-	}
-	got := reqs[0].System
-	wantPrefix := "HOUSE ROOT TEXT\n\n# Instructions from the owner\n" + rules + "\n\n" + runtimePrompt(e.Config)
-	if !strings.HasPrefix(got, wantPrefix) {
-		t.Fatalf("root prompt prefix mismatch:\ngot:  %q\nwant: %q", got[:min(len(got), len(wantPrefix)+40)], wantPrefix)
-	}
-
-	// Resident prompt: after house text and BEFORE # Resident prompt.
-	resSettings := store.DefaultResidentSettings()
-	resSettings.Prompt = "Resident specific rules."
-	resPrompt, err := e.residentPrompt(ctx, id, e.Config, resSettings)
-	if err != nil {
-		t.Fatalf("residentPrompt: %v", err)
-	}
-	wantResPrefix := "HOUSE RESIDENT TEXT\n\n# Instructions from the owner\n" + rules + "\n\n# Resident prompt\nResident specific rules."
-	if !strings.HasPrefix(resPrompt, wantResPrefix) {
-		t.Fatalf("resident prompt prefix mismatch:\ngot:  %q\nwant: %q", resPrompt[:min(len(resPrompt), len(wantResPrefix)+40)], wantResPrefix)
-	}
-
-	// Voice instructions do NOT include owner instructions.
-	voice := e.ResidentVoiceInstructions("Speak warmly.")
-	if strings.Contains(voice, ownerInstructionsHeading) || strings.Contains(voice, rules) {
-		t.Fatalf("voice instructions must not include owner instructions: %q", voice)
-	}
-}
-
-func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
+func TestOwnerInstructionsActualRequestsRootChildGrandchildReflectorSummarizer(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -99,18 +32,21 @@ func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var summaryReq *provider.Request
+	var byConv = map[string][]provider.Request{}
+	var summaryReqs []provider.Request
 	e := &Engine{
-		Store:         s,
-		Memory:        mem,
-		ResolveModel:  func(_ context.Context, _ string) (string, string, error) { return "test", "test-model", nil },
-		ValidateModel: func(context.Context, string, string, string) error { return nil },
+		Store:        s,
+		Memory:       mem,
+		ResolveModel: func(_ context.Context, _ string) (string, string, error) { return "test", "test-model", nil },
+		ValidateModel: func(context.Context, string, string, string) error {
+			return nil
+		},
 		Provider: harnessTestProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
 			if r.Purpose == "summary" {
-				cp := r
-				summaryReq = &cp
+				summaryReqs = append(summaryReqs, r)
 				return provider.Result{Text: "summary text", Usage: &provider.Usage{Input: 5, Output: 2, TotalTokens: 7}}, nil
 			}
+			byConv[r.Conversation] = append(byConv[r.Conversation], r)
 			return provider.Result{Text: "ok", Usage: &provider.Usage{Input: 5, Output: 2, TotalTokens: 7}}, nil
 		}),
 		Config: Config{
@@ -133,29 +69,51 @@ func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
 		t.Fatalf("ConfigureContext: %v", err)
 	}
 
-	const rules = "Always cite exit codes."
-	if _, err := e.SetOwnerInstructions(ctx, 0, rules); err != nil {
-		t.Fatalf("set owner instructions: %v", err)
-	}
-
 	rootID, err := s.CreateConversation(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Empty baseline matches legacy prefix without owner section.
+	if _, err := e.Respond(ctx, rootID, "empty baseline"); err != nil {
+		t.Fatalf("empty root respond: %v", err)
+	}
+	legacyPrefix := "HOUSE ROOT\n\nMEM SECTION\n\n" + runtimePrompt(e.Config)
+	if !strings.HasPrefix(byConv[rootID][0].System, legacyPrefix) || strings.Contains(byConv[rootID][0].System, ownerInstructionsHeading) {
+		t.Fatalf("empty baseline mismatch: %q", byConv[rootID][0].System[:min(len(byConv[rootID][0].System), 180)])
+	}
+
+	// Save rules and verify ACTUAL requests of root, child(memory=none), grandchild, reflector, summarizer.
+	const rules = "UNIQUE-OWNER-RULES-99"
+	if _, err := e.SetOwnerInstructions(ctx, strPtr(""), rules); err != nil {
+		t.Fatalf("set owner instructions: %v", err)
+	}
+
+	// Root request.
+	if _, err := e.Respond(ctx, rootID, "root with rules"); err != nil {
+		t.Fatalf("root respond: %v", err)
+	}
+	rootSys := byConv[rootID][1].System
+	wantRootPrefix := "HOUSE ROOT\n\nMEM SECTION\n\n# Instructions from the owner\n" + rules + "\n\n" + runtimePrompt(e.Config)
+	if !strings.HasPrefix(rootSys, wantRootPrefix) {
+		t.Fatalf("root request prefix mismatch:\ngot:  %q\nwant: %q", rootSys[:min(len(rootSys), len(wantRootPrefix)+20)], wantRootPrefix)
+	}
+
 	// Child with memory "none".
 	childNone, err := ts.SpawnWithOptions(ctx, rootID, "worker", "do work", tasks.AgentOptions{Memory: "none"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	childPrompt, err := e.basePrompt(ctx, childNone.ID, e.Config)
-	if err != nil {
-		t.Fatalf("child basePrompt: %v", err)
+	if _, err := e.Respond(ctx, childNone.ID, "child run"); err != nil {
+		t.Fatalf("child respond: %v", err)
 	}
-	if strings.Contains(childPrompt, "MEM SECTION") {
+	childSys := byConv[childNone.ID][0].System
+	if strings.Contains(childSys, "MEM SECTION") {
 		t.Fatalf("memory none child should omit MEM SECTION")
 	}
-	if !strings.HasPrefix(childPrompt, "HOUSE CHILD\n\n# Instructions from the owner\n"+rules+"\n\n"+runtimePrompt(e.Config)) {
-		t.Fatalf("memory none child missing owner instructions: %q", childPrompt[:min(len(childPrompt), 200)])
+	wantChildPrefix := "HOUSE CHILD\n\n# Instructions from the owner\n" + rules + "\n\n" + runtimePrompt(e.Config)
+	if !strings.HasPrefix(childSys, wantChildPrefix) {
+		t.Fatalf("child request prefix mismatch: %q", childSys[:min(len(childSys), 200)])
 	}
 
 	// Grandchild (depth 2).
@@ -163,15 +121,14 @@ func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grandPrompt, err := e.basePrompt(ctx, grandchild.ID, e.Config)
-	if err != nil {
-		t.Fatalf("grandchild basePrompt: %v", err)
+	if _, err := e.Respond(ctx, grandchild.ID, "grandchild run"); err != nil {
+		t.Fatalf("grandchild respond: %v", err)
 	}
-	if !strings.Contains(grandPrompt, "# Instructions from the owner\n"+rules) {
-		t.Fatalf("grandchild missing owner instructions")
+	if !strings.Contains(byConv[grandchild.ID][0].System, "# Instructions from the owner\n"+rules) {
+		t.Fatalf("grandchild request missing owner instructions")
 	}
 
-	// Reflector child does NOT get owner instructions.
+	// Reflector child: actual request must NOT contain owner instructions.
 	reflChild, err := ts.Spawn(ctx, rootID, "reflector", "reflect")
 	if err != nil {
 		t.Fatal(err)
@@ -179,15 +136,14 @@ func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
 	if err := e.recordReflector(ctx, reflectionRun{ID: "refl-1", Conversation: rootID, Child: reflChild.ID, Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
-	reflPrompt, err := e.basePrompt(ctx, reflChild.ID, e.Config)
-	if err != nil {
-		t.Fatalf("reflector basePrompt: %v", err)
+	if _, err := e.Respond(ctx, reflChild.ID, "reflect now"); err != nil {
+		t.Fatalf("reflector respond: %v", err)
 	}
-	if strings.Contains(reflPrompt, ownerInstructionsHeading) || strings.Contains(reflPrompt, rules) {
-		t.Fatalf("reflector child must NOT include owner instructions")
+	if strings.Contains(byConv[reflChild.ID][0].System, ownerInstructionsHeading) || strings.Contains(byConv[reflChild.ID][0].System, rules) {
+		t.Fatalf("reflector request must NOT contain owner instructions")
 	}
 
-	// Summarizer does NOT get owner instructions.
+	// Summarizer: actual request must NOT contain owner instructions.
 	for i := 0; i < 6; i++ {
 		if err := s.Append(ctx, rootID, store.Message{Role: "user", Text: strings.Repeat("message content ", 20)}); err != nil {
 			t.Fatal(err)
@@ -202,69 +158,197 @@ func TestOwnerInstructionsHierarchyAndExclusions(t *testing.T) {
 	if err := e.CompactPending(ctx, rootID); err != nil {
 		t.Fatalf("CompactPending: %v", err)
 	}
-	if summaryReq == nil {
+	if len(summaryReqs) == 0 {
 		t.Fatalf("expected summary request")
 	}
-	if strings.Contains(summaryReq.System, ownerInstructionsHeading) || strings.Contains(summaryReq.System, rules) {
-		t.Fatalf("summarizer must NOT include owner instructions: %q", summaryReq.System)
+	for _, r := range summaryReqs {
+		if strings.Contains(r.System, ownerInstructionsHeading) || strings.Contains(r.System, rules) {
+			t.Fatalf("summarizer system must NOT contain owner instructions: %q", r.System)
+		}
+	}
+
+	// Voice instructions do NOT contain owner instructions.
+	voice := e.ResidentVoiceInstructions("Speak warmly.")
+	if strings.Contains(voice, ownerInstructionsHeading) || strings.Contains(voice, rules) {
+		t.Fatalf("voice instructions must NOT contain owner instructions: %q", voice)
 	}
 }
 
-func TestOwnerInstructionsMidRunPinAndUnreadableFailure(t *testing.T) {
+func TestOwnerInstructionsResidentLiveVsFoldAndMergeAuthors(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	var liveReqs, authorReqs []provider.Request
+	overflow := true
+	e := &Engine{
+		Store:  db,
+		Memory: compactionMemory(t),
+		Config: Config{
+			Provider:       "anthropic",
+			Model:          "model-a",
+			ResidentSystem: "HOUSE RESIDENT",
+		},
+		Models:        []provider.Model{{Provider: "anthropic", ID: "model-a", ContextWindow: 40000, Input: []string{"text"}}},
+		ValidateModel: func(context.Context, string, string, string) error { return nil },
+		Provider: reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+			if r.Purpose == "summary" {
+				authorReqs = append(authorReqs, r)
+				if len(r.Messages) > 0 && strings.Contains(r.Messages[0].Text, "<<<FOLDS") {
+					return provider.Result{Text: "I merged the earlier milestone folds."}, nil
+				}
+				return provider.Result{Text: strings.Repeat("I recorded the milestone details. ", 20)}, nil
+			}
+			liveReqs = append(liveReqs, r)
+			if overflow {
+				overflow = false
+				return provider.Result{}, errOverflow
+			}
+			return provider.Result{Text: "answered"}, nil
+		}),
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if err := e.ConfigureContext(); err != nil {
+		t.Fatal(err)
+	}
+
+	const ownerRule = "OWNER-RULE-NEVER-IN-AUTHORS"
+	const residentRule = "RESIDENT-PROMPT-MARKER"
+	if _, err := e.SetOwnerInstructions(ctx, strPtr(""), ownerRule); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := store.DefaultResidentSettings()
+	settings.Prompt = residentRule
+	settings.BudgetTokens = 5800
+	settings.TailTokens = 1000
+	settings.SegmentTokens = 1000
+	settings.FoldTokens = 400
+	settings.FoldTargetTokens = 200
+	settings.MergeFanIn = 2
+
+	id := "resident-owner-test"
+	if err := db.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+		t.Fatal(err)
+	}
+	// Seed enough history to trigger multiple L1 folds and an L2 merge.
+	for i := 0; i < 40; i++ {
+		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("owner topic details ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Append(ctx, id, store.Message{Role: "assistant", Text: strings.Repeat("assistant response notes ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := e.Respond(ctx, id, "final question"); err != nil {
+		t.Fatalf("resident respond: %v", err)
+	}
+	if len(liveReqs) < 2 {
+		t.Fatalf("expected overflow retry (>=2 live requests), got %d", len(liveReqs))
+	}
+	for i, r := range liveReqs {
+		if !strings.Contains(r.System, "# Instructions from the owner\n"+ownerRule) {
+			t.Fatalf("live request %d missing owner instructions", i)
+		}
+		if strings.Index(r.System, ownerRule) >= strings.Index(r.System, residentRule) {
+			t.Fatalf("live request %d: owner instructions must appear before Resident prompt", i)
+		}
+	}
+	if len(authorReqs) < 2 {
+		t.Fatalf("expected fold and merge author requests (>=2), got %d", len(authorReqs))
+	}
+	var sawMerge bool
+	for i, r := range authorReqs {
+		if strings.Contains(r.System, ownerInstructionsHeading) || strings.Contains(r.System, ownerRule) {
+			t.Fatalf("author request %d leaked owner instructions into fold/merge system prompt", i)
+		}
+		if !strings.Contains(r.System, residentRule) {
+			t.Fatalf("author request %d missing Resident prompt", i)
+		}
+		if len(r.Messages) > 0 && strings.Contains(r.Messages[0].Text, "<<<FOLDS") {
+			sawMerge = true
+		}
+	}
+	if !sawMerge {
+		t.Fatalf("expected at least one merge author request (with <<<FOLDS) in %d author calls", len(authorReqs))
+	}
+
+	// Background fold preparation also excludes owner instructions.
+	for i := 0; i < 6; i++ {
+		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("more background text ", 18)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Append(ctx, id, store.Message{Role: "assistant", Text: strings.Repeat("more background reply ", 18)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforePrep := len(authorReqs)
+	calls, err := e.prepareFolds(ctx, id, 1, e.Config)
+	if err != nil {
+		t.Fatalf("prepareFolds: %v", err)
+	}
+	if calls == 0 || len(authorReqs) <= beforePrep {
+		t.Fatalf("expected background prepareFolds to issue at least 1 author call (calls=%d)", calls)
+	}
+	for i := beforePrep; i < len(authorReqs); i++ {
+		if strings.Contains(authorReqs[i].System, ownerInstructionsHeading) || strings.Contains(authorReqs[i].System, ownerRule) {
+			t.Fatalf("background fold author request %d leaked owner instructions", i)
+		}
+	}
+}
+
+func TestOwnerInstructionsMidRunPinInspectAndUnreadableFailure(t *testing.T) {
 	ctx := context.Background()
 	var systems []string
 	var e *Engine
 	e, id, _ := harnessTestEngine(t, harnessTestProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
 		systems = append(systems, r.System)
 		if len(systems) == 1 {
-			if _, err := e.SetOwnerInstructions(ctx, 1, "Second rules."); err != nil {
-				t.Errorf("mid-run save: %v", err)
+			// Damage the record mid-run: step 2 AND in-run context.inspect must keep using the pinned prompt!
+			if err := e.Store.PutState(ctx, store.OwnerInstructionsKey, json.RawMessage(`{"text":"x","bad":true}`)); err != nil {
+				t.Errorf("damage mid-run: %v", err)
 			}
-			return continualTool("step1", "1+1"), nil
+			return continualTool("inspect", `import stead; stead.call("context.inspect")`), nil
 		}
 		return provider.Result{Text: "done", Usage: &provider.Usage{Input: 5, Output: 2, TotalTokens: 7}}, nil
 	}))
 	configureContinualKernel(t, e)
-	if _, err := e.SetOwnerInstructions(ctx, 0, "First rules."); err != nil {
+	if _, err := e.SetOwnerInstructions(ctx, strPtr(""), "First rules."); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, err := e.Respond(ctx, id, "run 1"); err != nil {
-		t.Fatalf("run 1: %v", err)
+		t.Fatalf("run 1 (damaged mid-run should still complete with pinned prompt & inspect): %v", err)
 	}
-	if len(systems) != 2 {
-		t.Fatalf("expected 2 requests in run 1, got %d", len(systems))
+	if len(systems) != 2 || systems[0] != systems[1] {
+		t.Fatalf("mid-run change altered system prompt within the same run (%d requests)", len(systems))
 	}
-	if systems[0] != systems[1] {
-		t.Fatalf("mid-run change altered system prompt within the same run")
-	}
-	if !strings.Contains(systems[0], "First rules.") || strings.Contains(systems[0], "Second rules.") {
+	if !strings.Contains(systems[0], "First rules.") {
 		t.Fatalf("run 1 did not pin first rules")
 	}
 
-	if _, err := e.Respond(ctx, id, "run 2"); err != nil {
-		t.Fatalf("run 2: %v", err)
-	}
-	if len(systems) != 3 {
-		t.Fatalf("expected 3 total requests, got %d", len(systems))
-	}
-	if !strings.Contains(systems[2], "Second rules.") || strings.Contains(systems[2], "First rules.") {
-		t.Fatalf("run 2 did not pick up updated rules")
-	}
-
-	// Corrupt owner/instructions record fails the run with FailureHostInstructions and makes no model call.
-	if err := e.Store.PutState(ctx, store.OwnerInstructionsKey, json.RawMessage(`{"text":"x","revision":1,"bad":true}`)); err != nil {
-		t.Fatal(err)
-	}
-	_, err := e.Respond(ctx, id, "run 3")
-	if err == nil {
-		t.Fatalf("expected failure on unreadable owner instructions")
-	}
+	// Next run fails with FailureHostInstructions and makes no model call.
+	_, err := e.Respond(ctx, id, "run 2")
 	var rf *RunFailure
 	if !errors.As(err, &rf) || rf.RunFailure() != store.FailureHostInstructions {
 		t.Fatalf("expected FailureHostInstructions, got %T %v", err, err)
 	}
-	if len(systems) != 3 {
+	if len(systems) != 2 {
 		t.Fatalf("provider should not have been called when owner instructions are unreadable")
+	}
+
+	// Repair and verify next run picks up repaired text.
+	if _, err := e.SetOwnerInstructions(ctx, nil, "Repaired rules."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Respond(ctx, id, "run 3"); err != nil {
+		t.Fatalf("run 3 after repair: %v", err)
+	}
+	if len(systems) != 3 || !strings.Contains(systems[2], "Repaired rules.") {
+		t.Fatalf("run 3 did not pick up repaired rules")
 	}
 }

@@ -11,13 +11,8 @@ import (
 // residentPrompt is the Resident root's run prompt: its house text, the
 // Resident prompt from settings, runtime facts without the clock (the event
 // carries the time), project instructions, skills, and one Instructions block.
-func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
-	system := config.ResidentSystem
-	owner, err := e.ownerInstructionsSection(ctx)
-	if err != nil {
-		return "", err
-	}
-	system += owner
+func (e *Engine) residentBasePrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings, ownerSection string) (string, error) {
+	system := config.ResidentSystem + ownerSection
 	if settings.Prompt != "" {
 		system += "\n\n# Resident prompt\n" + settings.Prompt
 	}
@@ -35,6 +30,18 @@ func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, s
 		system += "\n\n" + block
 	}
 	return system, nil
+}
+
+func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
+	owner, err := e.ownerInstructionsSection(ctx)
+	if err != nil {
+		return "", err
+	}
+	return e.residentBasePrompt(ctx, id, config, settings, owner)
+}
+
+func (e *Engine) residentAuthorPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
+	return e.residentBasePrompt(ctx, id, config, settings, "")
 }
 
 // residentInstructions renders the Resident's Instructions block from its
