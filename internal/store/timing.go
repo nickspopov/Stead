@@ -164,6 +164,7 @@ const (
 	FailureCheckpointEncode  = "tool/checkpoint-encode"
 	FailureCheckpointStore   = "tool/checkpoint-store"
 	FailureHostTimeout       = "host/timeout"
+	FailureHostInstructions  = "host/instructions"
 	FailureHostInternal      = "host/internal"
 )
 
@@ -171,7 +172,7 @@ const (
 func KnownFailure(label string) bool {
 	switch label {
 	case FailureModelProvider, FailureModelSignIn, FailureModelLimit, FailureModelRefusal, FailureModelTimeout, FailureContextCompaction, FailureContextSummary, FailureKernelStart, FailureExecute,
-		FailureCheckpointSave, FailureCheckpointEncode, FailureCheckpointStore, FailureHostTimeout, FailureHostInternal:
+		FailureCheckpointSave, FailureCheckpointEncode, FailureCheckpointStore, FailureHostTimeout, FailureHostInstructions, FailureHostInternal:
 		return true
 	}
 	return false

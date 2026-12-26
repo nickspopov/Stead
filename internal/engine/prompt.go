@@ -31,6 +31,17 @@ func (e *Engine) basePrompt(ctx context.Context, id string, config Config) (stri
 			system = strings.Replace(system, "\n\n"+config.MemoryPrompt, "", 1)
 		}
 	}
+	_, reflector, err := e.reflectorRun(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !reflector {
+		owner, err := e.ownerInstructionsSection(ctx)
+		if err != nil {
+			return "", err
+		}
+		system += owner
+	}
 	system += "\n\n" + runtimePrompt(config) + pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt
 	catalog, err := e.skillsPrompt(ctx, config)
 	if err != nil {

@@ -13,6 +13,11 @@ import (
 // carries the time), project instructions, skills, and one Instructions block.
 func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
 	system := config.ResidentSystem
+	owner, err := e.ownerInstructionsSection(ctx)
+	if err != nil {
+		return "", err
+	}
+	system += owner
 	if settings.Prompt != "" {
 		system += "\n\n# Resident prompt\n" + settings.Prompt
 	}
