@@ -35,6 +35,7 @@ type turn struct {
 	finished          bool
 	steps             int
 	textContinuations int
+	countedGoal       string // the goal this run is counted as a turn of
 	lastText          string
 	runSystem         string
 	notes             stepNotes
@@ -42,6 +43,7 @@ type turn struct {
 	// overflowErr keeps it until a step built after it commits, so a Resident
 	// steered off the retry's answer folds again and a failure reports it.
 	overflowErr     error
+	overflowRetried bool
 	nativeRequested bool // the last response has native calls to allow
 	failure         string
 	toolStarted     time.Time
@@ -52,9 +54,12 @@ type stepState struct {
 	step          int
 	history       []store.Message
 	skillSnapshot skills.Catalog
+	system        string
+	baseSystem    string
 	routingAccept map[string]json.RawMessage
 	notice        contextmanager.Assembly
 	pin           *memoryPin
+	messages      []provider.Message
 	seenGoal      *goalSeen
 	goalID        string
 	modelStarted  time.Time

@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/provider"
@@ -27,6 +30,90 @@ func (t *turn) projectHistory(history []store.Message) ([]provider.Message, erro
 			Owner: m.Role == "user" && contextmanager.FromOwner(m.Source)}
 	}
 	return messages, nil
+}
+
+func (t *turn) ask(st *stepState) (phaseOutcome, error) {
+	// The provider allows the native calls of the last response next. A
+	// message that came while the request was built is read before that.
+	if t.nativeRequested {
+		steered, steerErr := t.e.taskSteering(t.ctx, t.id, t.run, t.inputKey, t.facts, &t.route)
+		if steerErr == nil && !steered && t.next != nil {
+			steered, steerErr = t.next(t.ctx, t.run, false)
+		}
+		if steerErr != nil {
+			return phaseContinue, steerErr
+		}
+		t.nativeRequested = false
+		if steered {
+			return phaseNext, nil
+		}
+	}
+	goalID, goalErr := t.e.GoalUsageTarget(t.ctx, t.id)
+	if goalErr != nil {
+		return phaseContinue, goalErr
+	}
+	if goalID != "" && goalID != t.countedGoal {
+		t.countedGoal = goalID
+		if err := t.e.countGoalTurn(context.WithoutCancel(t.ctx), t.id, goalID); err != nil {
+			return phaseContinue, err
+		}
+	}
+	st.goalID = goalID
+	st.modelStarted = time.Now()
+	st.req = provider.Request{Provider: t.config.Provider, Model: t.config.Model, Thinking: t.config.Thinking, CacheRetention: t.config.CacheRetention, System: st.system, Messages: st.messages, Conversation: t.id, ContextWindow: t.config.ContextWindow}
+	if len(t.config.NativeTools) > 0 {
+		st.req.Native = &provider.NativeTools{Names: t.config.NativeTools, Record: func(m provider.Message) error {
+			rows := []store.Message{nativeToolRow(m, t.run)}
+			ids, err := t.e.Store.AppendBatch(context.WithoutCancel(t.ctx), t.id, rows)
+			if err == nil {
+				t.e.observeMessages(t.id, t.run, withIDs(rows, ids))
+			}
+			return err
+		}}
+	}
+	result, callErr := t.e.Provider.Complete(t.ctx, st.req)
+	modelDetail := t.config.Provider + "/" + t.config.Model
+	if result.ServedModel != "" {
+		modelDetail += "→" + result.ServedModel
+	}
+	if u := result.Usage; callErr == nil && u != nil {
+		modelDetail += fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
+		// Cache counts come from any provider that reports them; zero means not reported.
+		if u.CacheRead+u.CacheWrite > 0 {
+			modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
+		}
+	}
+	if callErr != nil {
+		modelDetail += " error: " + clipText(callErr.Error(), 512)
+	}
+	t.e.recordRunEvent(t.ctx, t.run, t.id, "model", modelDetail, st.modelStarted, runEventStatus(callErr))
+	if callErr != nil && provider.ContextOverflow(callErr) && !t.overflowRetried && t.e.Context != nil {
+		// The provider counted more than the estimate: compact once and send
+		// the request again in the same step.
+		t.overflowErr, t.overflowRetried = callErr, true
+		if t.resident != nil {
+			t.resident.overflow(st.notice)
+			// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
+			return phaseRetry, nil
+		}
+		compactStarted := time.Now()
+		_, compactErr := t.e.Context.CompactOverflow(t.ctx, t.id, st.baseSystem)
+		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
+		if compactErr != nil {
+			t.failure = contextFailure(compactErr, store.FailureContextCompaction)
+			return phaseContinue, errors.Join(callErr, compactErr)
+		}
+		return phaseRetry, nil
+	}
+	if callErr != nil {
+		if t.overflowErr != nil {
+			callErr = errors.Join(t.overflowErr, callErr)
+		}
+		t.failure = store.FailureModelProvider
+		return phaseContinue, callErr
+	}
+	st.result = result
+	return phaseContinue, nil
 }
 
 func (t *turn) settle(st *stepState) (phaseOutcome, error) {

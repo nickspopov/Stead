@@ -410,7 +410,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	if t.steps == 0 {
 		t.steps = 200
 	}
-	countedGoal := "" // the goal this run is counted as a turn of
 	defer func() {
 		if !t.toolStarted.IsZero() {
 			e.recordRunEvent(ctx, run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
@@ -426,8 +425,6 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		return "", started, err
 	}
 	t.notes = stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
-	var rejectedTokens int
-	overflowRetried := false
 	// memoryPinned is set once the first step decided whether to rebase the
 	// Resident's memory snapshot.
 	memoryPinned := false
@@ -512,7 +509,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 				case resident == nil:
 					a, err = e.Context.Build(ctx, id, baseSystem)
 				case t.overflowErr != nil:
-					a, err = e.Context.BuildOverflowStep(ctx, id, baseSystem, resident.Settings, rejectedTokens)
+					a, err = e.Context.BuildOverflowStep(ctx, id, baseSystem, resident.Settings, t.resident.rejectedTokens)
 				default:
 					a, err = e.Context.BuildStep(ctx, id, baseSystem, resident.Settings)
 				}
@@ -584,88 +581,18 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		if !noticeSent {
 			notice.Notice = ""
 		}
-		// The provider allows the native calls of the last response next. A
-		// message that came while the request was built is read before that.
-		if t.nativeRequested {
-			steered, steerErr := e.taskSteering(ctx, id, run, inputKey, t.facts, &t.route)
-			if steerErr == nil && !steered && next != nil {
-				steered, steerErr = next(ctx, run, false)
-			}
-			if steerErr != nil {
-				return "", started, steerErr
-			}
-			t.nativeRequested = false
-			if steered {
-				continue
-			}
+		st := stepState{step: step, history: history, skillSnapshot: skillSnapshot, system: system, baseSystem: baseSystem, routingAccept: routingAccept, notice: notice, pin: pin, messages: messages, seenGoal: seenGoal}
+		var out phaseOutcome
+		if out, err = t.ask(&st); err != nil {
+			return "", started, err
 		}
-		goalID, goalErr := e.GoalUsageTarget(ctx, id)
-		if goalErr != nil {
-			return "", started, goalErr
-		}
-		if goalID != "" && goalID != countedGoal {
-			countedGoal = goalID
-			if err = e.countGoalTurn(context.WithoutCancel(ctx), id, goalID); err != nil {
-				return "", started, err
-			}
-		}
-		modelStarted := time.Now()
-		req := provider.Request{Provider: config.Provider, Model: config.Model, Thinking: config.Thinking, CacheRetention: config.CacheRetention, System: system, Messages: messages, Conversation: id, ContextWindow: config.ContextWindow}
-		if len(config.NativeTools) > 0 {
-			req.Native = &provider.NativeTools{Names: config.NativeTools, Record: func(m provider.Message) error {
-				rows := []store.Message{nativeToolRow(m, run)}
-				ids, err := e.Store.AppendBatch(context.WithoutCancel(ctx), id, rows)
-				if err == nil {
-					e.observeMessages(id, run, withIDs(rows, ids))
-				}
-				return err
-			}}
-		}
-		result, callErr := e.Provider.Complete(ctx, req)
-		modelDetail := config.Provider + "/" + config.Model
-		if result.ServedModel != "" {
-			modelDetail += "→" + result.ServedModel
-		}
-		if u := result.Usage; callErr == nil && u != nil {
-			modelDetail += fmt.Sprintf(" in=%d out=%d", u.Input, u.Output)
-			// Cache counts come from any provider that reports them; zero means not reported.
-			if u.CacheRead+u.CacheWrite > 0 {
-				modelDetail += fmt.Sprintf(" cache_read=%d cache_write=%d", u.CacheRead, u.CacheWrite)
-			}
-		}
-		if callErr != nil {
-			modelDetail += " error: " + clipText(callErr.Error(), 512)
-		}
-		e.recordRunEvent(ctx, run, id, "model", modelDetail, modelStarted, runEventStatus(callErr))
-		if callErr != nil && provider.ContextOverflow(callErr) && !overflowRetried && e.Context != nil {
-			// The provider counted more than the estimate: compact once and send
-			// the request again in the same step.
-			t.overflowErr, overflowRetried = callErr, true
-			if resident != nil {
-				rejectedTokens = notice.Manifest.Resolution.Tokens
-				// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
-				step--
-				continue
-			}
-			compactStarted := time.Now()
-			_, compactErr := e.Context.CompactOverflow(ctx, id, baseSystem)
-			e.recordRunEvent(ctx, run, id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
-			if compactErr != nil {
-				t.failure = contextFailure(compactErr, store.FailureContextCompaction)
-				return "", started, errors.Join(callErr, compactErr)
-			}
+		switch out {
+		case phaseNext:
+			continue
+		case phaseRetry:
 			step--
 			continue
 		}
-		if callErr != nil {
-			if t.overflowErr != nil {
-				callErr = errors.Join(t.overflowErr, callErr)
-			}
-			t.failure = store.FailureModelProvider
-			return "", started, callErr
-		}
-		st := stepState{step: step, history: history, skillSnapshot: skillSnapshot, routingAccept: routingAccept, notice: notice, pin: pin, seenGoal: seenGoal, goalID: goalID, modelStarted: modelStarted, req: req, result: result}
-		var out phaseOutcome
 		if out, err = t.settle(&st); err != nil {
 			return "", started, err
 		}

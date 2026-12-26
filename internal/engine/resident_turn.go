@@ -3,13 +3,19 @@ package engine
 import (
 	"errors"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/store"
 )
 
 type residentTurn struct {
-	state     store.ResidentState
-	prepared  bool
-	candidate *residentWarm
+	state          store.ResidentState
+	rejectedTokens int
+	prepared       bool
+	candidate      *residentWarm
+}
+
+func (r *residentTurn) overflow(notice contextmanager.Assembly) {
+	r.rejectedTokens = notice.Manifest.Resolution.Tokens
 }
 
 func (r *residentTurn) stopping(t *turn) (bool, error) {
