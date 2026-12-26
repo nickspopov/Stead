@@ -10,6 +10,7 @@ import (
 
 	"github.com/nickspopov/stead/internal/kernel"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/skills"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -51,15 +52,18 @@ func (t *turn) runTools(st *stepState) error {
 	}
 	t.overflowErr = nil
 	t.e.observeMessages(t.id, t.run, withIDs(batch, ids))
-	for i, call := range st.result.ToolCalls {
-		if err := t.runToolCell(st, call, st.result.ToolCalls[i:]); err != nil {
+	// A cell can run for hours: it must not hold the step, whose request has the
+	// whole context.
+	calls, pin, seenGoal, skillSnapshot := st.result.ToolCalls, st.pin, st.seenGoal, st.skillSnapshot
+	for i, call := range calls {
+		if err := t.runToolCell(pin, seenGoal, skillSnapshot, call, calls[i:]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []provider.ToolCall) error {
+func (t *turn) runToolCell(pin *memoryPin, seenGoal *goalSeen, skillSnapshot skills.Catalog, call provider.ToolCall, remaining []provider.ToolCall) error {
 	if call.Name != "python_repl" || call.ID == "" {
 		return errors.New("invalid model tool call")
 	}
@@ -84,7 +88,7 @@ func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []pr
 
 	var skillReport *kernel.SkillRefresh
 	if t.e.Skills != nil {
-		report, refreshErr := t.s.kernel.RefreshSkills(t.ctx, st.skillSnapshot.PythonModules())
+		report, refreshErr := t.s.kernel.RefreshSkills(t.ctx, skillSnapshot.PythonModules())
 		if refreshErr != nil {
 			t.failure = store.FailureExecute
 			return refreshErr
@@ -105,7 +109,7 @@ func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []pr
 	capturedImages := t.e.newCellImages(t.config)
 	cellStarted := t.toolStarted
 	e, ctx, id, run := t.e, t.ctx, t.id, t.run
-	pin, seenGoal, callID := st.pin, st.seenGoal, call.ID
+	callID := call.ID
 	t.s.kernel.SetHandler(func(callCtx context.Context, method string, arguments json.RawMessage) (json.RawMessage, error) {
 		callCtx = context.WithValue(callCtx, memoryPinKey{}, pin)
 		callCtx = carryProjectInstructions(callCtx, ctx)
@@ -126,7 +130,7 @@ func (t *turn) runToolCell(st *stepState, call provider.ToolCall, remaining []pr
 	if skillReport != nil && len(skillReport.Warnings) == 0 && !skillReport.RestartRequired && skillReport.Stdout == "" && skillReport.Stderr == "" && skillReport.Error == "" {
 		skillReport = nil
 	}
-	notice := takeRestoreNotice(t.s, st.skillSnapshot)
+	notice := takeRestoreNotice(t.s, skillSnapshot)
 	images, imageErr := capturedImages.snapshot()
 	if imageErr != nil {
 		return imageErr
