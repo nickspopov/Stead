@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.40-alpha
+
+### Changes by default
+
+- None are intended. This release rearranges the engine: the run of a conversation is split into phases, and the rules of the Resident are in one place. Requests to the model, stored records and events are meant to stay as they were in v0.2.39, and no stored format changes, so you can go back to v0.2.39.
+
+### Added
+
+- `docs/clients.md`: how to build your own client on the local API, with Hearth as an example. The API can change in any release without notice.
+
+### Internal
+
+- The run loop is in `internal/engine/run.go`, `run_step.go`, `run_tools.go` and `resident_turn.go`. Recordings in `internal/engine/testdata` hold what a run sends, stores and reports in about 100 scenarios, and a table holds what each kind of conversation may do.
+
 ## v0.2.39-alpha
 
 ### Changes by default
