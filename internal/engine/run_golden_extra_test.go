@@ -31,65 +31,74 @@ func execSQLite(t *testing.T, dbPath, stmt string) {
 
 func TestRunGoldenExtra(t *testing.T) {
 	scenarios := []struct {
-		name string
-		run  func(t *testing.T) string
+		name        string
+		run         func(t *testing.T) string
+		mustContain []string
 	}{
 		// --- Group 1: Uncovered Loop Paths ---
-		{"loop_try_respond_closed_engine", scenarioLoopTryRespondClosedEngine},
-		{"loop_await_gate_cancelled", scenarioLoopAwaitGateCancelled},
-		{"loop_stale_epoch_ordinary", scenarioLoopStaleEpochOrdinary},
-		{"loop_stale_epoch_resident_stopping", scenarioLoopStaleEpochResidentStopping},
-		{"loop_resident_no_context_manager", scenarioLoopResidentNoContextManager},
-		{"loop_err_resume_obsolete", scenarioLoopErrResumeObsolete},
-		{"loop_resident_not_on_during_start_no_epoch", scenarioLoopResidentNotOnDuringStartNoEpoch},
-		{"loop_resident_not_on_during_start_with_epoch", scenarioLoopResidentNotOnDuringStartWithEpoch},
-		{"loop_model_wait_callback", scenarioLoopModelWaitCallback},
-		{"loop_memory_rebuild_never_settles", scenarioLoopMemoryRebuildNeverSettles},
-		{"loop_native_rows_with_tool_calls", scenarioLoopNativeRowsWithToolCalls},
-		{"loop_native_steering_between_step_and_native_check", scenarioLoopNativeSteeringBetweenStepAndNativeCheck},
-		{"loop_native_steering_next_error", scenarioLoopNativeSteeringNextError},
-		{"loop_goal_cue_not_stored_no_steer", scenarioLoopGoalCueNotStoredNoSteer},
-		{"loop_goal_cue_not_stored_next_steers", scenarioLoopGoalCueNotStoredNextSteers},
-		{"loop_goal_cue_not_stored_next_error", scenarioLoopGoalCueNotStoredNextError},
-		{"loop_next_steers_after_goal_done", scenarioLoopNextSteersAfterGoalDone},
-		{"loop_signal_method_from_cell", scenarioLoopSignalMethodFromCell},
-		{"loop_invalid_tool_batch_args", scenarioLoopInvalidToolBatchArgs},
+		{"loop_try_respond_closed_engine", scenarioLoopTryRespondClosedEngine, []string{`started=false error="engine is closed"`}},
+		{"loop_await_gate_cancelled", scenarioLoopAwaitGateCancelled, []string{`started=false error="context canceled"`}},
+		{"loop_stale_epoch_ordinary", scenarioLoopStaleEpochOrdinary, []string{`error="resident input fenced: its epoch is no longer on"`}},
+		{"loop_stale_epoch_resident_stopping", scenarioLoopStaleEpochResidentStopping, []string{`error="resident input fenced: its epoch is no longer on"`}},
+		{"loop_resident_no_context_manager", scenarioLoopResidentNoContextManager, []string{`error="the Resident needs Stead's context manager"`}},
+		{"loop_err_resume_obsolete", scenarioLoopErrResumeObsolete, []string{`answer="" started=true error="<nil>"`}},
+		{"loop_resident_not_on_during_start_no_epoch", scenarioLoopResidentNotOnDuringStartNoEpoch, []string{`resident is off or stopping`}},
+		{"loop_resident_not_on_during_start_with_epoch", scenarioLoopResidentNotOnDuringStartWithEpoch, []string{`resident input fenced: its epoch is no longer on`}},
+		{"loop_model_wait_callback", scenarioLoopModelWaitCallback, []string{`answer="Answered after model wait."`, `MODEL_DELAYED_DURING_WAIT=true`}},
+		{"loop_memory_rebuild_never_settles", scenarioLoopMemoryRebuildNeverSettles, []string{`resident memory update did not settle after layout rebuild`, `status="failed"`}},
+		{"loop_native_rows_with_tool_calls", scenarioLoopNativeRowsWithToolCalls, []string{`answer="Done both."`, `role="tool"`}},
+		{"loop_native_steering_between_step_and_native_check", scenarioLoopNativeSteeringBetweenStepAndNativeCheck, []string{`answer="Read mid-build steer before allowing native tool."`}},
+		{"loop_native_steering_next_error", scenarioLoopNativeSteeringNextError, []string{`error="injected next error at nativeRequested"`, `status="failed"`}},
+		{"loop_goal_cue_not_stored_no_steer", scenarioLoopGoalCueNotStoredNoSteer, []string{`answer="Step 1 answer."`, `status="completed"`}},
+		{"loop_goal_cue_not_stored_next_steers", scenarioLoopGoalCueNotStoredNextSteers, []string{`answer="Step 2 after next steer."`, `status="completed"`}},
+		{"loop_goal_cue_not_stored_next_error", scenarioLoopGoalCueNotStoredNextError, []string{`error="injected next error after goal cue not stored"`, `status="failed"`}},
+		{"loop_next_steers_after_goal_done", scenarioLoopNextSteersAfterGoalDone, []string{`answer="Answered follow-up steer after goal done."`, `NEXT closing=true`, `status="completed"`}},
+		{"loop_signal_method_from_cell", scenarioLoopSignalMethodFromCell, []string{`answer="Listed memory."`, `status="completed"`}},
+		{"loop_invalid_tool_batch_args", scenarioLoopInvalidToolBatchArgs, []string{`error="invalid tool batch arguments"`, `status="failed"`}},
+		{"loop_admission_archive_readonly", scenarioLoopAdmissionArchiveReadOnly, []string{`archive`, `read-only`}},
+		{"loop_skills_discover_warning", scenarioLoopSkillsDiscoverWarning, []string{`error="<nil>"`, `status="completed"`}},
+		{"ordinary_overflow_goal_cue_then_error", scenarioOrdinaryOverflowGoalCueThenError, []string{`provider failed (request_too_large)`, `failure="model/provider"`}},
+		{"resident_overflow_goal_cue_then_error", scenarioResidentOverflowGoalCueThenError, []string{`provider failed (request_too_large)`, `failure="model/provider"`}},
 
 		// --- Group 2: Error Paths & SQLite Fault Injection ---
-		{"err_sqlite_start_run_fail", scenarioErrSQLiteStartRunFail},
-		{"err_sqlite_complete_run_fail", scenarioErrSQLiteCompleteRunFail},
-		{"err_sqlite_complete_run_fail_resident", scenarioErrSQLiteCompleteRunFailResident},
-		{"err_sqlite_finish_run_fail_in_defer", scenarioErrSQLiteFinishRunFailInDefer},
-		{"err_sqlite_append_batch_fail", scenarioErrSQLiteAppendBatchFail},
-		{"err_sqlite_append_goal_cue_fail", scenarioErrSQLiteAppendGoalCueFail},
-		{"err_sqlite_run_events_fail", scenarioErrSQLiteRunEventsFail},
-		{"err_sqlite_state_write_fail_goal", scenarioErrSQLiteStateWriteFailGoal},
-		{"err_sqlite_summaries_fail_overflow", scenarioErrSQLiteSummariesFailOverflow},
-		{"err_model_config_corrupt", scenarioErrModelConfigCorrupt},
-		{"err_slack_thread_fail", scenarioErrSlackThreadFail},
-		{"err_next_callback_step_top_fail", scenarioErrNextCallbackStepTopFail},
-		{"err_next_callback_after_model_fail", scenarioErrNextCallbackAfterModelFail},
-		{"err_pending_compaction_fail", scenarioErrPendingCompactionFail},
-		{"err_overflow_compaction_fail", scenarioErrOverflowCompactionFail},
-		{"err_provider_data_unprojectable", scenarioErrProviderDataUnprojectable},
-		{"err_missing_media_history", scenarioErrMissingMediaHistory},
-		{"err_owner_images_invalid", scenarioErrOwnerImagesInvalid},
-		{"err_skills_discover_fail", scenarioErrSkillsDiscoverFail},
-		{"err_memory_snapshot_fail_no_context", scenarioErrMemorySnapshotFailNoContext},
-		{"err_memory_reconcile_fail_resident", scenarioErrMemoryReconcileFailResident},
-		{"err_kernel_execute_crash", scenarioErrKernelExecuteCrash},
-		{"err_checkpoint_store_fail", scenarioErrCheckpointStoreFail},
+		{"err_sqlite_start_run_fail", scenarioErrSQLiteStartRunFail, []string{`injected start run failure`}},
+		{"err_sqlite_complete_run_fail", scenarioErrSQLiteCompleteRunFail, []string{`injected complete run failure`, `status="failed"`}},
+		{"err_sqlite_complete_run_fail_resident", scenarioErrSQLiteCompleteRunFailResident, []string{`injected resident complete run failure`, `status="failed"`}},
+		{"err_sqlite_finish_run_fail_in_defer", scenarioErrSQLiteFinishRunFailInDefer, []string{`injected finish run failure`}},
+		{"err_sqlite_append_batch_fail", scenarioErrSQLiteAppendBatchFail, []string{`injected batch append failure`, `status="failed"`}},
+		{"err_sqlite_append_goal_cue_fail", scenarioErrSQLiteAppendGoalCueFail, []string{`injected goal cue failure`, `status="failed"`}},
+		{"err_sqlite_run_events_fail", scenarioErrSQLiteRunEventsFail, []string{`answer="Answer with broken run_events."`, `error="<nil>"`}},
+		{"err_sqlite_state_write_fail_goal", scenarioErrSQLiteStateWriteFailGoal, []string{`injected goal state failure`, `status="failed"`}},
+		{"err_sqlite_summaries_fail_overflow", scenarioErrSQLiteSummariesFailOverflow, []string{`injected summary failure`, `failure="context/compaction"`}},
+		{"err_model_config_corrupt", scenarioErrModelConfigCorrupt, []string{`invalid character`, `started=true`}},
+		{"err_slack_thread_fail", scenarioErrSlackThreadFail, []string{`injected slack thread lookup error`}},
+		{"err_next_callback_step_top_fail", scenarioErrNextCallbackStepTopFail, []string{`injected next error at step top`, `status="failed"`}},
+		{"err_next_callback_after_model_fail", scenarioErrNextCallbackAfterModelFail, []string{`injected next error after model`, `status="failed"`}},
+		{"err_pending_compaction_fail", scenarioErrPendingCompactionFail, []string{`injected pending compaction status failure`, `status="failed"`}},
+		{"err_overflow_compaction_fail", scenarioErrOverflowCompactionFail, []string{`injected overflow summarizer failure`, `failure="context/compaction"`}},
+		{"err_provider_data_unprojectable", scenarioErrProviderDataUnprojectable, []string{`invalid persisted provider metadata`, `status="failed"`}},
+		{"err_missing_media_history", scenarioErrMissingMediaHistory, []string{`invalid history image metadata`, `status="failed"`}},
+		{"err_owner_images_invalid", scenarioErrOwnerImagesInvalid, []string{`store: images must be valid JSON`}},
+		{"err_memory_snapshot_fail_no_context", scenarioErrMemorySnapshotFailNoContext, []string{`no such file or directory`, `status="failed"`}},
+		{"err_memory_reconcile_fail_resident", scenarioErrMemoryReconcileFailResident, []string{`no such file or directory`, `status="failed"`}},
+		{"err_kernel_execute_crash", scenarioErrKernelExecuteCrash, []string{`Python execution interrupted`, `failure="tool/execute"`}},
+		{"err_checkpoint_store_fail", scenarioErrCheckpointStoreFail, []string{`injected checkpoint store failure`, `failure="tool/checkpoint-store"`, `checkpoint-store`}},
 
 		// --- Group 3: Stop & Crash at Borders + Fresh Engine Recovery ---
-		{"border_cancel_after_store_before_request", scenarioBorderCancelAfterStoreBeforeRequest},
-		{"border_cancel_after_answer_before_complete", scenarioBorderCancelAfterAnswerBeforeComplete},
-		{"border_cancel_between_two_cells", scenarioBorderCancelBetweenTwoCells},
+		{"border_cancel_after_store_before_request", scenarioBorderCancelAfterStoreBeforeRequest, []string{`error="context canceled"`, `status="cancelled"`}},
+		{"border_cancel_after_answer_before_complete", scenarioBorderCancelAfterAnswerBeforeComplete, []string{`error="context canceled"`, `status="cancelled"`}},
+		{"border_cancel_between_two_cells", scenarioBorderCancelBetweenTwoCells, []string{`error="context canceled"`, `status="cancelled"`}},
 	}
 
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			got := sc.run(t)
+			for _, want := range sc.mustContain {
+				if !strings.Contains(got, want) {
+					t.Errorf("scenario %s missing expected outcome %q", sc.name, want)
+				}
+			}
 			assertGolden(t, sc.name, got)
 		})
 	}
@@ -265,51 +274,37 @@ func scenarioLoopModelWaitCallback(t *testing.T) string {
 
 func scenarioLoopMemoryRebuildNeverSettles(t *testing.T) string {
 	ctx := context.Background()
-	var env *goldenEnv
-	var resID string
-	// On every summarize call during BuildStep, write a new memory commit and overwrite the
-	// cursor base so reconcileBuiltMemory always requests a rebuild until maxResidentMemoryRebuilds is exhausted.
-	env = newGoldenEnv(t, goldenOpts{
-		realMemory: true,
-		summarize: func(sCtx context.Context, prompt string) (string, error) {
-			env.summarizeCalls++
-			if resID != "" && env.summarizeCalls <= 5 {
-				raw, _ := env.db.GetState(sCtx, contextmanager.MemoryCursorKey(resID))
-				if len(raw) > 0 {
-					var cur contextmanager.MemoryCursor
-					if json.Unmarshal(raw, &cur) == nil {
-						cur.Notes = fmt.Sprintf("drift-%d", env.summarizeCalls)
-						updated, _ := json.Marshal(cur)
-						_ = env.db.PutState(sCtx, contextmanager.MemoryCursorKey(resID), updated)
-					}
-				}
-			}
-			return fmt.Sprintf("SUMMARY#%d(len=%d)", env.summarizeCalls, len(prompt)), nil
-		},
-	}, func(_ context.Context, _ int, _ provider.Request) (provider.Result, error) {
+	env := newGoldenEnv(t, goldenOpts{realMemory: true}, func(_ context.Context, _ int, _ provider.Request) (provider.Result, error) {
 		return provider.Result{Text: "Reply.", Usage: &provider.Usage{Input: 100, Output: 10, TotalTokens: 110}}, nil
 	})
 	id, _ := createGoldenResident(t, env, func(s *store.ResidentSettings) {
 		s.AutoReply = true
-		s.BudgetTokens = 10000
-		s.TailTokens = 60
-		s.SegmentTokens = 60
-		s.FoldTokens = 30
-		s.FoldTargetTokens = 30
 	})
-	resID = id
-	// Seed enough messages so BuildStep invokes summarize on every rebuild attempt.
-	for i := range 4 {
-		if _, err := env.e.Store.AppendBatch(ctx, id, []store.Message{
-			{Role: "user", Text: fmt.Sprintf("seed-%d %s", i, strings.Repeat("x", 500)), Source: store.Source{Kind: "owner"}},
-			{Role: "assistant", Text: "ok", Source: assistantSource},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ans, err := env.e.Respond(ctx, id, "Trigger unsettled rebuild")
+	// Turn 1 establishes the Resident memory cursor.
+	ans1, err1 := env.e.Respond(ctx, id, "Pin initial memory")
 	waitPrepIdle(t, env.e, id)
-	env.rec.recordReturn("Respond", ans, true, err)
+	env.rec.recordReturn("Respond#1", ans1, true, err1)
+	// Inject a nonexistent live row ID into the memory cursor so reconcileBuiltMemory
+	// always sees missingLive=true and exhausts maxResidentMemoryRebuilds.
+	raw, err := env.db.GetState(ctx, contextmanager.MemoryCursorKey(id))
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("missing memory cursor: err=%v len=%d", err, len(raw))
+	}
+	var cur contextmanager.MemoryCursor
+	if err := json.Unmarshal(raw, &cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Live = append(cur.Live, 999999)
+	updated, err := json.Marshal(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.PutState(ctx, contextmanager.MemoryCursorKey(id), updated); err != nil {
+		t.Fatal(err)
+	}
+	ans2, err2 := env.e.Respond(ctx, id, "Trigger unsettled rebuild")
+	waitPrepIdle(t, env.e, id)
+	env.rec.recordReturn("Respond#2", ans2, true, err2)
 	env.rec.recordDB(t, env.dbPath)
 	return env.rec.String()
 }
@@ -559,14 +554,17 @@ func scenarioLoopNextSteersAfterGoalDone(t *testing.T) string {
 	var env *goldenEnv
 	var convID string
 	steeredOnce := false
-	env = newGoldenEnv(t, goldenOpts{withHarness: true}, func(_ context.Context, call int, _ provider.Request) (provider.Result, error) {
-		if call == 1 {
-			if _, err := env.e.completeGoal(ctx, convID, true); err != nil {
-				t.Fatal(err)
-			}
+	env = newGoldenEnv(t, goldenOpts{withHarness: true, withKernel: true}, func(_ context.Context, call int, _ provider.Request) (provider.Result, error) {
+		switch call {
+		case 1:
+			return provider.Result{
+				ToolCalls: []provider.ToolCall{reviewCell("tc-goal-done", `stead.call("goals.complete", achieved=True)`)},
+			}, nil
+		case 2:
 			return provider.Result{Text: "Goal achieved."}, nil
+		default:
+			return provider.Result{Text: "Answered follow-up steer after goal done."}, nil
 		}
-		return provider.Result{Text: "Answered follow-up steer after goal done."}, nil
 	})
 	id, err := env.e.StartConversation(ctx)
 	if err != nil {
@@ -822,9 +820,9 @@ func scenarioErrModelConfigCorrupt(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execSQLite(t, env.dbPath, fmt.Sprintf(`INSERT INTO state(key, value) VALUES('conversation-model/%s', '{corrupt json')`, id))
-	ans, err := env.e.Respond(ctx, id, "Corrupt model config")
-	env.rec.recordReturn("Respond", ans, false, err)
+	execSQLite(t, env.dbPath, fmt.Sprintf(`INSERT INTO state(key, value) VALUES('model/%s', '{corrupt json')`, id))
+	ans, started, err := env.e.TryRespondInput(ctx, id, "Corrupt model config", "corrupt-model-k1")
+	env.rec.recordReturn("TryRespondInput", ans, started, err)
 	env.rec.recordDB(t, env.dbPath)
 	return env.rec.String()
 }
@@ -899,15 +897,24 @@ func scenarioErrPendingCompactionFail(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = env.e.Store.AppendBatch(ctx, id, []store.Message{
-		{Role: "user", Text: "Earlier q1", Source: store.Source{Kind: "owner"}},
-		{Role: "assistant", Text: "Earlier a1", Source: assistantSource},
-		{Role: "user", Text: "Earlier q2", Source: store.Source{Kind: "owner"}},
-		{Role: "assistant", Text: "Earlier a2", Source: assistantSource},
-	})
+	for i := range 6 {
+		_, _ = env.e.Store.AppendBatch(ctx, id, []store.Message{
+			{Role: "user", Text: fmt.Sprintf("Earlier question %d %s", i, strings.Repeat("q", 200)), Source: store.Source{Kind: "owner"}},
+			{Role: "assistant", Text: fmt.Sprintf("Earlier answer %d %s", i, strings.Repeat("a", 200)), Source: assistantSource},
+		})
+	}
 	if _, err := env.e.RequestCompaction(ctx, id, "focus"); err != nil {
 		t.Fatal(err)
 	}
+	// Fail finishCompactionStatus after CompactWithInstructions fails so applyPendingCompaction returns an error to the loop.
+	execSQLite(t, env.dbPath, fmt.Sprintf(`
+		CREATE TRIGGER fail_pending_compaction_status BEFORE INSERT ON state
+		WHEN NEW.key = '%s%s'
+		BEGIN SELECT RAISE(ABORT, 'injected pending compaction status failure'); END;
+		CREATE TRIGGER fail_pending_compaction_status_upd BEFORE UPDATE ON state
+		WHEN NEW.key = '%s%s'
+		BEGIN SELECT RAISE(ABORT, 'injected pending compaction status failure'); END;
+	`, CompactionPendingPrefix, id, CompactionPendingPrefix, id))
 	ans, err := env.e.Respond(ctx, id, "Pending compaction fails")
 	env.rec.recordReturn("Respond", ans, true, err)
 	env.rec.recordDB(t, env.dbPath)
@@ -987,17 +994,13 @@ func scenarioErrOwnerImagesInvalid(t *testing.T) string {
 	return env.rec.String()
 }
 
-func scenarioErrSkillsDiscoverFail(t *testing.T) string {
+func scenarioLoopSkillsDiscoverWarning(t *testing.T) string {
 	ctx := context.Background()
 	env := newGoldenEnv(t, goldenOpts{withSkills: true}, func(_ context.Context, _ int, _ provider.Request) (provider.Result, error) {
-		return provider.Result{Text: "nope"}, nil
+		return provider.Result{Text: "Answered despite unreadable skill."}, nil
 	})
-	// Create a dangling / broken skills directory (replace skills dir with a regular file so Discover fails).
-	// Create a broken skill entry (unreadable SKILL.md) inside the agent skills dir so Discover returns an error.
+	// skills.Manager.Discover converts unreadable SKILL.md entries into warnings rather than errors.
 	badSkill := filepath.Join(env.dir, "agent", "skills", "broken-skill")
-	if err := os.MkdirAll(badSkill, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Join(badSkill, "SKILL.md"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1008,7 @@ func scenarioErrSkillsDiscoverFail(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ans, err := env.e.Respond(ctx, id, "Discover skills fails")
+	ans, err := env.e.Respond(ctx, id, "Discover skills with warning")
 	env.rec.recordReturn("Respond", ans, true, err)
 	env.rec.recordDB(t, env.dbPath)
 	return env.rec.String()
@@ -1065,22 +1068,18 @@ func scenarioErrKernelExecuteCrash(t *testing.T) string {
 func scenarioErrCheckpointStoreFail(t *testing.T) string {
 	ctx := context.Background()
 	env := newGoldenEnv(t, goldenOpts{withKernel: true}, func(_ context.Context, call int, _ provider.Request) (provider.Result, error) {
-		switch call {
-		case 1:
-			return provider.Result{
-				ToolCalls: []provider.ToolCall{reviewCell("tc-ckpt", "x = 123\nstead.call('kernel.checkpoint')")},
-			}, nil
-		case 2:
-			return provider.Result{Text: "Checkpoint failed as expected."}, nil
-		default:
+		if call != 1 {
 			return provider.Result{}, fmt.Errorf("unexpected call %d", call)
 		}
+		return provider.Result{
+			ToolCalls: []provider.ToolCall{reviewCell("tc-ckpt", "x = 123\nx")},
+		}, nil
 	})
 	id, err := env.e.StartConversation(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	execSQLite(t, env.dbPath, `CREATE TRIGGER fail_checkpoint BEFORE INSERT ON state WHEN NEW.key LIKE 'kernel-checkpoint/%' BEGIN SELECT RAISE(ABORT, 'injected checkpoint store failure'); END;`)
+	execSQLite(t, env.dbPath, fmt.Sprintf(`CREATE TRIGGER fail_checkpoint BEFORE INSERT ON state WHEN NEW.key = 'kernel/%s' BEGIN SELECT RAISE(ABORT, 'injected checkpoint store failure'); END;`, id))
 	ans, err := env.e.Respond(ctx, id, "Checkpoint with failing state table")
 	env.rec.recordReturn("Respond", ans, true, err)
 	env.rec.recordDB(t, env.dbPath)
@@ -1178,6 +1177,101 @@ func scenarioBorderCancelBetweenTwoCells(t *testing.T) string {
 	ans, err := env.e.Respond(ctx, id, "Cancel between two cells")
 	env.rec.recordReturn("Respond", ans, true, err)
 	reopenAndRecover(t, env, id)
+	env.rec.recordDB(t, env.dbPath)
+	return env.rec.String()
+}
+
+func scenarioLoopAdmissionArchiveReadOnly(t *testing.T) string {
+	ctx := context.Background()
+	env := newGoldenEnv(t, goldenOpts{}, func(_ context.Context, _ int, _ provider.Request) (provider.Result, error) {
+		return provider.Result{Text: "should not run"}, nil
+	})
+	archiveID := store.ArchiveConversationID("imported-source-1")
+	ans, err := env.e.Respond(ctx, archiveID, "Input to read-only archive")
+	env.rec.recordReturn("Respond(archive)", ans, true, err)
+	env.rec.recordDB(t, env.dbPath)
+	return env.rec.String()
+}
+
+func scenarioOrdinaryOverflowGoalCueThenError(t *testing.T) string {
+	ctx := context.Background()
+	env := newGoldenEnv(t, goldenOpts{withHarness: true}, func(_ context.Context, call int, _ provider.Request) (provider.Result, error) {
+		switch call {
+		case 1:
+			return provider.Result{}, provider.ErrRequestTooLarge
+		case 2:
+			return provider.Result{
+				Text:  "Step 1 text after overflow.",
+				Usage: &provider.Usage{Input: 80, Output: 12, TotalTokens: 92},
+			}, nil
+		case 3:
+			return provider.Result{}, errors.New("step 2 provider error")
+		default:
+			return provider.Result{}, fmt.Errorf("unexpected call %d", call)
+		}
+	})
+	id, err := env.e.StartConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.e.createGoal(ctx, id, "Continue after overflow then hit step 2 error", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	seed := []store.Message{
+		{Role: "user", Text: strings.Repeat("old goal user 1 ", 20), Source: store.Source{Kind: "owner"}},
+		{Role: "assistant", Text: strings.Repeat("old goal assistant 1 ", 20), Source: assistantSource},
+		{Role: "user", Text: strings.Repeat("old goal user 2 ", 20), Source: store.Source{Kind: "owner"}},
+		{Role: "assistant", Text: strings.Repeat("old goal assistant 2 ", 20), Source: assistantSource},
+	}
+	if _, err := env.e.Store.AppendBatch(ctx, id, seed); err != nil {
+		t.Fatal(err)
+	}
+	ans, err := env.e.Respond(ctx, id, "Overflow, store goal cue, then fail step 2")
+	env.rec.recordReturn("Respond", ans, true, err)
+	env.rec.recordDB(t, env.dbPath)
+	return env.rec.String()
+}
+
+func scenarioResidentOverflowGoalCueThenError(t *testing.T) string {
+	ctx := context.Background()
+	env := newGoldenEnv(t, goldenOpts{withHarness: true}, func(_ context.Context, call int, _ provider.Request) (provider.Result, error) {
+		switch call {
+		case 1:
+			return provider.Result{}, provider.ErrRequestTooLarge
+		case 2:
+			return provider.Result{
+				Text:  "Resident step 1 text after overflow fold.",
+				Usage: &provider.Usage{Input: 150, Output: 15, TotalTokens: 165},
+			}, nil
+		case 3:
+			return provider.Result{}, errors.New("resident step 2 provider error")
+		default:
+			return provider.Result{}, fmt.Errorf("unexpected call %d", call)
+		}
+	})
+	id, _ := createGoldenResident(t, env, func(s *store.ResidentSettings) {
+		s.AutoReply = true
+		s.BudgetTokens = 10000
+		s.TailTokens = 100
+		s.SegmentTokens = 80
+		s.FoldTokens = 40
+		s.FoldTargetTokens = 40
+	})
+	if _, err := env.e.createGoal(ctx, id, "Resident goal after overflow fold", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	seed := []store.Message{
+		{Role: "user", Text: strings.Repeat("older resident goal user ", 25), Source: store.Source{Kind: "owner"}},
+		{Role: "assistant", Text: strings.Repeat("older resident goal assistant ", 25), Source: assistantSource},
+		{Role: "user", Text: strings.Repeat("second resident goal user ", 25), Source: store.Source{Kind: "owner"}},
+		{Role: "assistant", Text: strings.Repeat("second resident goal assistant ", 25), Source: assistantSource},
+	}
+	if _, err := env.e.Store.AppendBatch(ctx, id, seed); err != nil {
+		t.Fatal(err)
+	}
+	ans, err := env.e.Respond(ctx, id, "Resident overflow, store goal cue, then fail step 2")
+	waitPrepIdle(t, env.e, id)
+	env.rec.recordReturn("Respond", ans, true, err)
 	env.rec.recordDB(t, env.dbPath)
 	return env.rec.String()
 }

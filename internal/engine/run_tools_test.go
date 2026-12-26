@@ -50,13 +50,19 @@ func waitCollected[T any](p weak.Pointer[T]) bool {
 	return p.Value() == nil
 }
 
-func runSteeredWithSentinel(t *testing.T, e *Engine, id string) weak.Pointer[byte] {
+type gcSentinel struct {
+	pad [64]byte
+	ref *byte
+}
+
+func runSteeredWithSentinel(t *testing.T, e *Engine, id string) weak.Pointer[gcSentinel] {
 	t.Helper()
-	sentinel := new(byte)
-	*sentinel = 7
+	sentinel := &gcSentinel{ref: new(byte)}
+	sentinel.pad[0] = 7
 	w := weak.Make(sentinel)
 	next := func(ctx context.Context, run string, final bool) (bool, error) {
-		_ = *sentinel
+		_ = sentinel.pad[0]
+		_ = sentinel.ref
 		return false, nil
 	}
 	payload := strings.Repeat("x", 1<<16)

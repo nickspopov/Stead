@@ -74,12 +74,12 @@
   resident_off       : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
 
 ## compaction_pending
-  ordinary_root      : ok
-  child              : ok
-  slack_root         : ok
-  resident_on        : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
-  resident_stopping  : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
-  resident_off       : ERR: context.compact: the Resident's context is folded with its steps, not compacted on request
+  ordinary_root      : ok (pending=false)
+  child              : ok (pending=false)
+  slack_root         : ok (pending=false)
+  resident_on        : ok (pending=true)
+  resident_stopping  : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced (pending=true)
+  resident_off       : ERR: resident is off or stopping; history is read-only: tasks: conversation fenced (pending=true)
 
 ## reflection_auto
   ordinary_root      : ok (started)

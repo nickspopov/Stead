@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -246,8 +245,13 @@ func TestRulesGolden(t *testing.T) {
 		{
 			name: "compaction_pending",
 			run: func(_ *testing.T, rc *rulesCase) string {
-				_, err := rc.env.e.requestCompaction(context.Background(), rc.id, "")
-				return fmtOutcome(rc.env.norm, err)
+				ctx := context.Background()
+				if err := rc.env.e.saveCompactionStatus(ctx, rc.id, CompactionStatus{Pending: true, Status: "pending", Generation: 1}); err != nil {
+					return "SETUP_ERR: " + rc.env.norm.norm(err.Error())
+				}
+				err := rc.env.e.CompactPending(ctx, rc.id)
+				after, _ := rc.env.e.CompactionStatus(ctx, rc.id)
+				return fmt.Sprintf("%s (pending=%v)", fmtOutcome(rc.env.norm, err), after.Pending)
 			},
 		},
 		{
@@ -469,20 +473,19 @@ func TestRulesGolden(t *testing.T) {
 		outcomes[ci] = make([]string, len(rows))
 	}
 	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for ci, col := range cols {
-		for ri, row := range rows {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(ci, ri int, col colSpec, row string) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				rc := setupRulesRow(t, row, col.withAgreement, col.withMemory)
-				outcomes[ci][ri] = col.run(t, rc)
-			}(ci, ri, col, row)
+	t.Run("cells", func(t *testing.T) {
+		for ci, col := range cols {
+			for ri, row := range rows {
+				t.Run(col.name+"/"+row, func(t *testing.T) {
+					t.Parallel()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					rc := setupRulesRow(t, row, col.withAgreement, col.withMemory)
+					outcomes[ci][ri] = col.run(t, rc)
+				})
+			}
 		}
-	}
-	wg.Wait()
+	})
 
 	var b strings.Builder
 	b.WriteString("# Resident Rules Matrix Golden\n")

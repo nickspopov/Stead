@@ -649,13 +649,16 @@ type goldenEnv struct {
 }
 
 // The recordings hold token estimates made from byte counts, so the text that
-// changes with the day and the platform is balanced by other text of the prompt.
-func init() { time.Local = time.FixedZone("CET", 3600) }
-
+// changes with the day, timezone, and platform is balanced by other text of the prompt.
 func goldenSystem(name string) string {
-	const recordedDay = "2026-12-25 (Friday)"
-	size := len(name) + len(recordedDay) - len(time.Now().Format("2006-01-02 (Monday)"))
+	const recordedClock = "2026-12-25 (Friday); time zone: CET (UTC+01:00)"
+	now := time.Now()
+	actualClock := now.Format("2006-01-02 (Monday)") + "; time zone: " + now.Format("MST (UTC-07:00)")
+	size := len(name) + len(recordedClock) - len(actualClock)
 	stem, _, _ := strings.Cut(name, "_")
+	if size < len(stem) {
+		size = len(stem)
+	}
 	return stem + strings.Repeat("_", size-len(stem))
 }
 
@@ -806,9 +809,10 @@ func newGoldenEnv(t *testing.T, opts goldenOpts, fn func(context.Context, int, p
 		e.ValidateModel = func(context.Context, string, string, string) error { return nil }
 		tasksPath := filepath.Join(dir, "tasks.sqlite")
 		ts, err := tasks.Open(tasks.Config{
-			Path:          tasksPath,
-			Engine:        e,
-			ResidentEpoch: e.ResidentEpochAt,
+			Path:               tasksPath,
+			Engine:             e,
+			ResidentEpoch:      e.ResidentEpochAt,
+			DeleteConversation: func(context.Context, string) error { return nil },
 		})
 		if err != nil {
 			t.Fatal(err)
