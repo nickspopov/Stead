@@ -65,6 +65,10 @@ func (r *residentTurn) startError(err error, incomingEpoch int64) error {
 	return err
 }
 
+func (r *residentTurn) prompt(t *turn) (string, error) {
+	return t.e.residentPrompt(t.ctx, t.id, t.config, r.state.Settings)
+}
+
 func (r *residentTurn) requireEpoch(t *turn) error {
 	return t.e.RequireResidentEpoch(t.ctx, t.id, r.state.Epoch)
 }

@@ -74,6 +74,157 @@ type stepState struct {
 	assistant     store.Message
 }
 
+func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, files json.RawMessage, inputKey string, next func(context.Context, string, bool) (bool, error), try bool) (answer string, started bool, err error) {
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return "", false, errors.New("engine is closed")
+	}
+	s := e.get(id)
+	if try {
+		e.preemptPreparation(s)
+		select {
+		case s.gate <- struct{}{}:
+			started = true
+		default:
+			return "", false, nil
+		}
+	} else {
+		if err := e.awaitGate(ctx, s); err != nil {
+			return "", false, err
+		}
+		started = true
+	}
+	// prepare starts background preparation that took over the gate.
+	var prepare func()
+	defer func() {
+		e.TouchKernel(id)
+		if prepare == nil {
+			<-s.gate
+		} else {
+			prepare()
+		}
+	}()
+	t := &turn{e: e, ctx: ctx, id: id, s: s, inputKey: inputKey, next: next}
+	e.mu.Lock()
+	startConvGen, startDefGen := s.selectionGen, e.defaultSelectionGen
+	e.mu.Unlock()
+	ctx = e.pinDefault(ctx, id)
+	config, inherited, err := e.modelConfigWithSource(ctx, id)
+	if err != nil {
+		return "", started, err
+	}
+	ctx = context.WithValue(ctx, runConfigKey{}, runConfig{id, config})
+	ctx = context.WithValue(ctx, memoryConversationKey{}, id)
+	ctx = pinProjectInstructions(ctx, config.WorkingDirectory)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	t.ctx, t.config = ctx, config
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return "", started, errors.New("engine is closed")
+	}
+	if e.stopping[id] > 0 {
+		e.mu.Unlock()
+		if try {
+			return "", false, nil
+		}
+		return "", started, ErrStopping
+	}
+	e.dropWarmLocked(id)
+	s.cancel = cancel
+	e.mu.Unlock()
+	// The run's cancellation stays registered until the hand-off decision,
+	// so a Stop is never missed.
+	defer func() {
+		e.mu.Lock()
+		s.cancel = nil
+		if t.resident != nil {
+			prepare = t.resident.handOffLocked(t, startConvGen, startDefGen, inherited)
+		}
+		e.mu.Unlock()
+	}()
+	var message store.Message
+	var incomingEpoch int64
+	if message, incomingEpoch, err = t.admit(text, images, files); err != nil {
+		return "", started, err
+	}
+	var out phaseOutcome
+	if out, err = t.start(message, incomingEpoch); err != nil {
+		return "", started, err
+	}
+	if out == phaseDone {
+		return "", started, nil
+	}
+	defer func() {
+		if !t.finished {
+			err = t.failRun(err)
+		}
+	}()
+	t.steps = config.MaxSteps
+	if t.steps == 0 {
+		t.steps = 200
+	}
+	defer func() {
+		if !t.toolStarted.IsZero() {
+			e.recordRunEvent(t.ctx, t.run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
+		}
+	}()
+	// The base prompt is pinned for the run so its requests share one cacheable prefix.
+	if t.resident != nil {
+		t.runSystem, err = t.resident.prompt(t)
+	} else {
+		t.runSystem, err = e.basePrompt(t.ctx, id, config)
+	}
+	if err != nil {
+		return "", started, err
+	}
+	t.notes = stepNotes{goal: map[int64]string{}, context: map[int64]string{}}
+	for step := 0; step < t.steps; step++ {
+		if err = t.beforeStep(); err != nil {
+			return "", started, err
+		}
+		st := stepState{step: step}
+		if err = t.build(&st); err != nil {
+			return "", started, err
+		}
+		if out, err = t.ask(&st); err != nil {
+			return "", started, err
+		}
+		switch out {
+		case phaseNext:
+			continue
+		case phaseRetry:
+			step--
+			continue
+		}
+		if out, err = t.settle(&st); err != nil {
+			return "", started, err
+		}
+		if out == phaseNext {
+			continue
+		}
+		if st.answered {
+			if answer, out, err = t.answer(&st); err != nil {
+				return "", started, err
+			}
+			if out == phaseDone {
+				return answer, started, nil
+			}
+			continue
+		}
+		if err = t.runTools(&st); err != nil {
+			return "", started, err
+		}
+	}
+	if answer, err = t.limit(); err != nil {
+		return "", started, err
+	}
+	return answer, started, nil
+}
+
 func (t *turn) admit(text string, images, files json.RawMessage) (store.Message, int64, error) {
 	incomingEpoch := input.ResidentEpoch(t.ctx)
 	if admissionErr := t.e.RequireSessionAdmission(t.ctx, t.id); admissionErr != nil {
@@ -155,4 +306,56 @@ func (t *turn) start(message store.Message, incomingEpoch int64) (phaseOutcome, 
 	}
 	t.ctx = provider.WithModelWait(t.ctx, onWait)
 	return phaseContinue, nil
+}
+
+func (t *turn) failRun(err error) error {
+	if settleErr := t.e.settleGoalUsage(context.WithoutCancel(t.ctx), t.id); settleErr != nil {
+		err = errors.Join(err, settleErr)
+	}
+	status := "failed"
+	if errors.Is(err, context.Canceled) || errors.Is(t.ctx.Err(), context.Canceled) || errors.Is(err, ErrResidentOff) {
+		status = "cancelled"
+	}
+	var finishErr error
+	if status == "failed" {
+		f := newRunFailure(t.ctx, t.failure, err)
+		err = f
+		finishErr = t.e.Store.FailRun(context.WithoutCancel(t.ctx), t.run, f.label)
+	} else {
+		finishErr = t.e.Store.FinishRun(context.WithoutCancel(t.ctx), t.run, status, nil)
+	}
+	if finishErr != nil {
+		err = errors.Join(err, finishErr)
+	} else {
+		notice := ""
+		if status == "failed" && !t.facts.child && t.e.Observer != nil {
+			notice = t.e.failureNotice(context.WithoutCancel(t.ctx), t.run)
+		}
+		t.e.observeRun(t.ctx, EventRunFinished, t.id, t.run, status, notice)
+	}
+	return err
+}
+
+func (t *turn) limit() (string, error) {
+	if err := t.ctx.Err(); err != nil {
+		return "", err
+	}
+	note := t.e.suspendGoalAtStepLimit(context.WithoutCancel(t.ctx), t.id, t.steps)
+	if err := t.e.recordHostStop(t.ctx, t.run, t.id, note); err != nil {
+		return "", err
+	}
+	final := store.Message{Role: "assistant", Text: withHostNote(t.lastText, note), Source: assistantSource}
+	runNotice := replyNotice(t.route, final.Text)
+	var err error
+	if final.ID, err = t.e.Store.CompleteRun(t.ctx, t.run, final, runNotice == NoticeReply, nil); err != nil {
+		return "", err
+	}
+	t.finished = true
+	t.e.observeMessages(t.id, t.run, []store.Message{final})
+	t.e.observeRun(t.ctx, EventRunFinished, t.id, t.run, "completed", runNotice)
+	if t.resident != nil {
+		t.resident.completedAtLimit()
+	}
+	t.e.maybeReflect(context.WithoutCancel(t.ctx), t.id)
+	return final.Text, nil
 }
