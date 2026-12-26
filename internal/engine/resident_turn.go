@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
+	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/store"
@@ -12,6 +14,47 @@ type residentTurn struct {
 	rejectedTokens int
 	prepared       bool
 	candidate      *residentWarm
+}
+
+func (r *residentTurn) routingNote(t *turn) (string, map[string]json.RawMessage, error) {
+	return t.e.ResidentRoutingNote(t.ctx, t.id, r.state.Epoch)
+}
+
+func (r *residentTurn) buildContext(t *turn, baseSystem string) (contextmanager.Assembly, error) {
+	build := func() (contextmanager.Assembly, error) {
+		buildStarted := time.Now()
+		var a contextmanager.Assembly
+		var err error
+		if t.overflowErr != nil {
+			a, err = t.e.Context.BuildOverflowStep(t.ctx, t.id, baseSystem, r.state.Settings, r.rejectedTokens)
+		} else {
+			a, err = t.e.Context.BuildStep(t.ctx, t.id, baseSystem, r.state.Settings)
+		}
+		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "context-build", buildStarted, runEventStatus(err))
+		return a, err
+	}
+	assembly, buildErr := build()
+	if buildErr == nil && t.e.Memory != nil {
+		for attempt := 0; ; attempt++ {
+			rebuild, memErr := t.e.reconcileBuiltMemory(t.ctx, t.id, t.run, r.state.Epoch, assembly, attempt < maxResidentMemoryRebuilds)
+			if memErr != nil {
+				buildErr = memErr
+				break
+			}
+			if !rebuild {
+				break
+			}
+			if attempt >= maxResidentMemoryRebuilds {
+				buildErr = errors.New("resident memory update did not settle after layout rebuild")
+				break
+			}
+			assembly, buildErr = build()
+			if buildErr != nil {
+				break
+			}
+		}
+	}
+	return assembly, buildErr
 }
 
 func (r *residentTurn) overflow(notice contextmanager.Assembly) {

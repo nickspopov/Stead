@@ -7,9 +7,107 @@ import (
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/memory"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
+
+func (t *turn) build(st *stepState) error {
+	hostStarted := time.Now()
+	if t.e.Context == nil {
+		var readErr error
+		if st.history, readErr = t.e.Store.Messages(t.ctx, t.id); readErr != nil {
+			return readErr
+		}
+	}
+	if t.e.Skills != nil {
+		var skillErr error
+		st.skillSnapshot, skillErr = t.e.projectSkills(t.config).Discover()
+		if skillErr != nil {
+			return skillErr
+		}
+	}
+	st.system = t.runSystem
+	if t.resident != nil {
+		var note string
+		var err error
+		note, st.routingAccept, err = t.resident.routingNote(t)
+		if err != nil {
+			return err
+		}
+		if note != "" {
+			st.system += "\n\n# Slack routing backup\n" + note
+		}
+	}
+	t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "prompt", hostStarted, "ok")
+	if t.resident == nil {
+		compactStarted := time.Now()
+		compactNotice, compactErr := t.e.applyPendingCompaction(t.ctx, t.id, st.system)
+		if compactErr != nil {
+			t.failure = contextFailure(compactErr, store.FailureContextCompaction)
+			return compactErr
+		}
+		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "compaction-check", compactStarted, "ok")
+		st.system += compactNotice
+	}
+	memoryRevision := ""
+	st.baseSystem = st.system
+	if t.e.Context != nil {
+		var assembly contextmanager.Assembly
+		var buildErr error
+		if t.resident != nil {
+			assembly, buildErr = t.resident.buildContext(t, st.baseSystem)
+		} else {
+			buildStarted := time.Now()
+			assembly, buildErr = t.e.Context.Build(t.ctx, t.id, st.baseSystem)
+			t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "context-build", buildStarted, runEventStatus(buildErr))
+		}
+		if buildErr != nil {
+			t.failure = contextFailure(buildErr, store.FailureHostInternal)
+			return errors.Join(t.overflowErr, buildErr)
+		}
+		st.history = assembly.History
+		st.system = assembly.System
+		memoryRevision = assembly.Manifest.MemorySHA
+		st.notice = assembly
+		for k, v := range st.routingAccept {
+			st.notice.Accept[k] = v
+		}
+	} else if t.e.Memory != nil {
+		snapshot, snapshotErr := (memorySource{t.e}).Snapshot(t.ctx)
+		if snapshotErr != nil {
+			return snapshotErr
+		}
+		memoryRevision = snapshot.Revision
+		st.system += "\n\n" + snapshot.Text
+	}
+	st.pin = &memoryPin{view: memory.Pinned(memoryRevision)}
+	var err error
+	if st.messages, err = t.projectHistory(st.history); err != nil {
+		return err
+	}
+	goal, promptGoal, goalErr := t.e.goalPrompt(t.ctx, t.id)
+	st.seenGoal = &goalSeen{promptGoal}
+	if goalErr != nil {
+		return goalErr
+	}
+	var budget *contextmanager.Budget
+	if t.e.Context != nil && !st.notice.Manifest.Budget.Unbounded {
+		b := st.notice.Manifest.Budget
+		if t.resident != nil {
+			b.EstimatedInputTokens = b.Level()
+		}
+		budget = &b
+	}
+	noticeSent, notesErr := t.notes.add(st.history, st.messages, goal, st.notice.Warning, budget)
+	if notesErr != nil {
+		return notesErr
+	}
+	if !noticeSent {
+		st.notice.Notice = ""
+	}
+	return nil
+}
 
 func (t *turn) projectHistory(history []store.Message) ([]provider.Message, error) {
 	messages := make([]provider.Message, len(history))
