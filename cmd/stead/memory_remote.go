@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -122,7 +121,7 @@ func memoryRemoteCommand(ctx context.Context, args []string, out, diagnostic io.
 		fmt.Fprintf(out, "Configured: github.com/%s (ID %d)\n", dest.Repo, dest.ID)
 		data, err := readRemoteFile(path + ".status")
 		var report pushReport
-		if err != nil || json.Unmarshal(data, &report) != nil || report.Destination != dest || report.At.IsZero() || !validRemoteSHA(report.Revision) {
+		if err != nil || json.Unmarshal(data, &report) != nil || report.Destination != dest || report.At.IsZero() || !memory.ValidCommitID(report.Revision) {
 			fmt.Fprintln(out, "No matching backup report yet.")
 			return nil
 		}
@@ -189,7 +188,7 @@ func readDestination(dir string) (memoryDestination, error) {
 	if err != nil {
 		return d, err
 	}
-	if json.Unmarshal(raw, &d) != nil || d.Home != dir || d.ID <= 0 || !memory.ValidGitHubRepo(d.Repo) || !validRemoteSHA(d.Anchor) {
+	if json.Unmarshal(raw, &d) != nil || d.Home != dir || d.ID <= 0 || !memory.ValidGitHubRepo(d.Repo) || !memory.ValidCommitID(d.Anchor) {
 		return memoryDestination{}, errors.New("invalid or relocated memory remote configuration")
 	}
 	encoded, _ := json.Marshal(d)
@@ -285,14 +284,6 @@ func readRemoteFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return raw, nil
-}
-
-func validRemoteSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }
 
 func safePushFailure(s string) string {
