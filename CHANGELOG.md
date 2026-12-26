@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.41-alpha
+
+### Changes by default
+
+- None. The new Instructions field starts empty. If you roll back to an older release, it ignores any instructions you saved here without warning.
+
+### Added
+
+- **Agent → Instructions** on desktop and web lets you add up to 8,000 characters to an agent's system prompt. From the next run, its conversations, the Resident and all subagents read them, even subagents without memory. The Resident's own prompt follows them. The text is not added to prompts for reflection, summaries, folds or voice calls.
+- If another window saved different text, compare it with your draft before deciding which to keep. Save before quitting or reloading the page: drafts live only in the open client.
+- Local API: `GET` and `POST /v1/profiles/{profile}/instructions` (`owner.instructions`). Send `text` and the previously read `base` text; use `base: null` only to replace a damaged record.
+
 ## v0.2.40-alpha
 
 ### Changes by default
