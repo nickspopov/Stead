@@ -179,6 +179,7 @@ test("other device saves during a draft: conflict on return, focusable saved tex
   const savedPre = root.querySelector<HTMLElement>(".inst-saved")!;
   expect(savedPre.textContent).toBe("saved on another device");
   expect(savedPre.tabIndex).toBe(0);
+  expect(savedPre.getAttribute("aria-label")).toBe("Saved text");
   expect(getButton("Save")!.disabled).toBe(true);
 
   // Keep my draft updates base and instructs owner to press Save.
@@ -378,4 +379,190 @@ test("damaged record states old text cannot be shown and Replace the damaged tex
   });
   expect(saveSpy).toHaveBeenCalledWith("default", { text: "Fresh instructions.", base: null });
   expect(root.textContent).toContain("Saved.");
+});
+
+test("B1: delayed old save acknowledgement does not delete a newer rebased draft with the same text", async () => {
+  const delayedPost = deferred<unknown>();
+  let server = { text: "A" };
+  let postCount = 0;
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => {
+      postCount++;
+      if (postCount === 1) return delayedPost.promise;
+      return reply(server);
+    },
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  // Edit B from A and start Save (POST delayed).
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => { getButton("Save")!.click(); });
+
+  // Another device saves C; switch away and back to see conflict and Keep my draft (B based on C).
+  server = { text: "C" };
+  await act(() => { agentTab.value = "identity"; });
+  await flush();
+  await act(() => { agentTab.value = "instructions"; });
+  await flush();
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("C");
+  await act(() => { getButton("Keep my draft")!.click(); });
+
+  // Original delayed POST B now resolves; must NOT delete the newer draft (B based on C).
+  await act(async () => {
+    delayedPost.resolve({ generation: 1, profile_id: "default", data: { text: "B" } });
+    await flush();
+  });
+
+  // Switch away and back: draft B must still be preserved, not overwritten by C.
+  await act(() => { agentTab.value = "identity"; });
+  await flush();
+  await act(() => { agentTab.value = "instructions"; });
+  await flush();
+  expect(getTextarea().value).toBe("B");
+});
+
+test("B2: reconnect read during in-flight save does not swallow commit or 409 conflict", async () => {
+  // Part 1: commit succeeds after reconnect.
+  const post1 = deferred<unknown>();
+  let server = { text: "A" };
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => post1.promise,
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  await act(() => {
+    getTextarea().value = "B";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => { getButton("Save")!.click(); });
+
+  // Disconnect & reconnect while POST is in flight.
+  await act(() => { connection.value = "reconnecting"; });
+  await act(async () => {
+    connection.value = "connected";
+    await flush();
+  });
+
+  server = { text: "B" };
+  await act(async () => {
+    post1.resolve({ generation: 1, profile_id: "default", data: { text: "B" } });
+    await flush();
+  });
+  expect(root.textContent).toContain("Saved.");
+  expect(getButton("Save")!.disabled).toBe(true);
+
+  // Part 2: 409 conflict after reconnect during in-flight save.
+  const post2 = deferred<unknown>();
+  mockApp({
+    OwnerInstructions: () => reply(server),
+    SaveOwnerInstructions: () => post2.promise,
+  });
+  await act(() => {
+    getTextarea().value = "D";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => { getButton("Save")!.click(); });
+
+  await act(() => { connection.value = "reconnecting"; });
+  await act(async () => {
+    connection.value = "connected";
+    await flush();
+  });
+
+  server = { text: "C" };
+  await act(async () => {
+    post2.reject(JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false }));
+    await flush();
+  });
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("C");
+  expect(getTextarea().value).toBe("D");
+});
+
+test("N2: uses Go whitespace semantics (BOM non-empty, U+0085 empty) and clears draft when typing current server text in conflict", async () => {
+  let server = { text: "" };
+  mockApp({
+    OwnerInstructions: () => reply(server),
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+
+  // U+0085 (NEL) is Go whitespace -> Save stays disabled.
+  await act(() => {
+    getTextarea().value = "\u0085";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(getButton("Save")!.disabled).toBe(true);
+
+  // U+FEFF (BOM) is NOT Go whitespace -> Save becomes enabled.
+  await act(() => {
+    getTextarea().value = "\uFEFF";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(getButton("Save")!.disabled).toBe(false);
+
+  // Conflict state: typing the current server text clears the old draft base cleanly.
+  server = { text: "remote" };
+  await act(() => { connection.value = "reconnecting"; });
+  await act(async () => {
+    connection.value = "connected";
+    await flush();
+  });
+  expect(root.querySelector(".inst-saved")?.textContent).toBe("remote");
+
+  await act(() => {
+    getTextarea().value = "remote";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(root.querySelector(".inst-saved")).toBeNull();
+  // A subsequent edit starts from "remote" (no spurious conflict!).
+  await act(() => {
+    getTextarea().value = "remote updated";
+    getTextarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(root.querySelector(".inst-saved")).toBeNull();
+  expect(getButton("Save")!.disabled).toBe(false);
+});
+
+test("N3: failed background visibility refresh keeps good view and never shows raw transport error", async () => {
+  let reads = 0;
+  mockApp({
+    OwnerInstructions: () => {
+      reads++;
+      if (reads === 1) return reply({ text: "good text" });
+      return Promise.reject(JSON.stringify({ code: "unavailable", message: "The gateway is unreachable: TypeError: Load failed", retryable: true }));
+    },
+  });
+
+  agentTab.value = "instructions";
+  await act(() => {
+    render(<AgentSection store={profileStore("default")} />, root);
+  });
+  await flush();
+  expect(getTextarea().value).toBe("good text");
+
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+  });
+  expect(getTextarea().value).toBe("good text");
+  expect(root.textContent).not.toContain("TypeError: Load failed");
 });

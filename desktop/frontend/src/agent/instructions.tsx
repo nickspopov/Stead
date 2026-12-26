@@ -13,15 +13,18 @@ export const INSTRUCTIONS_LIMIT = 8000;
 
 type ServerState = { kind: "unknown" } | { kind: "damaged" } | { kind: "text"; text: string };
 interface Draft {
-  text: string;
-  base: string | null;
+  readonly text: string;
+  readonly base: string | null;
 }
 
 const drafts = new Map<string, Draft>();
 
+// Matches Go's unicode.IsSpace (used by strings.TrimSpace): includes U+0085, excludes U+FEFF.
+const GO_SPACE = /^[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]*$/;
+
 const runeCount = (s: string) => Array.from(s).length;
 const formatCount = (n: number) => n.toLocaleString("en-US");
-const normalize = (s: string) => (s.trim() === "" ? "" : s);
+const normalize = (s: string) => (GO_SPACE.test(s) ? "" : s);
 const isDamaged = (err: ApiError | undefined) => err?.details?.reason === "damaged";
 const isUnknown = (err: ApiError | undefined) =>
   !!(err && (err.retryable || err.code === "unavailable" || err.code === "unknown"));
@@ -39,7 +42,14 @@ export function InstructionsView({ store }: SectionProps) {
   const [notice, setNotice] = useState<{ text: string; err?: boolean } | null>(null);
   const alive = useRef(true);
   const seq = useRef(0);
-  const saveSeq = useRef(0);
+  const savingRef = useRef(false);
+  const deferredRefresh = useRef(false);
+  const serverRef = useRef<ServerState>({ kind: "unknown" });
+
+  const updateServer = (next: ServerState) => {
+    serverRef.current = next;
+    setServer(next);
+  };
 
   const setDraft = (next: Draft | null) => {
     setDraftState(next);
@@ -47,50 +57,64 @@ export function InstructionsView({ store }: SectionProps) {
     else drafts.set(key, next);
   };
 
-  const acceptText = (text: string, savedNow = false) => {
-    setServer({ kind: "text", text });
-    const cur = drafts.get(key);
-    if (savedNow || (cur && normalize(cur.text) === text)) {
-      setDraft(null);
+  const clearIfSameDraft = (target: Draft | null) => {
+    if (target !== null && drafts.get(key) === target) {
+      drafts.delete(key);
+      if (alive.current) setDraftState(null);
     }
-    if (savedNow) setNotice({ text: "Saved." });
   };
 
-  const refresh = async (confirmText?: string, lostSave = false) => {
+  interface RefreshOpts {
+    confirmDraft?: Draft | null;
+    lostSave?: boolean;
+    background?: boolean;
+  }
+
+  const refresh = async (opts: RefreshOpts = {}) => {
+    const { confirmDraft = null, lostSave = false, background = false } = opts;
+    if (background && savingRef.current) {
+      deferredRefresh.current = true;
+      return;
+    }
     const id = ++seq.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const view = await bridge.OwnerInstructions(store.profileId);
-      if (confirmText !== undefined && view.text === normalize(confirmText) && drafts.get(key)?.text === confirmText) {
-        drafts.delete(key);
-      }
+      const confirmed = confirmDraft !== null && view.text === normalize(confirmDraft.text);
+      if (confirmed) clearIfSameDraft(confirmDraft);
       if (!alive.current || id !== seq.current) return;
-      const confirmed = confirmText !== undefined && view.text === normalize(confirmText);
-      acceptText(view.text, confirmed);
-      const cur = drafts.get(key);
-      const hasConflict = cur !== undefined && cur.base !== view.text && normalize(cur.text) !== view.text;
-      if (!confirmed && lostSave && !hasConflict) {
+      updateServer({ kind: "text", text: view.text });
+      const cur = drafts.get(key) ?? null;
+      if (cur !== null && !confirmed && normalize(cur.text) === view.text) {
+        clearIfSameDraft(cur);
+      }
+      const remaining = drafts.get(key) ?? null;
+      const hasConflict = remaining !== null && remaining.base !== view.text && normalize(remaining.text) !== view.text;
+      if (confirmed) {
+        setNotice({ text: "Saved." });
+      } else if (lostSave && !hasConflict) {
         setNotice({ text: "Stead has not confirmed the save. Your draft is kept." });
-      } else if (!confirmed) {
+      } else if (!background) {
         setNotice(null);
       }
     } catch (err) {
       if (!alive.current || id !== seq.current || isStale(err)) return;
       const apiErr = err as ApiError | undefined;
       if (isDamaged(apiErr)) {
-        setServer({ kind: "damaged" });
+        updateServer({ kind: "damaged" });
         setNotice(null);
+      } else if (background && serverRef.current.kind === "text") {
+        // Keep the last known good view on a background refresh blip.
+        return;
       } else {
-        setServer({ kind: "unknown" });
+        updateServer({ kind: "unknown" });
         setNotice({
-          text: lostSave
-            ? "Stead has not confirmed the save. Your draft is kept."
-            : apiErr?.message || "Could not load instructions.",
+          text: lostSave ? "Stead has not confirmed the save. Your draft is kept." : "Could not load instructions.",
           err: !lostSave,
         });
       }
     } finally {
-      if (alive.current && id === seq.current) setLoading(false);
+      if (alive.current && id === seq.current && !background) setLoading(false);
     }
   };
 
@@ -100,11 +124,13 @@ export function InstructionsView({ store }: SectionProps) {
     let prev = connection.value;
     const stopConn = effect(() => {
       const next = connection.value;
-      if (next === "connected" && prev !== "connected" && alive.current) void refresh();
+      if (next === "connected" && prev !== "connected" && alive.current) {
+        void refresh({ background: true });
+      }
       prev = next;
     });
     const onVisible = () => {
-      if (!document.hidden && alive.current) void refresh();
+      if (!document.hidden && alive.current) void refresh({ background: true });
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -124,7 +150,7 @@ export function InstructionsView({ store }: SectionProps) {
 
   const onInput = (value: string) => {
     setNotice(null);
-    if (server.kind === "text" && normalize(value) === server.text && (!draft || draft.base === server.text)) {
+    if (server.kind === "text" && normalize(value) === server.text) {
       setDraft(null);
       return;
     }
@@ -134,40 +160,51 @@ export function InstructionsView({ store }: SectionProps) {
 
   const save = async () => {
     if (!canSave) return;
+    const sentDraft = drafts.get(key) ?? null;
     const sentText = shown;
     const base = server.kind === "damaged" ? null : server.text;
-    const id = ++seq.current;
-    const sid = ++saveSeq.current;
+    savingRef.current = true;
+    deferredRefresh.current = false;
+    // Invalidate any pre-write reads in flight.
+    ++seq.current;
     setSaving(true);
     setNotice({ text: "Saving…" });
+    let refreshed = false;
     try {
       const next = await bridge.SaveOwnerInstructions(store.profileId, { text: sentText, base });
-      if (drafts.get(key)?.text === sentText) drafts.delete(key);
-      if (!alive.current || id !== seq.current) return;
-      setServer({ kind: "text", text: next.text });
-      setDraft(null);
+      clearIfSameDraft(sentDraft);
+      if (!alive.current) return;
+      updateServer({ kind: "text", text: next.text });
       setNotice({ text: "Saved." });
       announce("Instructions saved");
     } catch (err) {
       if (isStale(err)) return;
       const apiErr = err as ApiError | undefined;
       if (isUnknown(apiErr)) {
-        if (alive.current && id === seq.current) {
-          setServer({ kind: "unknown" });
-          setNotice({ text: "Stead has not confirmed the save. Your draft is kept." });
-        }
-        await refresh(sentText, true);
+        if (!alive.current) return;
+        updateServer({ kind: "unknown" });
+        setNotice({ text: "Stead has not confirmed the save. Your draft is kept." });
+        refreshed = true;
+        await refresh({ confirmDraft: sentDraft, lostSave: true });
       } else if (apiErr?.code === "conflict" || isDamaged(apiErr)) {
-        if (!alive.current || id !== seq.current) return;
-        setServer({ kind: "unknown" });
+        if (!alive.current) return;
+        updateServer({ kind: "unknown" });
         setNotice(null);
-        await refresh(apiErr?.code === "conflict" ? sentText : undefined);
+        refreshed = true;
+        await refresh({ confirmDraft: apiErr?.code === "conflict" ? sentDraft : null });
       } else {
-        if (!alive.current || id !== seq.current) return;
-        setNotice({ text: apiErr?.message || "Could not save instructions.", err: true });
+        if (!alive.current) return;
+        setNotice({ text: "Could not save instructions.", err: true });
       }
     } finally {
-      if (alive.current && sid === saveSeq.current) setSaving(false);
+      savingRef.current = false;
+      if (alive.current) {
+        setSaving(false);
+        if (deferredRefresh.current) {
+          deferredRefresh.current = false;
+          if (!refreshed) void refresh({ background: true });
+        }
+      }
     }
   };
 
@@ -239,7 +276,7 @@ export function InstructionsView({ store }: SectionProps) {
             <div class="inst-conflict">
               <p class="as-note err" role="alert">This text was changed in another window. Your draft is kept.</p>
               <p class="as-note">Saved text:</p>
-              <pre class="inst-saved" tabIndex={0}>{server.text || "(empty)"}</pre>
+              <pre class="inst-saved" tabIndex={0} aria-label="Saved text">{server.text || "(empty)"}</pre>
               <div class="inst-conflict-acts">
                 <Button size="sm" variant="primary" onClick={keepMyDraft}>Keep my draft</Button>
                 <Button size="sm" onClick={loadSaved}>Load the saved text</Button>

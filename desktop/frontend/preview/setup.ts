@@ -57,10 +57,11 @@ const size: ContextSize = {
   price_note: "Above 272k input tokens, API prices are 2× for input and 1.5× for output.",
 };
 
-const sampleInstructions = `Answer in English. Keep reports short: outcome first, then what failed.
-Do not run git push, send Slack messages or delete files outside the repo without asking.
-Never claim a command worked without showing its exit code.
-When a file is big, inspect the relevant part instead of dumping it all.`;
+const sampleInstructions = `Answer in the language of the question, the result first.
+Install nothing and publish nothing without asking me.
+Use only my test accounts; never touch production data.
+In code: small changes, no new dependencies, tests for what you fix.
+In Slack write only results and questions, not progress.`;
 const instParam = params.get("instructions") ?? "filled";
 let ownerInstructionsDamaged = instParam === "damaged";
 let ownerInstructions = { text: instParam === "empty" ? "" : sampleInstructions };
