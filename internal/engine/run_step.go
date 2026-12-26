@@ -53,6 +53,7 @@ func (t *turn) build(st *stepState) error {
 		}
 	}
 	st.system = t.runSystem
+	stepSuffix := ""
 	if t.resident != nil {
 		var note string
 		var err error
@@ -61,7 +62,8 @@ func (t *turn) build(st *stepState) error {
 			return err
 		}
 		if note != "" {
-			st.system += "\n\n# Slack routing backup\n" + note
+			stepSuffix = "\n\n# Slack routing backup\n" + note
+			st.system += stepSuffix
 		}
 	}
 	t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "prompt", hostStarted, "ok")
@@ -81,7 +83,7 @@ func (t *turn) build(st *stepState) error {
 		var assembly contextmanager.Assembly
 		var buildErr error
 		if t.resident != nil {
-			assembly, buildErr = t.resident.buildContext(t, st.baseSystem)
+			assembly, buildErr = t.resident.buildContext(t, st.baseSystem, stepSuffix)
 		} else {
 			buildStarted := time.Now()
 			assembly, buildErr = t.e.Context.Build(t.ctx, t.id, st.baseSystem)

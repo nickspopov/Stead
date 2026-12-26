@@ -139,8 +139,15 @@ func TestOwnerInstructionsActualRequestsRootChildGrandchildReflectorSummarizer(t
 	if _, err := e.Respond(ctx, reflChild.ID, "reflect now"); err != nil {
 		t.Fatalf("reflector respond: %v", err)
 	}
-	if strings.Contains(byConv[reflChild.ID][0].System, ownerInstructionsHeading) || strings.Contains(byConv[reflChild.ID][0].System, rules) {
-		t.Fatalf("reflector request must NOT contain owner instructions")
+	for _, r := range byConv[reflChild.ID] {
+		if strings.Contains(r.System, ownerInstructionsHeading) || strings.Contains(r.System, rules) {
+			t.Fatalf("reflector system must NOT contain owner instructions")
+		}
+		for _, m := range r.Messages {
+			if strings.Contains(m.Text, ownerInstructionsHeading) || strings.Contains(m.Text, rules) {
+				t.Fatalf("reflector message must NOT contain owner instructions")
+			}
+		}
 	}
 
 	// Summarizer: actual request must NOT contain owner instructions.
@@ -164,6 +171,11 @@ func TestOwnerInstructionsActualRequestsRootChildGrandchildReflectorSummarizer(t
 	for _, r := range summaryReqs {
 		if strings.Contains(r.System, ownerInstructionsHeading) || strings.Contains(r.System, rules) {
 			t.Fatalf("summarizer system must NOT contain owner instructions: %q", r.System)
+		}
+		for _, m := range r.Messages {
+			if strings.Contains(m.Text, ownerInstructionsHeading) || strings.Contains(m.Text, rules) {
+				t.Fatalf("summarizer message must NOT contain owner instructions")
+			}
 		}
 	}
 
@@ -266,6 +278,11 @@ func TestOwnerInstructionsResidentLiveVsFoldAndMergeAuthors(t *testing.T) {
 		if strings.Contains(r.System, ownerInstructionsHeading) || strings.Contains(r.System, ownerRule) {
 			t.Fatalf("author request %d leaked owner instructions into fold/merge system prompt", i)
 		}
+		for _, m := range r.Messages {
+			if strings.Contains(m.Text, ownerInstructionsHeading) || strings.Contains(m.Text, ownerRule) {
+				t.Fatalf("author request %d leaked owner instructions into message body", i)
+			}
+		}
 		if !strings.Contains(r.System, residentRule) {
 			t.Fatalf("author request %d missing Resident prompt", i)
 		}
@@ -303,19 +320,23 @@ func TestOwnerInstructionsResidentLiveVsFoldAndMergeAuthors(t *testing.T) {
 
 func TestOwnerInstructionsMidRunPinInspectAndUnreadableFailure(t *testing.T) {
 	ctx := context.Background()
-	var systems []string
+	var reqs []provider.Request
 	var e *Engine
 	e, id, _ := harnessTestEngine(t, harnessTestProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
-		systems = append(systems, r.System)
-		if len(systems) == 1 {
+		reqs = append(reqs, r)
+		if len(reqs) == 1 {
 			// Damage the record mid-run: step 2 AND in-run context.inspect must keep using the pinned prompt!
 			if err := e.Store.PutState(ctx, store.OwnerInstructionsKey, json.RawMessage(`{"text":"x","bad":true}`)); err != nil {
 				t.Errorf("damage mid-run: %v", err)
 			}
-			return continualTool("inspect", `import stead; stead.call("context.inspect")`), nil
+			return continualTool("inspect", `import stead; out = stead.call("context.inspect"); print("INSPECT_GOOD", isinstance(out, dict))`), nil
 		}
 		return provider.Result{Text: "done", Usage: &provider.Usage{Input: 5, Output: 2, TotalTokens: 7}}, nil
 	}))
+	e.Memory = compactionMemory(t)
+	if err := e.ConfigureContext(); err != nil {
+		t.Fatal(err)
+	}
 	configureContinualKernel(t, e)
 	if _, err := e.SetOwnerInstructions(ctx, strPtr(""), "First rules."); err != nil {
 		t.Fatal(err)
@@ -324,11 +345,23 @@ func TestOwnerInstructionsMidRunPinInspectAndUnreadableFailure(t *testing.T) {
 	if _, err := e.Respond(ctx, id, "run 1"); err != nil {
 		t.Fatalf("run 1 (damaged mid-run should still complete with pinned prompt & inspect): %v", err)
 	}
-	if len(systems) != 2 || systems[0] != systems[1] {
-		t.Fatalf("mid-run change altered system prompt within the same run (%d requests)", len(systems))
+	if len(reqs) != 2 || reqs[0].System != reqs[1].System {
+		t.Fatalf("mid-run change altered system prompt within the same run (%d requests)", len(reqs))
 	}
-	if !strings.Contains(systems[0], "First rules.") {
+	if !strings.Contains(reqs[0].System, "First rules.") {
 		t.Fatalf("run 1 did not pin first rules")
+	}
+	var sawInspectGood bool
+	for _, m := range reqs[1].Messages {
+		if strings.Contains(m.Text, "INSPECT_GOOD True") {
+			sawInspectGood = true
+		}
+		if strings.Contains(m.Text, "Traceback") || strings.Contains(m.Text, "unavailable") {
+			t.Fatalf("in-run context.inspect failed: %s", m.Text)
+		}
+	}
+	if !sawInspectGood {
+		t.Fatalf("in-run context.inspect did not produce INSPECT_GOOD True in step 2 messages")
 	}
 
 	// Next run fails with FailureHostInstructions and makes no model call.
@@ -337,7 +370,7 @@ func TestOwnerInstructionsMidRunPinInspectAndUnreadableFailure(t *testing.T) {
 	if !errors.As(err, &rf) || rf.RunFailure() != store.FailureHostInstructions {
 		t.Fatalf("expected FailureHostInstructions, got %T %v", err, err)
 	}
-	if len(systems) != 2 {
+	if len(reqs) != 2 {
 		t.Fatalf("provider should not have been called when owner instructions are unreadable")
 	}
 
@@ -348,7 +381,111 @@ func TestOwnerInstructionsMidRunPinInspectAndUnreadableFailure(t *testing.T) {
 	if _, err := e.Respond(ctx, id, "run 3"); err != nil {
 		t.Fatalf("run 3 after repair: %v", err)
 	}
-	if len(systems) != 3 || !strings.Contains(systems[2], "Repaired rules.") {
+	if len(reqs) != 3 || !strings.Contains(reqs[2].System, "Repaired rules.") {
 		t.Fatalf("run 3 did not pick up repaired rules")
+	}
+}
+
+func TestOwnerInstructionsEmptyPreservesSlackRoutingBackupInFoldAuthor(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	var liveReqs, authorReqs []provider.Request
+	e := &Engine{
+		Store:  db,
+		Memory: compactionMemory(t),
+		Config: Config{
+			BoardHome:      t.TempDir(),
+			Provider:       "anthropic",
+			Model:          "model-a",
+			ResidentSystem: "HOUSE RESIDENT",
+		},
+		Models:        []provider.Model{{Provider: "anthropic", ID: "model-a", ContextWindow: 40000, Input: []string{"text"}}},
+		ValidateModel: func(context.Context, string, string, string) error { return nil },
+		Provider: reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+			if r.Purpose == "summary" {
+				authorReqs = append(authorReqs, r)
+				return provider.Result{Text: "I folded the segment."}, nil
+			}
+			liveReqs = append(liveReqs, r)
+			return provider.Result{Text: "answered"}, nil
+		}),
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if err := e.ConfigureContext(); err != nil {
+		t.Fatal(err)
+	}
+
+	// No owner instructions record: empty must be byte-identical to v0.2.40.
+	settings := store.DefaultResidentSettings()
+	settings.Slack = store.ResidentSlack{DM: true}
+	settings.BudgetTokens = 6000
+	settings.TailTokens = 1000
+	settings.SegmentTokens = 1000
+	settings.FoldTokens = 400
+	settings.FoldTargetTokens = 200
+	settings.MergeFanIn = 2
+
+	id := "resident-routing-fold"
+	if err := db.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+		t.Fatal(err)
+	}
+	// Stop (writes Slack routing backup) and turn back On -> step 1 gets # Slack routing backup.
+	if err := e.BeginResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.FinishResidentStop(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.StartResident(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 20; i++ {
+		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("owner topic details ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Append(ctx, id, store.Message{Role: "assistant", Text: strings.Repeat("assistant response notes ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := e.Respond(ctx, id, "step 1"); err != nil {
+		t.Fatalf("run 1: %v", err)
+	}
+	if len(liveReqs) != 1 || len(authorReqs) == 0 {
+		t.Fatalf("expected 1 live req and >=1 author req, got live=%d author=%d", len(liveReqs), len(authorReqs))
+	}
+	if !strings.Contains(liveReqs[0].System, "# Slack routing backup") {
+		t.Fatalf("live req 0 missing # Slack routing backup")
+	}
+	if !strings.Contains(authorReqs[0].System, "# Slack routing backup") {
+		t.Fatalf("author req 0 missing # Slack routing backup when owner text is empty")
+	}
+
+	// Run 2 (after routing note was acknowledged): neither live nor author retains # Slack routing backup.
+	for i := 0; i < 10; i++ {
+		if err := db.Append(ctx, id, store.Message{Role: "user", Text: strings.Repeat("second run details ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Append(ctx, id, store.Message{Role: "assistant", Text: strings.Repeat("second run reply ", 15)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeAuthor := len(authorReqs)
+	if _, err := e.Respond(ctx, id, "step 2"); err != nil {
+		t.Fatalf("run 2: %v", err)
+	}
+	if strings.Contains(liveReqs[1].System, "# Slack routing backup") {
+		t.Fatalf("run 2 live req retained # Slack routing backup")
+	}
+	for i := beforeAuthor; i < len(authorReqs); i++ {
+		if strings.Contains(authorReqs[i].System, "# Slack routing backup") {
+			t.Fatalf("run 2 author req %d retained # Slack routing backup", i)
+		}
 	}
 }

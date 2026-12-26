@@ -31,19 +31,20 @@ func (e *Engine) basePrompt(ctx context.Context, id string, config Config) (stri
 			system = strings.Replace(system, "\n\n"+config.MemoryPrompt, "", 1)
 		}
 	}
-	owner, err := e.ownerInstructionsSection(ctx)
+	owner, pinned, err := e.ownerInstructionsSection(ctx)
 	if err != nil {
 		return "", err
 	}
-	if owner != "" {
+	if owner != "" && !pinned {
 		_, reflector, err := e.reflectorRun(ctx, id)
 		if err != nil {
 			return "", err
 		}
-		if !reflector {
-			system += owner
+		if reflector {
+			owner = ""
 		}
 	}
+	system += owner
 	system += "\n\n" + runtimePrompt(config) + pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt
 	catalog, err := e.skillsPrompt(ctx, config)
 	if err != nil {

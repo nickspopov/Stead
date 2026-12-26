@@ -36,16 +36,16 @@ func (e *Engine) SetOwnerInstructions(ctx context.Context, base *string, text st
 	return e.Store.SetOwnerInstructions(ctx, base, text)
 }
 
-func (e *Engine) ownerInstructionsSection(ctx context.Context) (string, error) {
-	if pinned, ok := ctx.Value(ownerInstructionsPinKey{}).(string); ok {
-		return pinned, nil
+func (e *Engine) ownerInstructionsSection(ctx context.Context) (section string, pinned bool, err error) {
+	if s, ok := ctx.Value(ownerInstructionsPinKey{}).(string); ok {
+		return s, true, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if err = ctx.Err(); err != nil {
+		return "", false, err
 	}
 	text, err := e.OwnerInstructions(ctx)
 	if err != nil || text == "" {
-		return "", err
+		return "", false, err
 	}
-	return "\n\n" + ownerInstructionsHeading + "\n" + text, nil
+	return "\n\n" + ownerInstructionsHeading + "\n" + text, false, nil
 }

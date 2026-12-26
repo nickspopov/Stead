@@ -67,11 +67,7 @@ func (r *residentTurn) startError(err error, incomingEpoch int64) error {
 }
 
 func (r *residentTurn) prompt(t *turn) (string, error) {
-	live, err := t.e.residentPrompt(t.ctx, t.id, t.config, r.state.Settings)
-	if err != nil {
-		return "", err
-	}
-	author, err := t.e.residentAuthorPrompt(t.ctx, t.id, t.config, r.state.Settings)
+	live, author, err := t.e.residentPrompts(t.ctx, t.id, t.config, r.state.Settings)
 	if err != nil {
 		return "", err
 	}
@@ -106,15 +102,16 @@ func (r *residentTurn) routingNote(t *turn) (string, map[string]json.RawMessage,
 	return t.e.ResidentRoutingNote(t.ctx, t.id, r.state.Epoch)
 }
 
-func (r *residentTurn) buildContext(t *turn, baseSystem string) (contextmanager.Assembly, error) {
+func (r *residentTurn) buildContext(t *turn, baseSystem, stepSuffix string) (contextmanager.Assembly, error) {
+	authorBase := r.authorSystem + stepSuffix
 	build := func() (contextmanager.Assembly, error) {
 		buildStarted := time.Now()
 		var a contextmanager.Assembly
 		var err error
 		if t.overflowErr != nil {
-			a, err = t.e.Context.BuildOverflowStepWithAuthor(t.ctx, t.id, baseSystem, r.authorSystem, r.state.Settings, r.rejectedTokens)
+			a, err = t.e.Context.BuildOverflowStepWithAuthor(t.ctx, t.id, baseSystem, authorBase, r.state.Settings, r.rejectedTokens)
 		} else {
-			a, err = t.e.Context.BuildStepWithAuthor(t.ctx, t.id, baseSystem, r.authorSystem, r.state.Settings)
+			a, err = t.e.Context.BuildStepWithAuthor(t.ctx, t.id, baseSystem, authorBase, r.state.Settings)
 		}
 		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "context-build", buildStarted, runEventStatus(err))
 		return a, err

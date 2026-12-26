@@ -11,37 +11,53 @@ import (
 // residentPrompt is the Resident root's run prompt: its house text, the
 // Resident prompt from settings, runtime facts without the clock (the event
 // carries the time), project instructions, skills, and one Instructions block.
-func (e *Engine) residentBasePrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings, ownerSection string) (string, error) {
-	system := config.ResidentSystem + ownerSection
+func (e *Engine) residentPromptSuffix(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
+	var b strings.Builder
 	if settings.Prompt != "" {
-		system += "\n\n# Resident prompt\n" + settings.Prompt
+		b.WriteString("\n\n# Resident prompt\n")
+		b.WriteString(settings.Prompt)
 	}
-	system += runtimeFacts(config, "") + pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt
+	b.WriteString(runtimeFacts(config, ""))
+	b.WriteString(pinnedProjectInstructions(ctx, config.WorkingDirectory).prompt)
 	catalog, err := e.skillsPrompt(ctx, config)
 	if err != nil {
 		return "", err
 	}
-	system += catalog
+	b.WriteString(catalog)
 	scoped, err := e.scopedInstructions(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	if block := residentInstructions(config.MemoryPrompt, settings, config.SlackConfigured, scoped); block != "" {
-		system += "\n\n" + block
+		b.WriteString("\n\n")
+		b.WriteString(block)
 	}
-	return system, nil
+	return b.String(), nil
+}
+
+func (e *Engine) residentPrompts(ctx context.Context, id string, config Config, settings store.ResidentSettings) (live, author string, err error) {
+	owner, _, err := e.ownerInstructionsSection(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	suffix, err := e.residentPromptSuffix(ctx, id, config, settings)
+	if err != nil {
+		return "", "", err
+	}
+	return config.ResidentSystem + owner + suffix, config.ResidentSystem + suffix, nil
 }
 
 func (e *Engine) residentPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
-	owner, err := e.ownerInstructionsSection(ctx)
-	if err != nil {
-		return "", err
-	}
-	return e.residentBasePrompt(ctx, id, config, settings, owner)
+	live, _, err := e.residentPrompts(ctx, id, config, settings)
+	return live, err
 }
 
 func (e *Engine) residentAuthorPrompt(ctx context.Context, id string, config Config, settings store.ResidentSettings) (string, error) {
-	return e.residentBasePrompt(ctx, id, config, settings, "")
+	suffix, err := e.residentPromptSuffix(ctx, id, config, settings)
+	if err != nil {
+		return "", err
+	}
+	return config.ResidentSystem + suffix, nil
 }
 
 // residentInstructions renders the Resident's Instructions block from its

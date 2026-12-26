@@ -174,7 +174,7 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}()
 	// The base prompt and owner instructions are pinned for the run so its
 	// requests and in-run context.inspect share one cacheable prefix.
-	ownerSection, err := e.ownerInstructionsSection(t.ctx)
+	ownerSection, _, err := e.ownerInstructionsSection(t.ctx)
 	if err != nil {
 		return "", started, err
 	}
