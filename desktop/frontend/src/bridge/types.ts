@@ -439,6 +439,7 @@ export interface OwnerInstructionsView {
 export interface OwnerInstructionsRequest {
   text: string;
   revision: number;
+  replace_damaged?: boolean;
 }
 
 /** GET/POST …/resident/settings; mode "absent" with defaults before creation. */

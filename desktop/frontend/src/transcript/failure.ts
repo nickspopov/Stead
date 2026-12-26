@@ -38,7 +38,7 @@ export function failureText(label: string | undefined, model = "", signInHere = 
     case "tool/kernel-start":
       return "The Python process of this conversation did not start.";
     case "host/instructions":
-      return "The owner's instructions could not be read. Check Agent → Instructions before trying again.";
+      return "The agent's Instructions record is damaged and could not be read. Open the Agent window, section Instructions, and replace it.";
   }
   return "";
 }

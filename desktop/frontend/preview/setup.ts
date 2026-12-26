@@ -57,12 +57,12 @@ const size: ContextSize = {
   price_note: "Above 272k input tokens, API prices are 2× for input and 1.5× for output.",
 };
 
-const sampleInstructions = `Write in plain English, concise, outcome first.
-Never claim a command succeeded without running it and showing the exit code.
-Ask before anything that leaves the machine: git push, Slack messages, emails, deleting files I did not ask to remove.
-
-When reviewing code, separate observed facts, inferences, and recommendations.`;
+const sampleInstructions = `Always answer in plain English.
+Never push, publish, delete files outside the working tree, or send messages to other people without asking me first.
+When a command fails, show the exact command and exit code.
+When you are unsure between two approaches, state the trade-off in two lines and ask.`;
 const instParam = params.get("instructions") ?? "filled";
+let ownerInstructionsDamaged = instParam === "damaged";
 let ownerInstructions = {
   text: instParam === "empty" ? "" : sampleInstructions,
   revision: instParam === "empty" ? 0 : 1,
@@ -182,11 +182,27 @@ install(daemon, {
     ],
     warnings: [],
   }),
-  OwnerInstructions: () => ({ ...ownerInstructions }),
-  SaveOwnerInstructions: (_p: string, req: { text: string; revision: number }) => {
+  OwnerInstructions: () => {
+    if (ownerInstructionsDamaged) {
+      return Promise.reject(JSON.stringify({ code: "internal", message: "owner instructions are unreadable", retryable: false, details: { reason: "damaged" } }));
+    }
+    return { ...ownerInstructions };
+  },
+  SaveOwnerInstructions: (_p: string, req: { text: string; revision: number; replace_damaged?: boolean }) => {
+    if (req.replace_damaged) {
+      if (!ownerInstructionsDamaged) {
+        return Promise.reject(JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false }));
+      }
+      ownerInstructionsDamaged = false;
+      ownerInstructions = { text: req.text, revision: 1, max_chars: 8000 };
+      return { ...ownerInstructions };
+    }
+    if (ownerInstructionsDamaged) {
+      return Promise.reject(JSON.stringify({ code: "internal", message: "owner instructions are unreadable", retryable: false, details: { reason: "damaged" } }));
+    }
     if (instParam === "refused" || req.revision !== ownerInstructions.revision) {
       ownerInstructions = {
-        text: "Updated from another device: always include exact file paths.",
+        text: "Always answer in plain English.\nCheck exit codes before claiming a command succeeded.",
         revision: ownerInstructions.revision + 1,
         max_chars: 8000,
       };
