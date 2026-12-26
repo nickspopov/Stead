@@ -7,6 +7,7 @@ import (
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/skills"
 	"github.com/nickspopov/stead/internal/store"
@@ -71,6 +72,53 @@ type stepState struct {
 	finalNote     string
 	stepLimit     bool
 	assistant     store.Message
+}
+
+func (t *turn) admit(text string, images, files json.RawMessage) (store.Message, int64, error) {
+	incomingEpoch := input.ResidentEpoch(t.ctx)
+	if admissionErr := t.e.RequireSessionAdmission(t.ctx, t.id); admissionErr != nil {
+		if incomingEpoch != 0 && errors.Is(admissionErr, ErrResidentOff) {
+			return store.Message{}, 0, input.ErrResidentFenced
+		}
+		return store.Message{}, 0, admissionErr
+	}
+	var err error
+	if t.resident, err = admitResident(t, incomingEpoch); err != nil {
+		return store.Message{}, 0, err
+	}
+	if err = t.e.reconcileTools(t.ctx, t.id); err != nil {
+		return store.Message{}, 0, err
+	}
+	source, err := t.e.inputSource(t.ctx, t.inputKey)
+	if err != nil {
+		return store.Message{}, 0, err
+	}
+	hostAt, _ := t.ctx.Value(hostTextKey{}).(int)
+	if images == nil && files == nil {
+		var appended int
+		if text, images, files, appended, err = t.e.inputAttachments(t.ctx, t.id, t.inputKey, input.Neutralize(text)); err != nil {
+			return store.Message{}, 0, err
+		}
+		hostAt = max(hostAt, appended)
+	}
+	if source.Kind == "owner" {
+		// Owner text is stored unchanged below, so the offset holds.
+		source.HostTextAt = hostAt
+	}
+	if t.facts, err = t.e.routeFacts(t.ctx, t.id); err != nil {
+		return store.Message{}, 0, err
+	}
+	t.facts.resident = t.resident != nil
+	if t.route, err = t.e.runRoute(t.ctx, t.id, t.inputKey, t.facts); err != nil {
+		return store.Message{}, 0, err
+	}
+	if text, err = t.e.withEventNote(t.ctx, text, t.route, source); err != nil {
+		return store.Message{}, 0, err
+	}
+	if t.resident != nil {
+		t.resident.reconcileIdle(t)
+	}
+	return store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}, incomingEpoch, nil
 }
 
 func (t *turn) start(message store.Message, incomingEpoch int64) (phaseOutcome, error) {

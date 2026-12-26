@@ -20,6 +20,37 @@ type residentTurn struct {
 	candidate      *residentWarm
 }
 
+func admitResident(t *turn, incomingEpoch int64) (*residentTurn, error) {
+	state, residentErr := t.e.Store.Resident(t.ctx, t.id)
+	if residentErr == nil {
+		if incomingEpoch != 0 && (state.Mode != store.ResidentOn || incomingEpoch != state.Epoch) {
+			return nil, input.ErrResidentFenced
+		}
+		if state.Mode != store.ResidentOn {
+			return nil, ErrResidentOff
+		}
+		if t.e.Context == nil {
+			return nil, errors.New("the Resident needs Stead's context manager")
+		}
+		return &residentTurn{state: state}, nil
+	}
+	if !errors.Is(residentErr, store.ErrNotFound) {
+		return nil, residentErr
+	}
+	if incomingEpoch != 0 {
+		return nil, input.ErrResidentFenced
+	}
+	return nil, nil
+}
+
+func (r *residentTurn) reconcileIdle(t *turn) {
+	if t.e.Memory != nil {
+		// What changed while idle stands before the input. The first step
+		// reconciles again, so it retries and reports a failure here.
+		_ = t.e.reconcileMemory(t.ctx, t.id, "", nil)
+	}
+}
+
 func (r *residentTurn) startRun(t *turn, m store.Message) (string, int64, error) {
 	return t.e.Store.StartResidentRunMessage(t.ctx, t.id, m, t.inputKey, r.state.Epoch, r.state.Settings.AutoReply)
 }

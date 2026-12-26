@@ -281,67 +281,11 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 		e.mu.Unlock()
 	}()
-	incomingEpoch := input.ResidentEpoch(ctx)
-	if admissionErr := e.RequireSessionAdmission(ctx, id); admissionErr != nil {
-		if incomingEpoch != 0 && errors.Is(admissionErr, ErrResidentOff) {
-			return "", started, input.ErrResidentFenced
-		}
-		return "", started, admissionErr
-	}
-	// resident is the admitted Resident state, nil for every other conversation.
-	var resident *store.ResidentState
-	if state, residentErr := e.Store.Resident(ctx, id); residentErr == nil {
-		if incomingEpoch != 0 && (state.Mode != store.ResidentOn || incomingEpoch != state.Epoch) {
-			return "", started, input.ErrResidentFenced
-		}
-		if state.Mode != store.ResidentOn {
-			return "", started, ErrResidentOff
-		}
-		if e.Context == nil {
-			return "", started, errors.New("the Resident needs Stead's context manager")
-		}
-		t.resident = &residentTurn{state: state}
-		resident = &t.resident.state
-	} else if !errors.Is(residentErr, store.ErrNotFound) {
-		return "", started, residentErr
-	} else if incomingEpoch != 0 {
-		return "", started, input.ErrResidentFenced
-	}
-	if err = e.reconcileTools(ctx, id); err != nil {
+	var message store.Message
+	var incomingEpoch int64
+	if message, incomingEpoch, err = t.admit(text, images, files); err != nil {
 		return "", started, err
 	}
-	source, err := e.inputSource(ctx, inputKey)
-	if err != nil {
-		return "", started, err
-	}
-	hostAt, _ := ctx.Value(hostTextKey{}).(int)
-	if images == nil && files == nil {
-		var appended int
-		if text, images, files, appended, err = e.inputAttachments(ctx, id, inputKey, input.Neutralize(text)); err != nil {
-			return "", started, err
-		}
-		hostAt = max(hostAt, appended)
-	}
-	if source.Kind == "owner" {
-		// Owner text is stored unchanged below, so the offset holds.
-		source.HostTextAt = hostAt
-	}
-	if t.facts, err = e.routeFacts(ctx, id); err != nil {
-		return "", started, err
-	}
-	t.facts.resident = resident != nil
-	if t.route, err = e.runRoute(ctx, id, inputKey, t.facts); err != nil {
-		return "", started, err
-	}
-	if text, err = e.withEventNote(ctx, text, t.route, source); err != nil {
-		return "", started, err
-	}
-	if resident != nil && e.Memory != nil {
-		// What changed while idle stands before the input. The first step
-		// reconciles again, so it retries and reports a failure here.
-		_ = e.reconcileMemory(ctx, id, "", nil)
-	}
-	message := store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}
 	var out phaseOutcome
 	if out, err = t.start(message, incomingEpoch); err != nil {
 		return "", started, err
@@ -387,8 +331,8 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		}
 	}()
 	// The base prompt is pinned for the run so its requests share one cacheable prefix.
-	if resident != nil {
-		t.runSystem, err = e.residentPrompt(t.ctx, id, config, resident.Settings)
+	if t.resident != nil {
+		t.runSystem, err = e.residentPrompt(t.ctx, id, config, t.resident.state.Settings)
 	} else {
 		t.runSystem, err = e.basePrompt(t.ctx, id, config)
 	}
