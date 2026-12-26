@@ -36,9 +36,10 @@ type Snapshot struct {
 	Text     string
 }
 type Memory struct {
-	root  string
-	git   string
-	cache snapshotCache
+	root        string
+	git         string
+	cache       snapshotCache
+	pushSignals chan struct{}
 }
 
 // snapshotCache holds one immutable revision's tree, the root blobs read
@@ -110,7 +111,7 @@ func Open(root string) (*Memory, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Memory{root: absolute, git: git}, nil
+	return &Memory{root: absolute, git: git, pushSignals: make(chan struct{}, 1)}, nil
 }
 
 func confinedDirectory(path string, create bool) error {
@@ -803,6 +804,7 @@ func (m *Memory) commit(ctx context.Context, parent string, files map[string]str
 	m.cache.Lock()
 	m.cache.revision, m.cache.entries = "", nil
 	m.cache.Unlock()
+	m.signalPush()
 	// The committed SHA is authoritative. Sync only the files we own; no checkout
 	// filters, hooks, or arbitrary worktree files are executed or overwritten.
 	for _, path := range names {
