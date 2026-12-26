@@ -140,7 +140,7 @@ func confinedDirectory(path string, create bool) error {
 func (m *Memory) command(ctx context.Context, input []byte, extraEnv []string, args ...string) (string, error) {
 	fixed := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Stead", "-c", "user.email=stead@localhost", "-C", m.root, "--git-dir=" + filepath.Join(m.root, ".git"), "--work-tree=" + m.root}
 	cmd := exec.CommandContext(ctx, m.git, append(fixed, args...)...)
-	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1"}, extraEnv...)
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}, extraEnv...)
 	cmd.Stdin = bytes.NewReader(input)
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out

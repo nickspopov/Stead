@@ -22,7 +22,7 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 ## Private memory backup (optional)
 
-By default, memory commits stay local. To back up one agent, create a **dedicated, empty private repository on github.com** without a README. Use a separate repository for each agent. Both the CLI and the background service need `gh` on PATH and a stored GitHub CLI login with push access. Do not put credentials in the repository name.
+By default, memory commits stay local. To back up one agent, create a **dedicated, empty private repository on github.com** without a README. Use a separate repository for each agent. Both the CLI and the background service need `gh` on PATH and a stored GitHub CLI login with push access. On macOS, Stead also looks in `/opt/homebrew/bin` and `/usr/local/bin` after PATH. Stead checks repository access and visibility, not whether the repository is empty or shared with others. Do not put credentials in the repository name.
 
 **Review the entire history first.** Enabling this sends all commits reachable from memory's `main`, including old versions, deleted files, author information and commit messages. Anyone with access to the repository can read them. It is not a backup of chats, credentials, the whole home or uncommitted files. The daemon checks the repository's name, numeric ID, private visibility and write access before each push. The check and the transfer are separate: do not change visibility or transfer the repository. Making it public later exposes previous backups too.
 
@@ -35,7 +35,7 @@ stead memory remote status --home "$home"
 stead memory remote off --home "$home"
 ```
 
-Use an explicit absolute home path. The daemon checks for configuration changes every 30 seconds. Local writes never wait for the network. The daemon checks for missed commits at startup and retries failures with increasing delays up to five minutes. It only pushes fast-forward updates to `main`; it never pulls, merges or forces an update. If histories diverge, inspect them manually. Status reports the last attempt, not a live check of GitHub. Turning backup off prevents new attempts; an attempt already underway can finish, and remote data is not deleted. A copy of the home at a different path cannot start uploading with the copied configuration.
+Use an explicit absolute home path. The daemon checks for configuration changes every 30 seconds. Local writes never wait for the network. The daemon checks for missed commits at startup and retries failures with increasing delays up to five minutes. It only pushes fast-forward updates to `main`; it never pulls, merges or forces an update. If histories diverge, inspect them manually. Status reports the last attempt, not a live check of GitHub. Turning backup off prevents new attempts; an attempt already underway can finish, and remote data is not deleted. A copy at a different path cannot start uploading with the copied configuration. A restore at the **same path**, even on another computer, can resume backups. Remove `memory-remote.json` from a restored home before starting it if that is not intended.
 
 ## Owner instructions
 

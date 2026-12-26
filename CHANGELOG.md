@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.42-alpha
+
+### Changes by default
+
+- No automatic uploads. Local memory Git commands now disable transport protocols, so a partial clone cannot fetch missing objects implicitly.
+
+### Added
+
+- Optional one-way memory backup to a private GitHub repository. `stead memory remote status`, `set` and `off` take an explicit `--home`. Setup requires confirmation of the full local main history, including deleted content. The daemon checks repository identity and privacy before each push, retries after outages and never force-pushes. See [configuration](docs/configuration.md#private-memory-backup-optional) for prerequisites and privacy limits.
+
 ## v0.2.41-alpha
 
 ### Changes by default

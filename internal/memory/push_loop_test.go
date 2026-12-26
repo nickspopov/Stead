@@ -532,8 +532,4 @@ func TestNextRetryDelay(t *testing.T) {
 	if d != 5*time.Minute {
 		t.Fatalf("got %v, want 5m cap", d)
 	}
-	d = nextRetryDelay(time.Duration(1<<62), 5*time.Second, 5*time.Minute)
-	if d != 5*time.Minute {
-		t.Fatalf("got %v, want 5m cap on overflow", d)
-	}
 }

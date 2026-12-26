@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -38,7 +39,7 @@ var (
 	ErrGitHubRepoArchived     = errors.New("GitHub repository is archived")
 	ErrGitHubRepoDisabled     = errors.New("GitHub repository is disabled")
 	ErrGitHubNoPushPermission = errors.New("GitHub account lacks push permission for repository")
-	ErrGitHubPushRejected     = errors.New("GitHub push rejected; remote main has diverged")
+	ErrGitHubPushRejected     = errors.New("GitHub push rejected; remote main is ahead or has diverged")
 	ErrGitHubPushFailed       = errors.New("GitHub push failed")
 	ErrGitHubTimedOut         = errors.New("GitHub operation timed out")
 )
@@ -321,15 +322,25 @@ func defaultGitHubLookup(ctx context.Context, repo string) ([]byte, error) {
 }
 
 func lookupGHPath() (string, error) {
-	path, err := exec.LookPath("gh")
-	if err != nil {
-		return "", ErrGitHubCLINotFound
+	// launchd does not normally include Homebrew on PATH. Resolve the executable
+	// here, not from a path in a copied backup configuration.
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil || strings.ContainsAny(abs, "\n\r\x00") {
-		return "", ErrGitHubCLINotFound
+	return findGH(dirs)
+}
+
+func findGH(dirs []string) (string, error) {
+	for _, dir := range dirs {
+		if !filepath.IsAbs(dir) || strings.ContainsAny(dir, "\n\r\x00") {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, "gh")); err == nil {
+			return path, nil
+		}
 	}
-	return abs, nil
+	return "", ErrGitHubCLINotFound
 }
 
 func ghAPI(ctx context.Context, ghPath, repo string) ([]byte, error) {

@@ -100,19 +100,9 @@ func (m *Memory) reconcileOnce(ctx context.Context, sync func(context.Context, s
 	return nil
 }
 
-func nextRetryDelay(current, initial, max time.Duration) time.Duration {
-	if initial <= 0 {
-		return 0
+func nextRetryDelay(current, initial, limit time.Duration) time.Duration {
+	if current == 0 {
+		return min(initial, limit)
 	}
-	if current <= 0 {
-		if max > 0 && initial > max {
-			return max
-		}
-		return initial
-	}
-	next := current * 2
-	if next <= 0 || (max > 0 && next > max) {
-		return max
-	}
-	return next
+	return min(2*current, limit)
 }

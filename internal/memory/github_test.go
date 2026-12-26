@@ -722,3 +722,19 @@ func runTestGitAllowFail(dir string, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+func TestGitHubCLIPathForBackgroundService(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "gh")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if found, err := findGH(append(filepath.SplitList(os.Getenv("PATH")), dir)); err != nil || found != exe {
+		t.Fatalf("service lookup: %q, %v", found, err)
+	}
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	if _, err := PrivateGitHubID(t.Context(), "example/test"); err == nil || !strings.Contains(err.Error(), "GIT_ALLOW_PROTOCOL") {
+		t.Fatal("expected offline mode to block lookup")
+	}
+}

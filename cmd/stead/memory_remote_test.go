@@ -124,3 +124,48 @@ func TestMemoryRemoteLifecycle(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestMemoryRemoteOffDuringSetup(t *testing.T) {
+	dir := t.TempDir()
+	mem, err := memory.Open(filepath.Join(dir, "memory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err = mem.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := mem.Revision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- memoryRemoteCommand(ctx, []string{"set", "--home", dir, "--repo", "example/backup", "--confirm-history", rev}, io.Discard, io.Discard, func(context.Context, string) (int64, error) { close(entered); <-release; return 12, nil })
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("setup did not verify: %v", err)
+	}
+	off := make(chan error, 1)
+	go func() { off <- memoryRemoteCommand(ctx, []string{"off", "--home", dir}, io.Discard, io.Discard, nil) }()
+	select {
+	case err := <-off:
+		close(release)
+		<-done
+		t.Fatalf("off returned while setup could still enable backup: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err = <-off; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(filepath.Join(dir, remoteFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup left enabled: %v", err)
+	}
+}
