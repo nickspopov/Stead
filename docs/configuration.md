@@ -20,6 +20,10 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
+## Owner instructions
+
+Each agent home has an optional **Instructions** text (up to 8,000 characters, edited in **Agent → Instructions** on desktop or the web gateway). When non-empty, Stead inserts it as `# Instructions from the owner` directly after the house prompt on every run: root conversations, subagents at any depth (including memory `"none"` and roles), and the Resident (before `# Resident prompt`). Background house tasks — the reflector, compaction summaries, Resident folds, and voice calls — do not read it. Changes apply from the next run. The agent has no command to read or edit this text; what it learns itself stays in Memory.
+
 ## Context size
 
 Some models have a standard and a larger maximum context, for example 272k and 872k. Choose in the model picker under **Context** or with `stead model context MODEL standard|maximum`. The choice is for all conversations of the agent with this model, from their next run; `config.json` keeps it in `contextMax`. The provider publishes the maximum, and Stead asks for it with your ChatGPT sign-in; other providers have one size per model. When you go back to a smaller size, a conversation that no longer fits is compacted at its next run. A Resident still keeps to its own context budget; when its recent verbatim window does not fit the smaller size, it keeps at most half of the model's limit verbatim. A size of your own goes into `contextWindows` in `config.json` (`{"provider/model": tokens}`, read at start); it wins over the choice and Stead does not check it.

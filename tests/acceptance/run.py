@@ -604,7 +604,8 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
             return state
 
         # An empty profile: no Resident, only reads, and defaults to start from.
-        self.assertTrue({"resident.manage", "resident.inspection"} <= set(self.host_request(socket_path, "GET", "/v1/info")[1]["capabilities"]))
+        self.assertTrue({"resident.manage", "resident.inspection", "owner.instructions"} <= set(self.host_request(socket_path, "GET", "/v1/info")[1]["capabilities"]))
+        self.assertEqual(ok("GET", "/instructions"), {"text": "", "revision": 0, "max_chars": 8000})
         self.assertEqual(refused("GET", "/resident", None, 404, "not_found")["details"]["reason"], "no_resident")
         self.assertEqual(refused("GET", "/resident/inspection", None, 404, "not_found")["details"]["reason"], "no_resident")
         absent = ok("GET", "/resident/settings")
@@ -615,6 +616,12 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         ordinary = ok("POST", "/commands", {"request_id": "ordinary", "type": "conversation.create", "payload": {"name": "Ordinary"}})["conversation_id"]
         settle("ordinary-1", ordinary, {"mode": "echo"})
         ordinary_history = messages(ordinary)
+
+        # Owner instructions: save, refuse stale revision, and keep in state.sqlite for rollback checks.
+        saved_inst = ok("POST", "/instructions", {"text": "OWNER-RULES-MARKER", "revision": 0})
+        self.assertEqual(saved_inst, {"text": "OWNER-RULES-MARKER", "revision": 1, "max_chars": 8000})
+        refused("POST", "/instructions", {"text": "STALE-OVERWRITE", "revision": 0}, 409, "conflict")
+        self.assertEqual(ok("GET", "/instructions"), saved_inst)
 
         # Explicit create: exactly one Resident, On at epoch 1, and no model call.
         before_create = len(completions())
@@ -646,7 +653,9 @@ stead.board.write(html='<p>Preview</p>', source='count')"""
         self.assertEqual(chat["local_reply"]["message_id"], finals[0]["message_id"])
         answer = json.loads(dict((m[0], m[2]) for m in messages(resident_id))[finals[0]["message_id"]])
         self.assertEqual(answer["userCount"], 1)
+        self.assertIn("# Instructions from the owner\nOWNER-RULES-MARKER", answer["system"])
         self.assertIn("RESIDENT-VOICE-MARKER", answer["system"])
+        self.assertLess(answer["system"].index("OWNER-RULES-MARKER"), answer["system"].index("RESIDENT-VOICE-MARKER"))
         self.assertEqual([(c["provider"], c["model"], c["conversation"]) for c in completions()[before_create:]], [("anthropic", "resident-fixture", resident_id)])
         inspection = ok("GET", "/resident/inspection")
         maintenance = inspection["maintenance"]
