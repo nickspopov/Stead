@@ -67,7 +67,9 @@ result = stead.call("memory.read", path="root.md")
 result = await stead.acall("memory.read", path="root.md")
 ```
 
-These examples do not register a capability. The Go host chooses method names, validates arguments and supplies the implementation. Both forms are serialized blocking RPC on the active execution thread; `acall` is await-compatible, not parallel RPC. Calls from other threads, outside an active execution, or from tasks/callbacks carrying an earlier cell's context fail locally. A ContextVar pins the originating cell across asyncio scheduling, so an old task cannot borrow the next cell's host permissions. This avoids protocol readers that outlive a cell.
+The Go host chooses method names, validates arguments and supplies the implementation. Use `asyncio.gather` with `stead.acall` for independent calls: Go dispatches them concurrently and replies can arrive out of order. Await dependent changes in sequence. `stead.call` blocks the event loop until its reply arrives but continues to process protocol I/O for outstanding calls.
+
+Calls are accepted only on the active execution thread during cell evaluation. A `ContextVar` identifies the originating cell, so an old task cannot borrow a new cell's permissions. Canceling a Python waiter does not cancel an issued host call. The worker drains outstanding replies before ending the cell; Go rejects an early terminal reply.
 
 Interleaved frames during Execute:
 
@@ -76,7 +78,11 @@ Interleaved frames during Execute:
 {"kind":"callResult","id":1,"callId":1,"result":{"text":"..."}}
 ```
 
-Host failure replaces `result` with `error`, surfaced to Python as RuntimeError. Arguments and result JSON are each limited to 262,144 bytes; method names to 128 bytes. A missing handler or invalid/oversized host result fails explicitly without destroying Python state. Handler errors are bounded at 65,536 bytes. Handler implementations must honor the supplied cancellation context and must not recursively Execute/Save/Restore this same Kernel. Go cannot forcibly stop a handler that ignores context, though worker cancellation still kills/reaps CPython and returns without waiting for that handler.
+Within one `Execute`, `callId` must be positive and strictly increasing. Replies echo both `id` and `callId`.
+
+- Python rejects invalid method names (empty or over 128 UTF-8 bytes), oversized arguments and more than 128 outstanding calls with `ValueError`. Arguments and result JSON each have a 256 KiB limit, or 3 MiB for `board.*`.
+- Host failure replaces `result` with `error` (up to 64 KiB), surfaced as `RuntimeError`. Missing handlers and invalid or oversized results fail the call without destroying Python state.
+- Handlers must support concurrent calls, honor cancellation and never recursively Execute/Save/Restore the same Kernel. Canceling `Execute` cancels in-flight handler contexts and closes the Kernel. Go cannot forcibly stop a handler that ignores cancellation.
 
 ## Environment boundary
 
