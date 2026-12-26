@@ -342,67 +342,38 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 		_ = e.reconcileMemory(ctx, id, "", nil)
 	}
 	message := store.Message{Role: "user", Text: text, Images: images, Files: files, Source: source}
-	var run string
-	var inputID int64
-	err = e.storeInput(ctx, id, inputKey, message, func(m store.Message) (err error) {
-		if resident != nil {
-			run, inputID, err = e.Store.StartResidentRunMessage(ctx, id, m, inputKey, resident.Epoch, resident.Settings.AutoReply)
-		} else {
-			run, inputID, err = e.Store.StartRunMessage(ctx, id, m, inputKey)
-		}
-		return err
-	})
-	if errors.Is(err, errResumeObsolete) {
-		return "", started, nil // nothing to answer: no run, no row
-	}
-	if resident != nil {
-		if errors.Is(err, store.ErrResidentNotOn) {
-			if incomingEpoch != 0 {
-				return "", started, input.ErrResidentFenced
-			}
-			return "", started, ErrResidentOff
-		}
-	}
-	if err != nil {
+	var out phaseOutcome
+	if out, err = t.start(message, incomingEpoch); err != nil {
 		return "", started, err
 	}
-	e.observeMessages(id, run, []store.Message{{ID: inputID, Role: "user"}})
-	e.observeRun(ctx, EventRunStarted, id, run, "running", "")
-	onWait := func(delayed bool) {
-		if delayed {
-			e.modelWaits.Store(run, true)
-		} else {
-			e.modelWaits.Delete(run)
-		}
-		e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
+	if out == phaseDone {
+		return "", started, nil
 	}
-	ctx = provider.WithModelWait(ctx, onWait)
-	t.ctx, t.run = ctx, run
 	defer func() {
 		if !t.finished {
-			if settleErr := e.settleGoalUsage(context.WithoutCancel(ctx), id); settleErr != nil {
+			if settleErr := e.settleGoalUsage(context.WithoutCancel(t.ctx), id); settleErr != nil {
 				err = errors.Join(err, settleErr)
 			}
 			status := "failed"
-			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, ErrResidentOff) {
+			if errors.Is(err, context.Canceled) || errors.Is(t.ctx.Err(), context.Canceled) || errors.Is(err, ErrResidentOff) {
 				status = "cancelled"
 			}
 			var finishErr error
 			if status == "failed" {
-				f := newRunFailure(ctx, t.failure, err)
+				f := newRunFailure(t.ctx, t.failure, err)
 				err = f
-				finishErr = e.Store.FailRun(context.WithoutCancel(ctx), run, f.label)
+				finishErr = e.Store.FailRun(context.WithoutCancel(t.ctx), t.run, f.label)
 			} else {
-				finishErr = e.Store.FinishRun(context.WithoutCancel(ctx), run, status, nil)
+				finishErr = e.Store.FinishRun(context.WithoutCancel(t.ctx), t.run, status, nil)
 			}
 			if finishErr != nil {
 				err = errors.Join(err, finishErr)
 			} else {
 				notice := ""
 				if status == "failed" && !t.facts.child && e.Observer != nil {
-					notice = e.failureNotice(context.WithoutCancel(ctx), run)
+					notice = e.failureNotice(context.WithoutCancel(t.ctx), t.run)
 				}
-				e.observeRun(ctx, EventRunFinished, id, run, status, notice)
+				e.observeRun(t.ctx, EventRunFinished, id, t.run, status, notice)
 			}
 		}
 	}()
@@ -412,14 +383,14 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 	}
 	defer func() {
 		if !t.toolStarted.IsZero() {
-			e.recordRunEvent(ctx, run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
+			e.recordRunEvent(t.ctx, t.run, id, "tool", t.toolDetail, t.toolStarted, runEventStatus(err))
 		}
 	}()
 	// The base prompt is pinned for the run so its requests share one cacheable prefix.
 	if resident != nil {
-		t.runSystem, err = e.residentPrompt(ctx, id, config, resident.Settings)
+		t.runSystem, err = e.residentPrompt(t.ctx, id, config, resident.Settings)
 	} else {
-		t.runSystem, err = e.basePrompt(ctx, id, config)
+		t.runSystem, err = e.basePrompt(t.ctx, id, config)
 	}
 	if err != nil {
 		return "", started, err
@@ -463,25 +434,25 @@ func (e *Engine) respondAdmitted(ctx context.Context, id, text string, images, f
 			return "", started, err
 		}
 	}
-	if err = ctx.Err(); err != nil {
+	if err = t.ctx.Err(); err != nil {
 		return "", started, err
 	}
-	note := e.suspendGoalAtStepLimit(context.WithoutCancel(ctx), id, t.steps)
-	if err = e.recordHostStop(ctx, run, id, note); err != nil {
+	note := e.suspendGoalAtStepLimit(context.WithoutCancel(t.ctx), id, t.steps)
+	if err = e.recordHostStop(t.ctx, t.run, id, note); err != nil {
 		return "", started, err
 	}
 	final := store.Message{Role: "assistant", Text: withHostNote(t.lastText, note), Source: assistantSource}
 	runNotice := replyNotice(t.route, final.Text)
-	if final.ID, err = e.Store.CompleteRun(ctx, run, final, runNotice == NoticeReply, nil); err != nil {
+	if final.ID, err = e.Store.CompleteRun(t.ctx, t.run, final, runNotice == NoticeReply, nil); err != nil {
 		return "", started, err
 	}
 	t.finished = true
-	e.observeMessages(id, run, []store.Message{final})
-	e.observeRun(ctx, EventRunFinished, id, run, "completed", runNotice)
+	e.observeMessages(id, t.run, []store.Message{final})
+	e.observeRun(t.ctx, EventRunFinished, id, t.run, "completed", runNotice)
 	if t.resident != nil {
 		t.resident.completedAtLimit()
 	}
-	e.maybeReflect(context.WithoutCancel(ctx), id)
+	e.maybeReflect(context.WithoutCancel(t.ctx), id)
 	return final.Text, started, nil
 }
 func (e *Engine) Close() error {

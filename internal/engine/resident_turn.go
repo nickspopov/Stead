@@ -6,6 +6,7 @@ import (
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
+	"github.com/nickspopov/stead/internal/input"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -17,6 +18,20 @@ type residentTurn struct {
 	rejectedTokens int
 	prepared       bool
 	candidate      *residentWarm
+}
+
+func (r *residentTurn) startRun(t *turn, m store.Message) (string, int64, error) {
+	return t.e.Store.StartResidentRunMessage(t.ctx, t.id, m, t.inputKey, r.state.Epoch, r.state.Settings.AutoReply)
+}
+
+func (r *residentTurn) startError(err error, incomingEpoch int64) error {
+	if errors.Is(err, store.ErrResidentNotOn) {
+		if incomingEpoch != 0 {
+			return input.ErrResidentFenced
+		}
+		return ErrResidentOff
+	}
+	return err
 }
 
 func (r *residentTurn) requireEpoch(t *turn) error {

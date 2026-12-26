@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
@@ -70,4 +71,40 @@ type stepState struct {
 	finalNote     string
 	stepLimit     bool
 	assistant     store.Message
+}
+
+func (t *turn) start(message store.Message, incomingEpoch int64) (phaseOutcome, error) {
+	var run string
+	var inputID int64
+	err := t.e.storeInput(t.ctx, t.id, t.inputKey, message, func(m store.Message) (err error) {
+		if t.resident != nil {
+			run, inputID, err = t.resident.startRun(t, m)
+		} else {
+			run, inputID, err = t.e.Store.StartRunMessage(t.ctx, t.id, m, t.inputKey)
+		}
+		return err
+	})
+	if errors.Is(err, errResumeObsolete) {
+		return phaseDone, nil // nothing to answer: no run, no row
+	}
+	if t.resident != nil {
+		err = t.resident.startError(err, incomingEpoch)
+	}
+	if err != nil {
+		return phaseContinue, err
+	}
+	t.run = run
+	t.e.observeMessages(t.id, t.run, []store.Message{{ID: inputID, Role: "user"}})
+	t.e.observeRun(t.ctx, EventRunStarted, t.id, t.run, "running", "")
+	e, id := t.e, t.id
+	onWait := func(delayed bool) {
+		if delayed {
+			e.modelWaits.Store(run, true)
+		} else {
+			e.modelWaits.Delete(run)
+		}
+		e.observe(Event{Kind: EventSnapshotInvalidate, ConversationID: id, Sections: []string{"conversations"}})
+	}
+	t.ctx = provider.WithModelWait(t.ctx, onWait)
+	return phaseContinue, nil
 }
