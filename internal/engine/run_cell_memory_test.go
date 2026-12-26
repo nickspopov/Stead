@@ -11,6 +11,7 @@ import (
 	"time"
 	"weak"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/provider"
 	"github.com/nickspopov/stead/internal/store"
 )
@@ -80,5 +81,37 @@ func TestRunningCellDoesNotHoldTheRequest(t *testing.T) {
 	}
 	if !collected {
 		t.Fatal("the request is held while its cell runs")
+	}
+}
+
+func TestOverflowCompactionDoesNotHoldTheRejectedRequest(t *testing.T) {
+	var rejected weak.Pointer[provider.Message]
+	calls := 0
+	e, id := reviewEngine(t, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		calls++
+		if calls == 1 {
+			rejected = weak.Make(&r.Messages[0])
+			return provider.Result{}, errOverflow
+		}
+		return provider.Result{Text: "answer"}, nil
+	}))
+	summaries, held := 0, false
+	manager, err := contextmanager.New(diagnosticMemory{}, e.Store, func(context.Context, string) (string, error) {
+		summaries++
+		held = held || !waitCollected(rejected)
+		return "summary", nil
+	}, contextmanager.Config{TailTokens: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Context = manager
+	if err := e.Store.Append(t.Context(), id, store.Message{Role: "user", Text: "older"}); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := e.Respond(t.Context(), id, "go on"); err != nil || answer != "answer" || summaries == 0 {
+		t.Fatalf("answer %q, %d summaries, %v", answer, summaries, err)
+	}
+	if held {
+		t.Fatal("the rejected request is held while the summary is made")
 	}
 }

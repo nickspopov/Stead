@@ -220,8 +220,11 @@ func (t *turn) ask(st *stepState) (phaseOutcome, error) {
 			// The retry's BuildOverflowStep folds; nothing is accepted until a step is.
 			return phaseRetry, nil
 		}
+		// The rejected request must not stay in memory while the summary is made.
+		baseSystem := st.baseSystem
+		*st = stepState{}
 		compactStarted := time.Now()
-		_, compactErr := t.e.Context.CompactOverflow(t.ctx, t.id, st.baseSystem)
+		_, compactErr := t.e.Context.CompactOverflow(t.ctx, t.id, baseSystem)
 		t.e.recordRunEvent(t.ctx, t.run, t.id, "host", "overflow-compaction", compactStarted, runEventStatus(compactErr))
 		if compactErr != nil {
 			t.failure = contextFailure(compactErr, store.FailureContextCompaction)
@@ -376,6 +379,8 @@ func (t *turn) answer(st *stepState) (string, phaseOutcome, error) {
 	if t.resident != nil {
 		t.resident.completed(t, st)
 	}
+	text := st.assistant.Text
+	*st = stepState{} // reflection can wait for another conversation's
 	t.e.maybeReflect(context.WithoutCancel(t.ctx), t.id)
-	return st.assistant.Text, phaseDone, nil
+	return text, phaseDone, nil
 }
