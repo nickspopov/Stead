@@ -37,6 +37,8 @@ export function failureText(label: string | undefined, model = "", signInHere = 
       return "Timed out waiting for the first model output. Stead did not retry the timed-out request.";
     case "tool/kernel-start":
       return "The Python process of this conversation did not start.";
+    case "host/instructions":
+      return "The owner's instructions could not be read. Check Agent → Instructions before trying again.";
   }
   return "";
 }

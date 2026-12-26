@@ -12,6 +12,7 @@ import * as bridge from "../bridge/wails";
 import { commands, enabled } from "../commands/dispatcher";
 import { homeOf } from "../conversation/pane";
 import { AgentLifecycle } from "./lifecycle";
+import { InstructionsView } from "./instructions";
 import { MCPView } from "./mcp";
 import { KernelCheckpoint } from "../inspector/kernel";
 import { explainer } from "../inspector/context";
@@ -33,6 +34,7 @@ import { Freshness, useResource } from "./resource";
 
 export const agentSections = [
   { id: "identity", label: "Identity & defaults", icon: "bot" },
+  { id: "instructions", label: "Instructions", icon: "fileText" },
   { id: "skills", label: "Skills", icon: "layers" },
   { id: "mcp", label: "MCP", icon: "branch" },
   { id: "models", label: "Models", icon: "brain" },
@@ -297,16 +299,18 @@ function AppearanceView() {
 
 /** AgentSection is the body of the Agent sheet (slots.sections.agent). */
 export function AgentSection({ store }: SectionProps) {
-  const tab = agentTab.value;
+  const showInstructions = has("owner.instructions");
+  const visible = showInstructions ? agentSections : agentSections.filter((t) => t.id !== "instructions");
+  const tab: AgentTab = agentTab.value === "instructions" && !showInstructions ? "identity" : agentTab.value;
   return (
     <div class="asheet">
       {phone.value ? (
         <select class="field-input asheet-section" aria-label="Agent section" value={tab} onChange={(e) => (agentTab.value = e.currentTarget.value as AgentTab)}>
-          {agentSections.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          {visible.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
         </select>
       ) : (
         <nav class="asheet-nav" aria-label="Agent sections">
-          {agentSections.map((t) => (
+          {visible.map((t) => (
             <button type="button" key={t.id} class={`row${tab === t.id ? " selected" : ""}`} aria-current={tab === t.id || undefined} onClick={() => (agentTab.value = t.id)}>
               <span class="lead">
                 <Icon name={t.icon} size={14} />
@@ -316,8 +320,9 @@ export function AgentSection({ store }: SectionProps) {
           ))}
         </nav>
       )}
-      <div class="asheet-body" aria-label={agentSections.find((t) => t.id === tab)!.label}>
+      <div class="asheet-body" aria-label={visible.find((t) => t.id === tab)!.label}>
         {tab === "identity" && <IdentityView store={store} />}
+        {tab === "instructions" && showInstructions && <InstructionsView key={`${store.generation}:${store.profileId}`} store={store} />}
         {tab === "skills" && (has("skills") ? <SkillsView store={store} /> : <Absent what="skills" />)}
         {tab === "mcp" && (has("mcp.switch") ? <MCPView store={store} /> : <Absent what="MCP connections" />)}
         {tab === "models" && <ModelsView store={store} />}

@@ -30,7 +30,7 @@ const capabilities = [
   "conversation.create", "input.submit", "input.reply_to", "conversation.stop", "model.set", "conversations", "conversations.archive", "snapshot", "history", "commands.receipt", "work", "jobs",
   "shells", "shell.tail", "kernel", "timings", "memory", "model", "models", "events.snapshot_resync", "profiles", "context.compact", "content", "runtime",
   "skills", "mcp", "mcp.switch", "context", "usage", "history.after", "attachments.read", "agent.cancel", "queue.cancel", "queue.items", "profile.work", "profile.shells",
-  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "board.pin",
+  "attachments", "job.pause", "job.resume", "job.cancel", "conversation.rename", "conversation.background", "conversation.pin", "reminders", "goal", "jobs.occurrences", "search", "memory.search", "artifacts", "host.resources", "board", "board.pin", "owner.instructions",
   ...(scenario.capabilities ?? []),
 ];
 
@@ -55,6 +55,18 @@ const models: CatalogModel[] = [
 const size: ContextSize = {
   provider: "openai-codex", model: "gpt-6-astra", current: 272_000, standard: 272_000, maximum: 872_000, price_above: 272_000,
   price_note: "Above 272k input tokens, API prices are 2× for input and 1.5× for output.",
+};
+
+const sampleInstructions = `Write in plain English, concise, outcome first.
+Never claim a command succeeded without running it and showing the exit code.
+Ask before anything that leaves the machine: git push, Slack messages, emails, deleting files I did not ask to remove.
+
+When reviewing code, separate observed facts, inferences, and recommendations.`;
+const instParam = params.get("instructions") ?? "filled";
+let ownerInstructions = {
+  text: instParam === "empty" ? "" : sampleInstructions,
+  revision: instParam === "empty" ? 0 : 1,
+  max_chars: 8000,
 };
 
 const conv = (id: string) => daemon.conversations.get(id)!;
@@ -170,6 +182,22 @@ install(daemon, {
     ],
     warnings: [],
   }),
+  OwnerInstructions: () => ({ ...ownerInstructions }),
+  SaveOwnerInstructions: (_p: string, req: { text: string; revision: number }) => {
+    if (instParam === "refused" || req.revision !== ownerInstructions.revision) {
+      ownerInstructions = {
+        text: "Updated from another device: always include exact file paths.",
+        revision: ownerInstructions.revision + 1,
+        max_chars: 8000,
+      };
+      return Promise.reject(JSON.stringify({ code: "conflict", message: "owner instructions changed elsewhere", retryable: false }));
+    }
+    if (Array.from(req.text).length > ownerInstructions.max_chars) {
+      return Promise.reject(JSON.stringify({ code: "invalid_request", message: "owner instructions must be at most 8000 characters", retryable: false }));
+    }
+    ownerInstructions = { text: req.text, revision: ownerInstructions.revision + 1, max_chars: 8000 };
+    return { ...ownerInstructions };
+  },
   ...mcpBindings,
   Timings: (_p, id: string) => ({
     conversation_id: id,

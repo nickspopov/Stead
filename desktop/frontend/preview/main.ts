@@ -107,6 +107,7 @@ async function openPanel(spec: string) {
 const surfaces: Record<string, () => void> = {
   palette: () => openPalette("all"),
   agent: () => openAgent("identity"),
+  instructions: () => openAgent("instructions"),
   mcp: () => openAgent("mcp"),
   switcher: () => document.querySelector<HTMLButtonElement>("button.tile")!.click(),
   "new-agent": () => (newAgentOpen.value = true),

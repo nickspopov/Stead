@@ -210,6 +210,12 @@ export const NativeConnectors = (p: string) => scoped<{ tools: api.NativeTool[] 
 export const SetNativeTool = (p: string, requestID: string, conversationID: string, tool: string, on: boolean) =>
   scoped<api.Receipt>("SetNativeTool", p, requestID, conversationID, tool, on);
 
+/** OwnerInstructions reads the profile's owner instructions and current revision. */
+export const OwnerInstructions = (p: string) => scoped<api.OwnerInstructionsView>("OwnerInstructions", p);
+/** SaveOwnerInstructions writes owner instructions against the expected revision. */
+export const SaveOwnerInstructions = (p: string, payload: api.OwnerInstructionsRequest) =>
+  scoped<api.OwnerInstructionsView>("SaveOwnerInstructions", p, payload);
+
 /** Resident reads the profile's Resident; null when it has none. */
 export const Resident = (p: string) => scoped<api.Resident | null>("Resident", p);
 /** ResidentCreate runs resident.create; retry a lost reply with the same requestID. */

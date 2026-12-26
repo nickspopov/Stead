@@ -1,0 +1,92 @@
+/* Owner instructions section inside the Agent sheet. */
+
+.inst-sub {
+  margin-top: calc(var(--s1) * -1);
+  margin-bottom: var(--s3);
+}
+
+.inst-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-radius: var(--r-md);
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.inst-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.inst-label {
+  font: var(--t-ui);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.inst-count {
+  font: var(--t-meta);
+  color: var(--text-3);
+}
+
+.inst-count.over {
+  color: var(--err);
+}
+
+.inst-text {
+  width: 100%;
+  min-height: 14rem;
+  font: var(--t-body);
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+}
+
+.inst-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-top: var(--s1);
+}
+
+.inst-hint {
+  margin: 0;
+  flex: 1 1 0;
+}
+
+.inst-alert {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-sm);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  background: var(--bg);
+}
+
+.inst-alert p {
+  margin: 0;
+}
+
+.inst-alert-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+:root[data-phone] .inst-foot {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+:root[data-phone] .inst-foot .btn {
+  align-self: flex-end;
+}
+
+:root[data-phone] .inst-text {
+  min-height: 12.5rem;
+}
