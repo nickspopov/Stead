@@ -89,6 +89,9 @@ func TestForegroundFailureNamesOnlySafeStage(t *testing.T) {
 			t.Fatalf("label %q rendered: %s", label, got)
 		}
 	}
+	if got := executionFailure(runFailure{store.FailureHostInstructions, errors.New("UPSTREAM")}); !strings.Contains(got, "Agent window, section Instructions") || strings.Contains(got, "UPSTREAM") {
+		t.Fatalf("host/instructions failure text: %q", got)
+	}
 	wrapped := runFailure{store.FailureContextSummary, fmt.Errorf("private: %w", &contextmanager.CompactionError{Kind: "empty", Attempts: 2})}
 	if got := executionFailure(wrapped); !strings.Contains(got, "the summary was empty") || strings.Contains(got, "private") {
 		t.Fatalf("compaction response changed: %s", got)

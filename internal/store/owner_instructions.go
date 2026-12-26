@@ -130,3 +130,43 @@ func (s *Store) SetOwnerInstructions(ctx context.Context, expectedRevision int64
 	}
 	return next, nil
 }
+
+// ReplaceDamagedOwnerInstructions overwrites an unreadable owner/instructions
+// record in the same transaction. It refuses with ErrOwnerInstructionsConflict
+// when the record is absent or readable, so it can never bypass a conflict.
+func (s *Store) ReplaceDamagedOwnerInstructions(ctx context.Context, text string) (OwnerInstructions, error) {
+	if err := ValidateOwnerInstructions(text); err != nil {
+		return OwnerInstructions{}, err
+	}
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return OwnerInstructions{}, fmt.Errorf("owner instructions: %w", err)
+	}
+	defer tx.Rollback()
+
+	var value string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key = ?", OwnerInstructionsKey).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OwnerInstructions{}, fmt.Errorf("%w (record is not damaged)", ErrOwnerInstructionsConflict)
+	}
+	if err != nil {
+		return OwnerInstructions{}, fmt.Errorf("owner instructions: %w", err)
+	}
+	if _, decErr := decodeOwnerInstructions([]byte(value)); decErr == nil {
+		return OwnerInstructions{}, fmt.Errorf("%w (record is not damaged)", ErrOwnerInstructionsConflict)
+	}
+	next := OwnerInstructions{Text: text, Revision: 1}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return OwnerInstructions{}, fmt.Errorf("owner instructions: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO state(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, OwnerInstructionsKey, string(encoded)); err != nil {
+		return OwnerInstructions{}, fmt.Errorf("owner instructions: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return OwnerInstructions{}, fmt.Errorf("owner instructions: %w", err)
+	}
+	return next, nil
+}

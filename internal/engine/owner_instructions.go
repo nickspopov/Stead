@@ -25,6 +25,14 @@ func (e *Engine) SetOwnerInstructions(ctx context.Context, expectedRevision int6
 	return e.Store.SetOwnerInstructions(ctx, expectedRevision, text)
 }
 
+// ReplaceDamagedOwnerInstructions replaces a damaged owner/instructions record.
+func (e *Engine) ReplaceDamagedOwnerInstructions(ctx context.Context, text string) (store.OwnerInstructions, error) {
+	if e.Store == nil {
+		return store.OwnerInstructions{}, ErrUnavailable
+	}
+	return e.Store.ReplaceDamagedOwnerInstructions(ctx, text)
+}
+
 func (e *Engine) ownerInstructionsSection(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err

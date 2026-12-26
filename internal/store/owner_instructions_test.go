@@ -103,3 +103,42 @@ func TestOwnerInstructionsUnreadable(t *testing.T) {
 		}
 	}
 }
+
+func TestReplaceDamagedOwnerInstructions(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTestStore(t)
+
+	// Refused on absent record.
+	if _, err := s.ReplaceDamagedOwnerInstructions(ctx, "fresh"); !errors.Is(err, ErrOwnerInstructionsConflict) {
+		t.Fatalf("absent: expected ErrOwnerInstructionsConflict, got %v", err)
+	}
+
+	// Refused on healthy record (cannot bypass a conflict).
+	saved, err := s.SetOwnerInstructions(ctx, 0, "healthy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceDamagedOwnerInstructions(ctx, "overwrite"); !errors.Is(err, ErrOwnerInstructionsConflict) {
+		t.Fatalf("healthy: expected ErrOwnerInstructionsConflict, got %v", err)
+	}
+	got, err := s.OwnerInstructions(ctx)
+	if err != nil || got != saved {
+		t.Fatalf("healthy record was modified: got %+v, err %v", got, err)
+	}
+
+	// Succeeds on damaged record and restores revision 1.
+	if err := s.PutState(ctx, OwnerInstructionsKey, json.RawMessage(`{"text":"bad","revision":3,"extra":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	replaced, err := s.ReplaceDamagedOwnerInstructions(ctx, "recovered text")
+	if err != nil {
+		t.Fatalf("replace damaged: %v", err)
+	}
+	if replaced.Text != "recovered text" || replaced.Revision != 1 {
+		t.Fatalf("unexpected replaced: %+v", replaced)
+	}
+	got, err = s.OwnerInstructions(ctx)
+	if err != nil || got != replaced {
+		t.Fatalf("read after replace: got %+v, err %v", got, err)
+	}
+}

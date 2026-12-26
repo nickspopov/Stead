@@ -466,6 +466,9 @@ func executionFailure(err error) string {
 		}
 		if errors.As(err, &failure) {
 			if label := failure.RunFailure(); store.KnownFailure(label) {
+				if label == store.FailureHostInstructions {
+					return "Execution failed (host/instructions): the agent's Instructions record is damaged. Open the Agent window, section Instructions, and replace it."
+				}
 				return fmt.Sprintf("Execution failed (%s). Check local diagnostics; no automatic replay was attempted.", label)
 			}
 		}

@@ -118,7 +118,32 @@ func TestOwnerInstructionsAPIAndGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = d.client.OwnerInstructions(ctx)
-	if !errors.As(err, &apiErr) || apiErr.Code != "internal" {
-		t.Fatalf("expected internal error on unreadable record, got %v", err)
+	if !errors.As(err, &apiErr) || apiErr.Code != "internal" || apiErr.Details["reason"] != localapi.ReasonDamaged {
+		t.Fatalf("expected damaged internal error on unreadable record, got %v", err)
+	}
+
+	// replace_damaged succeeds on a damaged record.
+	replaced, err := d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
+		Text:           "Recovered instructions.",
+		ReplaceDamaged: true,
+	})
+	if err != nil {
+		t.Fatalf("replace_damaged on damaged record: %v", err)
+	}
+	if replaced.Text != "Recovered instructions." || replaced.Revision != 1 {
+		t.Fatalf("unexpected replaced view: %+v", replaced)
+	}
+
+	// replace_damaged is refused with 409 conflict on a healthy record.
+	_, err = d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
+		Text:           "Bypass attempt",
+		ReplaceDamaged: true,
+	})
+	if !errors.As(err, &apiErr) || apiErr.Code != localapi.CodeConflict {
+		t.Fatalf("expected conflict for replace_damaged on healthy record, got %v", err)
+	}
+	after, err := d.client.OwnerInstructions(ctx)
+	if err != nil || after != replaced {
+		t.Fatalf("healthy record modified by replace_damaged: got %+v, err %v", after, err)
 	}
 }
