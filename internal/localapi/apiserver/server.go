@@ -144,6 +144,8 @@ func newMux(config Config, network bool) (*http.ServeMux, error) {
 		"GET /commands/{request}":                      s.receipt,
 		"GET /resident":                                s.resident,
 		"POST /resident/mode":                          s.residentMode,
+		"GET /instructions":                            s.ownerInstructions,
+		"POST /instructions":                           s.saveOwnerInstructions,
 		"GET /resident/settings":                       s.residentSettings,
 		"POST /resident/settings":                      s.updateResidentSettings,
 		"POST /resident/heartbeat":                     s.residentHeartbeat,
