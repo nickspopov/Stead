@@ -558,7 +558,7 @@ func scenarioLoopNextSteersAfterGoalDone(t *testing.T) string {
 		switch call {
 		case 1:
 			return provider.Result{
-				ToolCalls: []provider.ToolCall{reviewCell("tc-goal-done", `stead.call("goals.complete", achieved=True)`)},
+				ToolCalls: []provider.ToolCall{reviewCell("tc-goal-done", `stead.call("goals.complete", achieved=True)["status"]`)},
 			}, nil
 		case 2:
 			return provider.Result{Text: "Goal achieved."}, nil
