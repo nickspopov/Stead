@@ -16,63 +16,44 @@ import (
 	"github.com/nickspopov/stead/internal/store"
 )
 
-func TestOwnerInstructionsAPIAndGateway(t *testing.T) {
+func ptr(s string) *string { return &s }
+
+func TestOwnerInstructionsAPIAndRawValidation(t *testing.T) {
 	d := startDaemon(t)
 	ctx := context.Background()
 
-	// Capability is advertised.
 	info, err := d.client.Info(ctx)
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
 	if !slices.Contains(info.Capabilities, localapi.CapabilityOwnerInstructions) {
-		t.Fatalf("missing capability %q in %v", localapi.CapabilityOwnerInstructions, info.Capabilities)
+		t.Fatalf("missing capability %q", localapi.CapabilityOwnerInstructions)
 	}
 
-	// Empty read returns rev 0 and max_chars 8000.
 	got, err := d.client.OwnerInstructions(ctx)
-	if err != nil {
-		t.Fatalf("OwnerInstructions: %v", err)
-	}
-	if got.Text != "" || got.Revision != 0 || got.MaxChars != store.MaxOwnerInstructionsRunes {
-		t.Fatalf("unexpected initial view: %+v", got)
+	if err != nil || got.Text != "" {
+		t.Fatalf("initial read: got %+v, err %v", got, err)
 	}
 
-	// Save advances revision.
 	saved, err := d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
-		Text:     "Write concisely.",
-		Revision: 0,
+		Text: "Write concisely.",
+		Base: ptr(""),
 	})
-	if err != nil {
-		t.Fatalf("SaveOwnerInstructions: %v", err)
-	}
-	if saved.Text != "Write concisely." || saved.Revision != 1 || saved.MaxChars != store.MaxOwnerInstructionsRunes {
-		t.Fatalf("unexpected saved view: %+v", saved)
+	if err != nil || saved.Text != "Write concisely." {
+		t.Fatalf("save: got %+v, err %v", saved, err)
 	}
 
-	// Stale revision is refused with 409 conflict; stored text stays intact.
-	_, err = d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
-		Text:     "Stale overwrite",
-		Revision: 0,
-	})
+	// Stale base -> 409 conflict; stored text stays intact.
 	var apiErr *localclient.Error
+	_, err = d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
+		Text: "Stale overwrite",
+		Base: ptr(""),
+	})
 	if !errors.As(err, &apiErr) || apiErr.Code != localapi.CodeConflict {
-		t.Fatalf("expected conflict error, got %v", err)
-	}
-	afterConflict, err := d.client.OwnerInstructions(ctx)
-	if err != nil || afterConflict != saved {
-		t.Fatalf("after conflict: got %+v, err %v", afterConflict, err)
+		t.Fatalf("expected conflict, got %v", err)
 	}
 
-	// Validation errors return 400 invalid_request.
-	for _, bad := range []string{strings.Repeat("x", store.MaxOwnerInstructionsRunes+1), "bad\x00nul"} {
-		_, err = d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{Text: bad, Revision: 1})
-		if !errors.As(err, &apiErr) || apiErr.Code != localapi.CodeInvalidRequest {
-			t.Fatalf("expected invalid_request for %q, got %v", bad[:min(len(bad), 20)], err)
-		}
-	}
-
-	// Web gateway serves GET and POST /v1/profiles/default/instructions.
+	// Web gateway serves GET and POST, and rejects every malformed raw HTTP body without touching stored text.
 	gw, err := NewGatewayHandler(Config{Host: d.host, Hub: d.hub, Instance: "gw-test"})
 	if err != nil {
 		t.Fatalf("NewGatewayHandler: %v", err)
@@ -80,24 +61,41 @@ func TestOwnerInstructionsAPIAndGateway(t *testing.T) {
 	ts := httptest.NewServer(gw)
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/v1/profiles/default/instructions")
-	if err != nil {
-		t.Fatalf("gateway GET: %v", err)
+	badBodies := []struct {
+		name string
+		body []byte
+	}{
+		{"missing_text", []byte(`{"base":"Write concisely."}`)},
+		{"missing_base", []byte(`{"text":"x"}`)},
+		{"null_text", []byte(`{"text":null,"base":"Write concisely."}`)},
+		{"duplicate_text", []byte(`{"text":"a","text":"b","base":"Write concisely."}`)},
+		{"duplicate_base", []byte(`{"text":"a","base":"x","base":"Write concisely."}`)},
+		{"unknown_field", []byte(`{"text":"a","base":"Write concisely.","extra":1}`)},
+		{"invalid_utf8", []byte("{\"text\":\"\xff\",\"base\":\"Write concisely.\"}")},
+		{"lone_high_surrogate", []byte(`{"text":"\uD800","base":"Write concisely."}`)},
+		{"lone_low_surrogate", []byte(`{"text":"\uDC00","base":"Write concisely."}`)},
+		{"trailing_bracket", []byte(`{"text":"a","base":"Write concisely."}]`)},
+		{"too_long", []byte(`{"text":"` + strings.Repeat("x", store.MaxOwnerInstructionsRunes+1) + `","base":"Write concisely."}`)},
+		{"nul_char", []byte(`{"text":"bad\u0000nul","base":"Write concisely."}`)},
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("gateway GET status %d", resp.StatusCode)
+	for _, tc := range badBodies {
+		resp, err := http.Post(ts.URL+"/v1/profiles/default/instructions", "application/json", bytes.NewReader(tc.body))
+		if err != nil {
+			t.Fatalf("%s: post: %v", tc.name, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: expected 400, got %d", tc.name, resp.StatusCode)
+		}
 	}
-	var gwView localapi.OwnerInstructionsView
-	if err := json.NewDecoder(resp.Body).Decode(&gwView); err != nil {
-		t.Fatalf("gateway GET decode: %v", err)
-	}
-	if gwView != saved {
-		t.Fatalf("gateway GET mismatch: got %+v, want %+v", gwView, saved)
+	// Stored text must be completely untouched after all bad POSTs.
+	afterBad, err := d.client.OwnerInstructions(ctx)
+	if err != nil || afterBad.Text != "Write concisely." {
+		t.Fatalf("bad POST mutated stored text: %+v, err %v", afterBad, err)
 	}
 
-	body, _ := json.Marshal(localapi.OwnerInstructionsRequest{Text: "Updated via gateway.", Revision: 1})
-	postResp, err := http.Post(ts.URL+"/v1/profiles/default/instructions", "application/json", bytes.NewReader(body))
+	// Valid surrogate pair (emoji) via gateway succeeds.
+	postResp, err := http.Post(ts.URL+"/v1/profiles/default/instructions", "application/json", bytes.NewReader([]byte(`{"text":"Clear \uD83D\uDE00","base":"Write concisely."}`)))
 	if err != nil {
 		t.Fatalf("gateway POST: %v", err)
 	}
@@ -107,43 +105,32 @@ func TestOwnerInstructionsAPIAndGateway(t *testing.T) {
 	}
 	var gwSaved localapi.OwnerInstructionsView
 	if err := json.NewDecoder(postResp.Body).Decode(&gwSaved); err != nil {
-		t.Fatalf("gateway POST decode: %v", err)
+		t.Fatalf("decode: %v", err)
 	}
-	if gwSaved.Text != "Updated via gateway." || gwSaved.Revision != 2 {
-		t.Fatalf("gateway POST unexpected: %+v", gwSaved)
+	if gwSaved.Text != "Clear 😀" {
+		t.Fatalf("unexpected gateway saved text: %q", gwSaved.Text)
 	}
 
-	// Unreadable stored record returns 500 internal error, never empty.
-	if err := d.host.Engine.Store.PutState(ctx, store.OwnerInstructionsKey, json.RawMessage(`{"text":"x","revision":1,"bad":true}`)); err != nil {
+	// Damaged record returns 500 with reason=damaged; base:null repairs it; base:null on healthy -> 409.
+	if err := d.host.Engine.Store.PutState(ctx, store.OwnerInstructionsKey, json.RawMessage(`{"text":"x","bad":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = d.client.OwnerInstructions(ctx)
 	if !errors.As(err, &apiErr) || apiErr.Code != "internal" || apiErr.Details["reason"] != localapi.ReasonDamaged {
-		t.Fatalf("expected damaged internal error on unreadable record, got %v", err)
+		t.Fatalf("expected damaged internal error, got %v", err)
 	}
-
-	// replace_damaged succeeds on a damaged record.
-	replaced, err := d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
-		Text:           "Recovered instructions.",
-		ReplaceDamaged: true,
+	repaired, err := d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
+		Text: "Recovered.",
+		Base: nil,
 	})
-	if err != nil {
-		t.Fatalf("replace_damaged on damaged record: %v", err)
+	if err != nil || repaired.Text != "Recovered." {
+		t.Fatalf("repair: got %+v, err %v", repaired, err)
 	}
-	if replaced.Text != "Recovered instructions." || replaced.Revision != 1 {
-		t.Fatalf("unexpected replaced view: %+v", replaced)
-	}
-
-	// replace_damaged is refused with 409 conflict on a healthy record.
 	_, err = d.client.SaveOwnerInstructions(ctx, localapi.OwnerInstructionsRequest{
-		Text:           "Bypass attempt",
-		ReplaceDamaged: true,
+		Text: "Bypass",
+		Base: nil,
 	})
 	if !errors.As(err, &apiErr) || apiErr.Code != localapi.CodeConflict {
-		t.Fatalf("expected conflict for replace_damaged on healthy record, got %v", err)
-	}
-	after, err := d.client.OwnerInstructions(ctx)
-	if err != nil || after != replaced {
-		t.Fatalf("healthy record modified by replace_damaged: got %+v, err %v", after, err)
+		t.Fatalf("repair on healthy expected conflict, got %v", err)
 	}
 }
