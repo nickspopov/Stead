@@ -5,7 +5,6 @@ import type { ComponentProps } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { Sheet } from "../ui/Sheet";
 
-/** closeLocalSheet closes the open LocalSheet; null when there is none. */
 export const closeLocalSheet = signal<(() => void) | null>(null);
 
 export function LocalSheet(props: ComponentProps<typeof Sheet>) {

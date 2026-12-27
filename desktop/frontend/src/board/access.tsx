@@ -135,7 +135,7 @@ export function BoardAccessControl({ profileId, scope, board, onChange }: { prof
           </Button>
         </div>
       )}
-      {open && <AccessSheet board={board} shown={open.shown} asked={open.asked} answer={answer(open.shown)} onClose={() => setOpen(null)} />}
+      {open && <AccessSheet board={board} shown={open.shown} asked={open.asked} answer={answer(open.shown)} onClose={() => setOpen((now) => (now === open ? null : now))} />}
     </>
   );
 }

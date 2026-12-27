@@ -82,7 +82,7 @@ Within one `Execute`, `callId` must be positive and strictly increasing. Replies
 
 - Python rejects invalid method names (empty or over 128 UTF-8 bytes), oversized arguments and more than 128 outstanding calls with `ValueError`. Arguments and result JSON each have a 256 KiB limit, or 3 MiB for `board.*`.
 - Host failure replaces `result` with `error` (up to 64 KiB), surfaced as `RuntimeError`. Missing handlers and invalid or oversized results fail the call without destroying Python state.
-- Handlers must support concurrent calls, honor cancellation and never recursively Execute/Save/Restore the same Kernel. Canceling `Execute` cancels in-flight handler contexts and closes the Kernel. Go cannot forcibly stop a handler that ignores cancellation.
+- Handlers must support concurrent calls, honor cancellation and never recursively Execute/Save/Restore the same Kernel. Canceling an in-progress `Execute` cancels in-flight handler contexts and closes the Kernel. Go cannot forcibly stop a handler that ignores cancellation.
 
 ## Environment boundary
 

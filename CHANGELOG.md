@@ -6,6 +6,10 @@
 
 - On a phone, Back dismisses a job or heartbeat cancellation dialog, or a board's folder access dialog, without leaving the screen behind it. Back does not confirm an action or undo one already sent.
 
+### Fixed
+
+- A delayed reply to a board folder access request no longer dismisses a newer dialog.
+
 ### Documentation
 
 - Clarified concurrent host calls, cancellation and payload limits in `python/PROTOCOL.md`. The protocol itself is unchanged.

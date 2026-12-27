@@ -184,6 +184,27 @@ test("Back while an answer is pending closes the dialog and leaves the answer al
   expect(app.AnswerBoardAccess.mock.calls.map((c) => c.slice(1))).toEqual([["global", "q1", "allow"]]);
 });
 
+test("a refusal that is answered late leaves the dialog opened since alone", async () => {
+  const grant = { ...folder, id: "g1" };
+  let files: object = { request: folder, grant };
+  app.Board.mockImplementation((_p, scope) => Promise.resolve({ generation: 1, profile_id: "default", data: { scope, title: "Plans", html: "<p>x</p>", revision: 1, files } }));
+  await openBoard();
+  let answered = () => {};
+  app.AnswerBoardAccess.mockImplementationOnce(() => new Promise((ok) => (answered = () => ok({ generation: 1, profile_id: "default", data: {} }))));
+  await press("Review");
+  await press("Don't allow", dialog());
+  await browserBack();
+  await press("notes");
+  const opened = [title(), screen()];
+  expect(title()).toBe("This board can use a folder");
+  files = { request: { ...folder, refused: true }, grant };
+  answered();
+  await until(() => !button("Review"));
+  await settle();
+  expect([title(), screen()]).toEqual(opened);
+  expect(app.AnswerBoardAccess.mock.calls.map((c) => c.slice(1))).toEqual([["global", "q1", "refuse"]]);
+});
+
 const closings: Record<string, () => Promise<unknown>> = {
   "its own Keep": () => press("Keep", dialog()),
   "the job going away": async () => {
