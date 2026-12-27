@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.43-alpha
+
+### Changes by default
+
+- On a phone, Back dismisses a job or heartbeat cancellation dialog, or a board's folder access dialog, without leaving the screen behind it. Back does not confirm an action or undo one already sent.
+
+### Documentation
+
+- Clarified concurrent host calls, cancellation and payload limits in `python/PROTOCOL.md`. The protocol itself is unchanged.
+
 ## v0.2.42-alpha
 
 ### Changes by default

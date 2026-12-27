@@ -17,6 +17,7 @@ import { IconButton } from "../ui/Button";
 import { queueSheet } from "../work/cancel-queued";
 import { newAgentOpen } from "./agents";
 import { shownConversation } from "./data";
+import { closeLocalSheet } from "./local-sheet";
 import { agentOpen, createOpen, phone, renameTarget, section, settingsOpen, startOpen } from "./state";
 
 /** Overlays over any screen, topmost first: Back dismisses the first one open. */
@@ -26,6 +27,7 @@ const overlays: { open: () => boolean; close: () => void }[] = [
   { open: () => !!palette.value, close: closePalette },
   { open: () => !!queueSheet.value, close: () => (queueSheet.value = null) },
   { open: () => !!stopSheet.value, close: () => (stopSheet.value = null) },
+  { open: () => !!closeLocalSheet.value, close: () => closeLocalSheet.value?.() },
   { open: () => pickerQuery.value !== null, close: () => (pickerQuery.value = null) },
   { open: () => newAgentOpen.value, close: () => (newAgentOpen.value = false) },
   { open: () => settingsOpen.value, close: () => (settingsOpen.value = false) },

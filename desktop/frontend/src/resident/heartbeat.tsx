@@ -8,9 +8,10 @@ import type { JobAction } from "../jobs/api";
 import { can, controlJob, jobsState, refreshJobs } from "../jobs/state";
 import { keepRequestID } from "../composer/receipts";
 import { jobLine } from "../now/model";
+import { LocalSheet } from "../shell/local-sheet";
 import { mutationBlock } from "../shell/state";
 import { profileStore, type ProfileStore } from "../state/profile";
-import { Button, Sheet } from "../ui";
+import { Button } from "../ui";
 import "../ui/agent.css";
 import "./heartbeat.css";
 
@@ -73,7 +74,7 @@ function JobRow({ store, job, outcome, locked, visible }: { visible: boolean; st
         )}
       </span>
       {confirming && (
-        <Sheet title={`Cancel “${job.name}”?`} onClose={() => setConfirming(false)}>
+        <LocalSheet title={`Cancel “${job.name}”?`} onClose={() => setConfirming(false)}>
           <p>Future heartbeats stop; a run already in progress continues. This cannot be undone here.</p>
           <div class="sheet-actions">
             <Button variant="danger" disabled={off} onClick={() => void run("cancel")}>
@@ -81,7 +82,7 @@ function JobRow({ store, job, outcome, locked, visible }: { visible: boolean; st
             </Button>
             <Button onClick={() => setConfirming(false)}>Keep</Button>
           </div>
-        </Sheet>
+        </LocalSheet>
       )}
     </div>
   );

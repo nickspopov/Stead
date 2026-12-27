@@ -10,6 +10,7 @@ import { can, controlJob, jobsState, refreshEveryMs, refreshJobs } from "../jobs
 import type { JobAction } from "../jobs/api";
 import { openPanel } from "../panel/state";
 import { conversationTitle, selectConversation } from "../shell/data";
+import { LocalSheet } from "../shell/local-sheet";
 import { mutationBlock } from "../shell/state";
 import { openStop } from "../stop/sheet";
 import { attention, readFrom } from "../state/attention";
@@ -21,7 +22,6 @@ import { Button } from "../ui/Button";
 import { formatDuration } from "../ui/format";
 import { Icon, type IconName } from "../ui/icons";
 import { Avatar, Count, Dot } from "../ui/labels";
-import { Sheet } from "../ui/Sheet";
 import "../ui/now.css";
 import { openQueueCancel, openQueueCancelFresh } from "../work/cancel-queued";
 import { openShell } from "../work/open";
@@ -137,7 +137,7 @@ function JobActions({ store, job }: { store: ProfileStore; job: Job }) {
         </Button>
       )}
       {confirming && (
-        <Sheet title={`Cancel “${job.name}”?`} onClose={() => setConfirming(false)}>
+        <LocalSheet title={`Cancel “${job.name}”?`} onClose={() => setConfirming(false)}>
           <p>Future runs and queued occurrences are cancelled; an occurrence already running continues. This cannot be undone here.</p>
           <div class="sheet-actions">
             <Button variant="danger" disabled={disabled} onClick={() => void run("cancel")}>
@@ -145,7 +145,7 @@ function JobActions({ store, job }: { store: ProfileStore; job: Job }) {
             </Button>
             <Button onClick={() => setConfirming(false)}>Keep</Button>
           </div>
-        </Sheet>
+        </LocalSheet>
       )}
     </>
   );

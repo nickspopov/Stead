@@ -2,10 +2,10 @@
 // beside the board's title, and the dialog that allows, refuses or revokes. It is
 // outside the board frame, so board code can neither draw over it nor press it.
 import { useState } from "preact/hooks";
+import { LocalSheet } from "../shell/local-sheet";
 import { announce } from "../shell/state";
 import { Button } from "../ui";
 import { Icon } from "../ui/icons";
-import { Sheet } from "../ui/Sheet";
 import { answerBoardAccess, type AccessAnswer, type Board, type BoardFolder } from "./api";
 
 const modeLabel = { read: "Read only", "read-write": "Read and write" };
@@ -46,7 +46,7 @@ function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; s
   };
   const before = asked ? board.files?.grant : undefined;
   return (
-    <Sheet title={asked ? "Give this board access to a folder?" : "This board can use a folder"} onClose={onClose} class="board-access">
+    <LocalSheet title={asked ? "Give this board access to a folder?" : "This board can use a folder"} onClose={onClose} class="board-access">
       <dl class="board-access-facts">
         <dt>Board</dt>
         <dd>
@@ -97,7 +97,7 @@ function AccessSheet({ board, shown, asked, answer, onClose }: { board: Board; s
           </>
         )}
       </div>
-    </Sheet>
+    </LocalSheet>
   );
 }
 
