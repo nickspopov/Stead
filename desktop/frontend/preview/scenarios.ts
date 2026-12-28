@@ -55,8 +55,8 @@ export interface Scenario {
   after?(): void;
 }
 
-/** queued is one pending input of a conversation's queue (Snapshot queue.items). */
-const queued = (text: string, ageSeconds: number): QueueItem => ({ work_id: `w-${ageSeconds}`, mode: "queue", preview: bt(text), created_at: new Date(Date.now() - ageSeconds * 1000).toISOString() });
+/** queued is one pending owner input of a conversation's queue (Snapshot queue.items). */
+const queued = (text: string, ageSeconds: number): QueueItem => ({ work_id: `w-${ageSeconds}`, mode: "queue", preview: bt(text), created_at: new Date(Date.now() - ageSeconds * 1000).toISOString(), owner: true });
 
 const model = { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" };
 const minutes = (n: number) => new Date(Date.now() - n * 60_000).toISOString();

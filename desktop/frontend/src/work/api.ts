@@ -28,6 +28,8 @@ export interface QueueItem {
   created_at: string;
   /** The input sets the conversation's goal once it starts. */
   goal?: boolean;
+  /** The host proved that the owner wrote the input; absent for other work, unknown sources and on older hosts. */
+  owner?: boolean;
 }
 
 export interface ProfileWork {

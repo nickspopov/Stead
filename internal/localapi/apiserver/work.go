@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/tasks"
@@ -121,7 +122,7 @@ func (s *server) queueItems(ctx context.Context, conversation string) ([]localap
 	items := make([]localapi.QueueItem, 0, len(work))
 	for _, item := range work {
 		items = append(items, localapi.QueueItem{WorkID: item.ID, Mode: item.Mode, Preview: bounded(item.Prompt, len(item.Prompt), localapi.MaxQueuePreviewBytes),
-			CreatedAt: time.Unix(0, item.CreatedNS).UTC(), Goal: item.Source.Goal})
+			CreatedAt: time.Unix(0, item.CreatedNS).UTC(), Goal: item.Source.Goal, Owner: contextmanager.FromOwner(item.Source)})
 	}
 	return items, nil
 }

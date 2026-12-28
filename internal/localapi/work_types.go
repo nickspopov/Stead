@@ -48,6 +48,9 @@ type QueueItem struct {
 	CreatedAt time.Time   `json:"created_at"`
 	// Goal: the input sets the conversation's goal once it starts.
 	Goal bool `json:"goal,omitempty"`
+	// Owner: the recorded source proves that the owner wrote the input. Absent
+	// for all other work, for work of unknown source and on older hosts.
+	Owner bool `json:"owner,omitempty"`
 }
 
 // ProfileWork is GET /work: the subagents of the Now view, grouped by root.

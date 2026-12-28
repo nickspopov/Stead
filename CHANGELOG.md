@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Chat shows pending messages from the owner, not scheduled work or messages from agents. The full queue remains in Now. With an older host, messages queued from another device appear in Chat once they start.
+
 ## v0.2.44-alpha
 
 ### Changes by default

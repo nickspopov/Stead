@@ -2,9 +2,10 @@
 // them as pending bubbles at its tail (transcript/pending.tsx). A history row
 // carries the ids that admitted it (Source.request_id, Source.work_id): a
 // message is confirmed, and its bubble gone, when a row with its request id or
-// work id is in the transcript. Daemon queue items (work/state.ts) are shown in
-// the same style, merged with the local message of the same work id, until a
-// row with their work id is in the transcript; the queue snapshot may lag.
+// work id is in the transcript. Owner messages in the daemon queue
+// (work/state.ts), also from another device, are shown in the same style, merged
+// with the local message of the same work id, until a row with their work id is
+// in the transcript; the queue snapshot may lag. Other queued work is not shown.
 
 import { signal } from "@preact/signals";
 import type { InputMode } from "../bridge/types";
@@ -158,12 +159,12 @@ export function reconcile(
 }
 
 /**
- * bubbles orders the pending view: the daemon queue in its order, without work
- * already in history, then the local messages not in it, in send order.
+ * bubbles orders the pending view: the owner messages of the daemon queue in its
+ * order, without work already in history, then the local messages not in it, in send order.
  */
 export function bubbles(list: readonly Sent[], queue: readonly QueueItem[], history: InHistory): Bubble[] {
   const byWork = new Map(list.filter((s) => s.workID).map((s) => [s.workID!, s]));
-  const waiting = queue.filter((q) => !history.works.has(q.work_id));
+  const waiting = queue.filter((q) => (q.owner || byWork.has(q.work_id)) && !history.works.has(q.work_id));
   const queued = new Set(waiting.map((q) => q.work_id));
   const local = (s: Sent): Bubble => ({
     key: s.requestID,
