@@ -934,6 +934,18 @@ func (s *Store) InputReceipt(ctx context.Context, key string) (status, result st
 	return status, result, err
 }
 
+// RunInputKey is the key that started the run holding the admitted input key:
+// key itself, or another one when a run absorbed the input. It is "" when no
+// run holds the input or its run started without a key.
+func (s *Store) RunInputKey(ctx context.Context, key string) (string, error) {
+	var primary string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(r.input_key,'') FROM run_inputs i JOIN runs r ON r.id=i.run_id WHERE i.input_key=?`, key).Scan(&primary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return primary, err
+}
+
 // resident_actions records explicit Resident replies and reactions: the
 // decision to publish, keyed by the caller's idempotent ID. Transport state
 // stays with the transport. Only Resident runs write rows, so there are no

@@ -671,6 +671,10 @@ func (e *Engine) InputReceipt(ctx context.Context, key string) (string, string, 
 	return e.Store.InputReceipt(ctx, key)
 }
 
+func (e *Engine) RunInputKey(ctx context.Context, key string) (string, error) {
+	return e.Store.RunInputKey(ctx, key)
+}
+
 func intOr(value *int, fallback int) int {
 	if value == nil {
 		return fallback

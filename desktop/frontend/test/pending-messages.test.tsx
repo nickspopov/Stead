@@ -27,6 +27,8 @@ const owner = (id: number, text: string, ids: { work_id?: string; request_id?: s
   row: { id, kind: "user", text: { text, bytes: text.length }, source: { kind: "owner", ...ids } },
 });
 const queued = (work_id: string, text: string, mode = "follow_up"): QueueItem => ({ work_id, mode, preview: { text, bytes: text.length }, created_at: "" });
+/** fromOwner is a queued item that the host proved to be an owner message. */
+const fromOwner = (work_id: string, text: string, mode?: string): QueueItem => ({ ...queued(work_id, text, mode), owner: true });
 const sent = (requestID: string, text: string, more: Partial<Sent> = {}): Sent => ({ requestID, text, mode: "follow_up", attachments: [], state: "accepted", ...more });
 
 const pend = (list: readonly Sent[], items: readonly Item[], queue: readonly QueueItem[], running: boolean) => reconcile(list, inHistory(items), queue, running).pending;
@@ -46,9 +48,9 @@ test("an unknown or failed message is confirmed only by its own request id", () 
 
 test("queued work shows in queue order, merged with its local message, then messages not admitted", () => {
   const list = [sent("r1", "first local", { workID: "w2" }), sent("r2", "rejected", { state: "failed", error: "no" }), sent("r3", "on its way", { state: "sending" })];
-  const queue = [queued("w1", "from Slack"), queued("w2", "first loc", "steer")];
+  const queue = [fromOwner("w1", "from the phone"), fromOwner("w2", "first loc", "steer")];
   expect(bubbles(list, queue, inHistory([])).map((b) => [b.key, b.text, b.state, b.mode])).toEqual([
-    ["w1", "from Slack", "queued", "follow_up"],
+    ["w1", "from the phone", "queued", "follow_up"],
     ["r1", "first local", "queued", "steer"],
     ["r2", "rejected", "failed", "follow_up"],
     ["r3", "on its way", "sending", "follow_up"],
@@ -56,8 +58,14 @@ test("queued work shows in queue order, merged with its local message, then mess
 });
 
 test("a queue item whose work id is in history is not shown, even with no local message", () => {
-  const queue = [queued("w1", "from the TUI", "steer"), queued("w2", "next")];
+  const queue = [fromOwner("w1", "from the TUI", "steer"), fromOwner("w2", "next")];
   expect(bubbles([], queue, inHistory([owner(11, "from the TUI", { work_id: "w1" })])).map((b) => b.key)).toEqual(["w2"]);
+});
+
+test("a local message in the queue of a host that does not tell owners shows; other work of that host does not", () => {
+  const list = [sent("r1", "mine", { workID: "w2" })];
+  const queue = [queued("w1", "[job nightly]"), queued("w2", "mine")];
+  expect(bubbles(list, queue, inHistory([])).map((b) => [b.key, b.text, b.state])).toEqual([["r1", "mine", "queued"]]);
 });
 
 test("admitted work out of the queue with no row is verified once per state, never dropped by reconcile", () => {
@@ -636,4 +644,25 @@ test("only the answer to the latest question counts, also when the run is as it 
   await flush();
   expect(shown()).toEqual(["sending:A"]);
   expect(receipts.messages(c, "c1")).toMatchObject([{ state: "accepted" }]);
+});
+
+test.each([
+  ["ordinary", conv],
+  ["Resident", { ...conv, resident: { mode: "on", epoch: 1, local_reply: { message_id: 0, action_seq: 0 } } } as Conversation],
+])("only owner messages of the queue show in the %s transcript, also those from another device", async (_name, conversation) => {
+  const items: QueueItem[] = [
+    queued("w-watch", ""),
+    queued("w-agent", "[agent-message from child:worker]\n\nhalf done", "steer"),
+    fromOwner("w-text", "from the phone"),
+    queued("w-completion", "[subagent-done worker]\n\nall done", "steer"),
+    fromOwner("w-files", ""),
+    { ...fromOwner("w-goal", "ship the release"), goal: true },
+  ];
+  const originalIDs = items.map((item) => item.work_id);
+  workData(profileStore("default")).value = { ...workData(profileStore("default")).value, queues: { c1: items } };
+  await act(() => render(h(PendingMessages, { profileId: "default", conversation }), root));
+  expect(shown()).toEqual(["queued:from the phone", "queued:Attachments", "queued:ship the release"]);
+  expect(buttons()).toEqual(Array(3).fill("Cancel queued input…"));
+  // Now and the cancel sheet read the whole queue.
+  expect(workData(profileStore("default")).value.queues.c1.map((item) => item.work_id)).toEqual(originalIDs);
 });

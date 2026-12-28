@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.2.45-alpha
 
 ### Changes by default
 
-- Agents can discover installed Antigravity models before using one. `models.list()` and a `models.search` with no local matches may now start the signed-in CLI and contact its service for the catalog. This does not send a prompt. Startup and searches with a local match stay local. Search for `agy` to include that provider when names overlap.
+- Agents can discover installed Antigravity models before using one. `models.list()` and a `models.search` with no local matches may now start the CLI and contact its service for the catalog. This does not send a prompt. Startup and searches with a local match stay local. Search for `agy` to include that provider when names overlap. If the installed CLI fails, a missed search reports the failure instead of returning an empty list. Listing still returns the other providers.
+- Chat shows pending messages from the owner, not scheduled work or messages from agents. The full queue remains in Now. With an older host, messages queued from another device appear in Chat once they start.
+- During recovery, Stead checks every page of outstanding steered inputs before starting workers. Startup can take longer with large queues.
+
+### Fixed
+
+- Corrected the documented `stead auth status --home` command for an agent.
+- If a child receives a question mid-turn and saving the steering decision fails, Stead recovers the parent notification from the recorded turn without asking the model again. This does not resend notifications already settled by older versions.
 
 ## v0.2.44-alpha
 

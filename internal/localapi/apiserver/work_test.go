@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/processes"
 	"github.com/nickspopov/stead/internal/provider"
+	"github.com/nickspopov/stead/internal/store"
 )
 
 // waitingProvider answers only when its run is cancelled.
@@ -164,5 +166,85 @@ func TestOwnerRowCarriesWorkAndRequestID(t *testing.T) {
 			t.Fatal("input row not written")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Only an item whose recorded source proves an owner message is marked, and
+// nothing else of the source leaves the host.
+func TestQueueItemsMarkOwnerMessages(t *testing.T) {
+	d := startDaemon(t)
+	ctx := t.Context()
+	if err := d.host.Engine.ConfigureHarness(); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := createLocal(t, d, "queue-owner", "")
+	resident, err := d.host.Store.CreateResident(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without workers everything admitted stays queued.
+	if err = d.host.Tasks.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, id string
+		epoch    int64
+	}{{"ordinary", ordinary, 0}, {"resident", resident, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			staged, err := d.client.StageAttachment(ctx, c.id, "notes.txt", "text/plain", []byte("notes"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]bool{}
+			for name, payload := range map[string]localapi.InputPayload{
+				"text":  {Text: "hello"},
+				"files": {AttachmentIDs: []string{staged.ID}},
+				"goal":  {Text: "ship it", Goal: &localapi.InputGoal{}},
+			} {
+				payload.Mode, payload.ResidentEpoch = localapi.ModeFollowUp, c.epoch
+				data, _ := json.Marshal(payload)
+				r, err := d.client.Command(ctx, localapi.Command{RequestID: c.name + "-" + name, Type: localapi.CommandInputSubmit, ConversationID: c.id, Payload: data})
+				if err != nil {
+					t.Fatal(name, err)
+				}
+				want[r.WorkID] = true
+			}
+			for name, source := range map[string]store.Source{
+				"voice":        {Kind: "owner", Via: "voice"},
+				"legacy":       {},
+				"watch":        {Kind: "job", ID: "j1", Name: "private-name", JobKind: "watch"},
+				"watch-change": {Kind: "host", Event: "watch", JobKind: "watch"},
+				"bash-done":    {Kind: "host", Event: "bash-done"},
+				"parent":       {Kind: "agent", ID: "a1", Name: "private-name", Relation: "parent"},
+				"peer":         {Kind: "agent", ID: "a1", Name: "private-name", Relation: "peer"},
+				"completion":   {Kind: "subagent", ID: "a1", Name: "private-name", Status: "completed"},
+				"channel":      {Kind: "channel", Via: "mail", Name: "private-name", Relation: "peer"},
+			} {
+				a, err := d.host.Tasks.EnqueueWithMode(ctx, c.id, name, "", localapi.ModeFollowUp, source)
+				if err != nil {
+					t.Fatal(name, err)
+				}
+				want[a.ID] = name == "voice"
+			}
+			status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/conversations/"+c.id+"/snapshot", "")
+			var snapshot struct {
+				Queue struct {
+					Pending int              `json:"pending"`
+					Items   []map[string]any `json:"items"`
+				} `json:"queue"`
+			}
+			if err = json.Unmarshal(body, &snapshot); err != nil || status != http.StatusOK || snapshot.Queue.Pending != len(want) || len(snapshot.Queue.Items) != len(want) {
+				t.Fatalf("%d %s %v", status, body, err)
+			}
+			for _, item := range snapshot.Queue.Items {
+				owner, present := item["owner"]
+				if marked := want[item["work_id"].(string)]; present != marked || (marked && owner != true) {
+					t.Errorf("owner %v, want %t: %v", owner, marked, item)
+				}
+			}
+			if strings.Contains(string(body), "private-name") {
+				t.Errorf("source details in the snapshot: %s", body)
+			}
+		})
 	}
 }
