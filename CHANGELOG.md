@@ -1,14 +1,21 @@
 # Changelog
 
-## Unreleased
+## v0.2.44-alpha
 
 ### Changes by default
 
-None.
+- Deleting a subagent still withdraws unread messages it sent. A recipient can now finish work it has already taken, including reporting the result to its own parent. The message and result can remain in the recipient's task history after the sender is deleted.
+- Claude CLI sign-in advice now covers both default and separate logins. Session cleanup errors no longer print the directory.
 
 ### Added
 
-- Set `claudeConfigDir` to an absolute path in an agent's `config.json` to select a separate Claude CLI login. Restart that agent after changing it. This does not change API logins. Changing directories starts a new CLI session with the existing Stead conversation history. Older releases ignore the setting: stop the agent before rolling back.
+- Set `claudeConfigDir` to an absolute path in an agent's `config.json` to select a separate Claude CLI login. Restart that agent after changing it. This does not change API logins. Changing directories starts a new CLI session with the existing Stead conversation history. The old CLI transcript stays in its original directory.
+- **Rollback:** stop any agent using a separate login before going back to an older release. Older releases ignore this setting and use the default account.
+
+### Fixed
+
+- A waiting subagent whose sender was deleted can now wake when a command is lost on restart or a child is cancelled. This also covers earlier waits with a missing source record, without replaying the original message.
+- Withdrawing the last queued message restores an idle recipient’s previous outcome. If its first turn was stopped before it ran or the outcome cannot be recovered, it shows as interrupted rather than pending.
 
 ## v0.2.43-alpha
 

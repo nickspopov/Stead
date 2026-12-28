@@ -247,9 +247,9 @@ func (s *Service) childStopped(ctx context.Context, w work) {
 // [bash-done] (not a new session's first prompt), or work for a conversation
 // waiting on active children. A reserved lane claims only this work, so long
 // child turns holding every general worker cannot starve it.
-const coordinationWork = ` AND (p.dedup_key LIKE 'completion:%' OR (p.sender_id='' AND p.job_id='' AND p.kind='engine' AND p.dedup_key NOT LIKE 'session-create:%') OR EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')))`
+const coordinationWork = ` AND ((p.kind<>'a2a' AND p.dedup_key LIKE 'completion:%') OR (p.sender_id='' AND p.job_id='' AND p.kind='engine' AND p.dedup_key NOT LIKE 'session-create:%') OR EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')))`
 
-const coordinationPriority = `CASE WHEN p.dedup_key LIKE 'completion:%' THEN 0 WHEN EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')) THEN 1 ELSE 2 END,`
+const coordinationPriority = `CASE WHEN p.kind<>'a2a' AND p.dedup_key LIKE 'completion:%' THEN 0 WHEN EXISTS (SELECT 1 FROM agents c WHERE c.parent_id=p.conversation_id AND (c.status IN ('pending','running') OR c.deferred_work<>'')) THEN 1 ELSE 2 END,`
 
 func (s *Service) claim(ctx context.Context) (work, error) { return s.claimLane(ctx, false) }
 
@@ -417,7 +417,7 @@ func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	updated, err := tx.ExecContext(ctx, `UPDATE work SET status='pending',started_ns=0,error='',requeued=MAX(requeued,?) WHERE id=? AND status IN ('running','receipt_unknown') AND NOT (? AND requeued)`, startup, w.id, startup)
+	updated, err := tx.ExecContext(ctx, `UPDATE work SET status='pending',started_ns=0,error='',requeued=MAX(requeued,?) WHERE id=? AND status IN ('running','receipt_unknown') AND (NOT (? AND requeued) OR (`+fromDeleted+`))`, startup, w.id, startup)
 	if err != nil {
 		return false, err
 	}
@@ -427,23 +427,51 @@ func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bo
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending',error='' WHERE id=? AND status IN ('running','interrupted')`, w.conv); err != nil {
 		return false, err
 	}
+	withdrawn, err := tx.ExecContext(ctx, `DELETE FROM work WHERE id=? AND `+fromDeleted, w.id)
+	if err != nil {
+		return false, err
+	}
+	if n, err := withdrawn.RowsAffected(); err != nil {
+		return false, err
+	} else if n > 0 {
+		if err = settleIdle(ctx, tx); err != nil {
+			return false, err
+		}
+	}
 	return true, tx.Commit()
 }
 
 // A busy conversation must not occupy a worker needed by its own children.
 // Delay this item only; immediately claim other ready work rather than sleeping
 // the whole worker or repeatedly choosing the same oldest busy parent.
+// A message whose sender was deleted meanwhile is withdrawn instead. The busy
+// run may have taken it; when its receipt cannot be read, it ends cancelled.
 func (s *Service) requeueBusy(ctx context.Context, w work) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='cancelling' THEN ? ELSE finished_ns END,status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'pending' END,available_ns=?,started_ns=0 WHERE id=? AND status IN ('running','cancelling')`, time.Now().UnixNano(), time.Now().Add(s.cfg.PollInterval).UnixNano(), w.id); err != nil {
+	var status string
+	var deleted bool
+	if err = tx.QueryRowContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='cancelling' THEN ? ELSE finished_ns END,status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'pending' END,available_ns=?,started_ns=0 WHERE id=? AND status IN ('running','cancelling') RETURNING status,`+fromDeleted, time.Now().UnixNano(), time.Now().Add(s.cfg.PollInterval).UnixNano(), w.id).Scan(&status, &deleted); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
 		return err
+	}
+	if status == "pending" && deleted {
+		if receiptErr := s.withdraw(ctx, tx, w.id); receiptErr != nil {
+			s.report(fmt.Errorf("tasks deleted sender's message %s: %w", w.id, receiptErr))
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET status='cancelled',error='sender deleted; whether a run took this message is unknown',finished_ns=? WHERE id=?`, time.Now().UnixNano(), w.id); err != nil {
+				return err
+			}
+		}
+	}
+	if status == "cancelled" || deleted {
+		if err = settleIdle(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -601,7 +629,7 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 // queuedResults: a command exit or a descendant's notice is already admitted to
 // the child's queue, other than the finishing work; the turn that handles the
 // last of them reports the completion.
-const queuedResults = `SELECT EXISTS (SELECT 1 FROM work WHERE conversation_id=? AND id<>? AND status='pending' AND (dedup_key LIKE 'completion:%' OR CASE WHEN source='' THEN 0 ELSE json_extract(source,'$.event')='bash-done' END))`
+const queuedResults = `SELECT EXISTS (SELECT 1 FROM work WHERE conversation_id=? AND id<>? AND status='pending' AND ((kind<>'a2a' AND dedup_key LIKE 'completion:%') OR CASE WHEN source='' THEN 0 ELSE json_extract(source,'$.event')='bash-done' END))`
 
 // deferCompletion decides a child turn's parent notice. A turn whose notice
 // would be a completion, or any turn of a waiting child, that ends while the
@@ -930,11 +958,9 @@ func (s *Service) wake(ctx context.Context, agent, deferred string) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixNano()
+	// Earlier releases deleted this row with its sender; that wake has no origin.
 	var raw string
-	if err = tx.QueryRowContext(ctx, `SELECT source FROM work WHERE id=? AND conversation_id=?`, deferred, agent).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+	if err = tx.QueryRowContext(ctx, `SELECT source FROM work WHERE id=? AND conversation_id=?`, deferred, agent).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	original, err := decodeSource(raw)

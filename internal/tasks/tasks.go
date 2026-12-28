@@ -398,6 +398,9 @@ func (s *Service) Start(parent context.Context) error {
 	if err = s.expireHeartbeats(parent, tx, math.MaxInt64); err != nil {
 		return err
 	}
+	if err = settleIdle(parent, tx); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
