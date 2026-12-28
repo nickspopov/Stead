@@ -12,6 +12,12 @@ test.each([
   expect(text).toContain(`terminal: ${command}`);
 });
 
+test("only the claude CLI's advice selects the agent's config directory, before the command", () => {
+  const text = failureText("model/sign-in", "claude-cli/opus");
+  expect(text).toMatch(/If claudeConfigDir is set .* first set CLAUDE_CONFIG_DIR .*terminal: claude auth login\./);
+  expect(failureText("model/sign-in", "anthropic/claude-opus-5-6")).not.toContain("CLAUDE_CONFIG_DIR");
+});
+
 test("with a button to sign in below, the sentence names no command", () => {
   const text = failureText("model/sign-in", "anthropic/claude-opus-5-6", true);
   expect(text).toContain("Sign in again, then send your message again.");

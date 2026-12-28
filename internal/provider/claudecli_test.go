@@ -38,7 +38,8 @@ name = re.sub("[^A-Za-z0-9]", "-", os.path.realpath(os.getcwd()))
 if len(name) > 200:
     import hashlib
     name = name[:200] + "-" + hashlib.sha256(name.encode()).hexdigest()[:8]
-project = os.path.join(os.environ["HOME"], ".claude", "projects", name)
+record("config", os.environ.get("CLAUDE_CONFIG_DIR", ""))
+project = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["HOME"], ".claude"), "projects", name)
 transcript = None
 if "--resume" in args:
     transcript = os.path.join(project, args[args.index("--resume") + 1] + ".jsonl")

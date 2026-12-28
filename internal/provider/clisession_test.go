@@ -290,6 +290,130 @@ func TestClaudeCLIRecordOfAnotherHome(t *testing.T) {
 	}
 }
 
+// A session belongs to the config dir that made it, also when config dirs share
+// their transcripts: another one neither resumes nor deletes it.
+func TestClaudeCLIConfigDirOwnsItsSessions(t *testing.T) {
+	servers := `{"response":{"mcpServers":[]}}`
+	cli, logs := fakeClaudeCLI(t, "text", `FAKE_CLAUDE_TOOLS=["Read"]`, "FAKE_CLAUDE_SERVERS="+servers)
+	db, conversation := sessionStore(t)
+	cli.Home, cli.Sessions = t.TempDir(), db
+	ctx := context.Background()
+	base := t.TempDir()
+	projects, personal, work, other := filepath.Join(base, "projects"), filepath.Join(base, "personal"), filepath.Join(base, "work"), filepath.Join(base, "other")
+	for _, dir := range []string{projects, personal, work, other} {
+		err := os.Mkdir(dir, 0o700)
+		if err == nil && dir != projects {
+			err = os.Symlink(projects, filepath.Join(dir, "projects"))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "process-value")
+	cli.Env = append(cli.Env, "CLAUDE_CONFIG_DIR="+personal)
+	before := slices.Clone(cli.Env)
+	with := func(configDir string) *ClaudeCLI {
+		next := &ClaudeCLI{Command: cli.Command, Env: cli.Env, ConfigDir: configDir, Home: cli.Home, Sessions: db}
+		t.Cleanup(next.Close)
+		return next
+	}
+	req := claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+	req.Conversation = conversation
+	var record store.CLISession
+	var last *ClaudeCLI
+	for i, step := range []struct {
+		configDir string
+		resumes   bool
+	}{{"", false}, {"", true}, {work, false}, {work, true}, {other, false}, {"", false}, {"", true}} {
+		last = with(step.configDir)
+		result, err := last.Complete(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last.Close()
+		req.Messages = append(recordStep(req.Messages, result, nil), Message{Role: "user", Text: "And plus one?"})
+		processes := perProcess(logs())
+		process := processes[len(processes)-1]
+		previous := record
+		record, _, _ = db.CLISession(ctx, conversation, ClaudeCLIProvider)
+		want := step.configDir
+		if want == "" {
+			want = personal
+		}
+		if got := logged(process, "config"); len(processes) != i+1 || len(got) != 1 || string(got[0]) != strconv.Quote(want) {
+			t.Fatalf("step %d: %d processes, config dir %s, want %s", i, len(processes), got, want)
+		}
+		if resumed := flag(argvOf(process), "--resume"); (resumed != "") != step.resumes || step.resumes && resumed != previous.SessionID {
+			t.Fatalf("step %d: argv = %q, previous record %+v", i, argvOf(process), previous)
+		}
+		if i > 0 && transcriptOf(t, last, previous.SessionID) == "" {
+			t.Fatalf("step %d deleted another config dir's transcript", i)
+		}
+		// Earlier releases compare Dir with the bare conversation dir.
+		bare, _ := with("").canonical(conversation)
+		if (record.Dir == bare) != (step.configDir == "") || strings.Contains(record.Dir, base) {
+			t.Fatalf("step %d: record dir %q", i, record.Dir)
+		}
+	}
+	if err := db.PurgeConversation(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	if err := with(work).RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if transcriptOf(t, last, record.SessionID) == "" {
+		t.Fatal("cleanup deleted another config dir's transcript")
+	}
+
+	own := with(work)
+	second, err := db.CreateConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = claudeRequest(Message{Role: "user", Text: "Compute 6*7."})
+	req.Conversation = second
+	if _, err = own.Complete(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	own.Close()
+	record, _, _ = db.CLISession(ctx, second, ClaudeCLIProvider)
+	transcript := transcriptOf(t, own, record.SessionID)
+	if err = db.PurgeConversation(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(filepath.Dir(transcript), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err = own.RemoveDeleted(ctx); err == nil || strings.Contains(err.Error(), base) {
+		t.Fatalf("failed cleanup: %v", err)
+	}
+	if err = os.Chmod(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = own.RemoveDeleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("own transcript kept: %v", err)
+	}
+
+	started := len(perProcess(logs()))
+	if _, err = with(work).OfferedTools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = with(work).OfferedConnectors(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, process := range perProcess(logs())[started:] {
+		if got := logged(process, "config"); string(got[0]) != strconv.Quote(work) {
+			t.Fatalf("discovery used config dir %s", got)
+		}
+	}
+	if !slices.Equal(cli.Env, before) || os.Getenv("CLAUDE_CONFIG_DIR") != "process-value" {
+		t.Fatal("a config dir changed the shared environment")
+	}
+}
+
 // A conversation dir that became a symlink is refused before the session it
 // would replace is deleted.
 func TestClaudeCLIRotationRefusesLinkedConversationDir(t *testing.T) {

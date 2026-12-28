@@ -20,6 +20,21 @@ The background service on a Mac does not see the variables of your terminal, so 
 
 `stead auth status` shows what is configured. Logins are stored in the home's protected auth file; credentials are never passed to the Python kernel. See `provider/README.md` for details.
 
+### A separate Claude account for one agent
+
+By default `claude-cli` uses the same Claude configuration as the environment of the Stead process: `CLAUDE_CONFIG_DIR` if it is set there, else `~/.claude`. To give one agent another one, set `claudeConfigDir` in that agent's `config.json`, also under `stead host`, to an absolute path:
+
+```json
+"claudeConfigDir": "/absolute/path/to/claude-work"
+```
+
+Log in once with `CLAUDE_CONFIG_DIR=/absolute/path/to/claude-work claude auth login`, then restart the agent. `stead auth status --agent ID` shows the login that this agent uses. Other agents, your terminal and the other providers do not change, and all agents still share one `claude` executable.
+
+- Stead passes the directory to every `claude` process of the agent and never tries the default one instead. An empty, relative or `null` value stops only this agent from starting; remove the field to return to the default. How `claude` itself stores and separates logins is up to that CLI.
+- `host.json` has no such field, and `stead agent create` does not copy it from another agent.
+- After a change, conversations go on from Stead's own history in a new CLI session. A session made with another directory is not resumed, and its transcript stays in that directory, also when you delete the conversation later.
+- Releases without this setting ignore it and use the default configuration. Before you go back to one, stop the agent or move it to another provider.
+
 ## Private memory backup (optional)
 
 By default, memory commits stay local. To back up one agent, create a **dedicated, empty private repository on github.com** without a README. Use a separate repository for each agent. Both the CLI and the background service need `gh` on PATH and a stored GitHub CLI login with push access. On macOS, Stead also looks in `/opt/homebrew/bin` and `/usr/local/bin` after PATH. Stead checks repository access and visibility, not whether the repository is empty or shared with others. Do not put credentials in the repository name.

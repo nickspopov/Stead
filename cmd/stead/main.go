@@ -41,6 +41,9 @@ type config struct {
 	WorkspaceID         string   `json:"workspaceId,omitempty"`
 	SlackPeerUserIDs    []string `json:"slackPeerUserIds,omitempty"`
 
+	// ClaudeConfigDir is the agent's own CLAUDE_CONFIG_DIR for claude-cli, also
+	// under a host root. It stays raw so that providers refuses any unusable value.
+	ClaudeConfigDir json.RawMessage `json:"claudeConfigDir,omitempty"`
 	// ContextWindows are hand-made context sizes by "provider/model"; they win
 	// over ContextMax and are used as they are.
 	ContextWindows map[string]int `json:"contextWindows,omitempty"`

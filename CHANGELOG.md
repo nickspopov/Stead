@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+None.
+
+### Added
+
+- Set `claudeConfigDir` to an absolute path in an agent's `config.json` to select a separate Claude CLI login. Restart that agent after changing it. This does not change API logins. Changing directories starts a new CLI session with the existing Stead conversation history. Older releases ignore the setting: stop the agent before rolling back.
+
 ## v0.2.43-alpha
 
 ### Changes by default

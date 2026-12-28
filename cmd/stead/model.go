@@ -273,7 +273,10 @@ func offlineModel(ctx context.Context, home, command, conversation, selector, th
 	if err = applyInstallation(home, &c); err != nil {
 		return err
 	}
-	bridge, _ := providers(c, "", providerEnvironment())
+	bridge, _, err := providers(c, "", providerEnvironment())
+	if err != nil {
+		return err
+	}
 	if command == "list" {
 		models, err := bridge.Models(ctx)
 		if err != nil {

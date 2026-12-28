@@ -82,6 +82,8 @@ var claudeTool = map[string]any{
 type ClaudeCLI struct {
 	Command string
 	Env     []string
+	// ConfigDir is the CLI's CLAUDE_CONFIG_DIR; empty keeps the one of Env.
+	ConfigDir string
 	// MaxParked bounds parked processes (default 4); IdleTimeout reaps them (default 10 minutes).
 	MaxParked   int
 	IdleTimeout time.Duration
@@ -124,6 +126,22 @@ func cliEnvironment(environ []string, allowed ...string) []string {
 	return env
 }
 
+func (c *ClaudeCLI) environment() []string {
+	env := slices.Clone(c.Env)
+	if c.ConfigDir != "" {
+		env = append(env, "CLAUDE_CONFIG_DIR="+c.ConfigDir) // the last value wins
+	}
+	return env
+}
+
+// LoginHint tells the owner how to log in to the account of this CLI.
+func (c *ClaudeCLI) LoginHint() string {
+	if c.ConfigDir != "" {
+		return "run claude auth login with CLAUDE_CONFIG_DIR set to the claudeConfigDir of the agent's config.json"
+	}
+	return "run claude auth login"
+}
+
 // ClaudeCLIStatus is local readiness from the CLI itself; it makes no model request.
 type ClaudeCLIStatus struct {
 	Version          string `json:"version"`
@@ -135,7 +153,7 @@ type ClaudeCLIStatus struct {
 
 func (c *ClaudeCLI) output(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, c.Command, args...)
-	cmd.Env = c.Env
+	cmd.Env = c.environment()
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("provider failed (claude_cli_missing): claude CLI is not installed or not on PATH")
@@ -226,7 +244,7 @@ func (c *ClaudeCLI) ValidateAuthorization(ctx context.Context, provider, model, 
 		return err
 	}
 	if !status.LoggedIn {
-		return errors.New("provider failed (claude_cli_logged_out): run claude auth login")
+		return errors.New("provider failed (claude_cli_logged_out): " + c.LoginHint())
 	}
 	return nil
 }
@@ -1137,7 +1155,7 @@ func (c *ClaudeCLI) start(cfg claudeConfig, dir, session string, resume bool) (*
 	cmd.Dir = dir
 	// Stead owns compaction, budgets, memory and instructions; native retries would add hidden requests.
 	// Stead bounds tool output itself, so the CLI must not truncate results served through tools/call.
-	cmd.Env = append(slices.Clone(c.Env), "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_MAX_RETRIES=0", "DISABLE_AUTO_COMPACT=1",
+	cmd.Env = append(c.environment(), "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_MAX_RETRIES=0", "DISABLE_AUTO_COMPACT=1",
 		"CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "DISABLE_AUTOUPDATER=1",
 		"MAX_MCP_OUTPUT_TOKENS=200000")
 	cmd.Env = append(cmd.Env, nativeEnv...)
@@ -1516,8 +1534,8 @@ func (c *ClaudeCLI) Complete(ctx context.Context, req Request) (Result, error) {
 			return Result{}, err
 		}
 		if record.Dir != canonical {
-			// A record copied from another Stead home names that home's
-			// session: it is neither resumed nor deleted here.
+			// A record copied from another Stead home, or made with another
+			// ConfigDir, names a session that is neither resumed nor deleted here.
 			record = store.CLISession{}
 		}
 	}
@@ -1751,10 +1769,17 @@ func (c *ClaudeCLI) own(ctx context.Context, conversation, canonical, session st
 	return c.Sessions.PutCLISession(ctx, store.CLISession{Conversation: conversation, Provider: ClaudeCLIProvider, SessionID: session, Dir: canonical})
 }
 
-// canonical is the conversation's dir under the resolved Home.
+// canonical is the conversation's dir under the resolved Home, followed by a
+// hash of ConfigDir when that is set: a session belongs to both. Records without
+// ConfigDir stay as earlier releases wrote them, and those releases take any
+// other record for another home's.
 func (c *ClaudeCLI) canonical(conversation string) (string, error) {
 	home, err := filepath.EvalSymlinks(c.Home)
-	return filepath.Join(home, conversation), err
+	dir := filepath.Join(home, conversation)
+	if c.ConfigDir != "" {
+		dir += "#" + seenHash([]byte(c.ConfigDir))
+	}
+	return dir, err
 }
 
 func (c *ClaudeCLI) parkedFor(conversation string) bool {
@@ -1772,7 +1797,7 @@ func (c *ClaudeCLI) RemoveDeleted(ctx context.Context) error {
 	return c.conversations.removeDeleted(ctx, c.Sessions, ClaudeCLIProvider, c.Home, c.parkedFor, func(record store.CLISession) error {
 		canonical, err := c.canonical(record.Conversation)
 		if err != nil || record.Dir != canonical {
-			// Another home's session is not this one's to delete.
+			// The session of another home or ConfigDir is not this one's to delete.
 			return err
 		}
 		return c.removeSession(record.SessionID)
@@ -1785,7 +1810,7 @@ func (c *ClaudeCLI) RemoveDeleted(ctx context.Context) error {
 // error, so nothing acts on an uncertain lookup.
 func (c *ClaudeCLI) transcript(session string) (string, error) {
 	config := ""
-	for _, v := range c.Env {
+	for _, v := range c.environment() {
 		if key, value, _ := strings.Cut(v, "="); key == "CLAUDE_CONFIG_DIR" {
 			config = value
 		} else if key == "HOME" && config == "" {
@@ -1830,16 +1855,19 @@ func (c *ClaudeCLI) transcript(session string) (string, error) {
 // removeSession deletes the files the CLI keeps for a session Stead created:
 // its transcript and the dir of the same name beside it. Nothing else in the
 // project dir is touched, and nothing is deleted when the transcript is not
-// found by its id.
+// found by its id. A failure does not name the config dir.
 func (c *ClaudeCLI) removeSession(session string) error {
 	path, err := c.transcript(session)
-	if path == "" || err != nil {
-		return err
+	if path != "" && err == nil {
+		if err = removeRealDir(filepath.Join(filepath.Dir(path), session)); err == nil {
+			err = os.Remove(path)
+		}
 	}
-	if err := removeRealDir(filepath.Join(filepath.Dir(path), session)); err != nil {
-		return err
+	var failed *os.PathError
+	if errors.As(err, &failed) {
+		return fmt.Errorf("remove claude session %s: %w", session, failed.Err)
 	}
-	return os.Remove(path)
+	return err
 }
 
 func reapAll(reaps []func()) {

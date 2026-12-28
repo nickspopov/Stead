@@ -113,12 +113,22 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 				fmt.Fprintf(out, "%s: not logged in. %s\n", p.label, p.missing)
 			}
 		}
-		_, claude := providers(c, "", nil)
-		switch status, statusErr := claude.Status(context.Background()); {
-		case statusErr != nil:
-			fmt.Fprintf(out, "Claude CLI: unavailable (%v)\n", statusErr)
+		var claude *provider.ClaudeCLI
+		var status provider.ClaudeCLIStatus
+		if base != absolute {
+			c.ClaudeConfigDir, err = agentClaudeConfigDir(absolute)
+		}
+		if err == nil {
+			_, claude, err = providers(c, "", nil)
+		}
+		if err == nil {
+			status, err = claude.Status(context.Background())
+		}
+		switch {
+		case err != nil:
+			fmt.Fprintf(out, "Claude CLI: unavailable (%v)\n", err)
 		case !status.LoggedIn:
-			fmt.Fprintf(out, "Claude CLI %s: not logged in. Run claude auth login.\n", status.Version)
+			fmt.Fprintf(out, "Claude CLI %s: not logged in. To log in, %s.\n", status.Version, claude.LoginHint())
 		default:
 			fmt.Fprintf(out, "Claude CLI %s: logged in (%s, %s).", status.Version, status.AuthMethod, status.SubscriptionType)
 			if !status.Tested {
@@ -153,6 +163,20 @@ func operatorCommandIO(args []string, in io.Reader, out, diagnostic io.Writer) (
 		return true, fmt.Errorf("%s login failed: %w", label, err)
 	}
 	return true, nil
+}
+
+// agentClaudeConfigDir reads the one provider setting that a hosted agent keeps
+// in its own config.json.
+func agentClaudeConfigDir(home string) (json.RawMessage, error) {
+	data, err := os.ReadFile(filepath.Join(home, "config.json"))
+	if err != nil {
+		return nil, err
+	}
+	var c config
+	if json.Unmarshal(data, &c) != nil {
+		return nil, errors.New("invalid agent configuration")
+	}
+	return c.ClaudeConfigDir, nil
 }
 
 // prepareAuthFile creates the private directory of a login and refuses an unsafe one.

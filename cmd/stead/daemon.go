@@ -231,6 +231,12 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if err := engine.ValidateShellEnv(c.ShellEnv); err != nil {
 		return err
 	}
+	bridgeEnv := providerEnvironment()
+	bridgeEnv = append(bridgeEnv, "STEAD_AUTH_LOCK_PYTHON="+c.Python)
+	bridge, claude, err := providers(c, authFile, bridgeEnv)
+	if err != nil {
+		return err
+	}
 	db, err := store.Open(filepath.Join(home, "state.sqlite"))
 	if err != nil {
 		return err
@@ -250,9 +256,6 @@ func (d *daemonRuntime) compose(ctx context.Context) error {
 	if err = mem.Init(ctx); err != nil {
 		return err
 	}
-	bridgeEnv := providerEnvironment()
-	bridgeEnv = append(bridgeEnv, "STEAD_AUTH_LOCK_PYTHON="+c.Python)
-	bridge, claude := providers(c, authFile, bridgeEnv)
 	requestDumps := filepath.Join(home, "requests")
 	if err = os.MkdirAll(requestDumps, 0o700); err != nil {
 		return err
