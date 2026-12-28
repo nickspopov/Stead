@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- If a child receives a question mid-turn and saving the steering decision fails, Stead recovers the parent notification from the recorded turn without asking the model again. This does not resend notifications already settled by older versions.
+
 ## v0.2.44-alpha
 
 ### Changes by default

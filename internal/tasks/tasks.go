@@ -245,6 +245,7 @@ type Service struct {
 	active    map[string]execution
 	closed    bool
 	lastError error
+	unsettled []unsettledTurn
 }
 
 func Open(cfg Config) (*Service, error) {
@@ -408,6 +409,7 @@ func (s *Service) Start(parent context.Context) error {
 	s.mu.Lock()
 	s.cancel = cancel
 	s.done = make(chan struct{})
+	s.unsettled = nil // settled above from the receipts
 	s.mu.Unlock()
 	var wg sync.WaitGroup
 	launch := func(f func(context.Context)) { wg.Add(1); go func() { defer wg.Done(); f(ctx) }() }
