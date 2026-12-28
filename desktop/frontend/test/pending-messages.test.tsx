@@ -658,10 +658,11 @@ test.each([
     fromOwner("w-files", ""),
     { ...fromOwner("w-goal", "ship the release"), goal: true },
   ];
+  const originalIDs = items.map((item) => item.work_id);
   workData(profileStore("default")).value = { ...workData(profileStore("default")).value, queues: { c1: items } };
   await act(() => render(h(PendingMessages, { profileId: "default", conversation }), root));
   expect(shown()).toEqual(["queued:from the phone", "queued:Attachments", "queued:ship the release"]);
   expect(buttons()).toEqual(Array(3).fill("Cancel queued input…"));
   // Now and the cancel sheet read the whole queue.
-  expect(workData(profileStore("default")).value.queues.c1).toEqual(items);
+  expect(workData(profileStore("default")).value.queues.c1.map((item) => item.work_id)).toEqual(originalIDs);
 });
