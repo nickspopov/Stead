@@ -363,6 +363,7 @@ func (s *Service) Start(parent context.Context) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
+	s.report(s.withdrawParked(parent)) // what stays parked ends as cancelled below
 	if err := s.reconcileSteering(parent, true); err != nil {
 		return err
 	}

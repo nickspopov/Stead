@@ -98,10 +98,13 @@ func TestDeleteKeepsUnsettledParentNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range [][]string{{"pending-notice", "completion:a", "pending"}, {"running-notice", "completion:b", "running"}, {"settled-notice", "completion:c", "completed"}, {"message", "a2a", "pending"}} {
+	for _, row := range [][]string{{"pending-notice", "completion:a", "pending"}, {"running-notice", "completion:b", "running"}, {"settled-notice", "completion:c", "completed"}, {"undelivered-notice", "completion:d", "failed"}, {"message", "a2a", "pending"}} {
 		if _, err = s.db.Exec(`INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,scheduled_ns,created_ns) VALUES(?,?,'root',?,'notice',?,1,1)`, row[0], child.ID, row[1], row[2]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err = s.db.Exec(`UPDATE work SET kind=CASE id WHEN 'message' THEN 'a2a' ELSE kind END,delivery_status=CASE id WHEN 'undelivered-notice' THEN 'pending' ELSE '' END`); err != nil {
+		t.Fatal(err)
 	}
 	if err = s.Delete(ctx, "root", child.ID); err != nil {
 		t.Fatal(err)
@@ -119,7 +122,7 @@ func TestDeleteKeepsUnsettledParentNotice(t *testing.T) {
 		}
 		kept = append(kept, id)
 	}
-	if strings.Join(kept, ",") != "pending-notice,running-notice" {
+	if strings.Join(kept, ",") != "pending-notice,running-notice,undelivered-notice" {
 		t.Fatalf("kept sent work %v", kept)
 	}
 	var own int

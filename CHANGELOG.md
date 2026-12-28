@@ -9,7 +9,7 @@
 ### Fixed
 
 - A waiting subagent whose sender was deleted can now wake when a command is lost on restart or a child is cancelled. This also covers earlier waits with a missing source record, without replaying the original message.
-- Withdrawing the last queued message no longer leaves an otherwise idle recipient pending when it has a previous completed, failed or interrupted turn to return to.
+- Withdrawing the last queued message restores an idle recipient’s previous outcome. If its first turn was stopped before it ran or the outcome cannot be recovered, it shows as interrupted rather than pending.
 
 ## v0.2.43-alpha
 

@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -204,47 +206,13 @@ func TestWithdrawnMessageRestoresRecipientStatus(t *testing.T) {
 	}
 }
 
-func TestDeleteKeepsOnlyWorkItsRecipientOwns(t *testing.T) {
-	s, _ := openCommands(t, "")
-	recipient, sender := siblings(t, s, "kickoff")
-	for _, row := range []struct {
-		id, key, status  string
-		notify, notified int
-	}{
-		{"kept-running", "a", "running", 0, 0},
-		{"kept-cancelling", "b", "cancelling", 0, 0},
-		{"kept-receipt", "c", "receipt_unknown", 0, 0},
-		{"kept-steered", "d", "awaiting_response", 0, 0},
-		{"kept-unnotified", "e", "failed", 2, 0},
-		{"kept-deferred", "f", "completed", 0, 1},
-		{"kept-notice", "completion:g", "pending", 1, 0},
-		{"unread", "h", "pending", 0, 0},
-		{"finished", "i", "completed", 0, 0},
-		{"notified", "j", "completed", 2, 1},
-		{"cancelled", "k", "cancelled", 1, 0},
-	} {
-		if _, err := s.db.Exec(`INSERT INTO work(id,sender_id,conversation_id,dedup_key,prompt,status,notify_parent,notified,scheduled_ns,created_ns) VALUES(?,?,?,?,'m',?,?,?,1,1)`, row.id, sender.ID, recipient.ID, row.key, row.status, row.notify, row.notified); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.db.Exec(`UPDATE agents SET deferred_work='kept-deferred' WHERE id=?`, recipient.ID); err != nil {
-		t.Fatal(err)
-	}
-	deleteChild(t, s, sender.ID)
-	var kept string
-	if err := s.db.QueryRow(`SELECT group_concat(id) FROM (SELECT id FROM work WHERE sender_id=? AND conversation_id=? ORDER BY id)`, sender.ID, recipient.ID).Scan(&kept); err != nil {
-		t.Fatal(err)
-	}
-	if kept != "kept-cancelling,kept-deferred,kept-notice,kept-receipt,kept-running,kept-steered,kept-unnotified" {
-		t.Fatalf("kept %s", kept)
-	}
-}
-
 // A claimed message that returns to the queue was never read.
 func TestRequeuedMessageOfDeletedSenderIsWithdrawn(t *testing.T) {
 	ctx := context.Background()
 	for name, requeue := range map[string]func(*Service, work) error{
-		"busy":    func(s *Service, w work) error { return s.requeueBusy(ctx, w) },
+		"busy": func(s *Service, w work) error {
+			return errors.Join(s.requeueBusy(ctx, w), s.withdrawParked(ctx))
+		},
 		"startup": func(s *Service, _ work) error { return s.recoverExecutions(ctx) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -254,8 +222,9 @@ func TestRequeuedMessageOfDeletedSenderIsWithdrawn(t *testing.T) {
 			message(t, s, sender.ID, recipient.ID, "unread")
 			w := claimOne(t, s)
 			deleteChild(t, s, sender.ID)
-			if status := rowStatus(t, s, w.id); status != "running" {
-				t.Fatalf("claimed message %s", status)
+			var requeued bool // keeps an earlier release from running it after a crash
+			if err := s.db.QueryRow(`SELECT requeued FROM work WHERE id=? AND status='running'`, w.id).Scan(&requeued); err != nil || !requeued {
+				t.Fatalf("claimed message requeued=%v %v", requeued, err)
 			}
 			if err := requeue(s, w); err != nil {
 				t.Fatal(err)
@@ -291,14 +260,10 @@ func TestStopSettlesRunningMessageOfDeletedSender(t *testing.T) {
 func TestDeletingSenderKeepsOwedDelivery(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openCommands(t, "")
-	recipient, sender := siblings(t, s, "kickoff")
-	internal := message(t, s, sender.ID, recipient.ID, "fail")
+	_, sender := siblings(t, s, "kickoff")
 	owed := message(t, s, sender.ID, "root", "fail")
 	settle(t, s)
 	deleteChild(t, s, sender.ID)
-	if status := rowStatus(t, s, internal); status != "gone" {
-		t.Fatalf("turn without a destination %s", status)
-	}
 	d, err := s.claimDelivery(ctx)
 	if err != nil || d.ID != owed || d.Destination != "root" || d.Error != "provider failed" {
 		t.Fatalf("pending delivery %+v %v", d, err)
@@ -315,9 +280,8 @@ func TestDeletingSenderKeepsOwedDelivery(t *testing.T) {
 		var status string
 		return s.db.QueryRow(`SELECT delivery_status FROM work WHERE id=?`, owed).Scan(&status) == nil && status == "delivered"
 	})
-	deleteChild(t, s, sender.ID)
-	if status := rowStatus(t, s, owed); status != "gone" || len(received) != 0 {
-		t.Fatalf("delivered turn %s, repeated %d", status, len(received))
+	if len(received) != 0 {
+		t.Fatalf("repeated %d", len(received))
 	}
 }
 
@@ -345,9 +309,12 @@ func TestDeleteKeepsMessageARunAlreadyTook(t *testing.T) {
 			}
 			deleteChild(t, s, sender.ID)
 			if claimed {
-				if err := s.requeueBusy(ctx, w); err != nil {
+				if err := errors.Join(s.requeueBusy(ctx, w), s.withdrawParked(ctx)); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if _, err := s.claim(ctx); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("taken message claimed: %v", err)
 			}
 			for _, step := range []struct{ receipt, status string }{{"running", "awaiting_response"}, {"completed", "completed"}} {
 				engine.receipts["task:"+id] = step.receipt
@@ -362,5 +329,186 @@ func TestDeleteKeepsMessageARunAlreadyTook(t *testing.T) {
 				t.Fatalf("status %s, runs %d", status, engine.count()-runs)
 			}
 		})
+	}
+}
+
+type unreadableReceipts struct {
+	*storingEngine
+	unreadable string // work ID
+}
+
+func (e *unreadableReceipts) InputReceipt(ctx context.Context, key string) (string, string, error) {
+	if key == "task:"+e.unreadable {
+		return "", "", errors.New("engine receipt unavailable")
+	}
+	return e.storingEngine.InputReceipt(ctx, key)
+}
+
+func openUnreadable(t *testing.T) (*Service, *unreadableReceipts) {
+	t.Helper()
+	s, storing := openStoring(t)
+	e := &unreadableReceipts{storingEngine: storing}
+	s.cfg.Engine = e
+	return s, e
+}
+
+func TestDeleteFailsOnUnreadableReceipt(t *testing.T) {
+	s, engine := openUnreadable(t)
+	recipient, sender := siblings(t, s, "kickoff")
+	id := message(t, s, sender.ID, recipient.ID, "queued")
+	engine.unreadable = id
+	if err := s.Delete(context.Background(), "root", sender.ID); err == nil || rowStatus(t, s, id) != "pending" {
+		t.Fatalf("deleted with an unreadable receipt: %v, message %s", err, rowStatus(t, s, id))
+	}
+	engine.unreadable = ""
+	deleteChild(t, s, sender.ID)
+	if status := rowStatus(t, s, id); status != "gone" {
+		t.Fatalf("message %s", status)
+	}
+}
+
+// Whether a run took a parked message is unknown: it is neither dropped nor
+// run, and it holds up only its own conversation.
+func TestParkedMessageWithUnreadableReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, engine := openUnreadable(t)
+	recipient, sender := siblings(t, s, "kickoff")
+	other, err := s.Spawn(ctx, "root", "other", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(t, s)
+	runs := engine.count()
+	stuck, readable := message(t, s, sender.ID, recipient.ID, "stuck"), message(t, s, sender.ID, other.ID, "readable")
+	first, second := claimOne(t, s), claimOne(t, s)
+	deleteChild(t, s, sender.ID)
+	engine.unreadable = stuck
+	if err = errors.Join(s.requeueBusy(ctx, first), s.requeueBusy(ctx, second)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.withdrawParked(ctx); err == nil || rowStatus(t, s, stuck) != "cancelling" || rowStatus(t, s, readable) != "gone" {
+		t.Fatalf("%v, unreadable %s, readable %s", err, rowStatus(t, s, stuck), rowStatus(t, s, readable))
+	}
+	if err = s.reconcileSteering(ctx, false); err != nil {
+		t.Fatalf("steering held up: %v", err)
+	}
+	if _, err = s.claim(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("undecided message claimed: %v", err)
+	}
+	// A start that still cannot read it ends it without running it.
+	s = reopen(t, s)
+	start(t, s)
+	if status := rowStatus(t, s, stuck); status != "cancelled" || engine.count() != runs || agentStatusOf(t, s, "root", recipient.ID) != "completed" {
+		t.Fatalf("message %s, runs %d, recipient %s", status, engine.count()-runs, agentStatusOf(t, s, "root", recipient.ID))
+	}
+}
+
+func TestMessageKeyNeverMakesACompletionNotice(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openCommands(t, "")
+	s.cfg.DeleteConversation = func(context.Context, string) error { return nil }
+	recipient, err := s.Spawn(ctx, "root", "recipient", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kickoff := claimOne(t, s)
+	sender, err := s.Spawn(ctx, "root", "sender", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Send(ctx, sender.ID, recipient.ID, "Completion:weekly", "unread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.execute(ctx, kickoff)
+	if err = s.notifyParents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := noticesOf(t, s, "[subagent-done recipient]"); len(n) != 1 {
+		t.Fatalf("a queued message deferred the completion: %q", n)
+	}
+	if w, err := s.claimLane(ctx, true); err != nil || w.conv != "root" {
+		t.Fatalf("coordination lane claimed %+v %v", w, err)
+	}
+	if w, err := s.claimLane(ctx, true); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("coordination lane claimed a message: %+v %v", w, err)
+	}
+	deleteChild(t, s, sender.ID)
+	if status := rowStatus(t, s, m.ID); status != "gone" {
+		t.Fatalf("unread message %s", status)
+	}
+}
+
+func TestWithdrawnMessageRestoresTheLastOutcome(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openCommands(t, "")
+	recipient, first := siblings(t, s, "kickoff")
+	// withdraw queues a message of a new sibling and deletes the sibling.
+	withdraw := func(name string) Agent {
+		t.Helper()
+		sibling, err := s.Spawn(ctx, "root", name, "kickoff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		settle(t, s)
+		message(t, s, sibling.ID, recipient.ID, "unread")
+		deleteChild(t, s, sibling.ID)
+		a, err := s.Observe(ctx, "root", recipient.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	failed := message(t, s, first.ID, recipient.ID, "fail")
+	settle(t, s)
+	deleteChild(t, s, first.ID)
+	if a := withdraw("second"); a.Status != "failed" || a.Error != "provider failed" || a.Result != "" {
+		t.Fatalf("after a failed message %+v", a)
+	}
+	// An earlier release deleted that turn with its sender.
+	if _, err := s.db.Exec(`DELETE FROM work WHERE id=?`, failed); err != nil {
+		t.Fatal(err)
+	}
+	if a := withdraw("third"); a.Status != "interrupted" || a.Error != "provider failed" {
+		t.Fatalf("without evidence %+v", a)
+	}
+	// The turn on its own child's notice is the outcome of a nested parent.
+	nested, err := s.Spawn(ctx, recipient.ID, "nested", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(t, s)
+	if err = s.Delete(ctx, recipient.ID, nested.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := withdraw("fourth"); a.Status != "completed" || a.Error != "" || !strings.Contains(a.Result, `Subagent "nested"`) {
+		t.Fatalf("after a nested notice %+v", a)
+	}
+}
+
+func TestWithdrawnMessageOfAgentStoppedBeforeItsFirstTurn(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openCommands(t, "")
+	s.cfg.DeleteConversation = func(context.Context, string) error { return nil }
+	recipient, err := s.Spawn(ctx, "root", "recipient", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := s.Spawn(ctx, "root", "sender", "kickoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CancelConversation(ctx, recipient.ID); err != nil {
+		t.Fatal(err)
+	}
+	message(t, s, sender.ID, recipient.ID, "unread")
+	deleteChild(t, s, sender.ID)
+	if a, err := s.Observe(ctx, "root", recipient.ID); err != nil || a.Status != "interrupted" || a.Error != "conversation stopped" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	message(t, s, "root", recipient.ID, "again")
+	settle(t, s)
+	if status := agentStatusOf(t, s, "root", recipient.ID); status != "completed" {
+		t.Fatalf("new work after the stop: %s", status)
 	}
 }

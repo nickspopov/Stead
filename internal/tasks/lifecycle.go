@@ -30,69 +30,85 @@ func (s *Service) Rename(ctx context.Context, caller, child, name string) (Agent
 	return s.Observe(ctx, caller, child)
 }
 
-// recipientOwned is sent work its recipient still needs after the sender is
-// deleted: work not finished, a turn whose parent notice is not admitted or
-// whose delivery is not acknowledged yet, and the turn a waiting recipient's
-// wake takes its origin from. withdrawUnread removes the unread messages.
-const recipientOwned = `(status IN ('pending','running','cancelling','receipt_unknown','awaiting_response')
- OR (notify_parent<>0 AND notified=0 AND status<>'cancelled')
- OR delivery_status IN ('pending','delivering')
- OR EXISTS (SELECT 1 FROM agents a WHERE a.id=work.conversation_id AND a.deferred_work=work.id))`
+// fromDeleted selects a message whose sender is deleted. Only kind tells a
+// message from a completion notice: the sender chooses a message's dedup key.
+const fromDeleted = `kind='a2a' AND EXISTS (SELECT 1 FROM agents d WHERE d.id=work.sender_id AND d.status='deleted')`
 
-// withdrawUnread removes the queued messages of a deleted sender that scope
-// selects (one placeholder, for arg). A message claimed at the deletion can
-// return to the queue unread, so requeueing calls it too. A completion notice
-// stays: it is the parent's wake. So does a message with an engine receipt: a
-// run took it and the steering commit failed; reconcileSteering settles it.
-func (s *Service) withdrawUnread(ctx context.Context, tx *sql.Tx, scope, arg string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM work WHERE `+scope+` AND status='pending' AND dedup_key NOT LIKE 'completion:%' AND EXISTS (SELECT 1 FROM agents a WHERE a.id=work.sender_id AND a.status='deleted')`, arg)
+// deletedSenders lists the messages of deleted senders that queued selects.
+func deletedSenders(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, queued string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM work WHERE `+queued+` AND `+fromDeleted)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var queued []string
+	defer rows.Close()
+	var ids []string
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// withdraw removes a queued message, unless a run took the input: then
+// reconcileSteering settles it.
+func (s *Service) withdraw(ctx context.Context, tx *sql.Tx, id string) error {
+	receipt := "unknown"
+	var err error
+	if engine, ok := s.cfg.Engine.(InputReceipts); ok {
+		if receipt, _, err = engine.InputReceipt(ctx, "task:"+id); err != nil {
 			return err
 		}
-		queued = append(queued, id)
 	}
-	err = rows.Err()
-	rows.Close()
+	if receipt == "unknown" {
+		_, err = tx.ExecContext(ctx, `DELETE FROM work WHERE id=?`, id)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=? WHERE id=?`, time.Now().UnixNano(), id)
+	}
 	if err != nil {
 		return err
-	}
-	engine, receipts := s.cfg.Engine.(InputReceipts)
-	withdrawn := false
-	for _, id := range queued {
-		if receipts {
-			if status, _, err := engine.InputReceipt(ctx, "task:"+id); err != nil {
-				return err
-			} else if status != "unknown" {
-				continue
-			}
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE id=?`, id); err != nil {
-			return err
-		}
-		withdrawn = true
-	}
-	if !withdrawn {
-		return nil
 	}
 	return settleIdle(ctx, tx)
 }
 
+// withdrawParked decides the messages requeueBusy parked, each on its own: one
+// with an unreadable receipt stays parked for the next poll.
+func (s *Service) withdrawParked(ctx context.Context) error {
+	ids, err := deletedSenders(ctx, s.db, parked)
+	for _, id := range ids {
+		err = errors.Join(err, func() error {
+			tx, err := s.db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err = s.withdraw(ctx, tx, id); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}())
+	}
+	return err
+}
+
 // settleIdle returns agents left pending without any work to the outcome of
-// their last finished turn.
+// their last turn; one stopped before its first turn is interrupted. So is an
+// agent whose error or result differs from that turn: an earlier release
+// deleted the later one with its sender. A claim clears the error.
 func settleIdle(ctx context.Context, tx *sql.Tx) error {
-	const last = ` FROM work t WHERE t.conversation_id=a.id AND t.status IN ('completed','failed','interrupted')`
-	_, err := tx.ExecContext(ctx, `UPDATE agents AS a SET (status,error)=(SELECT t.status,t.error`+last+` ORDER BY t.finished_ns DESC,t.created_ns DESC LIMIT 1) WHERE a.status='pending' AND NOT `+ownActiveWork+` AND EXISTS (SELECT 1`+last+`)`)
+	const last = ` FROM work t WHERE t.id=(SELECT o.id FROM work o WHERE o.conversation_id=a.id AND o.status IN ('completed','failed','interrupted','cancelled') ORDER BY o.status='cancelled',o.finished_ns DESC,o.rowid DESC LIMIT 1)
+ AND a.error IN ('',t.error) AND (t.status='interrupted' OR t.result=a.result)`
+	_, err := tx.ExecContext(ctx, `UPDATE agents AS a SET status=COALESCE((SELECT CASE t.status WHEN 'cancelled' THEN 'interrupted' ELSE t.status END`+last+`),'interrupted'),
+ error=COALESCE((SELECT t.error`+last+`),NULLIF(a.error,''),'last outcome unknown') WHERE a.status='pending' AND NOT `+ownActiveWork)
 	return err
 }
 
 // Delete leaves only identity/ownership tombstones before host history cleanup.
+// Messages the child sent that their recipient took stay as its history.
 // It can be retried after a partial host cleanup failure; no input is replayed.
 func (s *Service) Delete(ctx context.Context, parent, child string) error {
 	// Delete is rare and may overlap a descendant delete; serialize only this
@@ -146,14 +162,24 @@ func (s *Service) Delete(ctx context.Context, parent, child string) error {
 			return err
 		}
 	}
-	// Before the finished messages go: they can hold a recipient's last outcome.
-	for _, id := range ids {
-		if err = s.withdrawUnread(ctx, tx, "sender_id=?", id); err != nil {
+	unread, err := deletedSenders(ctx, tx, "status='pending'")
+	if err != nil {
+		return err
+	}
+	for _, id := range unread {
+		if err = s.withdraw(ctx, tx, id); err != nil {
 			return err
 		}
 	}
+	// A claimed message may still prove unread. An earlier release that opens
+	// this database after a crash requeues such work unless it did so before.
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET requeued=1 WHERE status IN ('running','receipt_unknown') AND `+fromDeleted); err != nil {
+		return err
+	}
 	for _, id := range ids {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE sender_id=? AND NOT `+recipientOwned, id); err != nil {
+		// A settled completion notice goes too, but an agent's work rows also
+		// hold its outcome, its wait and the notice it owes its own parent.
+		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE sender_id=? AND kind<>'a2a' AND status IN ('completed','failed','interrupted','cancelled') AND delivery_status NOT IN ('pending','delivering') AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=work.conversation_id)`, id); err != nil {
 			return err
 		}
 	}
