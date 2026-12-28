@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.2.45-alpha
 
 ### Changes by default
 
+- During recovery, Stead checks every page of outstanding steered inputs before starting workers. Startup can take longer with large queues.
+
+### Fixed
+
+- Corrected the documented `stead auth status --home` command for an agent.
 - If a child receives a question mid-turn and saving the steering decision fails, Stead recovers the parent notification from the recorded turn without asking the model again. This does not resend notifications already settled by older versions.
 
 ## v0.2.44-alpha
