@@ -72,6 +72,14 @@ type Agy struct {
 	parkSeq uint64
 	closed  bool
 	catalog []Model
+	loading *agyLoad
+}
+
+// agyLoad is a catalog load that later callers join. err is set before done
+// closes, and stays nil when the loading caller was cancelled.
+type agyLoad struct {
+	done chan struct{}
+	err  error
 }
 
 // agyModelEntry is one of ACP session/new's availableModels.
@@ -184,19 +192,48 @@ func (a *Agy) Status(ctx context.Context) ([]Model, error) {
 }
 
 // Models returns the catalog loaded so far, without starting agy: agy needs
-// the network and a login, so it is loaded only once an agy model is asked for.
+// the network and a login, so it is loaded only once an agy model is asked for
+// or an agent looks for models.
 func (a *Agy) Models() []Model {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.catalog)
 }
 
-// load returns the cached catalog, loading it on first use.
+// load returns the cached catalog, loading it on first use. Parallel callers
+// share one load.
 func (a *Agy) load(ctx context.Context) ([]Model, error) {
-	if models := a.Models(); models != nil {
-		return models, nil
+	for {
+		a.mu.Lock()
+		if a.catalog != nil {
+			defer a.mu.Unlock()
+			return slices.Clone(a.catalog), nil
+		}
+		load := a.loading
+		if load == nil {
+			load = &agyLoad{done: make(chan struct{})}
+			a.loading = load
+			a.mu.Unlock()
+			models, err := a.Status(ctx)
+			if ctx.Err() == nil {
+				load.err = err
+			}
+			a.mu.Lock()
+			a.loading = nil
+			a.mu.Unlock()
+			close(load.done)
+			return models, err
+		}
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-load.done:
+			if load.err != nil {
+				return nil, load.err
+			}
+		}
 	}
-	return a.Status(ctx)
 }
 
 func (a *Agy) ValidateModel(ctx context.Context, provider, model, thinking string) error {

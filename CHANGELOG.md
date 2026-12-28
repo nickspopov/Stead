@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes by default
+
+- Agents can discover installed Antigravity models before using one. `models.list()` and a `models.search` with no local matches may now start the signed-in CLI and contact its service for the catalog. This does not send a prompt. Startup and searches with a local match stay local. Search for `agy` to include that provider when names overlap.
+
 ## v0.2.44-alpha
 
 ### Changes by default

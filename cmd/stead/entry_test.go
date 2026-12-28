@@ -21,6 +21,12 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) == 4 && os.Args[1] == "agy-mcp" {
+		if err := runAgyMCP(os.Args[2:]); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	dir, err := os.MkdirTemp("", "stead-cmd-test-")
 	if err != nil {
 		panic(err)

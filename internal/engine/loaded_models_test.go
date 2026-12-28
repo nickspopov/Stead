@@ -33,7 +33,7 @@ func TestLoadedModelsJoinCatalog(t *testing.T) {
 	if !e.newCellImages(agy).vision {
 		t.Fatal("loaded agy model has no image support")
 	}
-	raw, err := e.findModels(json.RawMessage(`{"query":"agy/gemini"}`))
+	raw, err := e.findModels(context.Background(), json.RawMessage(`{"query":"agy/gemini"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +43,80 @@ func TestLoadedModelsJoinCatalog(t *testing.T) {
 	}
 	if catalog := e.Catalog(); len(catalog) != 2 || len(e.Models) != 1 {
 		t.Fatalf("catalog = %+v, startup models changed: %+v", catalog, e.Models)
+	}
+}
+
+// models.search loads the agy catalog only when nothing loaded matches, and
+// explains a miss when an installed agy could not be asked. models.list always
+// loads it and keeps the rest of the catalog when that fails.
+func TestModelDiscoveryLoadsAgy(t *testing.T) {
+	var loaded []provider.Model
+	var failure error
+	loads := 0
+	e := &Engine{Models: toolImageCatalog(), LoadedModels: func() []provider.Model { return loaded }}
+	e.PrepareModel = func(ctx context.Context, name, _ string) error {
+		if name != provider.AgyProvider {
+			t.Fatalf("prepared %q", name)
+		}
+		loads++
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if failure == nil {
+			loaded = []provider.Model{{Provider: "agy", ID: "new-model", Name: "New Model (agy)"}, {Provider: "agy", ID: "newer-model", Name: "Newer Model (agy)"}}
+		}
+		return failure
+	}
+	call := func(ctx context.Context, method, args string) (string, error) {
+		raw, err := e.capability(ctx, "c1", method, json.RawMessage(args))
+		var models []provider.Model
+		if err != nil {
+			return "", err
+		}
+		if err = json.Unmarshal(raw, &models); err != nil || models == nil {
+			t.Fatalf("%s is not an array: %s, %v", method, raw, err)
+		}
+		var ids []string
+		for _, m := range models {
+			ids = append(ids, m.ID)
+		}
+		return strings.Join(ids, " "), nil
+	}
+	ctx := context.Background()
+	if got, err := call(ctx, "models.search", `{"query":"vision"}`); err != nil || got != "test" || loads != 0 {
+		t.Fatalf("hit = %q, %v after %d loads", got, err, loads)
+	}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("provider failed (agy_missing): agy is not installed or not on PATH"), ""},
+		{errors.New("provider failed (agy_logged_out): run agy and sign in with Google"), "(agy_logged_out)"},
+		{context.DeadlineExceeded, "(agy_timeout)"},
+		{errors.New("start agy: SECRET"), "(agy_unavailable)"},
+	} {
+		failure = c.err
+		got, err := call(ctx, "models.search", `{"query":"new"}`)
+		if c.want == "" && (err != nil || got != "") || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "SECRET")) {
+			t.Fatalf("%v: search = %q, %v", c.err, got, err)
+		}
+		if got, err = call(ctx, "models.list", `{}`); err != nil || got != "test" {
+			t.Fatalf("%v: list = %q, %v", c.err, got, err)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, method := range []string{"models.search", "models.list"} {
+		if _, err := call(cancelled, method, `{"query":"new"}`); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled %s err = %v", method, err)
+		}
+	}
+	failure = nil
+	if got, err := call(ctx, "models.search", `{"query":"new","limit":1}`); err != nil || got != "new-model" {
+		t.Fatalf("search = %q, %v", got, err)
+	}
+	if got, err := call(ctx, "models.list", `{}`); err != nil || got != "test new-model newer-model" {
+		t.Fatalf("list = %q, %v", got, err)
 	}
 }
 

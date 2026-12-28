@@ -90,7 +90,7 @@ type Engine struct {
 	Config      Config
 	// PersistDefault saves a new home default selection (config.json).
 	PersistDefault func(provider, model, thinking string) error
-	// LoadedModels, when set, returns models a provider loads after startup (agy, on first use).
+	// LoadedModels, when set, returns models a provider loads after startup (agy).
 	LoadedModels func() []provider.Model
 	// ContextSizes holds the sizes that differ from the catalog's; nil means none.
 	ContextSizes *provider.ContextSizes
@@ -279,10 +279,10 @@ func (e *Engine) capability(ctx context.Context, id, method string, args json.Ra
 		return json.Marshal(map[string]string{"path": path})
 	}
 	if method == "models.search" {
-		return e.findModels(args)
+		return e.findModels(ctx, args)
 	}
 	if method == "models.list" {
-		return json.Marshal(e.Catalog())
+		return e.listModels(ctx)
 	}
 	if strings.HasPrefix(method, "mcp.") {
 		return e.mcpCapability(ctx, method, args)

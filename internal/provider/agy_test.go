@@ -410,6 +410,69 @@ func TestAgyLoggedOutAndMissing(t *testing.T) {
 	}
 }
 
+func TestAgyParallelLoadsStartOneProcess(t *testing.T) {
+	agy, logs := fakeAgy(t, "text")
+	router := &Router{Agy: agy}
+	errs := make(chan error)
+	for range 8 {
+		go func() { errs <- router.PrepareModel(context.Background(), AgyProvider, "") }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := len(pids(logs())); n != 1 || len(logged(logs(), "prompt")) != 0 {
+		t.Fatalf("processes = %d, want one without a prompt", n)
+	}
+}
+
+// A caller that joins a load shares its failure, stops waiting when it is
+// cancelled itself, and loads on its own when the loading caller was cancelled.
+func TestAgyJoinedLoad(t *testing.T) {
+	agy, logs := fakeAgy(t, "text")
+	failure := errors.New("load failed")
+	failed := &agyLoad{done: make(chan struct{}), err: failure}
+	agy.loading = failed
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := agy.load(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter err = %v", err)
+	}
+	close(failed.done)
+	if _, err := agy.load(context.Background()); err != failure {
+		t.Fatalf("waiter err = %v", err)
+	}
+	agy.loading = nil
+
+	slow := filepath.Join(filepath.Dir(agy.Command), "log.jsonl.slow")
+	agy.Env = append(agy.Env, "FAKE_AGY_SCENARIO=slowstart")
+	if err := os.WriteFile(slow, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	leader, waiter := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := agy.load(ctx); leader <- err }()
+	for joined := false; !joined; time.Sleep(time.Millisecond) {
+		agy.mu.Lock()
+		joined = agy.loading != nil
+		agy.mu.Unlock()
+	}
+	go func() { _, err := agy.load(context.Background()); waiter <- err }()
+	<-ctx.Done()
+	if err := os.Remove(slow); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-leader; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("leader err = %v", err)
+	}
+	if err := <-waiter; err != nil || agy.Models() == nil {
+		t.Fatalf("waiter after a cancelled load: %v", err)
+	}
+	waitGone(t, logs())
+}
+
 func TestRouterLoadsAgyCatalogOnlyForAgySelectors(t *testing.T) {
 	agy, _ := fakeAgy(t, "text")
 	dir := t.TempDir()
