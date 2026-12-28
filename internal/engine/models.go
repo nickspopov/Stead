@@ -82,5 +82,5 @@ func (e *Engine) matchModels(query string, limit int) []provider.Model {
 	return result
 }
 func init() {
-	registerCapabilities(Capability{"models.search", "Search the supported catalog. A query that no loaded model matches also asks an installed agy CLI for its models, which can take up to a minute the first time; until then other queries leave agy models out, so query agy to find them. An error names why agy could not list them. provider/id of a match is a model selector for agents.spawn, thinkingLevels its levels; metadata is not proof of credentials or account access.", map[string]string{"query": "substring in provider, model ID or name", "limit": "integer 1..20, default8"}})
+	registerCapabilities(Capability{"models.search", "Search the supported catalog. A query that no loaded model matches also asks an installed agy CLI for its models, which can take up to a minute per attempt until it succeeds. Local matches skip this lookup; query agy for its models. An error names why agy could not list them. provider/id of a match is a model selector for agents.spawn, thinkingLevels its levels; metadata is not proof of credentials or account access.", map[string]string{"query": "substring in provider, model ID or name", "limit": "integer 1..20, default8"}})
 }
