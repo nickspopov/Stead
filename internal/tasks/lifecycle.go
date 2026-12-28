@@ -47,7 +47,11 @@ func (s *Service) withdraw(ctx context.Context, tx *sql.Tx, id string) error {
 	if receipt == "unknown" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM work WHERE id=?`, id)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=? WHERE id=?`, time.Now().UnixNano(), id)
+		var primary string
+		if primary, err = s.absorbedBy(ctx, id); err != nil {
+			return err
+		}
+		err = adopt(ctx, tx, id, "pending", primary)
 	}
 	return err
 }

@@ -486,11 +486,16 @@ func (s *Service) finish(ctx context.Context, w work, result string, runErr erro
 	}
 	err := s.finishState(ctx, w, result, runErr, shutdown, false)
 	s.report(err)
+	if errors.As(err, new(adoptionError)) {
+		s.mu.Lock()
+		s.unsettled = append(s.unsettled, unsettledTurn{w, runErr, shutdown})
+		s.mu.Unlock()
+	}
 	if err == nil && w.jobID != "" {
 		s.occurred(ctx, w.id)
 	}
 }
-func (s *Service) finishState(ctx context.Context, w work, result string, runErr error, shutdown, recovery bool) error {
+func (s *Service) finishState(ctx context.Context, w work, result string, runErr error, shutdown, recovery bool) (err error) {
 	status, errText := "completed", ""
 	if runErr != nil {
 		status = "failed"
@@ -517,6 +522,21 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 			return err
 		}
 	}
+	// A lost steering commit fails its run. The inputs that run took are adopted
+	// with its end, so its notice never leaves without their duty and origin.
+	var lost []string
+	if runErr != nil && w.kind != "watch" {
+		if lost, err = s.lostInputs(ctx, w); err != nil {
+			return adoptionError{err}
+		}
+		if len(lost) > 0 {
+			defer func() {
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					err = adoptionError{err}
+				}
+			}()
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -534,6 +554,11 @@ func (s *Service) finishState(ctx context.Context, w work, result string, runErr
 	}
 	if current != "running" && !(recovery && (current == "interrupted" || current == "receipt_unknown" || current == "awaiting_response")) {
 		return nil
+	}
+	for _, input := range lost {
+		if err = adopt(ctx, tx, input, "pending", "task:"+w.id); err != nil {
+			return err
+		}
 	}
 	// A steered input shares the primary run's final answer. Its original run
 	// owner delivers that answer; settling this receipt must not post it again.

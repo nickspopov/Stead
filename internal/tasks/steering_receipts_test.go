@@ -22,6 +22,9 @@ func (e *steeringReceiptEngine) InputReceipt(_ context.Context, key string) (str
 	return status, "authoritative final", nil
 }
 
+// RunInputKey: the fake's runs start without a key.
+func (e *steeringReceiptEngine) RunInputKey(context.Context, string) (string, error) { return "", nil }
+
 func TestSteeringReceiptRecoveryNeverReplaysCommittedHistory(t *testing.T) {
 	ctx := context.Background()
 	engine := &steeringReceiptEngine{fakeEngine: newFake(), receipts: map[string]string{}}
@@ -196,6 +199,31 @@ func TestRuntimeSteeringSkipsMissingReceiptAndSettlesLaterWork(t *testing.T) {
 	}
 	if engine.count() != 0 {
 		t.Fatal("steered work replayed")
+	}
+}
+
+func TestUnreadableReceiptDoesNotHoldLaterSteering(t *testing.T) {
+	ctx := context.Background()
+	s, engine := openUnreadable(t)
+	for i, id := range []string{"first", "second"} {
+		if _, err := s.db.Exec(`INSERT INTO work(id,conversation_id,prompt,status,scheduled_ns,created_ns,delivery_mode) VALUES(?,'root','','awaiting_response',0,?,'steer')`, id, i+1); err != nil {
+			t.Fatal(err)
+		}
+		engine.stored["task:"+id] = true
+	}
+	engine.unreadable = "first"
+	if err := s.reconcileSteering(ctx, false); err == nil {
+		t.Fatal("unreadable receipt not reported")
+	}
+	if err := s.reconcileSteering(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	var first, second string
+	if err := s.db.QueryRow(`SELECT (SELECT status FROM work WHERE id='first'),(SELECT status FROM work WHERE id='second')`).Scan(&first, &second); err != nil {
+		t.Fatal(err)
+	}
+	if first != "awaiting_response" || second != "failed" {
+		t.Fatalf("first %s, second %s", first, second)
 	}
 }
 

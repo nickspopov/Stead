@@ -39,6 +39,9 @@ func (e *storingEngine) InputReceipt(ctx context.Context, key string) (string, s
 	return "unknown", "", nil
 }
 
+// RunInputKey: no run of the fake absorbs another input.
+func (e *storingEngine) RunInputKey(context.Context, string) (string, error) { return "", nil }
+
 func openStoring(t *testing.T) (*Service, *storingEngine) {
 	t.Helper()
 	e := &storingEngine{receiptEngine: newReceiptEngine(t), stored: map[string]bool{}}

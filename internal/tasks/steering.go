@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,9 @@ import (
 // Status is unknown when no durable input receipt exists.
 type InputReceipts interface {
 	InputReceipt(context.Context, string) (status, result string, err error)
+	// RunInputKey names the input that started the run holding this one, or ""
+	// when that run started without a key.
+	RunInputKey(context.Context, string) (string, error)
 }
 
 // Steer is called only by an engine run at a tool-safe boundary. appendInput must
@@ -94,10 +98,7 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 				return false, err
 			}
 		}
-		// The absorbed input settles without a notice of its own, so the run that
-		// answers it inherits the duty to notify the parent. notify_parent=2 marks a
-		// run answering the parent's own message: a done notice, even when empty.
-		if _, err = tx.ExecContext(ctx, `UPDATE work SET notify_parent=MAX(notify_parent,CASE WHEN (SELECT sender_id FROM work WHERE id=?)=(SELECT parent_id FROM agents WHERE id=?) THEN 2 ELSE 1 END) WHERE ('task:' || id)=? AND conversation_id=? AND EXISTS (SELECT 1 FROM work WHERE id=? AND notify_parent<>0)`, input.id, conversation, primaryInputKey, conversation, input.id); err != nil {
+		if err = transferNotice(ctx, tx, input.id, conversation, primaryInputKey); err != nil {
 			return false, err
 		}
 		primary, ok, err := finalDelivery(ctx, tx, strings.TrimPrefix(primaryInputKey, "task:"))
@@ -121,42 +122,235 @@ func (s *Service) steer(ctx context.Context, conversation, primaryInputKey strin
 	return len(inputs) > 0, nil
 }
 
+// transferNotice: an absorbed input settles without a notice of its own, so the
+// run that answers it inherits the duty to notify the parent. notify_parent=2
+// marks a run answering the parent's own message: a done notice, even when empty.
+func transferNotice(ctx context.Context, tx *sql.Tx, input, conversation, primaryInputKey string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE work SET notify_parent=MAX(notify_parent,CASE WHEN (SELECT sender_id FROM work WHERE id=?)=(SELECT parent_id FROM agents WHERE id=?) THEN 2 ELSE 1 END) WHERE ('task:' || id)=? AND conversation_id=? AND EXISTS (SELECT 1 FROM work WHERE id=? AND notify_parent<>0)`, input, conversation, primaryInputKey, conversation, input)
+	return err
+}
+
+// absorbedBy is the key of the other input whose run took work id, or "".
+func (s *Service) absorbedBy(ctx context.Context, id string) (string, error) {
+	engine, ok := s.cfg.Engine.(InputReceipts)
+	if !ok {
+		return "", nil
+	}
+	primary, err := engine.RunInputKey(ctx, "task:"+id)
+	if primary == "task:"+id {
+		primary = ""
+	}
+	return primary, err
+}
+
+// adopt repeats the steering transaction that was lost after the engine stored
+// input in primary's run. Only the call that moves input on from status has an
+// effect.
+func adopt(ctx context.Context, tx *sql.Tx, input, status, primary string) error {
+	var conversation string
+	err := tx.QueryRowContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=CASE WHEN started_ns=0 THEN ? ELSE started_ns END WHERE id=? AND status=? RETURNING conversation_id`, time.Now().UnixNano(), input, status).Scan(&conversation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The run's origin in memory may be gone; compare the stored ones as absorb does.
+	const origin = `CASE WHEN source='' THEN '' ELSE COALESCE(json_extract(source,'$.origin_request_id'),json_extract(source,'$.request_id'),'') END`
+	if _, err = tx.ExecContext(ctx, `UPDATE work SET source=json_remove(source,'$.origin_request_id') WHERE ('task:' || id)=? AND source<>'' AND `+origin+`<>(SELECT `+origin+` FROM work WHERE id=?)`, primary, input); err != nil {
+		return err
+	}
+	return transferNotice(ctx, tx, input, conversation, primary)
+}
+
+func (s *Service) adoptInput(ctx context.Context, input, status, primary string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = adopt(ctx, tx, input, status, primary); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// lostInputs lists the pending inputs that the ended run of primary took.
+func (s *Service) lostInputs(ctx context.Context, primary work) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM work WHERE conversation_id=? AND delivery_mode='steer' AND status='pending' ORDER BY created_ns,id`, primary.conv)
+	if err != nil {
+		return nil, err
+	}
+	pending := []string{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		pending = append(pending, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	lost := []string{}
+	for _, id := range pending {
+		run, err := s.absorbedBy(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if run == "task:"+primary.id {
+			lost = append(lost, id)
+		}
+	}
+	return lost, nil
+}
+
+// adoptionError: a turn could not end because an input it took could not be
+// adopted. Its work stays running, which keeps its notice and its conversation
+// back, until retryUnsettled or the next start ends it.
+type adoptionError struct{ error }
+
+func (e adoptionError) Unwrap() error { return e.error }
+
+// unsettledTurn is the outcome of a turn that ended with an adoptionError.
+type unsettledTurn struct {
+	w        work
+	err      error
+	shutdown bool
+}
+
+// retryUnsettled tries once per scheduler tick to record the ended turns that
+// hold lost inputs. No worker waits for them and no model runs again.
+func (s *Service) retryUnsettled(ctx context.Context) error {
+	s.mu.Lock()
+	turns := s.unsettled
+	s.unsettled = nil
+	s.mu.Unlock()
+	var failed error
+	for _, turn := range turns {
+		err := s.finishState(ctx, turn.w, "", turn.err, turn.shutdown, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // deleted with its agent
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("steering turn %s: %w", turn.w.id, err))
+			s.mu.Lock()
+			s.unsettled = append(s.unsettled, turn)
+			s.mu.Unlock()
+			continue
+		}
+		if turn.w.jobID != "" {
+			s.occurred(ctx, turn.w.id)
+		}
+		s.childStopped(ctx, turn.w)
+	}
+	return failed
+}
+
+const steeringPage = 256
+
+// steeringSweep is a pass over the steered work that is open when it begins, in
+// (created_ns,id) order; last bounds it, so later arrivals cannot prolong it.
+type steeringSweep struct {
+	createdNS int64
+	id        string
+	last      int64 // rowid; 0 before the pass begins
+}
+
+type steeringCandidate struct {
+	w         work
+	status    string
+	createdNS int64
+}
+
+func (s *Service) nextSteering(ctx context.Context, sweep *steeringSweep, statuses string) ([]steeringCandidate, error) {
+	if sweep.last == 0 {
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid),0) FROM work`).Scan(&sweep.last); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec,status,created_ns FROM work WHERE delivery_mode='steer' AND status IN (`+statuses+`) AND (created_ns,id)>(?,?) AND rowid<=? ORDER BY created_ns,id LIMIT ?`, sweep.createdNS, sweep.id, sweep.last, steeringPage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []steeringCandidate{}
+	for rows.Next() {
+		var c steeringCandidate
+		if err = rows.Scan(&c.w.id, &c.w.conv, &c.w.prompt, &c.w.jobID, &c.w.kind, &c.w.watchSpec, &c.status, &c.createdNS); err != nil {
+			return nil, err
+		}
+		items = append(items, c)
+	}
+	return items, rows.Err()
+}
+
 // reconcileSteering never calls Respond. It settles work against the active
 // run's receipt, including a crash after engine append but before task commit.
+// Startup examines all of it, before the turns that took it are settled; a
+// scheduler tick examines one page and the next tick goes on behind it.
 func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 	reader, ok := s.cfg.Engine.(InputReceipts)
 	if !ok {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec,status FROM work WHERE delivery_mode='steer' AND status IN ('pending','awaiting_response') ORDER BY created_ns LIMIT 256`)
-	if err != nil {
-		return err
-	}
-	type candidate struct {
-		w      work
-		status string
-	}
-	items := []candidate{}
-	for rows.Next() {
-		var c candidate
-		if err = rows.Scan(&c.w.id, &c.w.conv, &c.w.prompt, &c.w.jobID, &c.w.kind, &c.w.watchSpec, &c.status); err != nil {
-			rows.Close()
-			return err
+	if startup {
+		// Earlier releases let a worker claim an input whose steering was lost.
+		var sweep steeringSweep
+		for {
+			items, err := s.nextSteering(ctx, &sweep, `'pending','awaiting_response','running','receipt_unknown'`)
+			if err != nil {
+				return err
+			}
+			if err = s.settleSteering(ctx, reader, items, &sweep, true); err != nil || len(items) < steeringPage {
+				return err
+			}
 		}
-		items = append(items, c)
 	}
-	err = rows.Err()
-	rows.Close()
+	failed := s.retryUnsettled(ctx)
+	items, err := s.nextSteering(ctx, &s.sweep, `'pending','awaiting_response'`)
 	if err != nil {
-		return err
+		return errors.Join(failed, err)
 	}
-	// A row without its receipt is reported and left untouched; it must not
-	// block settling the rows behind it. Startup still fails closed on it.
-	var missing error
+	err = s.settleSteering(ctx, reader, items, &s.sweep, false)
+	if len(items) < steeringPage && (len(items) == 0 || s.sweep.id == items[len(items)-1].w.id) {
+		s.sweep = steeringSweep{}
+	}
+	return errors.Join(failed, err)
+}
+
+// settleSteering moves sweep past each row it examines, so a row that fails is
+// not tried again before the rows behind it.
+func (s *Service) settleSteering(ctx context.Context, reader InputReceipts, items []steeringCandidate, sweep *steeringSweep, startup bool) error {
+	// A row without its receipt, or one that cannot be adopted, is reported and
+	// left untouched; it must not block settling the rows behind it. Startup
+	// still fails closed on it.
+	var skipped error
 	for _, c := range items {
+		sweep.createdNS, sweep.id = c.createdNS, c.w.id
 		status, result, err := reader.InputReceipt(ctx, "task:"+c.w.id)
 		if err != nil {
 			return err
+		}
+		if status != "unknown" && c.status != "awaiting_response" {
+			primary, err := s.absorbedBy(ctx, c.w.id)
+			if err != nil {
+				return err
+			}
+			if c.status != "pending" && !strings.HasPrefix(primary, "task:") {
+				continue // recoverExecutions and Start settle claimed work
+			}
+			if err = s.adoptInput(ctx, c.w.id, c.status, primary); err != nil {
+				err = fmt.Errorf("tasks: steered work %s: %w", c.w.id, err)
+				if startup {
+					return err
+				}
+				skipped = errors.Join(skipped, err)
+				continue
+			}
 		}
 		switch status {
 		case "unknown":
@@ -165,7 +359,7 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 				if startup {
 					return err
 				}
-				missing = errors.Join(missing, err)
+				skipped = errors.Join(skipped, err)
 			}
 			continue
 		case "running":
@@ -173,14 +367,8 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 				// Startup must recover engine runs before starting tasks; no unknown replay.
 				status = "interrupted"
 			} else {
-				if _, err = s.db.ExecContext(ctx, `UPDATE work SET status='awaiting_response' WHERE id=? AND status='pending'`, c.w.id); err != nil {
-					return err
-				}
 				continue
 			}
-		}
-		if _, err = s.db.ExecContext(ctx, `UPDATE work SET status='awaiting_response' WHERE id=? AND status='pending'`, c.w.id); err != nil {
-			return err
 		}
 		var cause error
 		if status != "completed" {
@@ -202,5 +390,5 @@ func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 			s.occurred(ctx, c.w.id)
 		}
 	}
-	return missing
+	return skipped
 }

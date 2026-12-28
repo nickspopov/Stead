@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## v0.2.45-alpha
 
 ### Changes by default
 
 - Chat shows pending messages from the owner, not scheduled work or messages from agents. The full queue remains in Now. With an older host, messages queued from another device appear in Chat once they start.
+- During recovery, Stead checks every page of outstanding steered inputs before starting workers. Startup can take longer with large queues.
+
+### Fixed
+
+- Corrected the documented `stead auth status --home` command for an agent.
+- If a child receives a question mid-turn and saving the steering decision fails, Stead recovers the parent notification from the recorded turn without asking the model again. This does not resend notifications already settled by older versions.
 
 ## v0.2.44-alpha
 
