@@ -28,7 +28,7 @@ By default `claude-cli` uses the same Claude configuration as the environment of
 "claudeConfigDir": "/absolute/path/to/claude-work"
 ```
 
-Log in once with `CLAUDE_CONFIG_DIR=/absolute/path/to/claude-work claude auth login`, then restart the agent. `stead auth status --agent ID` shows the login that this agent uses. Other agents, your terminal and the other providers do not change, and all agents still share one `claude` executable.
+Log in once with `CLAUDE_CONFIG_DIR=/absolute/path/to/claude-work claude auth login`, then restart the agent. `stead auth status --home /absolute/path/to/agent` checks the login for that agent. Use the directory containing the agent’s `config.json`, not the Claude configuration directory. Other agents, your terminal and the other providers do not change, and all agents still share one `claude` executable.
 
 - Stead passes the directory to every `claude` process of the agent and never tries the default one instead. An empty, relative or `null` value stops only this agent from starting; remove the field to return to the default. How `claude` itself stores and separates logins is up to that CLI.
 - `host.json` has no such field, and `stead agent create` does not copy it from another agent.
