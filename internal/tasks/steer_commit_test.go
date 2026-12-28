@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,12 @@ func (h *steerHost) copyState(path string) {
 	h.must(err)
 }
 
+// wait admits n steered inputs of another conversation that stay pending.
+func (h *steerHost) wait(n int, createdNS int64) {
+	h.t.Helper()
+	h.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO work(id,conversation_id,prompt,status,scheduled_ns,created_ns,available_ns,delivery_mode) SELECT printf('waiting-%d-%04d',?,i),'waiting','','pending',0,?,9e18,'steer' FROM n`, n, createdNS, createdNS)
+}
+
 // drain runs all queued work as one worker does.
 func (h *steerHost) drain() {
 	h.t.Helper()
@@ -107,7 +114,7 @@ func (h *steerHost) drain() {
 
 func (h *steerHost) settled() bool {
 	h.t.Helper()
-	return h.text(`SELECT NOT EXISTS (SELECT 1 FROM work WHERE status NOT IN ('completed','failed','interrupted','cancelled') OR (notify_parent<>0 AND notified=0 AND status<>'cancelled'))`) == "1"
+	return h.text(`SELECT NOT EXISTS (SELECT 1 FROM work WHERE conversation_id<>'waiting' AND status NOT IN ('completed','failed','interrupted','cancelled') OR (notify_parent<>0 AND notified=0 AND status<>'cancelled'))`) == "1"
 }
 
 // settle repeats step until no work is open and no notice is owed.
@@ -126,7 +133,7 @@ func (h *steerHost) await(what string, ok func() bool) {
 	h.t.Helper()
 	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			h.t.Fatalf("%s: %s", what, h.text(`SELECT group_concat(substr(prompt,1,8)||' '||status,' | ') FROM work`))
+			h.t.Fatalf("%s: %s", what, h.text(`SELECT group_concat(substr(prompt,1,8)||' '||status,' | ') FROM work WHERE conversation_id<>'waiting'`))
 		}
 	}
 }
@@ -439,5 +446,81 @@ func TestRefusedAdoptionHoldsOnlyItsConversation(t *testing.T) {
 	c.must(c.e.Tasks.ReconcileSteering(ctx))
 	if n := c.e.Tasks.Unsettled(); n != 0 {
 		t.Errorf("%d turns wait for deleted work", n)
+	}
+}
+
+// The rows before the question fill reconciliation pages and share one
+// creation time; every start must still reach the question before it settles
+// the turn that took it.
+func TestStartReachesLostQuestionBehindFullPages(t *testing.T) {
+	for _, waiting := range []int{254, 255, 256, 600} {
+		t.Run(strconv.Itoa(waiting), func(t *testing.T) {
+			c := newSteerCase(t)
+			c.wait(waiting, 1)
+			c.onPrimary = func() {
+				c.send(c.root, "question", "request-2")
+				c.exec(refuseAdoption)
+			}
+			c.turn(context.Background(), c.root)
+			c.reopen(c.state, c.work)
+			c.wantNotices(parentNotice{c.primary.ID, parentThread, "[subagent-done A]", ""})
+			if c.runs["question"] != 0 {
+				t.Error("the question ran again")
+			}
+		})
+	}
+}
+
+func TestSteeringSettlesBehindWaitingAndArrivingWork(t *testing.T) {
+	ctx := context.Background()
+	c := newSteerCase(t)
+	c.wait(600, 1)
+	tick := func() {
+		c.wait(256, time.Now().UnixNano())
+		c.must(c.e.Tasks.ReconcileSteering(ctx))
+	}
+	var question tasks.Admission
+	c.onPrimary = func() { question = c.send(c.root, "question", "request-2") }
+	c.onQuestion = func() {
+		for range 4 { // passes the question while its run is still active
+			tick()
+		}
+	}
+	c.turn(ctx, c.b)
+	for range 12 {
+		tick()
+	}
+	if status := c.text(`SELECT status FROM work WHERE id=?`, question.ID); status != "completed" {
+		t.Errorf("question is %s", status)
+	}
+}
+
+func TestRefusedStartKeepsTheLostQuestion(t *testing.T) {
+	ctx := context.Background()
+	c := newSteerCase(t)
+	var question tasks.Admission
+	c.onPrimary = func() {
+		question = c.send(c.root, "question", "request-2")
+		c.exec(refuseAdoption)
+	}
+	c.turn(ctx, c.b)
+	for range 2 {
+		c.close()
+		c.steerHost = openSteerHost(t, c.state, c.work, c.model)
+		if err := c.e.Tasks.Start(ctx); err == nil || !strings.Contains(err.Error(), question.ID) {
+			t.Fatalf("start during the refusal: %v", err)
+		}
+		c.stored(question)
+		if open := c.text(`SELECT group_concat(status) FROM (SELECT status FROM work WHERE id IN (?,?) ORDER BY created_ns)`, c.primary.ID, question.ID); open != "running,pending" {
+			t.Fatalf("a refused start left the work %s", open)
+		}
+		c.wantNotices()
+	}
+	for range 2 {
+		c.reopen(c.state, c.work)
+		c.wantNotices(parentNotice{c.primary.ID, parentThread, "[subagent-done A]", ""})
+	}
+	if c.runs["question"] != 0 {
+		t.Error("the question ran again")
 	}
 }

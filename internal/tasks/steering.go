@@ -15,6 +15,9 @@ import (
 // Status is unknown when no durable input receipt exists.
 type InputReceipts interface {
 	InputReceipt(context.Context, string) (status, result string, err error)
+	// RunInputKey names the input that started the run holding this one, or ""
+	// when that run started without a key.
+	RunInputKey(context.Context, string) (string, error)
 }
 
 // Steer is called only by an engine run at a tool-safe boundary. appendInput must
@@ -127,14 +130,9 @@ func transferNotice(ctx context.Context, tx *sql.Tx, input, conversation, primar
 	return err
 }
 
-// SteeredInputs names the input that started the run holding an admitted input.
-type SteeredInputs interface {
-	RunInputKey(context.Context, string) (string, error)
-}
-
 // absorbedBy is the key of the other input whose run took work id, or "".
 func (s *Service) absorbedBy(ctx context.Context, id string) (string, error) {
-	engine, ok := s.cfg.Engine.(SteeredInputs)
+	engine, ok := s.cfg.Engine.(InputReceipts)
 	if !ok {
 		return "", nil
 	}
@@ -252,44 +250,87 @@ func (s *Service) retryUnsettled(ctx context.Context) error {
 	return failed
 }
 
+const steeringPage = 256
+
+// steeringSweep is a pass over the steered work that is open when it begins, in
+// (created_ns,id) order; last bounds it, so later arrivals cannot prolong it.
+type steeringSweep struct {
+	createdNS int64
+	id        string
+	last      int64 // rowid; 0 before the pass begins
+}
+
+type steeringCandidate struct {
+	w         work
+	status    string
+	createdNS int64
+}
+
+func (s *Service) nextSteering(ctx context.Context, sweep *steeringSweep, statuses string) ([]steeringCandidate, error) {
+	if sweep.last == 0 {
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid),0) FROM work`).Scan(&sweep.last); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec,status,created_ns FROM work WHERE delivery_mode='steer' AND status IN (`+statuses+`) AND (created_ns,id)>(?,?) AND rowid<=? ORDER BY created_ns,id LIMIT ?`, sweep.createdNS, sweep.id, sweep.last, steeringPage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []steeringCandidate{}
+	for rows.Next() {
+		var c steeringCandidate
+		if err = rows.Scan(&c.w.id, &c.w.conv, &c.w.prompt, &c.w.jobID, &c.w.kind, &c.w.watchSpec, &c.status, &c.createdNS); err != nil {
+			return nil, err
+		}
+		items = append(items, c)
+	}
+	return items, rows.Err()
+}
+
 // reconcileSteering never calls Respond. It settles work against the active
 // run's receipt, including a crash after engine append but before task commit.
+// Startup examines all of it, before the turns that took it are settled; a
+// scheduler tick examines one page and the next tick goes on behind it.
 func (s *Service) reconcileSteering(ctx context.Context, startup bool) error {
 	reader, ok := s.cfg.Engine.(InputReceipts)
 	if !ok {
 		return nil
 	}
+	if startup {
+		// Earlier releases let a worker claim an input whose steering was lost.
+		var sweep steeringSweep
+		for {
+			items, err := s.nextSteering(ctx, &sweep, `'pending','awaiting_response','running','receipt_unknown'`)
+			if err != nil {
+				return err
+			}
+			if err = s.settleSteering(ctx, reader, items, &sweep, true); err != nil || len(items) < steeringPage {
+				return err
+			}
+		}
+	}
+	failed := s.retryUnsettled(ctx)
+	items, err := s.nextSteering(ctx, &s.sweep, `'pending','awaiting_response'`)
+	if err != nil {
+		return errors.Join(failed, err)
+	}
+	err = s.settleSteering(ctx, reader, items, &s.sweep, false)
+	if len(items) < steeringPage && (len(items) == 0 || s.sweep.id == items[len(items)-1].w.id) {
+		s.sweep = steeringSweep{}
+	}
+	return errors.Join(failed, err)
+}
+
+// settleSteering moves sweep past each row it examines, so a row that fails is
+// not tried again before the rows behind it.
+func (s *Service) settleSteering(ctx context.Context, reader InputReceipts, items []steeringCandidate, sweep *steeringSweep, startup bool) error {
 	// A row without its receipt, or one that cannot be adopted, is reported and
 	// left untouched; it must not block settling the rows behind it. Startup
 	// still fails closed on it.
 	var skipped error
-	if !startup {
-		skipped = s.retryUnsettled(ctx)
-	}
-	// Earlier releases let a worker claim an input whose steering was lost.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,prompt,job_id,kind,watch_spec,status FROM work WHERE delivery_mode='steer' AND (status IN ('pending','awaiting_response') OR (? AND status IN ('running','receipt_unknown'))) ORDER BY created_ns LIMIT 256`, startup)
-	if err != nil {
-		return err
-	}
-	type candidate struct {
-		w      work
-		status string
-	}
-	items := []candidate{}
-	for rows.Next() {
-		var c candidate
-		if err = rows.Scan(&c.w.id, &c.w.conv, &c.w.prompt, &c.w.jobID, &c.w.kind, &c.w.watchSpec, &c.status); err != nil {
-			rows.Close()
-			return err
-		}
-		items = append(items, c)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
 	for _, c := range items {
+		sweep.createdNS, sweep.id = c.createdNS, c.w.id
 		status, result, err := reader.InputReceipt(ctx, "task:"+c.w.id)
 		if err != nil {
 			return err
