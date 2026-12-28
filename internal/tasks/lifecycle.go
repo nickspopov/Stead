@@ -34,28 +34,8 @@ func (s *Service) Rename(ctx context.Context, caller, child, name string) (Agent
 // message from a completion notice: the sender chooses a message's dedup key.
 const fromDeleted = `kind='a2a' AND EXISTS (SELECT 1 FROM agents d WHERE d.id=work.sender_id AND d.status='deleted')`
 
-// deletedSenders lists the messages of deleted senders that queued selects.
-func deletedSenders(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, queued string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id FROM work WHERE `+queued+` AND `+fromDeleted)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 // withdraw removes a queued message, unless a run took the input: then
-// reconcileSteering settles it.
+// reconcileSteering settles it. The caller settles idle recipients.
 func (s *Service) withdraw(ctx context.Context, tx *sql.Tx, id string) error {
 	receipt := "unknown"
 	var err error
@@ -68,29 +48,6 @@ func (s *Service) withdraw(ctx context.Context, tx *sql.Tx, id string) error {
 		_, err = tx.ExecContext(ctx, `DELETE FROM work WHERE id=?`, id)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE work SET status='awaiting_response',started_ns=? WHERE id=?`, time.Now().UnixNano(), id)
-	}
-	if err != nil {
-		return err
-	}
-	return settleIdle(ctx, tx)
-}
-
-// withdrawParked decides the messages requeueBusy parked, each on its own: one
-// with an unreadable receipt stays parked for the next poll.
-func (s *Service) withdrawParked(ctx context.Context) error {
-	ids, err := deletedSenders(ctx, s.db, parked)
-	for _, id := range ids {
-		err = errors.Join(err, func() error {
-			tx, err := s.db.BeginTx(ctx, nil)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback()
-			if err = s.withdraw(ctx, tx, id); err != nil {
-				return err
-			}
-			return tx.Commit()
-		}())
 	}
 	return err
 }
@@ -162,12 +119,31 @@ func (s *Service) Delete(ctx context.Context, parent, child string) error {
 			return err
 		}
 	}
-	unread, err := deletedSenders(ctx, tx, "status='pending'")
+	rows, err = tx.QueryContext(ctx, `SELECT id FROM work WHERE status='pending' AND `+fromDeleted)
+	if err != nil {
+		return err
+	}
+	unread := []string{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		unread = append(unread, id)
+	}
+	err = rows.Err()
+	rows.Close()
 	if err != nil {
 		return err
 	}
 	for _, id := range unread {
 		if err = s.withdraw(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	if len(unread) > 0 {
+		if err = settleIdle(ctx, tx); err != nil {
 			return err
 		}
 	}

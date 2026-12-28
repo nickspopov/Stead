@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -211,7 +212,7 @@ func TestRequeuedMessageOfDeletedSenderIsWithdrawn(t *testing.T) {
 	ctx := context.Background()
 	for name, requeue := range map[string]func(*Service, work) error{
 		"busy": func(s *Service, w work) error {
-			return errors.Join(s.requeueBusy(ctx, w), s.withdrawParked(ctx))
+			return s.requeueBusy(ctx, w)
 		},
 		"startup": func(s *Service, _ work) error { return s.recoverExecutions(ctx) },
 	} {
@@ -309,7 +310,7 @@ func TestDeleteKeepsMessageARunAlreadyTook(t *testing.T) {
 			}
 			deleteChild(t, s, sender.ID)
 			if claimed {
-				if err := errors.Join(s.requeueBusy(ctx, w), s.withdrawParked(ctx)); err != nil {
+				if err := s.requeueBusy(ctx, w); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -367,39 +368,73 @@ func TestDeleteFailsOnUnreadableReceipt(t *testing.T) {
 	}
 }
 
-// Whether a run took a parked message is unknown: it is neither dropped nor
-// run, and it holds up only its own conversation.
-func TestParkedMessageWithUnreadableReceipt(t *testing.T) {
+// A busy retry whose receipt cannot be read neither runs the message nor holds
+// up its recipient, whether a stop comes before or after it.
+func TestBusyRetryWithUnreadableReceipt(t *testing.T) {
 	ctx := context.Background()
-	s, engine := openUnreadable(t)
-	recipient, sender := siblings(t, s, "kickoff")
-	other, err := s.Spawn(ctx, "root", "other", "kickoff")
-	if err != nil {
-		t.Fatal(err)
+	stops := map[string]func(s *Service, child string) error{
+		"none":              func(*Service, string) error { return nil },
+		"conversation":      func(s *Service, child string) error { return s.CancelConversation(ctx, child) },
+		"root conversation": func(s *Service, _ string) error { return s.CancelConversation(ctx, "root") },
+		"subtree":           func(s *Service, _ string) error { _, _, err := s.StopSubtree(ctx, "root"); return err },
+		"cancel":            func(s *Service, child string) error { return s.Cancel(ctx, "root", child) },
+		"fence":             func(s *Service, child string) error { return s.FenceConversation(ctx, child) },
 	}
-	settle(t, s)
-	runs := engine.count()
-	stuck, readable := message(t, s, sender.ID, recipient.ID, "stuck"), message(t, s, sender.ID, other.ID, "readable")
-	first, second := claimOne(t, s), claimOne(t, s)
-	deleteChild(t, s, sender.ID)
-	engine.unreadable = stuck
-	if err = errors.Join(s.requeueBusy(ctx, first), s.requeueBusy(ctx, second)); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.withdrawParked(ctx); err == nil || rowStatus(t, s, stuck) != "cancelling" || rowStatus(t, s, readable) != "gone" {
-		t.Fatalf("%v, unreadable %s, readable %s", err, rowStatus(t, s, stuck), rowStatus(t, s, readable))
-	}
-	if err = s.reconcileSteering(ctx, false); err != nil {
-		t.Fatalf("steering held up: %v", err)
-	}
-	if _, err = s.claim(ctx); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("undecided message claimed: %v", err)
-	}
-	// A start that still cannot read it ends it without running it.
-	s = reopen(t, s)
-	start(t, s)
-	if status := rowStatus(t, s, stuck); status != "cancelled" || engine.count() != runs || agentStatusOf(t, s, "root", recipient.ID) != "completed" {
-		t.Fatalf("message %s, runs %d, recipient %s", status, engine.count()-runs, agentStatusOf(t, s, "root", recipient.ID))
+	for name, stop := range stops {
+		for i := range 4 {
+			stopFirst, toRoot := i&1 == 0, i&2 == 0
+			t.Run(fmt.Sprintf("%s/first=%v/root=%v", name, stopFirst, toRoot), func(t *testing.T) {
+				s, engine := openUnreadable(t)
+				child, sender := siblings(t, s, "kickoff")
+				recipient := child.ID
+				if toRoot {
+					recipient = "root"
+				}
+				id := message(t, s, sender.ID, recipient, "withdrawn")
+				w := claimOne(t, s)
+				deleteChild(t, s, sender.ID)
+				engine.unreadable = id
+				if stopFirst {
+					if err := stop(s, child.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := s.requeueBusy(ctx, w); err != nil {
+					t.Fatal(err)
+				}
+				if !stopFirst {
+					if err := stop(s, child.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if status := rowStatus(t, s, id); status != "cancelled" {
+					t.Fatalf("message %s", status)
+				}
+				if status := agentStatusOf(t, s, "root", child.ID); status == "pending" || status == "running" || unsettled(t, s, "root") {
+					t.Fatalf("recipient %s, unsettled %v", status, unsettled(t, s, "root"))
+				}
+				// The receipt stays unreadable while everyone goes on.
+				start(t, s)
+				conversations := []string{"root", "other root"}
+				if status := agentStatusOf(t, s, "root", child.ID); status != "cancelled" {
+					conversations = append(conversations, child.ID)
+				}
+				for _, conversation := range conversations {
+					input, err := s.Enqueue(ctx, conversation, "owner", "owner input", store.Source{Kind: "owner", Via: "local"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					eventually(t, func() bool { return rowStatus(t, s, input.ID) == "completed" })
+				}
+				engine.fakeEngine.mu.Lock()
+				defer engine.fakeEngine.mu.Unlock()
+				for _, c := range engine.calls {
+					if c.text == "withdrawn" {
+						t.Fatal("withdrawn message ran")
+					}
+				}
+			})
+		}
 	}
 }
 

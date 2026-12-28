@@ -66,9 +66,6 @@ func wait(ctx context.Context, d time.Duration) bool {
 }
 func (s *Service) scheduler(ctx context.Context) {
 	for {
-		if err := s.withdrawParked(ctx); err != nil {
-			s.report(fmt.Errorf("tasks deleted senders: %w", err))
-		}
 		if err := s.reconcileSteering(ctx, false); err != nil {
 			s.report(fmt.Errorf("tasks steering: %w", err))
 		}
@@ -444,26 +441,37 @@ func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bo
 	return true, tx.Commit()
 }
 
-// parked: work that is really being cancelled has a start time. No release runs
-// cancelling work again; a start ends it as cancelled.
-const parked = `status='cancelling' AND started_ns=0`
-
 // A busy conversation must not occupy a worker needed by its own children.
 // Delay this item only; immediately claim other ready work rather than sleeping
 // the whole worker or repeatedly choosing the same oldest busy parent.
-// A message whose sender was deleted meanwhile is parked, never run again: the
-// busy run may have taken it, which only its receipt tells (withdrawParked).
+// A message whose sender was deleted meanwhile is withdrawn instead. The busy
+// run may have taken it; when its receipt cannot be read, it ends cancelled.
 func (s *Service) requeueBusy(ctx context.Context, w work) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='cancelling' THEN ? ELSE finished_ns END,status=CASE WHEN status='cancelling' THEN 'cancelled' WHEN `+fromDeleted+` THEN 'cancelling' ELSE 'pending' END,available_ns=?,started_ns=0 WHERE id=? AND status IN ('running','cancelling')`, time.Now().UnixNano(), time.Now().Add(s.cfg.PollInterval).UnixNano(), w.id); err != nil {
+	var status string
+	var deleted bool
+	if err = tx.QueryRowContext(ctx, `UPDATE work SET finished_ns=CASE WHEN status='cancelling' THEN ? ELSE finished_ns END,status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE 'pending' END,available_ns=?,started_ns=0 WHERE id=? AND status IN ('running','cancelling') RETURNING status,`+fromDeleted, time.Now().UnixNano(), time.Now().Add(s.cfg.PollInterval).UnixNano(), w.id).Scan(&status, &deleted); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
 		return err
+	}
+	if status == "pending" && deleted {
+		if receiptErr := s.withdraw(ctx, tx, w.id); receiptErr != nil {
+			s.report(fmt.Errorf("tasks deleted sender's message %s: %w", w.id, receiptErr))
+			if _, err = tx.ExecContext(ctx, `UPDATE work SET status='cancelled',error='sender deleted; whether a run took this message is unknown',finished_ns=? WHERE id=?`, time.Now().UnixNano(), w.id); err != nil {
+				return err
+			}
+		}
+	}
+	if status == "cancelled" || deleted {
+		if err = settleIdle(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
