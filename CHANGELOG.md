@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.44-alpha
+
+### Changes by default
+
+- Deleting a subagent still withdraws unread messages it sent. A recipient can now finish work it has already taken, including reporting the result to its own parent. The message and result can remain in the recipient's task history after the sender is deleted.
+
+### Fixed
+
+- A waiting subagent whose sender was deleted can now wake when a command is lost on restart or a child is cancelled. This also covers earlier waits with a missing source record, without replaying the original message.
+- Withdrawing the last queued message no longer leaves an otherwise idle recipient pending when it has a previous completed, failed or interrupted turn to return to.
+
 ## v0.2.43-alpha
 
 ### Changes by default

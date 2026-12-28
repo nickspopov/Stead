@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -27,6 +28,68 @@ func (s *Service) Rename(ctx context.Context, caller, child, name string) (Agent
 		return Agent{}, err
 	}
 	return s.Observe(ctx, caller, child)
+}
+
+// recipientOwned is sent work its recipient still needs after the sender is
+// deleted: work not finished, a turn whose parent notice is not admitted or
+// whose delivery is not acknowledged yet, and the turn a waiting recipient's
+// wake takes its origin from. withdrawUnread removes the unread messages.
+const recipientOwned = `(status IN ('pending','running','cancelling','receipt_unknown','awaiting_response')
+ OR (notify_parent<>0 AND notified=0 AND status<>'cancelled')
+ OR delivery_status IN ('pending','delivering')
+ OR EXISTS (SELECT 1 FROM agents a WHERE a.id=work.conversation_id AND a.deferred_work=work.id))`
+
+// withdrawUnread removes the queued messages of a deleted sender that scope
+// selects (one placeholder, for arg). A message claimed at the deletion can
+// return to the queue unread, so requeueing calls it too. A completion notice
+// stays: it is the parent's wake. So does a message with an engine receipt: a
+// run took it and the steering commit failed; reconcileSteering settles it.
+func (s *Service) withdrawUnread(ctx context.Context, tx *sql.Tx, scope, arg string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM work WHERE `+scope+` AND status='pending' AND dedup_key NOT LIKE 'completion:%' AND EXISTS (SELECT 1 FROM agents a WHERE a.id=work.sender_id AND a.status='deleted')`, arg)
+	if err != nil {
+		return err
+	}
+	var queued []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		queued = append(queued, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	engine, receipts := s.cfg.Engine.(InputReceipts)
+	withdrawn := false
+	for _, id := range queued {
+		if receipts {
+			if status, _, err := engine.InputReceipt(ctx, "task:"+id); err != nil {
+				return err
+			} else if status != "unknown" {
+				continue
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE id=?`, id); err != nil {
+			return err
+		}
+		withdrawn = true
+	}
+	if !withdrawn {
+		return nil
+	}
+	return settleIdle(ctx, tx)
+}
+
+// settleIdle returns agents left pending without any work to the outcome of
+// their last finished turn.
+func settleIdle(ctx context.Context, tx *sql.Tx) error {
+	const last = ` FROM work t WHERE t.conversation_id=a.id AND t.status IN ('completed','failed','interrupted')`
+	_, err := tx.ExecContext(ctx, `UPDATE agents AS a SET (status,error)=(SELECT t.status,t.error`+last+` ORDER BY t.finished_ns DESC,t.created_ns DESC LIMIT 1) WHERE a.status='pending' AND NOT `+ownActiveWork+` AND EXISTS (SELECT 1`+last+`)`)
+	return err
 }
 
 // Delete leaves only identity/ownership tombstones before host history cleanup.
@@ -76,12 +139,21 @@ func (s *Service) Delete(ctx context.Context, parent, child string) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='deleted',result='',error='',model='',thinking='',progress='',parent_destination='' WHERE id=?`, id); err != nil {
 			return err
 		}
-		// A completion notice the child sent up stays until the parent's turn
-		// settles it; deleting it would lose the wake or the running turn's row.
-		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE conversation_id=? OR (sender_id=? AND NOT (dedup_key LIKE 'completion:%' AND status IN ('pending','running')))`, id, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE conversation_id=?`, id); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM jobs WHERE conversation_id=?`, id); err != nil {
+			return err
+		}
+	}
+	// Before the finished messages go: they can hold a recipient's last outcome.
+	for _, id := range ids {
+		if err = s.withdrawUnread(ctx, tx, "sender_id=?", id); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM work WHERE sender_id=? AND NOT `+recipientOwned, id); err != nil {
 			return err
 		}
 	}

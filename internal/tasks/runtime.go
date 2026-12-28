@@ -427,6 +427,9 @@ func (s *Service) requeueUnstored(ctx context.Context, w work, startup bool) (bo
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending',error='' WHERE id=? AND status IN ('running','interrupted')`, w.conv); err != nil {
 		return false, err
 	}
+	if err = s.withdrawUnread(ctx, tx, "id=?", w.id); err != nil {
+		return false, err
+	}
 	return true, tx.Commit()
 }
 
@@ -445,6 +448,8 @@ func (s *Service) requeueBusy(ctx context.Context, w work) error {
 	if _, err = tx.ExecContext(ctx, `UPDATE agents SET status='pending' WHERE id=? AND status='running'`, w.conv); err != nil {
 		return err
 	}
+	// An unreadable receipt must not keep the work claimed: the next try decides.
+	s.report(s.withdrawUnread(ctx, tx, "id=?", w.id))
 	return tx.Commit()
 }
 
@@ -930,11 +935,9 @@ func (s *Service) wake(ctx context.Context, agent, deferred string) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixNano()
+	// Earlier releases deleted this row with its sender; that wake has no origin.
 	var raw string
-	if err = tx.QueryRowContext(ctx, `SELECT source FROM work WHERE id=? AND conversation_id=?`, deferred, agent).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+	if err = tx.QueryRowContext(ctx, `SELECT source FROM work WHERE id=? AND conversation_id=?`, deferred, agent).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	original, err := decodeSource(raw)
