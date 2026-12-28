@@ -2,13 +2,13 @@
 // labels ("<stage>/<class>"), never the provider's text.
 
 /** Terminal commands that sign in again, by provider. */
-const signIn: Record<string, { account: string; command: string; before?: string }> = {
+const signIn: Record<string, { account: string; command: string; withConfigDir?: string }> = {
   anthropic: { account: "Claude", command: "stead auth login --provider anthropic" },
   "openai-codex": { account: "ChatGPT", command: "stead auth login --provider codex" },
   "claude-cli": {
     account: "the claude CLI",
     command: "claude auth login",
-    before: "If claudeConfigDir is set in this agent's config.json, first set CLAUDE_CONFIG_DIR to that path in the terminal.",
+    withConfigDir: 'CLAUDE_CONFIG_DIR="/path/from/claudeConfigDir" claude auth login',
   },
   agy: { account: "the agy CLI", command: "agy (it asks you to sign in)" },
 };
@@ -23,8 +23,10 @@ function signInText(provider: string, here: boolean): string {
     return `${what} Sign in again, then send your message again.`;
   }
   const where = known.command.startsWith("stead ") ? " (if the command is not found: ~/.local/bin/stead)" : "";
-  const before = known.before ? ` ${known.before}` : "";
-  return `${what}${before} If the computer is online, run this there in a terminal: ${known.command}${where}. Then send your message again.`;
+  const run = known.withConfigDir
+    ? `run one of these there in a terminal. If this agent's config.json has no claudeConfigDir: ${known.command}. If it has one, with its path in the quotes: ${known.withConfigDir}`
+    : `run this there in a terminal: ${known.command}${where}`;
+  return `${what} If the computer is online, ${run}. Then send your message again.`;
 }
 
 /** failureText is the sentence of a Failure label, "" for a label that has none. model is provider/model; signInHere: a button to sign in is below. */
