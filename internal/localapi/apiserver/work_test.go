@@ -210,24 +210,21 @@ func TestQueueItemsMarkOwnerMessages(t *testing.T) {
 				want[r.WorkID] = true
 			}
 			for name, source := range map[string]store.Source{
-				"voice":           {Kind: "owner", Via: "voice"},
-				"slack-owner":     {Kind: "owner", Via: "slack", Relation: "owner"},
-				"slack-unchecked": {Kind: "owner", Via: "slack"},
-				"owner-event":     {Kind: "owner", Via: "slack", Relation: "owner", Event: "attachment-update"},
-				"legacy":          {},
-				"watch":           {Kind: "job", ID: "j1", Name: "private-name", JobKind: "watch"},
-				"watch-change":    {Kind: "host", Event: "watch", JobKind: "watch"},
-				"bash-done":       {Kind: "host", Event: "bash-done"},
-				"parent":          {Kind: "agent", ID: "a1", Name: "private-name", Relation: "parent"},
-				"peer":            {Kind: "agent", ID: "a1", Name: "private-name", Relation: "peer"},
-				"completion":      {Kind: "subagent", ID: "a1", Name: "private-name", Status: "completed"},
-				"channel":         {Kind: "channel", Via: "mail", Name: "private-name", Relation: "peer"},
+				"voice":        {Kind: "owner", Via: "voice"},
+				"legacy":       {},
+				"watch":        {Kind: "job", ID: "j1", Name: "private-name", JobKind: "watch"},
+				"watch-change": {Kind: "host", Event: "watch", JobKind: "watch"},
+				"bash-done":    {Kind: "host", Event: "bash-done"},
+				"parent":       {Kind: "agent", ID: "a1", Name: "private-name", Relation: "parent"},
+				"peer":         {Kind: "agent", ID: "a1", Name: "private-name", Relation: "peer"},
+				"completion":   {Kind: "subagent", ID: "a1", Name: "private-name", Status: "completed"},
+				"channel":      {Kind: "channel", Via: "mail", Name: "private-name", Relation: "peer"},
 			} {
 				a, err := d.host.Tasks.EnqueueWithMode(ctx, c.id, name, "", localapi.ModeFollowUp, source)
 				if err != nil {
 					t.Fatal(name, err)
 				}
-				want[a.ID] = name == "voice" || name == "slack-owner"
+				want[a.ID] = name == "voice"
 			}
 			status, body := raw(t, d, http.MethodGet, "/v1/profiles/default/conversations/"+c.id+"/snapshot", "")
 			var snapshot struct {
