@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -427,48 +428,92 @@ func TestAgyParallelLoadsStartOneProcess(t *testing.T) {
 	}
 }
 
-// A caller that joins a load shares its failure, stops waiting when it is
-// cancelled itself, and loads on its own when the loading caller was cancelled.
-func TestAgyJoinedLoad(t *testing.T) {
-	agy, logs := fakeAgy(t, "text")
-	failure := errors.New("load failed")
-	failed := &agyLoad{done: make(chan struct{}), err: failure}
-	agy.loading = failed
-	cancelled, cancel := context.WithCancel(context.Background())
+// A caller cancelled before a cold load starts no process: starting this
+// command would fail with agy_missing.
+func TestAgyCancelledLoadStartsNothing(t *testing.T) {
+	agy := &Agy{Command: filepath.Join(t.TempDir(), "agy")}
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := agy.load(cancelled); !errors.Is(err, context.Canceled) {
+	if _, err := agy.load(ctx); !errors.Is(err, context.Canceled) || agy.loading != nil {
+		t.Fatalf("err = %v, loading = %v", err, agy.loading)
+	}
+}
+
+// joinContext reports when a caller starts to wait on it.
+type joinContext struct {
+	context.Context
+	waiting func()
+}
+
+func (c joinContext) Done() <-chan struct{} {
+	c.waiting()
+	return c.Context.Done()
+}
+
+// A caller that joins a load shares its failure and stops waiting when it is
+// cancelled itself.
+func TestAgyJoinedLoad(t *testing.T) {
+	failure := errors.New("load failed")
+	load := &agyLoad{done: make(chan struct{}), err: failure}
+	agy := &Agy{loading: load}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := agy.load(joinContext{ctx, cancel}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled waiter err = %v", err)
 	}
-	close(failed.done)
+	close(load.done)
 	if _, err := agy.load(context.Background()); err != failure {
 		t.Fatalf("waiter err = %v", err)
 	}
-	agy.loading = nil
+}
 
-	slow := filepath.Join(filepath.Dir(agy.Command), "log.jsonl.slow")
-	agy.Env = append(agy.Env, "FAKE_AGY_SCENARIO=slowstart")
-	if err := os.WriteFile(slow, nil, 0o600); err != nil {
+// A caller that joined a load loads on its own when the loading caller is cancelled.
+func TestAgyJoinedLoadOutlivesCancelledLoader(t *testing.T) {
+	agy, logs := fakeAgy(t, "text")
+	// The first process never answers; the next one is the fake agy.
+	fake := agy.Command
+	agy.Command = filepath.Join(filepath.Dir(fake), "first-stalls")
+	stalled := agy.Command + ".stalled"
+	script := fmt.Sprintf("#!/bin/sh\nif mkdir '%s' 2>/dev/null; then exec sleep 60; fi\nexec '%s' \"$@\"\n", stalled, fake)
+	if err := os.WriteFile(agy.Command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithTimeout(context.Background(), time.Second)
-	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	leader, waiter := make(chan error, 1), make(chan error, 1)
 	go func() { _, err := agy.load(ctx); leader <- err }()
-	for joined := false; !joined; time.Sleep(time.Millisecond) {
-		agy.mu.Lock()
-		joined = agy.loading != nil
-		agy.mu.Unlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(stalled); err == nil {
+			break
+		}
+		select {
+		case err := <-leader:
+			t.Fatalf("leader returned before it was cancelled: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("leader started no process")
+		}
 	}
-	go func() { _, err := agy.load(context.Background()); waiter <- err }()
-	<-ctx.Done()
-	if err := os.Remove(slow); err != nil {
-		t.Fatal(err)
+	joined := make(chan struct{})
+	waiterCtx := joinContext{context.Background(), sync.OnceFunc(func() { close(joined) })}
+	go func() { _, err := agy.load(waiterCtx); waiter <- err }()
+	select {
+	case <-joined:
+	case err := <-waiter:
+		t.Fatalf("waiter returned before joining: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("waiter did not join the load")
 	}
-	if err := <-leader; !errors.Is(err, context.DeadlineExceeded) {
+	cancel()
+	if err := <-leader; !errors.Is(err, context.Canceled) {
 		t.Fatalf("leader err = %v", err)
 	}
 	if err := <-waiter; err != nil || agy.Models() == nil {
 		t.Fatalf("waiter after a cancelled load: %v", err)
+	}
+	if n := len(pids(logs())); n != 1 {
+		t.Fatalf("waiter started %d processes", n)
 	}
 	waitGone(t, logs())
 }

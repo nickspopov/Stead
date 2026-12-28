@@ -211,6 +211,10 @@ func (a *Agy) load(ctx context.Context) ([]Model, error) {
 		}
 		load := a.loading
 		if load == nil {
+			if err := ctx.Err(); err != nil {
+				a.mu.Unlock()
+				return nil, err
+			}
 			load = &agyLoad{done: make(chan struct{})}
 			a.loading = load
 			a.mu.Unlock()
