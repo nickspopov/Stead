@@ -28,8 +28,8 @@ func (m *Manager) BuildStepWithAuthor(ctx context.Context, id, baseSystem, autho
 }
 
 // BuildOverflowStep is BuildStep after the provider rejected a request as too
-// long. The retry must cost less than the rejected selection in the same
-// units, even if the rejected layout was never accepted.
+// long. rejected is that request's estimate (Budget.Level). The retry must cost
+// less in the same units, even if the rejected layout was never accepted.
 func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	return m.BuildOverflowStepWithAuthor(ctx, id, baseSystem, baseSystem, settings, rejected)
 }
@@ -160,6 +160,7 @@ type writer struct {
 	head      int64
 	opening   bool
 	emergency bool
+	spread    bool // price with residentChoice.spreadSurplus
 	m         *Manager
 	id        string
 	cfg       Config
@@ -252,7 +253,7 @@ func (w *writer) write(ctx context.Context, l layout, a action) (record store.Su
 		return store.SummaryRecord{}, 0, &CompactionError{Kind: "empty", Attempts: 1, Through: through}
 	}
 	if w.settings.FoldTargetTokens == 0 && len(text) > w.settings.FoldTokens {
-		return store.SummaryRecord{}, 0, fmt.Errorf("L%d fold of [m%d] to [m%d] has %d UTF-8 bytes, over the %d allowed: %w", a.level, from, through, len(text), w.settings.FoldTokens, ErrBudget)
+		return store.SummaryRecord{}, 0, fmt.Errorf("L%d fold of [m%d] to [m%d] has %d UTF-8 bytes, over the %d allowed: %w", a.level, from, through, len(text), w.settings.FoldTokens, errFoldSize)
 	}
 	record, err = w.m.state.AddFold(ctx, store.SummaryRecord{ConversationID: w.id, FromID: from, ThroughID: through, Text: text, Model: call.model, CreatedNS: time.Now().UnixNano(), Level: a.level}, w.epoch)
 	if err != nil {
@@ -342,15 +343,20 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 		unlock()
 		return 0, err
 	}
-	if p.Manifest.BoundedTail {
-		settings = fitTail(settings, cfg)
-	}
 	x, err := m.sourceIndex(ctx, id, cfg)
+	if err == nil && p.Manifest.BoundedTail {
+		var v *mediaView
+		if v, _, err = m.mediaView(ctx, id, x, p.Manifest); err == nil {
+			_, tail, _ := x.windows(settings, p.Manifest)
+			v.recent(tail)
+			settings = fitTail(settings, x.limit-v.load(v.required).tokens)
+		}
+	}
 	var head int64
 	var tail int
 	if err == nil {
 		var n int
-		n, tail, _ = x.windows(settings)
+		n, tail, _ = x.windows(settings, p.Manifest)
 		if n > 0 {
 			head = x.rows[n-1].id
 		}
@@ -413,16 +419,17 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 		return Assembly{}, err
 	}
 	system := residentHeader(baseSystem, snapshot, notes)
+	spread := false
 	resolve := func(settings store.ResidentSettings) (Assembly, error) {
-		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: authorBase}
+		w := writer{spread: spread, m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: authorBase}
 		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	}
-	a, err := resolve(settings)
-	// A failed summarizer call is not repeated with other settings: the next run tries again.
-	var failure *SummaryFailure
-	if bounded := fitTail(settings, cfg); errors.Is(err, ErrBudget) && !errors.As(err, &failure) && ctx.Err() == nil && bounded.TailTokens < settings.TailTokens {
-		a, err = resolve(bounded)
-		a.Manifest.BoundedTail = true
+	a, err := m.fitting(ctx, id, cfg, settings, p, resolve)
+	if refit(ctx, err) {
+		spread = true
+		if again, retryErr := m.fitting(ctx, id, cfg, settings, p, resolve); retryErr == nil || !errors.Is(retryErr, ErrBudget) {
+			a, err = again, retryErr
+		}
 	}
 	if err != nil {
 		return Assembly{}, err
@@ -433,8 +440,45 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 	if err != nil {
 		return Assembly{}, err
 	}
-	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data}
+	media, err := json.Marshal(a.media)
+	if err != nil {
+		return Assembly{}, err
+	}
+	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data, mediaKey(id): media}
 	return a, nil
+}
+
+// errFoldSize reports a fold that its author wrote over the allowed size.
+var errFoldSize = fmt.Errorf("the fold is too long: %w", ErrBudget)
+
+// refit reports whether other settings or prices may still make a layout fit
+// after err. A summarizer call that failed or wrote too much is not repeated
+// with them: the next run tries again.
+func refit(ctx context.Context, err error) bool {
+	var failure *SummaryFailure
+	return errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.Is(err, errFoldSize) && !errors.As(err, &failure) && ctx.Err() == nil
+}
+
+// fitting resolves with settings, and when no layout fits with a bounded tail.
+func (m *Manager) fitting(ctx context.Context, id string, cfg Config, settings store.ResidentSettings, p projection, resolve func(store.ResidentSettings) (Assembly, error)) (Assembly, error) {
+	a, err := resolve(settings)
+	if refit(ctx, err) {
+		x, indexErr := m.sourceIndex(ctx, id, cfg)
+		if indexErr != nil {
+			return Assembly{}, indexErr
+		}
+		v, _, viewErr := m.mediaView(ctx, id, x, p.Manifest)
+		if viewErr != nil {
+			return Assembly{}, viewErr
+		}
+		_, tail, _ := x.windows(settings, p.Manifest)
+		v.recent(tail)
+		if bounded := fitTail(settings, x.limit-v.load(v.required).tokens); bounded.TailTokens < settings.TailTokens {
+			a, err = resolve(bounded)
+			a.Manifest.BoundedTail = true
+		}
+	}
+	return a, err
 }
 
 // residentWeight counts projected text and arguments in UTF-8 bytes,

@@ -151,20 +151,20 @@ test("tool-free summary: one user row, text first, then images in the given orde
   assert.deepEqual(row.content.at(-1).cache_control, { type: "ephemeral" });
 });
 
-test("summary hard limits: ten images per row, 5 MiB per image, 10 MiB per request, no audio on a user row", async () => {
+test("summary hard limits: ten images per row, 5 MiB per image, 12 MiB per request, no audio on a user row", async () => {
   for (const model of [ASTRA, OPUS]) {
     const eleven = Array.from({ length: 11 }, (_, i) => image(`over ${i}`));
     assert.deepEqual(await wire(summary(...model, eleven)), { error: "invalid_request", requests: 0 });
     assert.deepEqual(await wire(summary(...model, [sized(5 * MiB + 1, 1)])), { error: "invalid_request", requests: 0 });
-    assert.deepEqual(await wire(summary(...model, [sized(4 * MiB, 1), sized(4 * MiB, 2), sized(2 * MiB + 1, 3)])), { error: "invalid_request", requests: 0 });
+    assert.deepEqual(await wire(summary(...model, [sized(4 * MiB, 1), sized(4 * MiB, 2), sized(4 * MiB + 1, 3)])), { error: "invalid_request", requests: 0 });
     assert.deepEqual(await wire(summary(...model, [image("only")], { audio: wav })), { error: "invalid_request", requests: 0 });
-    const full = await wire(summary(...model, [sized(5 * MiB, 1), sized(5 * MiB, 2)]));
+    const full = await wire(summary(...model, [sized(5 * MiB, 1), sized(5 * MiB, 2), sized(2 * MiB, 3)]));
     assert.equal(full.error, undefined);
   }
 });
 
-test("foreground history shares the 10 MiB decoded media budget across rows", async () => {
-  const heavy = history({ images: [sized(3 * MiB, 3)] });
+test("foreground history shares the 12 MiB decoded media budget across rows", async () => {
+  const heavy = history({ images: [sized(5 * MiB, 3)] });
   heavy[0] = { ...heavy[0], images: [sized(4 * MiB, 1), sized(3 * MiB, 2)] };
   for (const model of [ASTRA, OPUS]) {
     assert.deepEqual(await wire(foreground(...model, heavy)), { error: "invalid_request", requests: 0 });

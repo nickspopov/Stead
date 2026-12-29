@@ -204,6 +204,7 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
         await module.a.memory.append(path="a.md", text="y")
         module.recall.search("Kira", scope="here")
         module.recall.read(42, before=1)
+        module.recall.image(42, 2)
         await module.a.recall.summaries()
         module.audio.attach(path="/tmp/voice.wav")
         await module.a.video.view(source_ref="sediment://file_test", start=3)
@@ -216,7 +217,7 @@ class SlackNamespaceTests(unittest.IsolatedAsyncioTestCase):
             ("memory.list", dict(dir="notes/2026/")), ("memory.log", dict(path="MEMORY.md", limit=5)),
             ("memory.read", dict(path="MEMORY.md")), ("memory.edit", dict(path="a.md", old_str="x", new_str="")),
             ("memory.append", dict(path="a.md", text="y")), ("recall.search", dict(query="Kira", scope="here")),
-            ("recall.read", dict(message_id=42, before=1)), ("recall.summaries", {}),
+            ("recall.read", dict(message_id=42, before=1)), ("recall.image", dict(message_id=42, index=2)), ("recall.summaries", {}),
             ("audio.attach", dict(path="/tmp/voice.wav")),
             ("video.view", dict(source_ref="sediment://file_test", start=3)),
             ("reflection.settings", {}), ("resident.settings", dict(tailTokens=9000, revision="r1")),

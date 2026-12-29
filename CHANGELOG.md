@@ -1,11 +1,24 @@
 # Changelog
 
-## Unreleased
+## v0.2.48-alpha
+
+### Changes by default
+
+- Resident keeps the original images in history but sends only a recent selection to the model. Older images give way to a reference. Attachments from people have priority over older tool results. A fold can include images from people, not screenshots or video frames from tools. Existing folds are unchanged.
+- The recent verbatim window now measures text. The context budget remains a target for the whole request. Older media may use up to 1/32 of the target beyond the space left by text, subject to the model limit. The first request after upgrading may omit many older screenshots at once.
+- The request limit for decoded images and audio across history is now 12 MiB, up from 10 MiB. Individual file limits are unchanged.
+- Relative paths in `edit`, `stead.files.read`, `write`, `edit`, `list`, `search`, `attach_image` and `stead.artifacts.publish` now refer to the Python working directory, including after `os.chdir`. Use an absolute path to address a file elsewhere.
+
+### Added
+
+- `stead.recall.image(message_id, index)` shows the model a stored image or video frame again. It uses the same access rules as `recall.read`, returns no image bytes to Python and does not upload the source video.
 
 ### Fixed
 
-- When renewing a stored Claude sign-in fails with an HTTP 400 `invalid_grant` response, Stead now reports that the Claude sign-in expired or was revoked and tells you to sign in again instead of suggesting to check the internet connection.
-- `attach_image` (inspect), `stead.artifacts.publish` (show the owner), `edit`, and `stead.files.read/write/edit/list/search` now resolve relative paths against the current Python working directory, and the host rejects unresolved relative paths for those calls. The tool description explains the difference between inspecting and publishing media.
+- Accumulated screenshots could make Resident fold unrelated text in a series of blocking model calls. If required media alone exceed the request limit, Stead reports the problem instead of folding text to free image bytes.
+- Resident can recover from an oversized request by omitting older media or shortening the text. A smaller model window or an unexpectedly high usage report could previously cause repeated failures.
+- When Claude rejects a sign-in renewal with HTTP 400 `invalid_grant`, Stead now asks you to sign in again instead of suggesting a network problem.
+- The Python tool description distinguishes inspecting an image from showing it to the owner in Desktop.
 
 ## v0.2.46-alpha
 

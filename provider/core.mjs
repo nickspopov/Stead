@@ -5,7 +5,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 export const MAX_REQUEST_FRAME_BYTES = 64 * 1024 * 1024;
 export const MAX_RESPONSE_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_IMAGES_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGES_BYTES = 12 * 1024 * 1024;
 // Images per history row: owner input (user) up to 10, a tool result up to 2.
 export const MAX_ROW_IMAGES = { user: 10, tool: 2 };
 // Only this model reads tool-result audio and video pages: up to 10 frames, all media of the row together

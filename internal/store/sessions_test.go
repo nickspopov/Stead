@@ -82,6 +82,9 @@ func TestConversationPurgeDeletesOnlyOwnedOperationalData(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if !slices.Contains(conversationStateKeys(target), "context:media:"+target) {
+		t.Fatal("purge leaves the media choice behind")
+	}
 	if !slices.Contains(conversationStateKeys(target), "reflection:cursor:"+target) {
 		t.Fatal("reflection cursor is not conversation state")
 	}

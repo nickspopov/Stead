@@ -359,6 +359,107 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	}
 }
 
+// A retry that only leaves out an old image may still be too long. The Resident
+// then folds in one more retry of the same run instead of failing every run the
+// same way; a provider that rejects that too ends the run.
+func TestResidentOverflowFoldsAfterDroppingImagesFailed(t *testing.T) {
+	ctx := context.Background()
+	for _, recovers := range []bool{true, false} {
+		folds := 0
+		summarize := func(context.Context, string) (string, error) { folds++; return "I talked about the seeds.", nil }
+		var requests []provider.Request
+		e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+			requests = append(requests, r)
+			for _, m := range r.Messages {
+				if recovers && strings.HasPrefix(m.Text, "[host memory] Fold") {
+					return provider.Result{Text: "fine"}, nil
+				}
+			}
+			return provider.Result{}, errOverflow
+		}), summarize)
+		var err error
+		if e.Context, err = contextmanager.New(&stepMemory{revision: "rev-1"}, e.Store, summarize, contextmanager.Config{ContextTokens: 40000, Model: "test/test"}); err != nil {
+			t.Fatal(err)
+		}
+		const id = "resident-1"
+		settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500}
+		if err = e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+			t.Fatal(err)
+		}
+		seedExchanges(t, e, id, 6, 300)
+		if _, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "a photo", Images: imageRow(shadePNG(t, 1)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "seen"}}); err != nil {
+			t.Fatal(err)
+		}
+		seedExchanges(t, e, id, 6, 300)
+		_, err = e.Respond(ctx, id, "first")
+		if (err == nil) != recovers || len(requests) != 3 || folds == 0 {
+			t.Fatalf("recovers %v: %v after %d requests, %d folds", recovers, err, len(requests), folds)
+		}
+		images := func(r provider.Request) (n int) {
+			for _, m := range r.Messages {
+				if len(m.Images) > 0 {
+					n++
+				}
+			}
+			return n
+		}
+		if images(requests[0]) != 1 || images(requests[1]) != 0 || len(requests[1].Messages) != len(requests[0].Messages) || len(requests[2].Messages) >= len(requests[1].Messages) {
+			t.Fatalf("recovers %v: the retries must drop the image, then shorten the text", recovers)
+		}
+		if raw, _ := accepted(t, e, id); (raw != nil) != recovers {
+			t.Fatalf("recovers %v: accepted %s", recovers, raw)
+		}
+	}
+}
+
+// The retry leaves out every optional image, so its text is chosen with their
+// labels: a thumbnail cheaper than its label must not make a retry look smaller
+// than it is and end every run without a fold.
+func TestResidentOverflowFoldsDespiteThumbnails(t *testing.T) {
+	ctx := context.Background()
+	folds, calls := 0, 0
+	summarize := func(context.Context, string) (string, error) { folds++; return "saved", nil }
+	mem := &stepMemory{revision: "rev-1"}
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), mem, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		calls++
+		size := 0
+		for _, m := range r.Messages {
+			size += len(m.Text)
+		}
+		if size > 20000 {
+			return provider.Result{}, errOverflow
+		}
+		return provider.Result{Text: "fine"}, nil
+	}), summarize)
+	var err error
+	if e.Context, err = contextmanager.New(mem, e.Store, summarize, contextmanager.Config{ContextTokens: 40000, Model: "openai-codex/gpt-6.3-astra"}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "resident-1"
+	settings := store.ResidentSettings{BudgetTokens: 20000, TailTokens: 1800, SegmentTokens: 3000, FoldTokens: 500}
+	if err = e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+		t.Fatal(err)
+	}
+	seedExchanges(t, e, id, 10, 2400)
+	rows := []store.Message{{Role: "user", Text: "look", Source: store.Source{Kind: "owner"}}}
+	for _, side := range []int{64, 190, 640} {
+		var png bytes.Buffer
+		if err = imagepng.Encode(&png, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
+			t.Fatal(err)
+		}
+		call := fmt.Sprint("view-", side)
+		rows = append(rows, store.Message{Role: "assistant", Text: "checking"},
+			store.Message{Role: "assistant", ToolName: "python_repl", ToolCallID: call, Arguments: `{"code":"view()"}`},
+			store.Message{Role: "tool", ToolName: "python_repl", ToolCallID: call, Text: "image", Images: imageRow(base64.StdEncoding.EncodeToString(png.Bytes()))})
+	}
+	if _, err = e.Store.AppendBatch(ctx, id, rows); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Respond(ctx, id, "continue"); err != nil || calls != 2 || folds == 0 {
+		t.Fatalf("%v after %d requests and %d folds", err, calls, folds)
+	}
+}
+
 // seedExchanges appends n closed owner exchanges "seed-<i> " with a body of
 // size bytes, each answered "noted".
 func seedExchanges(t *testing.T, e *Engine, id string, n, size int) {
@@ -584,7 +685,8 @@ func TestResidentFoldCallIsTheResidentAndInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	const persona, notes = "GARDEN-KEEPER persona", "NOTE-77: water the ferns"
-	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500, Prompt: persona}
+	// The old image does not fit beside this text, so an overflow must fold.
+	settings := store.ResidentSettings{BudgetTokens: 7000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500, Prompt: persona}
 	resident, err := e.Sessions.CreateResident(ctx, sessions.CreateOptions{Name: "resident", CWD: dir}, settings)
 	if err != nil {
 		t.Fatal(err)

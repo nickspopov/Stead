@@ -60,6 +60,10 @@ Each agent home has an optional **Instructions** text (up to 8,000 characters, e
 
 Some models have a standard and a larger maximum context, for example 272k and 872k. Choose in the model picker under **Context** or with `stead model context MODEL standard|maximum`. The choice is for all conversations of the agent with this model, from their next run; `config.json` keeps it in `contextMax`. The provider publishes the maximum, and Stead asks for it with your ChatGPT sign-in; other providers have one size per model. When you go back to a smaller size, a conversation that no longer fits is compacted at its next run. A Resident still keeps to its own context budget; when its recent verbatim window does not fit the smaller size, it keeps at most half of the model's limit verbatim. A size of your own goes into `contextWindows` in `config.json` (`{"provider/model": tokens}`, read at start); it wins over the choice and Stead does not check it.
 
+### Images in a Resident's requests
+
+A Resident's context budget is a soft target for the whole request. Text is chosen first; older images and audio get what it leaves, but at least 1/32 of the budget, so a request can end slightly above the target. The images of your current message, any the model has not answered yet and, while it is in the recent verbatim window, those of the latest tool result are sent even above the budget, within the model's limit. Past that window an answered tool result folds with its exchange like other text. For the rest, a line in the request names the message and how to see it again: `recall.image` for an image, `video.view` with its `source_ref` for a video, `audio.attach` with the file's path for a WAV. History keeps every original.
+
 ## Environment overrides
 
 For isolated test roots; neither reaches the Python kernel:

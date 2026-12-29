@@ -121,7 +121,7 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, _, _ := index.windows(settings)
+	head, _, _ := index.windows(settings, Manifest{})
 	first, err := db.FoldAt(ctx, id, 1, history[head].ID)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 	}
 
 	// An overflow folds before the tail only, then merges, then fails closed.
-	overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, anchored.Manifest.Resolution.Tokens)
+	overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, anchored.Manifest.Budget.Level())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestResidentUnitsOnRealisticSnapshot(t *testing.T) {
 		if err = db.PutStates(ctx, overflow.Accept); err != nil {
 			t.Fatal(err)
 		}
-		next, err := m.BuildOverflowStep(ctx, id, "base", settings, overflow.Manifest.Resolution.Tokens)
+		next, err := m.BuildOverflowStep(ctx, id, "base", settings, overflow.Manifest.Budget.Level())
 		if errors.Is(err, ErrBudget) {
 			break
 		}

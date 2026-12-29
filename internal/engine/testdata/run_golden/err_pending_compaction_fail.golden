@@ -25,7 +25,7 @@ run_event[2] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="failu
 === DB_STATE ===
 state[context:compaction:<CONV_1>]=[{"status":"completed","trigger":"explicit","model":"test/test-model","summaryBytes":0,"attempts":0,"through":0,"startedNs":<TS_NS>,"completedNs":<TS_NS>,"finishedNs":<TS_NS>}]
 state[context:pending:<CONV_1>]={"instructions":"focus","pending":true,"status":"pending","generation":1}
-state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2,3,4,5,6,7,8,9,10,11,12,13],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":5252,"estimateBasis":"bytes","byteInputTokens":5252,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":10485760}}}
+state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2,3,4,5,6,7,8,9,10,11,12,13],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":5252,"estimateBasis":"bytes","byteInputTokens":5252,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":12582912}}}
 state[memory_reads.tracking_since]=<TS_SEC>
 === DB_SUMMARIES ===
 === DB_RESIDENT ===

@@ -327,15 +327,20 @@ func TestPrepareProducesClosedSegments(t *testing.T) {
 	if len(stored) == 0 {
 		t.Fatal("nothing prepared")
 	}
-	if stored[0].FromID != rows[0].ID || stored[0].ThroughID != rows[0].ID {
-		t.Fatal("expected separate opening record")
+	index, err := m.sourceIndex(ctx, id, residentConfig())
+	if err != nil {
+		t.Fatal(err)
 	}
-	at := 1
+	// The frames in the opening do not shorten it: it counts text.
+	at, _, _ := index.windows(frameSettings, Manifest{})
+	if at < 2 || stored[0].FromID != rows[0].ID || stored[0].ThroughID != rows[at-1].ID {
+		t.Fatalf("expected a separate opening record of %d rows: %+v", at, stored[0])
+	}
 	limit, err := foldable(rows, frameSettings.TailTokens, residentConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []int64{rows[0].ID}
+	want := []int64{rows[at-1].ID}
 	for {
 		end, full, err := segmentEnd(rows[at:limit], frameSettings.SegmentTokens)
 		if err != nil {
@@ -402,7 +407,7 @@ func TestPrepareResumesAfterCancel(t *testing.T) {
 	}
 }
 
-func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
+func TestEarlierImagesGiveWayWithoutFolding(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
@@ -414,8 +419,12 @@ func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := []store.Message{{Role: "user", Text: strings.Repeat("q", 13000), Source: store.Source{Kind: "owner"}}}
-	page := imagesJSON('a', 4<<20)
 	for i := range 3 {
+		size := 4 << 20
+		if i == 0 {
+			size++ // One byte over the shared request budget across three results.
+		}
+		page := imagesJSON('a', size)
 		call := fmt.Sprintf("v%d", i)
 		rows = append(rows, store.Message{Role: "assistant", Text: "Checking."}, store.Message{Role: "assistant", ToolName: "python_repl", ToolCallID: call, Arguments: `{"code":"check()"}`}, store.Message{Role: "tool", ToolCallID: call, Images: page, Text: "Frames."})
 	}
@@ -432,12 +441,11 @@ func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Manifest.Folds) != 1 || a.Manifest.HistoryIDs[0] != ids[0] || a.Manifest.Budget.ImageBytes != 8<<20 {
+	if len(a.Manifest.Folds) != 0 || !reflect.DeepEqual(a.Manifest.HistoryIDs, ids) || a.Manifest.Budget.ImageBytes != 4<<20 {
 		t.Fatalf("unexpected layout: %+v", a.Manifest)
 	}
-	selected, err := db.Summary(ctx, a.Manifest.Folds[0])
-	if err != nil || selected.FromID != ids[1] || selected.ThroughID != ids[3] {
-		t.Fatalf("incorrect media seam: %+v %v", selected, err)
+	if len(a.History[3].Images) != 0 || !strings.Contains(a.History[3].Text, fmt.Sprintf("stead.recall.image(%d, index)", ids[3])) || len(a.History[9].Images) == 0 {
+		t.Fatal("the older pages must give way to labels, the newest must stay")
 	}
 }
 

@@ -213,9 +213,10 @@ func (t *turn) ask(st *stepState) (phaseOutcome, error) {
 		modelDetail += " error: " + clipText(callErr.Error(), 512)
 	}
 	t.e.recordRunEvent(t.ctx, t.run, t.id, "model", modelDetail, st.modelStarted, runEventStatus(callErr))
-	if callErr != nil && provider.ContextOverflow(callErr) && !t.overflowRetried && t.e.Context != nil {
+	if callErr != nil && provider.ContextOverflow(callErr) && t.e.Context != nil && (!t.overflowRetried || t.resident != nil && t.resident.retryText(t, st.notice)) {
 		// The provider counted more than the estimate: compact once and send
-		// the request again in the same step.
+		// the request again in the same step. A Resident may need a second retry
+		// (retryText).
 		t.overflowErr, t.overflowRetried = callErr, true
 		if t.resident != nil {
 			t.resident.overflow(st.notice)

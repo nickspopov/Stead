@@ -28,6 +28,7 @@ test("other labels: a sentence when there is one, nothing for an unknown label",
   expect(failureText("model/sign-in", "kimi-coding/k3")).toContain("kimi-coding");
   expect(failureText("model/sign-in")).toContain("The provider did not accept");
   expect(failureText("model/limit")).toContain("usage limit");
+  expect(failureText("context/media-size")).toContain("Send another message to continue");
   expect(failureText("host/internal")).toBe("");
   expect(failureText(undefined)).toBe("");
 });

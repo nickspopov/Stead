@@ -70,7 +70,7 @@ func TestResidentInstructionsTrackSettingsAndSlack(t *testing.T) {
 	settings.BudgetTokens, settings.TailTokens, settings.SegmentTokens, settings.FoldTargetTokens = 91000, 17000, 13000, 1200
 	got := residentInstructions("", settings, false, "")
 	for _, want := range []string{"budget of 91000 tokens", "up to about 4000 tokens", "the newest 17000 estimated tokens", "at least 4 messages and about 13000 estimated tokens of text",
-		"media does not count", "holds back the newest closed segment", "folds of closed segments, about 1200 estimated tokens each, from your system prompt, memory and earlier folds, without tools",
+		"media counts toward neither the window nor a segment", "holds back the newest closed segment", "folds of closed segments, about 1200 estimated tokens each, from your system prompt, memory and earlier folds, without tools",
 		"context budget 91000 tokens, verbatim tail 17000 tokens, segment 13000 tokens, fold about 1200 estimated tokens each."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("instructions lack %q", want)

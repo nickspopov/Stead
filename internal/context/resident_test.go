@@ -331,7 +331,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 	}
 	settings := residentSettings()
 	settings.TailTokens = 300
-	built, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens)
+	built, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Budget.Level())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 	if err = s.PutStates(ctx, built.Accept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens); !errors.Is(err, ErrBudget) {
+	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Budget.Level()); !errors.Is(err, ErrBudget) {
 		t.Fatalf("overflow with nothing to fold: %v", err)
 	}
 	if data, _ := s.GetState(ctx, "context:projection:"+id); !reflect.DeepEqual(json.RawMessage(data), built.Accept["context:projection:"+id]) {
@@ -359,7 +359,7 @@ func TestPreparedFoldIntoProtectedTailIsNotUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := residentManager(t, s, func(context.Context, string) (string, error) { t.Fatal("start already prepared"); return "", nil })
-	settings := store.ResidentSettings{BudgetTokens: 3000, TailTokens: 1000, SegmentTokens: 2000, FoldTokens: 500}
+	settings := store.ResidentSettings{BudgetTokens: 3200, TailTokens: 1000, SegmentTokens: 2000, FoldTokens: 500}
 	built, err := m.BuildStep(ctx, id, "base", settings)
 	if err != nil {
 		t.Fatal(err)

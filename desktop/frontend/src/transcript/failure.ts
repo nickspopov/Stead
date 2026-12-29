@@ -42,6 +42,8 @@ export function failureText(label: string | undefined, model = "", signInHere = 
       return "The model provider declined this request.";
     case "model/first-output-timeout":
       return "Timed out waiting for the first model output. Stead did not retry the timed-out request.";
+    case "context/media-size":
+      return "The images and audio of your message and of the latest tool result are too large together for one request. Send another message to continue; the older ones are then left out.";
     case "tool/kernel-start":
       return "The Python process of this conversation did not start.";
     case "host/instructions":

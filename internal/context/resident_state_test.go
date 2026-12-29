@@ -41,3 +41,7 @@ func (f *fakeState) ResidentFoldsAfter(ctx context.Context, id string, after int
 	}
 	return out, err
 }
+
+func (f *fakeState) TimedRangeWithout(ctx context.Context, id string, first, last int64, _ []int64) ([]store.Message, error) {
+	return f.TimedRange(ctx, id, first, last)
+}

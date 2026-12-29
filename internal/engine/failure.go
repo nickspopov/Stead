@@ -52,6 +52,8 @@ func contextFailure(err error, label string) string {
 	switch {
 	case errors.As(err, &rejected), errors.As(err, &summary):
 		return store.FailureContextSummary
+	case errors.Is(err, contextmanager.ErrMedia):
+		return store.FailureContextMedia
 	case errors.Is(err, contextmanager.ErrCompactionStopped), errors.Is(err, contextmanager.ErrBudget):
 		return store.FailureContextCompaction
 	}

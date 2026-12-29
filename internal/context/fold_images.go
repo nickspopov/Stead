@@ -1,13 +1,10 @@
 package context
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	stdimage "image"
-	"sort"
 	"strings"
 
 	"github.com/nickspopov/stead/internal/hostfiles"
@@ -23,24 +20,24 @@ const (
 	maxFoldEncodedBytes = 12 << 20
 )
 
-// foldMedia is one image or audio of a fold's transcript; audio has no data
-// and is never attached.
+// foldMedia is one attached image, the audio or the images of one tool result
+// of a fold's transcript; only the first is ever attached.
 type foldMedia struct {
-	pixels   int
-	video    string
-	at       float64
-	row      int
 	id       int64
+	row      int
 	n, of    int
 	mime     string
 	data     string
 	decoded  int
 	tokens   int
 	seconds  int
+	tool     string
 	attached bool
 }
 
-// foldImages selects native images within count, transport and token limits.
+// foldImages selects the images that people attached within count, transport
+// and token limits, the newest message first. What tools showed was working
+// material: the text and calls around it are remembered, not its pixels.
 // The legend maps every item to a source, including explicit omissions.
 // Payloads are sent in transcript order, independently of selection order.
 func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (images json.RawMessage, legend string, cost int, err error) {
@@ -63,7 +60,17 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 		if err := json.Unmarshal(m.Images, &stored); err != nil {
 			return nil, "", 0, fmt.Errorf("invalid history image metadata: %w", err)
 		}
-		video, stamps := videoTimes(m, len(stored))
+		if len(stored) == 0 {
+			continue
+		}
+		if m.Role == "tool" {
+			kind := "image(s)"
+			if video, _ := VideoFrames(m, len(stored)); video != "" {
+				kind = "video frame(s)"
+			}
+			media = append(media, foldMedia{row: row, id: m.ID, of: len(stored), tool: kind})
+			continue
+		}
 		for i, image := range stored {
 			switch image.MIME {
 			case "image/png", "image/jpeg", "image/gif", "image/webp":
@@ -75,10 +82,6 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 				return nil, "", 0, errors.New("invalid history image base64")
 			}
 			item := foldMedia{row: row, id: m.ID, n: i + 1, of: len(stored), mime: image.MIME, data: image.Data, decoded: len(data)}
-			if video != "" {
-				item.video = video
-				item.at = stamps[i]
-			}
 			if cfg.ProjectMedia != nil {
 				fitted, mime, changed := hostfiles.HistoryImage(data, item.mime)
 				if changed && fitted == nil {
@@ -88,11 +91,6 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 					item.mime = mime
 					item.data = base64.StdEncoding.EncodeToString(data)
 					item.decoded = len(data)
-				}
-			}
-			if item.video != "" && item.data != "" {
-				if size, _, err := stdimage.DecodeConfig(bytes.NewReader(data)); err == nil && size.Width <= hostfiles.MaxImageSide && size.Height <= hostfiles.MaxImageSide {
-					item.pixels = size.Width * size.Height
 				}
 			}
 			item.tokens = imageCost(data, cfg)
@@ -105,7 +103,7 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 	maxBytes = min(maxBytes, MaxImageBytes)
 	count, decoded, encoded, tokens := 0, 0, 0, 0
 	var picked []int
-	for _, i := range mediaOrder(media) {
+	for _, i := range newestFirst(media) {
 		m := &media[i]
 		if m.data == "" || m.decoded > hostfiles.MaxImageBytes || decoded+m.decoded > maxBytes || encoded+len(m.data) > maxFoldEncodedBytes || tokens+m.tokens > maxTokens {
 			continue
@@ -129,7 +127,7 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 		if count == 0 {
 			return nil, "", 0, fmt.Errorf("the media legend of [m%d] to [m%d] takes %d tokens, over %d: %w", messages[0].ID, messages[len(messages)-1].ID, cost, maxTokens, ErrBudget)
 		}
-		// Remove the lowest-priority image, not the earliest frame.
+		// Remove the lowest-priority image: the oldest one attached.
 		i := picked[count-1]
 		tokens -= media[i].tokens
 		media[i].attached = false
@@ -152,11 +150,14 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 // naming the attached image it is or saying that it is not shown.
 func foldLegend(media []foldMedia, count int) string {
 	var b strings.Builder
-	images, audio := 0, false
+	images, audio, tools := 0, false, false
 	for _, m := range media {
-		if m.of == 0 {
+		switch {
+		case m.of == 0:
 			audio = true
-		} else {
+		case m.tool != "":
+			tools = true
+		default:
 			images++
 		}
 	}
@@ -168,6 +169,9 @@ func foldLegend(media []foldMedia, count int) string {
 	default:
 		fmt.Fprintf(&b, "%d of the %d images of the transcript are attached to this request as images 1 to %d, in transcript order. Only these are visible to you; do not describe or infer the content of an image marked not shown.\n", count, images, count)
 	}
+	if tools {
+		b.WriteString("Images from tools are never attached; do not describe or infer their content beyond what the transcript says.\n")
+	}
 	if audio {
 		b.WriteString("Audio is never attached; only its metadata is given. Do not infer its content.\n")
 	}
@@ -176,14 +180,8 @@ func foldLegend(media []foldMedia, count int) string {
 		switch {
 		case m.of == 0:
 			fmt.Fprintf(&b, "[m%d] audio (audio/wav, %d s, %d bytes): not attached\n", m.id, m.seconds, m.decoded)
-		case m.video != "":
-			fmt.Fprintf(&b, "[m%d] frame index %d of %d (zero-based), %gs (%s): ", m.id, m.n-1, m.of, m.at, m.mime)
-			if m.attached {
-				ordinal++
-				fmt.Fprintf(&b, "attached image %d\n", ordinal)
-			} else {
-				b.WriteString("not shown\n")
-			}
+		case m.tool != "":
+			fmt.Fprintf(&b, "[m%d] %d %s from a tool: not shown\n", m.id, m.of, m.tool)
 		case m.attached:
 			ordinal++
 			fmt.Fprintf(&b, "[m%d] image %d of %d (%s): attached image %d\n", m.id, m.n, m.of, m.mime, ordinal)
@@ -195,9 +193,10 @@ func foldLegend(media []foldMedia, count int) string {
 	return b.String()
 }
 
-// Only a structured host result can identify a video page. Ordinary image
+// VideoFrames returns the source and frame times, in seconds, of a row that
+// is one page of a video with count frames, else no source. Only a structured host result can identify a video page. Ordinary image
 // batches and text printed by a Python cell are not timing evidence.
-func videoTimes(msg store.Message, count int) (string, []float64) {
+func VideoFrames(msg store.Message, count int) (string, []float64) {
 	if msg.Role != "tool" || msg.ToolName != "python_repl" || msg.ToolCallID == "" {
 		return "", nil
 	}
@@ -225,95 +224,21 @@ func videoTimes(msg store.Message, count int) (string, []float64) {
 	return m.Ref, times
 }
 
-// Group pages by source, not by their position in the transcript. Share
-// slots between photos and videos, and bisect each timeline breadth-first.
-func mediaOrder(media []foldMedia) []int {
-	groups := map[string][]int{}
-	var sources []string
+// newestFirst orders the attachable images: the newest message first, the
+// images of one message in their order.
+func newestFirst(media []foldMedia) []int {
+	var order []int
 	for end := len(media); end > 0; {
 		start := end - 1
 		for start > 0 && media[start-1].row == media[end-1].row {
 			start--
 		}
 		for i := start; i < end; i++ {
-			m := media[i]
-			if m.of == 0 {
-				continue
+			if media[i].n > 0 {
+				order = append(order, i)
 			}
-			if _, ok := groups[m.video]; !ok {
-				sources = append(sources, m.video)
-			}
-			groups[m.video] = append(groups[m.video], i)
 		}
 		end = start
-	}
-	for _, source := range sources {
-		indices := groups[source]
-		if source == "" || len(indices) < 2 {
-			continue
-		}
-		// A later inspection can revisit an earlier instant in more detail.
-		// Use the largest frame for that instant first, and retain every
-		// duplicate as a separate fallback with its own source coordinate.
-		sort.SliceStable(indices, func(i, j int) bool {
-			a, b := media[indices[i]], media[indices[j]]
-			if a.at == b.at {
-				return a.pixels > b.pixels
-			}
-			return a.at < b.at
-		})
-		var points, duplicates, detail []int
-		for i, idx := range indices {
-			if i > 0 && media[idx].at == media[indices[i-1]].at {
-				duplicates = append(duplicates, idx)
-				continue
-			}
-			points = append(points, idx)
-			if i+1 < len(indices) && media[idx].at == media[indices[i+1]].at {
-				detail = append(detail, idx)
-			}
-		}
-		last := len(points) - 1
-		var ordered []int
-		seen := map[int]bool{}
-		add := func(idx int) {
-			if !seen[idx] {
-				seen[idx] = true
-				ordered = append(ordered, idx)
-			}
-		}
-		add(points[0])
-		add(points[last])
-		add(points[last/2])
-		for _, idx := range detail {
-			add(idx)
-		}
-		ranges := [][2]int{{0, last}}
-		for len(ranges) > 0 {
-			lo, hi := ranges[0][0], ranges[0][1]
-			ranges = ranges[1:]
-			if hi-lo <= 1 {
-				continue
-			}
-			mid := (lo + hi) / 2
-			add(points[mid])
-			ranges = append(ranges, [2]int{lo, mid}, [2]int{mid, hi})
-		}
-		ordered = append(ordered, duplicates...)
-		groups[source] = ordered
-	}
-	var order []int
-	for len(sources) > 0 {
-		next := sources[:0]
-		for _, source := range sources {
-			items := groups[source]
-			order = append(order, items[0])
-			if len(items) > 1 {
-				groups[source] = items[1:]
-				next = append(next, source)
-			}
-		}
-		sources = next
 	}
 	return order
 }

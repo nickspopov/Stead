@@ -47,6 +47,8 @@ type State interface {
 	// TimedMessagesFrom is MessagesFrom with each row's CreatedNS.
 	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
 	TimedRange(ctx context.Context, conversation string, first, last int64) ([]store.Message, error)
+	// TimedRangeWithout is TimedRange without the media of the messages without.
+	TimedRangeWithout(ctx context.Context, conversation string, first, last int64, without []int64) ([]store.Message, error)
 	ResidentFoldsAfter(ctx context.Context, conversation string, after int64) ([]store.SummaryRecord, error)
 	WalkResidentHistory(ctx context.Context, conversation string, first int64, visit func([]store.Message) error) error
 	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
@@ -113,7 +115,7 @@ var ErrNoCompaction = errors.New("this conversation's provider keeps and compact
 var ErrCompactionStopped = errors.New("automatic compaction stopped after 3 consecutive failures; compact explicitly (stead.context.compact) or start a new conversation")
 
 // MaxImageBytes is the decoded image and audio aggregate admitted by the provider bridge.
-const MaxImageBytes = 10 << 20
+const MaxImageBytes = 12 << 20
 
 // A conservative estimate for audio, not a billing rate.
 const audioTokensPerSecond = 32
@@ -198,6 +200,7 @@ type Manifest struct {
 
 type Assembly struct {
 	measure *systemMeasure
+	media   mediaState
 	// Notes are the session notes the Resident's system text shows.
 	Notes    string
 	System   string

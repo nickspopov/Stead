@@ -69,7 +69,7 @@ func TestResidentMediaAcrossAcceptedSteps(t *testing.T) {
 		t.Fatalf("usage counted twice or restart differed: %+v / %+v", warm.Manifest.Budget, after.Manifest.Budget)
 	}
 	_, legend, cost, err := foldImages(messages, MaxImageBytes, 10000, cfg)
-	if err != nil || cost != 4*each+textTokens(len(legend)) {
+	if err != nil || cost != each+textTokens(len(legend)) {
 		t.Fatalf("fold cost=%d %v", cost, err)
 	}
 	// Simulate an accepted receipt priced at the former fixed reserve.
@@ -85,7 +85,7 @@ func TestResidentMediaAcrossAcceptedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	repriced := build(m).Manifest
-	if repriced.Budget.EstimateBasis != "bytes" || repriced.Budget.Level() < 10000+b.Level() || repriced.Resolution.Tokens < repriced.Budget.Level() {
+	if repriced.Budget.EstimateBasis != "bytes" || repriced.Budget.Level() < 10000+b.Level() || repriced.Resolution.Tokens < repriced.Budget.Level()-repriced.Budget.MediaTokens {
 		t.Fatalf("old media price hid growth: %+v", repriced.Budget)
 	}
 	cfg.Model = "fixture/other"
@@ -102,39 +102,8 @@ func TestResidentMediaAcrossAcceptedSteps(t *testing.T) {
 	}
 }
 
-func TestFoldRevisitedVideoTimeRetainsDetailAndOriginalSlot(t *testing.T) {
-	page := func(id int64, side int, at ...float64) store.Message {
-		var raw bytes.Buffer
-		if err := png.Encode(&raw, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
-			t.Fatal(err)
-		}
-		var images []map[string]string
-		for range at {
-			images = append(images, map[string]string{"mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(raw.Bytes())})
-		}
-		payload, _ := json.Marshal(images)
-		text, _ := json.Marshal(map[string]any{"media": map[string]any{"kind": "video", "source_ref": "sediment://file_fixture", "frame_timestamps": at}})
-		return store.Message{Role: "tool", ToolName: "python_repl", ToolCallID: fmt.Sprint(id), ID: id, Images: payload, Text: string(text)}
-	}
-	rows := []store.Message{page(1, 32, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19), page(2, 32, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9), page(3, 256, 11), page(4, 32, 11)}
-	raw, legend, _, err := foldImages(rows, MaxImageBytes, 10000, Config{ImageTokens: 100, FoldImages: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range []string{"[m1] frame index 9 of 10 (zero-based), 19s (image/png): attached", "[m2] frame index 0 of 10 (zero-based), 0s (image/png): attached", "[m3] frame index 0 of 1 (zero-based), 11s (image/png): attached image 10", "[m4] frame index 0 of 1 (zero-based), 11s (image/png): not shown"} {
-		if !strings.Contains(legend, part) {
-			t.Fatalf("missing %q: %s", part, legend)
-		}
-	}
-	var got, want []json.RawMessage
-	json.Unmarshal(raw, &got)
-	json.Unmarshal(rows[2].Images, &want)
-	if len(got) != 10 || !bytes.Equal(got[9], want[0]) {
-		t.Fatal("wrong image in the detail slot")
-	}
-}
-
-func TestResidentCheapVideoPagesRespectTransport(t *testing.T) {
+// Pages of cheap frames leave by count and bytes, never by folding text.
+func TestResidentKeepsTheNewestVideoPage(t *testing.T) {
 	ctx := t.Context()
 	db, id, _ := residentStore(t, 0)
 	var buf bytes.Buffer
@@ -156,8 +125,7 @@ func TestResidentCheapVideoPagesRespectTransport(t *testing.T) {
 		call := fmt.Sprint(i)
 		rows = append(rows, store.Message{Role: "assistant", Text: "Checking."}, store.Message{Role: "assistant", ToolName: "python_repl", ToolCallID: call, Arguments: `{"code":"frames()"}`}, store.Message{Role: "tool", ToolCallID: call, Images: page, Text: "page"})
 	}
-	ids, err := db.AppendBatch(ctx, id, rows)
-	if err != nil {
+	if _, err := db.AppendBatch(ctx, id, rows); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{Model: "openai-codex/gpt-6.3-astra", FoldImages: true, ContextTokens: 400000}
@@ -171,12 +139,8 @@ func TestResidentCheapVideoPagesRespectTransport(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := a.Manifest.Budget
-		if b.ImageBytes != 20*buf.Len() || b.MediaTokens != 20*imageEstimate(cfg.Model, 443, 360, 4096) || len(a.Manifest.Folds) != 1 {
+		if b.ImageBytes != 10*buf.Len() || b.MediaTokens != 10*imageEstimate(cfg.Model, 443, 360, 4096) || len(a.Manifest.Folds) != 0 {
 			t.Fatalf("wrong layout: %+v", b)
-		}
-		f, err := db.Summary(ctx, a.Manifest.Folds[0])
-		if err != nil || f.FromID != ids[1] || f.ThroughID != ids[3] {
-			t.Fatalf("wrong page folded: %+v", f)
 		}
 	}
 }

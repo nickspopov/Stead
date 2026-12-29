@@ -150,7 +150,8 @@ test("tool-result images use image blocks and share the user/history decoded bud
     { role: "assistant", toolCallId: "a", toolName: "python_repl", arguments: '{"code":"image()"}' },
     { role: "tool", toolCallId: "a", toolName: "python_repl", text: "shown", images: [image] },
   ];
-  const rows = [{ role: "user", text: "look", images: [image] }, ...toolRows];
+  const extra = { ...image, data: Buffer.alloc(2 * 1024 * 1024, 2).toString("base64") };
+  const rows = [{ role: "user", text: "look", images: [image, extra] }, ...toolRows];
   const context = toContext(request(rows), m);
   assert.deepEqual(context.messages.at(-1).content, [{ type: "text", text: "shown" }, { type: "image", ...image }]);
   const tiny = { mimeType: "image/png", data: "YQ==" };
