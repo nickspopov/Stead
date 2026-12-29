@@ -301,7 +301,7 @@ func init() {
 		Capability{"files.edit", "Replace exactly one matching old string in a local UTF-8 file, preserving mode.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "old_str": "string required exact unique match", "new_str": "string required"}},
 		Capability{"files.read", "Read bounded UTF-8 file lines with explicit truncation.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "offset": "line offset", "limit": "line count"}},
 		Capability{"files.write", "Write new UTF-8 file; replacing requires overwrite=true.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "content": "string", "overwrite": "bool"}},
-		Capability{"files.list", "List local directory with bounded entries.", map[string]string{"path": "string", "offset": "integer", "limit": "integer", "recursive": "bool"}},
+		Capability{"files.list", "List local directory with bounded entries.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "offset": "integer", "limit": "integer", "recursive": "bool"}},
 		Capability{"files.search", "Search UTF-8 local files; skipped files and truncation are reported.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "query": "string", "regex": "bool", "recursive": "bool", "ignore_case": "bool", "offset": "integer", "limit": "integer"}},
 		Capability{"images.attach", "Attach local PNG/JPEG/GIF/WebP images for model vision, not base64 text.", map[string]string{"paths": "array of image path strings, absolute or relative to the Python working directory"}},
 	)
