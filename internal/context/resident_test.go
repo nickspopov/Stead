@@ -331,7 +331,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 	}
 	settings := residentSettings()
 	settings.TailTokens = 300
-	built, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens)
+	built, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Budget.Level())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestBuildOverflowStepProtectsTailAndFailsClosed(t *testing.T) {
 	if err = s.PutStates(ctx, built.Accept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Resolution.Tokens); !errors.Is(err, ErrBudget) {
+	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, built.Manifest.Budget.Level()); !errors.Is(err, ErrBudget) {
 		t.Fatalf("overflow with nothing to fold: %v", err)
 	}
 	if data, _ := s.GetState(ctx, "context:projection:"+id); !reflect.DeepEqual(json.RawMessage(data), built.Accept["context:projection:"+id]) {

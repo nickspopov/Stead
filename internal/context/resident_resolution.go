@@ -63,43 +63,28 @@ type residentChoice struct {
 	// their estimate and explained the part of it that the report supports.
 	sent               map[int]bool
 	charged, explained int
-	// safe and safeFixed are the safe prices (priceSafely).
-	safe      []int
-	safeFixed int
+	// safe and safeFixed are the safe prices (priceSafely), hidden what a row
+	// costs more when its media are left out.
+	safe, hidden []int
+	safeFixed    int
 }
 
-// Both windows count text only: media have their own. An earlier release also
-// counted the images of the opening; where its folds start inside the opening
-// as counted now, its boundary stays, or those folds could not be used.
-func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, request int) {
+// Both windows count text only: media have their own.
+func (x *residentIndex) windows(settings store.ResidentSettings, last Manifest) (head, tail, request int) {
 	// The head never takes a larger allowance than the configured recent window.
 	limit := min(4000, settings.TailTokens)
-	used, media, earlier := 0, 0, 0
+	used := 0
 	request = -1
 	for i, r := range x.rows {
 		if r.request {
 			request = i
 		}
 		used += r.window
-		media += 3 * r.media
-		if i+1 < len(x.rows) && x.rows[i+1].groupStart {
-			if textTokens(used) <= limit {
-				head = i + 1
-			}
-			if textTokens(used+media) <= limit {
-				earlier = i + 1
-			}
+		if textTokens(used) <= limit && i+1 < len(x.rows) && x.rows[i+1].groupStart {
+			head = i + 1
 		}
 	}
-	if earlier != head {
-		for _, f := range x.folds {
-			first := x.position(f.First)
-			if first < head && (first > 0 || x.position(f.Last) != head-1) {
-				head = earlier
-				break
-			}
-		}
-	}
+	head = x.opening(head, last)
 	tail = len(x.rows)
 	used = 0
 	for i := len(x.rows) - 1; i >= 0; i-- {
@@ -126,6 +111,34 @@ func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, re
 		}
 	}
 	return
+}
+
+// opening is the end of the protected opening: head, or an earlier boundary that
+// stored folds already use. An earlier release drew the line by the image prices
+// of its model, and a fold that starts inside the opening cannot be selected. So
+// with media in the opening the line is read from the folds, never worked out
+// again; without, it was always the same.
+func (x *residentIndex) opening(head int, last Manifest) int {
+	if !slices.ContainsFunc(x.rows[:head], sourceMetric.hasMedia) {
+		return head
+	}
+	bound, whole := head, false
+	for _, f := range x.folds {
+		first, end := x.position(f.First), x.position(f.Last)+1
+		switch {
+		case first > 0:
+			bound = min(bound, first)
+		case end > head:
+			whole = true
+		case f.Level == 1:
+			bound = min(bound, end)
+		}
+	}
+	// A layout without an opening folds from the first message on.
+	if whole && last.LayoutPolicy == residentLayoutPolicy && last.Resolution != nil && last.Resolution.Head == 0 {
+		return 0
+	}
+	return bound
 }
 
 func (c *residentChoice) headID() int64 {
@@ -253,7 +266,7 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 		return nil, err
 	}
 	c := &residentChoice{view: view, sent: sent, index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system), system: measureSystem(cfg, system)}
-	c.head, c.tail, c.request = x.windows(settings)
+	c.head, c.tail, c.request = x.windows(settings, p.Manifest)
 	in := &c.input
 	in.Policy = resolution.DefaultPolicy()
 	in.Search = resolution.DefaultSearch()
@@ -293,19 +306,12 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	}
 	// Labels are priced only against the model's limit (safe): text is selected
 	// for the budget as if there had never been media, so they fold nothing.
-	// Media that must be sent need no label; optional ones may still leave.
-	sending := map[int]bool{}
-	for _, i := range view.live {
-		sending[i] = view.required(i)
-	}
 	in.Leaves = make([]resolution.Leaf, len(x.rows))
-	c.safe, c.safeFixed = make([]int, len(x.rows)), in.Budget.FixedTokens
+	c.safe, c.hidden, c.safeFixed = make([]int, len(x.rows)), make([]int, len(x.rows)), in.Budget.FixedTokens
 	for i, r := range x.rows {
 		c.safe[i] = textTokens(r.bytes + 2)
-		if !sending[i] {
-			c.safe[i] = textTokens(r.bytes + r.label + 2)
-		}
-		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes + 2), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
+		c.hidden[i] = textTokens(r.bytes+r.label+2) - c.safe[i]
+		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: c.safe[i], Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
 	}
 	if p.Measure != nil && p.Measure.Mode != c.system.Mode {
 		in.Cache = nil
@@ -338,20 +344,35 @@ func (c *residentChoice) receipt(result resolution.Result) *ResolutionState {
 	return state
 }
 
+// optionalMedia says how much of the optional media a draft may send: what the
+// soft budget leaves, whatever the model's limit allows, or none.
+type optionalMedia int
+
+const (
+	optionalSoft optionalMedia = iota
+	optionalAny
+	optionalNone
+)
+
 // render reads only the selected raw runs, never replaying provider data from
 // a folded exchange. Event times still refer to the full source timeline.
-func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, required bool) (Assembly, error) {
+func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, optional optionalMedia) (Assembly, error) {
 	x := c.index
 	rows := x.rows
 	limit := x.limit
 	soft := min(settings.BudgetTokens, limit)
 	// A draft that is priced out leaves the choice as it was.
 	view := *c.view
-	if required {
+	room := soft - result.Diagnostics.Selected.Tokens - view.load(view.required).tokens
+	switch optional {
+	case optionalNone:
 		view.hide(view.end(), view.optional)
+	case optionalAny:
+		room = limit
 	}
-	view.fit(func(i int) bool { return result.Levels[i] == 0 }, soft-result.Diagnostics.Selected.Tokens-view.load(view.required).tokens, soft/optionalShare,
-		limit-c.safeText(result), func(of func(int) bool) int { return c.safeMedia(&view, of) })
+	view.fit(func(i int) bool { return result.Levels[i] == 0 }, max(room, soft/optionalShare), limit, func(v *mediaView) int {
+		return c.safeText(result, v) + c.safeMedia(v, v.any)
+	})
 	live := map[int]bool{}
 	for _, i := range view.live {
 		live[i] = true
@@ -442,7 +463,7 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 		b.EstimatedInputTokens = c.prompt - c.explained + c.extra + textTokens(max(0, added)+2) + c.safeMedia(&view, view.any)
 		b.EstimateBasis = "usage"
 	} else if c.prompt > 0 {
-		b.EstimatedInputTokens = c.safeText(result) + c.safeMedia(&view, view.any)
+		b.EstimatedInputTokens = c.safeText(result, &view) + c.safeMedia(&view, view.any)
 		b.EstimateBasis = "calibrated"
 	}
 	if b.Level() > limit || decoded > MaxImageBytes {
@@ -475,7 +496,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 	in := &c.input
 	// The retry of a rejected request sends no optional media and must cost
 	// less than it by the safe price.
-	tight := rejected != 0
+	tight, before := rejected != 0, rejected
 	if tight {
 		rejected -= c.safeMedia(c.view, c.view.required)
 		if !c.selectSafely(min(in.Budget.MaxTokens, rejected-1)) {
@@ -483,7 +504,22 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		}
 	}
 	render := func(result resolution.Result) (Assembly, error) {
-		return m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+		draft := func(optional optionalMedia) (Assembly, error) {
+			return m.render(ctx, id, system, c, result, cfg, settings, last, optional)
+		}
+		if before != 0 {
+			a, err := draft(optionalNone)
+			if err == nil && a.Manifest.Budget.Level() >= before {
+				return Assembly{}, fmt.Errorf("the retry is not smaller: %w", ErrBudget)
+			}
+			return a, err
+		}
+		a, err := draft(optionalSoft)
+		// A label can cost more than the media it stands for.
+		if errors.Is(err, ErrBudget) && c.view.load(c.view.optional).bytes > 0 {
+			return draft(optionalAny)
+		}
+		return a, err
 	}
 	// tighten selects once more by the safe price when a layout chosen by the
 	// expected one is over the model's limit.
@@ -516,6 +552,13 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 				continue
 			}
 			return a, err
+		}
+		// The solver adds rows up rounded, a draft has its exact price: call no
+		// author, and refuse nothing, before a draft was tried.
+		if tight {
+			if a, err := render(result); !errors.Is(err, ErrBudget) {
+				return a, err
+			}
 		}
 		if production == nil {
 			// Call no author for a layout that no fold can make fit.
@@ -555,7 +598,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		// The configurable target can be exceeded when no prepared cut fits;
 		// neither the provider limit nor a rejected size gets this grace.
 		score := result.Diagnostics.Selected
-		if rejected != 0 && score.Tokens >= rejected || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
+		if tight || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
 		a, renderErr := render(result)

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nickspopov/stead/internal/context/resolution"
 )
@@ -146,28 +147,23 @@ func (c *residentChoice) priceSafely(old Budget) {
 	for i, l := range in.Leaves {
 		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
 			covered[i] = true
-			size := rows[i].bytes
-			if !c.sent[i] {
-				size += rows[i].label
+			if c.sent[i] {
+				c.hidden[i] = textTokens(rows[i].label + 2)
+			} else {
+				c.safe[i], c.hidden[i] = textTokens(rows[i].bytes+rows[i].label+2), 0
 			}
-			c.safe[i] = textTokens(size + 2)
 			raw += c.safe[i]
 		}
 	}
 	unexplained := c.prompt - c.explained - text
 	if unexplained >= 0 {
 		c.safeFixed += unexplained
+		return
 	}
 	scale := float64(max(1, raw+unexplained)) / float64(max(1, raw))
-	for i, r := range rows {
-		if !covered[i] {
-			continue
-		}
-		if unexplained < 0 {
+	for i := range rows {
+		if covered[i] {
 			c.safe[i] = max(1, int(math.Ceil(float64(c.safe[i])*scale)))
-		}
-		if c.sent[i] && c.view.optional(i) {
-			c.safe[i] += textTokens(r.label + 2)
 		}
 	}
 }
@@ -195,7 +191,7 @@ func (c *residentChoice) spreadSurplus(last Manifest) bool {
 		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
 			c.safe[i] += part(textTokens(c.index.rows[i].bytes + 2))
 		}
-		in.Leaves[i].Tokens = c.safe[i]
+		in.Leaves[i].Tokens = c.leaf(i)
 	}
 	for _, id := range last.Folds {
 		s := c.records[id]
@@ -212,34 +208,34 @@ func (c *residentChoice) spreadSurplus(last Manifest) bool {
 
 // hopeless reports that no layout can be accepted, whatever is folded: the
 // fixed cost and the protected rows alone are over grace by the price that
-// selects, or over the model's limit by the safe one. For the second a report
-// must have left a surplus, and a token per row allows for rounding.
+// selects, or over the model's limit by the safe one, which needs a surplus from
+// the report. A token per row allows for rounding.
 func (c *residentChoice) hopeless(grace int) bool {
 	expected, safe := c.input.Budget.FixedTokens, c.safeFixed+c.safeMedia(c.view, c.view.required)
 	for i, l := range c.input.Leaves {
 		if !l.Protected {
 			continue
 		}
-		expected += l.Tokens
-		if r := c.index.rows[i]; r.hasMedia() {
-			safe += max(0, c.safe[i]-textTokens(r.label+2)-1)
-		} else {
-			safe += max(0, c.safe[i]-1)
-		}
+		expected += max(0, l.Tokens-c.hidden[i]-1)
+		safe += max(0, c.safe[i]-1)
 	}
 	surplus := c.prompt > 0 && c.safeFixed > textTokens(c.priorSystemBytes+2)+c.extra
 	return expected > grace || surplus && safe > c.index.limit
 }
 
-// safeText is the safe price of a selection's text, with the label of every
-// optional image. It is never below what render then charges.
-func (c *residentChoice) safeText(result resolution.Result) int {
+// safeText is the safe price of a selection's text, with a label for the media
+// that v leaves out. It is never below what render then charges.
+func (c *residentChoice) safeText(result resolution.Result, v *mediaView) int {
 	total := c.safeFixed
 	for _, u := range result.Units {
 		if u.Summary {
 			total += c.records[u.ID].RecallTokens
 		} else {
-			total += c.safe[c.index.position(u.ID)]
+			i := c.index.position(u.ID)
+			total += c.safe[i]
+			if !slices.Contains(v.live, i) {
+				total += c.hidden[i]
+			}
 		}
 	}
 	return total
@@ -263,13 +259,26 @@ func (c *residentChoice) safeMedia(v *mediaView, of func(int) bool) int {
 	return added + max(0, c.explained-(c.charged-retained))
 }
 
+// leaf is the safe price at which row i is selected: with its media if they must
+// be sent, which the ceiling allows for, else with them or their label,
+// whichever is cheaper.
+func (c *residentChoice) leaf(i int) int {
+	switch {
+	case !slices.Contains(c.view.live, i):
+		return c.safe[i] + c.hidden[i]
+	case c.view.required(i):
+		return c.safe[i]
+	}
+	return c.safe[i] + min(c.hidden[i], c.index.rows[i].media)
+}
+
 // selectSafely makes the next selection use the safe prices, up to ceiling for
 // text. It reports whether that can still find another layout.
 func (c *residentChoice) selectSafely(ceiling int) bool {
 	in := &c.input
 	in.Budget.FixedTokens = c.safeFixed
 	for i := range in.Leaves {
-		in.Leaves[i].Tokens = c.safe[i]
+		in.Leaves[i].Tokens = c.leaf(i)
 	}
 	in.Budget.MaxTokens = ceiling
 	return ceiling > in.Budget.FixedTokens

@@ -1,9 +1,13 @@
 package context
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"math/rand"
 	"slices"
 	"strings"
@@ -93,7 +97,7 @@ func TestResidentEstimateNeverUndercountsTheLastReport(t *testing.T) {
 		var old seen
 		var prior Assembly
 		var model string
-		prompt, image, system, oldSystem := 0, 0, "base", ""
+		prompt, price, system, oldSystem := 0, 0, "base", ""
 		for j := range 20 {
 			switch j {
 			case 4, 13:
@@ -151,7 +155,7 @@ func TestResidentEstimateNeverUndercountsTheLastReport(t *testing.T) {
 			if now.media != b.MediaTokens || now.text+now.media != b.ByteInputTokens || b.Level() > b.InputLimit {
 				t.Fatalf("seed %d step %d: %+v for %d of text and %d of media", seed, j, b, now.text, now.media)
 			}
-			known := prompt > 0 && model == f.cfg.Model && (image == f.cfg.ImageTokens || observe(prior, f.cfg.ImageTokens).media == old.media)
+			known := prompt > 0 && model == f.cfg.Model && (price == f.cfg.ImageTokens || observe(prior, f.cfg.ImageTokens).media == old.media)
 			extra := len(system) - len(oldSystem)
 			if known {
 				least := floor(old, now, prompt, extra)
@@ -199,7 +203,7 @@ func TestResidentEstimateNeverUndercountsTheLastReport(t *testing.T) {
 				delete(a.Accept, mediaKey(f.id)) // as an older release accepts it
 			}
 			f.accept(a, prompt)
-			old, prior, model, image, oldSystem = now, a, f.cfg.Model, f.cfg.ImageTokens, system
+			old, prior, model, price, oldSystem = now, a, f.cfg.Model, f.cfg.ImageTokens, system
 		}
 	}
 	if bases["usage"] < 50 || bases["calibrated"] < 10 || bases["bytes"] < 50 || swaps < 10 || retries < 10 {
@@ -471,30 +475,122 @@ func TestResidentImagesMoveNoFoldBoundary(t *testing.T) {
 	}
 }
 
-// Folds that an earlier release started inside today's opening stay usable.
+// Folds that an earlier release started inside today's opening stay usable: the
+// boundary is theirs, not one worked out from the prices of the current model.
 func TestResidentKeepsAnEarlierOpening(t *testing.T) {
 	x := &residentIndex{limit: 100000}
 	for id := range int64(6) {
 		x.rows = append(x.rows, sourceMetric{id: id + 1, window: 1500, groupStart: true})
 	}
-	x.rows[1].media = 3500
+	x.rows[1].decoded = 1
 	settings := store.DefaultResidentSettings()
 	settings.TailTokens = 1000
-	now, _, _ := x.windows(settings)
-	if now != 2 {
-		t.Fatalf("opening of %d rows", now)
-	}
+	whole := Manifest{LayoutPolicy: residentLayoutPolicy, Resolution: &ResolutionState{}}
 	for _, c := range []struct {
 		folds []resolution.Summary
+		last  Manifest
 		want  int
 	}{
-		{[]resolution.Summary{{First: 1, Last: 1, Level: 1}, {First: 2, Last: 4, Level: 1}}, 1},
-		{[]resolution.Summary{{First: 1, Last: 2, Level: 1}, {First: 3, Last: 4, Level: 1}}, 2},
-		{[]resolution.Summary{{First: 1, Last: 4, Level: 1}}, 1},
+		{nil, whole, 2},
+		{[]resolution.Summary{{First: 1, Last: 1, Level: 1}}, whole, 1},
+		{[]resolution.Summary{{First: 1, Last: 1, Level: 1}, {First: 2, Last: 4, Level: 1}}, Manifest{}, 1},
+		{[]resolution.Summary{{First: 1, Last: 2, Level: 1}, {First: 3, Last: 4, Level: 1}}, whole, 2},
+		{[]resolution.Summary{{First: 1, Last: 4, Level: 1}}, Manifest{}, 2}, // made before openings
+		{[]resolution.Summary{{First: 1, Last: 4, Level: 1}}, whole, 0},      // shown from the first message
 	} {
 		x.folds = c.folds
-		if head, _, _ := x.windows(settings); head != c.want {
+		if head, _, _ := x.windows(settings, c.last); head != c.want {
 			t.Fatalf("folds %+v: opening of %d rows, want %d", c.folds, head, c.want)
 		}
+	}
+	x.rows[1].decoded = 0
+	x.folds = []resolution.Summary{{First: 2, Last: 4, Level: 1}}
+	if head, _, _ := x.windows(settings, Manifest{}); head != 2 {
+		t.Fatalf("a text-only opening moved to %d rows", head)
+	}
+}
+
+// An opening fold of an earlier release that ended before its image keeps its
+// boundary under every image price: preparation goes on after it and the next
+// folds can be selected.
+func TestResidentContinuesAnEarlierOpeningAcrossModels(t *testing.T) {
+	for _, price := range []int{4096, 128} {
+		f := newEstimateFixture(t)
+		f.cfg.ImageTokens, f.cfg.ContextTokens = price, 12288+8750
+		f.settings.BudgetTokens, f.settings.TailTokens = 12000, 4000
+		first := f.owner("look", nil)
+		f.add(shot(t, 1, screens(t, 1, 10000))...)
+		f.add(store.Message{Role: "assistant", Text: "fine"})
+		f.backlog(26000)
+		f.owner(strings.Repeat("q", 100), nil)
+		if _, err := f.db.AddFold(context.Background(), store.SummaryRecord{ConversationID: f.id, FromID: first, ThroughID: first, Level: 1, CreatedNS: 1, Text: "opening"}, 1); err != nil {
+			t.Fatal(err)
+		}
+		f.open()
+		f.prepare()
+		if a := f.build(); a.Manifest.Resolution.Head != first || len(a.Manifest.Folds) == 0 {
+			t.Fatalf("price %d: opening through [m%d], folds %v", price, a.Manifest.Resolution.Head, a.Manifest.Folds)
+		}
+	}
+}
+
+// A request that fits the model's limit as it is calls no author, however close
+// it is, and small media that cost less than their label are not dropped for it.
+func TestResidentFoldsNothingThatFits(t *testing.T) {
+	small := func(side int) json.RawMessage {
+		var b bytes.Buffer
+		if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal([]map[string]string{{"mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(b.Bytes())}})
+		return raw
+	}
+	for name, media := range map[string]store.Message{"small image": {Images: small(64)}, "image": {Images: small(600)}, "audio": {Audio: audioField(wavFixture(32000, 0))}} {
+		for _, reported := range []int{0, 100, 60, 150} {
+			f := newEstimateFixture(t)
+			f.cfg.Model, f.cfg.ContextTokens = "openai-codex/gpt-6.3-astra", 100000
+			f.settings.BudgetTokens, f.settings.TailTokens = 50000, 6000
+			f.backlog(16000)
+			f.owner("look", nil)
+			for n := range 2 {
+				rows := shot(t, n, media.Images)
+				rows[2].Audio = media.Audio
+				f.add(rows...)
+			}
+			a := f.build()
+			f.accept(a, a.Manifest.Budget.Level()*reported/100)
+			level := f.build().Manifest.Budget.Level()
+			for gap := range 90 {
+				f.cfg.ContextTokens = 12288 + level + gap
+				b := f.build()
+				if f.folds.calls() != 0 || b.Manifest.Budget.Level() > b.Manifest.Budget.InputLimit {
+					t.Fatalf("%s, report %d%%, %d spare: %d fold calls, %+v", name, reported, gap, f.folds.calls(), b.Manifest.Budget)
+				}
+			}
+		}
+	}
+}
+
+// Many short messages add up to more, rounded one by one, than their request
+// costs. A retry that only drops an image is still taken when it is smaller.
+func TestResidentRetryIsJudgedByItsExactPrice(t *testing.T) {
+	f := newEstimateFixture(t)
+	f.cfg.ImageTokens, f.settings.TailTokens = 128, 18000
+	var rows []store.Message
+	for range 300 {
+		rows = append(rows, store.Message{Role: "assistant", Text: "ok"}, store.Message{Role: "user", Text: "hey", Source: store.Source{Kind: "owner"}})
+	}
+	f.add(rows...)
+	for n := range 2 {
+		f.add(shot(t, n, screens(t, n, 10000))...)
+	}
+	a := f.build()
+	level := a.Manifest.Budget.Level()
+	b, err := f.m.BuildOverflowStep(context.Background(), f.id, "base", f.settings, level)
+	if err != nil || b.Manifest.Budget.Level() >= level || len(b.media.Live) != 1 || f.folds.calls() != 0 {
+		t.Fatalf("%v: %d after %d, live %v, %d fold calls", err, b.Manifest.Budget.Level(), level, b.media.Live, f.folds.calls())
+	}
+	if _, err = f.m.BuildOverflowStep(context.Background(), f.id, "base", f.settings, b.Manifest.Budget.Level()); !errors.Is(err, ErrBudget) {
+		t.Fatalf("nothing is left to drop: %v", err)
 	}
 }

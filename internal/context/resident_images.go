@@ -312,28 +312,37 @@ func (v *mediaView) settle() {
 	}
 }
 
-// fit drops optional media beyond what the selected text leaves. raw tells the
-// rows shown as they are. soft is what text and required media leave of the
-// configured budget, share the part that optional media may always use: with no
-// allowance the request would change behind its last cached prefix in every
-// step, and all of it would be written again. hard is what text leaves of the
-// model's limit, by the safe price.
-func (v *mediaView) fit(raw func(int) bool, soft, share, hard int, safe func(func(int) bool) int) {
+// fit drops optional media beyond room, then until the request's safe price is
+// within limit. raw tells the rows shown as they are. Media that cost no more
+// than their label stay: leaving them out saves nothing.
+func (v *mediaView) fit(raw func(int) bool, room, limit int, price func(*mediaView) int) {
 	end := v.end()
 	v.hide(end, func(i int) bool { return !raw(i) })
-	room := max(soft, share)
-	over := func(room int) bool { return v.load(v.optional).tokens > room || safe(v.any) > hard }
+	over := func(room int) bool { return v.load(v.optional).tokens > room }
+	worth := func(i int) bool { return v.optional(i) && v.x.rows[i].media > textTokens(v.x.rows[i].label+2) }
 	for _, leaves := range []func(int) bool{v.cheap(end), v.tool} {
 		if over(room) {
-			v.hide(end, func(i int) bool { return v.optional(i) && leaves(i) })
+			v.hide(end, func(i int) bool { return worth(i) && leaves(i) })
 		}
 	}
 	if over(room) {
-		v.hide(end, func(i int) bool { return v.optional(i) && over(room/2) })
+		v.hide(end, func(i int) bool { return worth(i) && over(room/2) })
+	}
+	saves := func(i int) bool {
+		without := *v
+		without.live = slices.DeleteFunc(slices.Clone(v.live), func(j int) bool { return j == i })
+		return price(&without) < price(v)
+	}
+	for _, leaves := range []func(int) bool{v.cheap(end), v.tool, v.any} {
+		if price(v) > limit {
+			v.hide(end, func(i int) bool { return v.optional(i) && leaves(i) && saves(i) })
+		}
 	}
 }
 
-// optionalShare is the part of the budget optional media may always use.
+// optionalShare is the part of the budget optional media may always use: with
+// no allowance the request would change behind its last cached prefix in every
+// step, and all of it would be written again.
 const optionalShare = 32
 
 // mediaLabel stands in for the media of a row that a request leaves out.

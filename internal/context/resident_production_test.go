@@ -332,7 +332,7 @@ func TestPrepareProducesClosedSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The frames in the opening do not shorten it: it counts text.
-	at, _, _ := index.windows(frameSettings)
+	at, _, _ := index.windows(frameSettings, Manifest{})
 	if at < 2 || stored[0].FromID != rows[0].ID || stored[0].ThroughID != rows[at-1].ID {
 		t.Fatalf("expected a separate opening record of %d rows: %+v", at, stored[0])
 	}

@@ -62,7 +62,7 @@ func TestResidentSystemEditKeepsHistoryCostNotCache(t *testing.T) {
 	if err != nil || choice.input.Cache != nil || choice.input.Prior == nil {
 		t.Fatalf("unexpected cache or lost cut: %v", err)
 	}
-	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, edited.Manifest.Resolution.Tokens); !errors.Is(err, ErrBudget) {
+	if _, err = m.BuildOverflowStep(ctx, id, "base", settings, edited.Manifest.Budget.Level()); !errors.Is(err, ErrBudget) {
 		t.Fatalf("rejected size reused: %v", err)
 	}
 	mem.snapshot.Text = strings.Repeat("z", 18000)

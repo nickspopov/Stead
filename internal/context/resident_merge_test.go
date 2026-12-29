@@ -714,7 +714,7 @@ func TestOverflowShrinksStrictlyAndMergesOnlyUnderPressure(t *testing.T) {
 	accepted, merged, openings := built, false, 0
 	for step := 0; ; step++ {
 		before, stored := f.calls(), records(t, s.Store, id)
-		overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, accepted.Manifest.Resolution.Tokens)
+		overflow, err := m.BuildOverflowStep(ctx, id, "base", settings, accepted.Manifest.Budget.Level())
 		if errors.Is(err, ErrBudget) {
 			if data, _ := s.GetState(ctx, "context:projection:"+id); !reflect.DeepEqual(json.RawMessage(data), accepted.Accept["context:projection:"+id]) {
 				t.Fatal("a failed overflow changed the accepted projection")
