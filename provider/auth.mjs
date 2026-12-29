@@ -136,6 +136,20 @@ export async function withAuthFile(path, operation, { signal, lockTimeoutMs = AU
     fail();
   } finally { await release?.(); }
 }
+
+// pi-ai 1.10.0 discards the structured error. Accept only its exact HTTP 400
+// wrapper and a complete JSON body, never an error description or stack fragment.
+function isAnthropicInvalidGrant(error) {
+  const url = "https://platform.claude.com/v1/oauth/token";
+  const http = `HTTP request failed. status=400; url=${url}; body=`;
+  const prefix = `Anthropic token refresh request failed. url=${url}; details=Error: ${http}`;
+  if (!(error instanceof Error) || typeof error.message !== "string" || !error.message.startsWith(prefix)) return false;
+  const parts = error.message.slice(prefix.length).split(`; stack=Error: ${http}`, 3);
+  if (parts.length !== 2 || !parts[1].startsWith(`${parts[0]}\n    at postJson (`)) return false;
+  try { return JSON.parse(parts[0])?.error === "invalid_grant"; }
+  catch { return false; }
+}
+
 // Returns undefined when this provider has no stored login; one lock covers refresh, key and account.
 export async function oauthAuth(path, provider, oauth, signal) {
   // Before the first login there is no file, and in a new home no directory either.
@@ -144,8 +158,9 @@ export async function oauthAuth(path, provider, oauth, signal) {
     if (!credential) return undefined;
     if (credential.expires <= Date.now() + 60_000) {
       const failed = () => new BridgeError("auth_refresh", `The sign-in to ${ACCOUNTS[provider]} could not be renewed. Check the internet connection; if it works, sign in again. ${signInCommand(provider)}`);
+      const revoked = () => new BridgeError("auth_refresh", `The ${ACCOUNTS[provider]} sign-in expired or was revoked. Sign in again. ${signInCommand(provider)}`);
       try { credential = await oauth.refresh(credential, signal); }
-      catch { checkSignal(signal); throw failed(); }
+      catch (error) { checkSignal(signal); throw provider === "anthropic" && isAnthropicInvalidGrant(error) ? revoked() : failed(); }
       if (!validCredential(credential, provider)) throw failed();
       await save(credential);
     }
