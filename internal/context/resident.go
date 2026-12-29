@@ -253,7 +253,7 @@ func (w *writer) write(ctx context.Context, l layout, a action) (record store.Su
 		return store.SummaryRecord{}, 0, &CompactionError{Kind: "empty", Attempts: 1, Through: through}
 	}
 	if w.settings.FoldTargetTokens == 0 && len(text) > w.settings.FoldTokens {
-		return store.SummaryRecord{}, 0, fmt.Errorf("L%d fold of [m%d] to [m%d] has %d UTF-8 bytes, over the %d allowed: %w", a.level, from, through, len(text), w.settings.FoldTokens, ErrBudget)
+		return store.SummaryRecord{}, 0, fmt.Errorf("L%d fold of [m%d] to [m%d] has %d UTF-8 bytes, over the %d allowed: %w", a.level, from, through, len(text), w.settings.FoldTokens, errFoldSize)
 	}
 	record, err = w.m.state.AddFold(ctx, store.SummaryRecord{ConversationID: w.id, FromID: from, ThroughID: through, Text: text, Model: call.model, CreatedNS: time.Now().UnixNano(), Level: a.level}, w.epoch)
 	if err != nil {
@@ -425,8 +425,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	}
 	a, err := m.fitting(ctx, id, cfg, settings, p, resolve)
-	var failure *SummaryFailure
-	if errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.As(err, &failure) && ctx.Err() == nil {
+	if refit(ctx, err) {
 		spread = true
 		if again, retryErr := m.fitting(ctx, id, cfg, settings, p, resolve); retryErr == nil || !errors.Is(retryErr, ErrBudget) {
 			a, err = again, retryErr
@@ -449,12 +448,21 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 	return a, nil
 }
 
+// errFoldSize reports a fold that its author wrote over the allowed size.
+var errFoldSize = fmt.Errorf("the fold is too long: %w", ErrBudget)
+
+// refit reports whether other settings or prices may still make a layout fit
+// after err. A summarizer call that failed or wrote too much is not repeated
+// with them: the next run tries again.
+func refit(ctx context.Context, err error) bool {
+	var failure *SummaryFailure
+	return errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.Is(err, errFoldSize) && !errors.As(err, &failure) && ctx.Err() == nil
+}
+
 // fitting resolves with settings, and when no layout fits with a bounded tail.
 func (m *Manager) fitting(ctx context.Context, id string, cfg Config, settings store.ResidentSettings, p projection, resolve func(store.ResidentSettings) (Assembly, error)) (Assembly, error) {
 	a, err := resolve(settings)
-	// A failed summarizer call is not repeated with other settings: the next run tries again.
-	var failure *SummaryFailure
-	if errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.As(err, &failure) && ctx.Err() == nil {
+	if refit(ctx, err) {
 		x, indexErr := m.sourceIndex(ctx, id, cfg)
 		if indexErr != nil {
 			return Assembly{}, indexErr

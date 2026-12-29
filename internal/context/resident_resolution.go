@@ -63,25 +63,41 @@ type residentChoice struct {
 	// their estimate and explained the part of it that the report supports.
 	sent               map[int]bool
 	charged, explained int
-	// safe and safeFixed are the safe prices (priceSafely), without a report nil.
+	// safe and safeFixed are the safe prices (priceSafely).
 	safe      []int
 	safeFixed int
 }
 
-// The recent window counts text only: media have their own window. The head
-// keeps counting the images it opened with, so that it never moves.
+// Both windows count text only: media have their own. An earlier release also
+// counted the images of the opening; where its folds start inside the opening
+// as counted now, its boundary stays, or those folds could not be used.
 func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, request int) {
 	// The head never takes a larger allowance than the configured recent window.
 	limit := min(4000, settings.TailTokens)
-	used := 0
+	used, media, earlier := 0, 0, 0
 	request = -1
 	for i, r := range x.rows {
 		if r.request {
 			request = i
 		}
-		used += r.window + 3*r.media
-		if textTokens(used) <= limit && i+1 < len(x.rows) && x.rows[i+1].groupStart {
-			head = i + 1
+		used += r.window
+		media += 3 * r.media
+		if i+1 < len(x.rows) && x.rows[i+1].groupStart {
+			if textTokens(used) <= limit {
+				head = i + 1
+			}
+			if textTokens(used+media) <= limit {
+				earlier = i + 1
+			}
+		}
+	}
+	if earlier != head {
+		for _, f := range x.folds {
+			first := x.position(f.First)
+			if first < head && (first > 0 || x.position(f.Last) != head-1) {
+				head = earlier
+				break
+			}
 		}
 	}
 	tail = len(x.rows)
@@ -275,17 +291,21 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	if err = c.previous(p.Manifest, residentLayoutPolicy); err != nil {
 		return nil, err
 	}
-	// Media that will be sent need no label; optional ones may still leave.
+	// Labels are priced only against the model's limit (safe): text is selected
+	// for the budget as if there had never been media, so they fold nothing.
+	// Media that must be sent need no label; optional ones may still leave.
 	sending := map[int]bool{}
 	for _, i := range view.live {
 		sending[i] = view.required(i)
 	}
 	in.Leaves = make([]resolution.Leaf, len(x.rows))
+	c.safe, c.safeFixed = make([]int, len(x.rows)), in.Budget.FixedTokens
 	for i, r := range x.rows {
-		if sending[i] {
-			r.label = 0
+		c.safe[i] = textTokens(r.bytes + 2)
+		if !sending[i] {
+			c.safe[i] = textTokens(r.bytes + r.label + 2)
 		}
-		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes + r.label + 2), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
+		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes + 2), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
 	}
 	if p.Measure != nil && p.Measure.Mode != c.system.Mode {
 		in.Cache = nil
@@ -449,7 +469,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 	if err != nil {
 		return Assembly{}, err
 	}
-	if w.spread && !c.spreadSurplus(last.Budget) {
+	if w.spread && !c.spreadSurplus(last) {
 		return Assembly{}, ErrBudget
 	}
 	in := &c.input
@@ -468,7 +488,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 	// tighten selects once more by the safe price when a layout chosen by the
 	// expected one is over the model's limit.
 	tighten := func(err error) bool {
-		if tight || c.prompt == 0 || !errors.Is(err, ErrBudget) {
+		if tight || !errors.Is(err, ErrBudget) {
 			return false
 		}
 		tight = true
@@ -498,6 +518,14 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			return a, err
 		}
 		if production == nil {
+			// Call no author for a layout that no fold can make fit.
+			grace := in.Budget.MaxTokens + in.Budget.MaxTokens*35/100
+			if rejected != 0 {
+				grace = min(grace, rejected-1)
+			}
+			if c.hopeless(grace) {
+				return Assembly{}, fmt.Errorf("the protected windows do not fit: %w", ErrBudget)
+			}
 			l, err := m.productionLayout(ctx, id, c.headID(), c.index, c.tail)
 			if err != nil {
 				return Assembly{}, err

@@ -142,10 +142,8 @@ func (c *residentChoice) priceSafely(old Budget) {
 	c.charged = old.MediaTokens
 	c.explained = min(c.charged, max(0, c.prompt-text))
 	c.safeFixed = in.Budget.FixedTokens
-	c.safe = make([]int, len(in.Leaves))
 	covered, raw := make([]bool, len(rows)), 0
 	for i, l := range in.Leaves {
-		c.safe[i] = l.Tokens
 		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
 			covered[i] = true
 			size := rows[i].bytes
@@ -177,37 +175,65 @@ func (c *residentChoice) priceSafely(old Budget) {
 // spreadSurplus is the way out when no layout fits by either price. What the
 // report charged beyond the estimates is normally kept fixed, because it can be
 // tools and framing. If it is dense text instead, or the window became smaller,
-// no fold could ever lower it and every run would fail. Spread over the text of
-// that request it keeps the request's own price and lets folded text take its
-// part along. It reports whether there was anything to spread.
-func (c *residentChoice) spreadSurplus(old Budget) bool {
+// no fold could ever lower it and every run would fail. Spread over the messages
+// and folds of that request it keeps the request's own price, and what is folded
+// or merged takes its part along. It reports whether there was anything to spread.
+func (c *residentChoice) spreadSurplus(last Manifest) bool {
 	in := &c.input
-	text := textTokens(old.ByteInputTokens - old.MediaTokens)
+	text := textTokens(last.Budget.ByteInputTokens - last.Budget.MediaTokens)
 	surplus := c.safeFixed - textTokens(c.priorSystemBytes+2) - c.extra
 	if c.prompt == 0 || surplus <= 0 || text <= 0 {
 		return false
 	}
 	spread := 0
+	part := func(tokens int) int {
+		n := min(int(int64(surplus)*int64(tokens)/int64(text)), surplus-spread)
+		spread += n
+		return n
+	}
 	for i, l := range in.Leaves {
 		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
-			part := int(int64(surplus) * int64(textTokens(c.index.rows[i].bytes+2)) / int64(text))
-			part = min(part, surplus-spread)
-			c.safe[i] += part
-			spread += part
+			c.safe[i] += part(textTokens(c.index.rows[i].bytes + 2))
 		}
 		in.Leaves[i].Tokens = c.safe[i]
+	}
+	for _, id := range last.Folds {
+		s := c.records[id]
+		s.RecallTokens += part(s.RecallTokens)
+		c.records[id] = s
+	}
+	for i, s := range in.Summaries {
+		in.Summaries[i] = c.records[s.ID]
 	}
 	c.safeFixed -= spread
 	in.Budget.FixedTokens = c.safeFixed
 	return spread > 0
 }
 
+// hopeless reports that no layout can be accepted, whatever is folded: the
+// fixed cost and the protected rows alone are over grace by the price that
+// selects, or over the model's limit by the safe one. For the second a report
+// must have left a surplus, and a token per row allows for rounding.
+func (c *residentChoice) hopeless(grace int) bool {
+	expected, safe := c.input.Budget.FixedTokens, c.safeFixed+c.safeMedia(c.view, c.view.required)
+	for i, l := range c.input.Leaves {
+		if !l.Protected {
+			continue
+		}
+		expected += l.Tokens
+		if r := c.index.rows[i]; r.hasMedia() {
+			safe += max(0, c.safe[i]-textTokens(r.label+2)-1)
+		} else {
+			safe += max(0, c.safe[i]-1)
+		}
+	}
+	surplus := c.prompt > 0 && c.safeFixed > textTokens(c.priorSystemBytes+2)+c.extra
+	return expected > grace || surplus && safe > c.index.limit
+}
+
 // safeText is the safe price of a selection's text, with the label of every
 // optional image. It is never below what render then charges.
 func (c *residentChoice) safeText(result resolution.Result) int {
-	if c.prompt == 0 {
-		return result.Diagnostics.Selected.Tokens
-	}
 	total := c.safeFixed
 	for _, u := range result.Units {
 		if u.Summary {
@@ -241,11 +267,9 @@ func (c *residentChoice) safeMedia(v *mediaView, of func(int) bool) int {
 // text. It reports whether that can still find another layout.
 func (c *residentChoice) selectSafely(ceiling int) bool {
 	in := &c.input
-	if c.prompt > 0 {
-		in.Budget.FixedTokens = c.safeFixed
-		for i := range in.Leaves {
-			in.Leaves[i].Tokens = c.safe[i]
-		}
+	in.Budget.FixedTokens = c.safeFixed
+	for i := range in.Leaves {
+		in.Leaves[i].Tokens = c.safe[i]
 	}
 	in.Budget.MaxTokens = ceiling
 	return ceiling > in.Budget.FixedTokens

@@ -327,15 +327,20 @@ func TestPrepareProducesClosedSegments(t *testing.T) {
 	if len(stored) == 0 {
 		t.Fatal("nothing prepared")
 	}
-	if stored[0].FromID != rows[0].ID || stored[0].ThroughID != rows[0].ID {
-		t.Fatal("expected separate opening record")
+	index, err := m.sourceIndex(ctx, id, residentConfig())
+	if err != nil {
+		t.Fatal(err)
 	}
-	at := 1
+	// The frames in the opening do not shorten it: it counts text.
+	at, _, _ := index.windows(frameSettings)
+	if at < 2 || stored[0].FromID != rows[0].ID || stored[0].ThroughID != rows[at-1].ID {
+		t.Fatalf("expected a separate opening record of %d rows: %+v", at, stored[0])
+	}
 	limit, err := foldable(rows, frameSettings.TailTokens, residentConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []int64{rows[0].ID}
+	want := []int64{rows[at-1].ID}
 	for {
 		end, full, err := segmentEnd(rows[at:limit], frameSettings.SegmentTokens)
 		if err != nil {

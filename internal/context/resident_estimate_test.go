@@ -3,11 +3,13 @@ package context
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/rand"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nickspopov/stead/internal/context/resolution"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -316,5 +318,183 @@ func TestResidentEstimateDoesNotAccumulate(t *testing.T) {
 			t.Fatalf("%d%%: %d tokens off after a step without images", percent, off)
 		}
 		t.Logf("%d%%: at most %d tokens off in 60 steps", percent, worst)
+	}
+}
+
+// The way out also works when most of the last request was folds: a merge takes
+// along what its parts were charged.
+func TestResidentLargeReportDoesNotBlockAFoldedHistory(t *testing.T) {
+	ctx := context.Background()
+	s, id, _ := residentStore(t, 95)
+	settings := store.ResidentSettings{BudgetTokens: 20000, TailTokens: 1000, SegmentTokens: 3000, FoldTokens: 2500, MergeFanIn: 10}
+	text := strings.Repeat("q", 2200)
+	build := func(window int) (Assembly, error) {
+		m := windowManager(t, s, window, func(context.Context, string) (string, error) { return text, nil })
+		m.config.Model = "test/test"
+		return m.BuildStep(ctx, id, "base", settings)
+	}
+	a, err := build(150000)
+	if err != nil || len(a.Manifest.Folds) < 5 {
+		t.Fatalf("folds %v, %v", a.Manifest.Folds, err)
+	}
+	if err = a.RecordResidentUsage(id, "test/test", 3*a.Manifest.Budget.Level()); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PutStates(ctx, a.Accept); err != nil {
+		t.Fatal(err)
+	}
+	text = "merged"
+	for range 2 {
+		if err = s.Append(ctx, id, store.Message{Role: "user", Text: "continue", Source: store.Source{Kind: "owner"}}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := build(18000)
+		if err != nil || b.Manifest.Budget.Level() > b.Manifest.Budget.InputLimit {
+			t.Fatalf("%+v, %v", b.Manifest.Budget, err)
+		}
+	}
+}
+
+// A fold its author wrote over the allowed size is not asked for again with
+// other prices or a smaller recent window in the same build.
+func TestResidentOversizedFoldIsNotRepeated(t *testing.T) {
+	ctx := context.Background()
+	s, id, _ := residentStore(t, 25)
+	settings := store.ResidentSettings{BudgetTokens: 35000, TailTokens: 2200, SegmentTokens: 3000, FoldTokens: 500}
+	calls := 0
+	build := func(window int) (Assembly, error) {
+		m := windowManager(t, s, window, func(context.Context, string) (string, error) { calls++; return strings.Repeat("q", 510), nil })
+		m.config.Model = "test/test"
+		return m.BuildStep(ctx, id, "base", settings)
+	}
+	a, err := build(150000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.RecordResidentUsage(id, "test/test", 3*a.Manifest.Budget.Level()); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PutStates(ctx, a.Accept); err != nil {
+		t.Fatal(err)
+	}
+	settings.BudgetTokens = 18000
+	for _, window := range []int{150000, 17000} {
+		calls = 0
+		if _, err = build(window); !errors.Is(err, ErrBudget) || calls != 1 {
+			t.Fatalf("window %d: %d calls, %v", window, calls, err)
+		}
+	}
+}
+
+// A report that alone is over the limit goes straight to the way out instead of
+// folding the whole history first.
+func TestResidentLargeReportFoldsNoMoreThanNeeded(t *testing.T) {
+	calls := map[bool]int{}
+	for _, direct := range []bool{false, true} {
+		ctx := context.Background()
+		f := newEstimateFixture(t)
+		f.settings.BudgetTokens, f.cfg.ContextTokens = 90000, 200000
+		f.backlog(60000)
+		f.owner("continue", nil)
+		a := f.build()
+		f.accept(a, 2*a.Manifest.Budget.Level())
+		f.cfg.ContextTokens = 12288 + 55000
+		f.owner("more", nil)
+		if direct {
+			p, err := f.m.loadProjection(ctx, f.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, author, err := f.m.request(ctx, f.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := writer{spread: true, m: f.m, id: f.id, cfg: cfg, summarize: author, settings: f.settings, base: "base"}
+			if _, err = f.m.resolveResident(ctx, f.id, a.System, cfg, f.settings, p, &w, 0); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.build()
+		}
+		calls[direct] = f.folds.calls()
+	}
+	if calls[true] == 0 || calls[false] > calls[true] {
+		t.Fatalf("%d fold calls, %d when the way out is taken at once", calls[false], calls[true])
+	}
+}
+
+// At any budget and in preparation, a history with tool images makes the fold
+// calls of the same history without them: neither a label nor an image in the
+// opening moves a boundary.
+func TestResidentImagesMoveNoFoldBoundary(t *testing.T) {
+	for _, size := range []int{14000, 15000, 16000, 17000} {
+		var calls [2]int
+		for n, images := range []json.RawMessage{nil, screens(t, 1, 10000, 10000)} {
+			f := newEstimateFixture(t)
+			f.settings.TailTokens = 4000
+			f.owner("x", nil)
+			f.add(shot(t, 1, images)...)
+			f.add(store.Message{Role: "assistant", Text: "fine"})
+			f.backlog(size)
+			f.owner("go", nil)
+			f.prepare()
+			calls[n] = f.folds.calls()
+		}
+		if calls[0] != calls[1] {
+			t.Fatalf("backlog %d: %d background calls, %d with images", size, calls[0], calls[1])
+		}
+	}
+	for spare := -60; spare <= 200; spare += 20 {
+		var calls [2]int
+		budget := 0
+		for n, images := range []json.RawMessage{nil, screens(t, 1, 10000)} {
+			f := newEstimateFixture(t)
+			f.cfg.ImageTokens = 128
+			f.backlog(15000)
+			for k := range 6 {
+				f.add(shot(t, k, images)...)
+			}
+			f.add(store.Message{Role: "assistant", Text: "fine"})
+			if n == 0 {
+				budget = f.build().Manifest.Budget.Level() + spare
+			}
+			f.settings.BudgetTokens = budget
+			for range 2 {
+				a := f.build()
+				f.accept(a, a.Manifest.Budget.Level())
+			}
+			calls[n] = f.folds.calls()
+		}
+		if calls[0] != calls[1] {
+			t.Fatalf("budget %+d: %d blocking calls, %d with images", spare, calls[0], calls[1])
+		}
+	}
+}
+
+// Folds that an earlier release started inside today's opening stay usable.
+func TestResidentKeepsAnEarlierOpening(t *testing.T) {
+	x := &residentIndex{limit: 100000}
+	for id := range int64(6) {
+		x.rows = append(x.rows, sourceMetric{id: id + 1, window: 1500, groupStart: true})
+	}
+	x.rows[1].media = 3500
+	settings := store.DefaultResidentSettings()
+	settings.TailTokens = 1000
+	now, _, _ := x.windows(settings)
+	if now != 2 {
+		t.Fatalf("opening of %d rows", now)
+	}
+	for _, c := range []struct {
+		folds []resolution.Summary
+		want  int
+	}{
+		{[]resolution.Summary{{First: 1, Last: 1, Level: 1}, {First: 2, Last: 4, Level: 1}}, 1},
+		{[]resolution.Summary{{First: 1, Last: 2, Level: 1}, {First: 3, Last: 4, Level: 1}}, 2},
+		{[]resolution.Summary{{First: 1, Last: 4, Level: 1}}, 1},
+	} {
+		x.folds = c.folds
+		if head, _, _ := x.windows(settings); head != c.want {
+			t.Fatalf("folds %+v: opening of %d rows, want %d", c.folds, head, c.want)
+		}
 	}
 }
