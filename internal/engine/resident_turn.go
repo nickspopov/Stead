@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	contextmanager "github.com/nickspopov/stead/internal/context"
@@ -16,13 +17,13 @@ type residentTurn struct {
 	// Resident's memory snapshot.
 	memoryPinned   bool
 	rejectedTokens int
-	// rejectedText is the text part of rejectedTokens; textRetried is set once
-	// a second overflow retry was granted.
-	rejectedText int
-	textRetried  bool
-	prepared     bool
-	candidate    *residentWarm
-	authorSystem string
+	// rejectedFolds are the folds of the rejected request; textRetried is set
+	// once a second overflow retry was granted.
+	rejectedFolds []int64
+	textRetried   bool
+	prepared      bool
+	candidate     *residentWarm
+	authorSystem  string
 }
 
 func admitResident(t *turn, incomingEpoch int64) (*residentTurn, error) {
@@ -145,15 +146,15 @@ func (r *residentTurn) buildContext(t *turn, baseSystem, stepSuffix string) (con
 }
 
 func (r *residentTurn) overflow(notice contextmanager.Assembly) {
-	r.rejectedText = notice.Manifest.Resolution.Tokens
-	r.rejectedTokens = r.rejectedText + notice.Manifest.Budget.MediaTokens
+	r.rejectedFolds = notice.Manifest.Folds
+	r.rejectedTokens = notice.Manifest.Budget.Level()
 }
 
 // retryText grants one more retry when the provider also rejected an overflow
 // retry that only left out optional images: the next one must shorten the text,
 // or every later run would fail the same way.
 func (r *residentTurn) retryText(t *turn, notice contextmanager.Assembly) bool {
-	if t.overflowErr == nil || r.textRetried || notice.Manifest.Resolution.Tokens < r.rejectedText {
+	if t.overflowErr == nil || r.textRetried || !slices.Equal(notice.Manifest.Folds, r.rejectedFolds) {
 		return false
 	}
 	r.textRetried = true

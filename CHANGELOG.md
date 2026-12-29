@@ -15,6 +15,7 @@
 ### Fixed
 
 - Many screenshots in one long run could make a Resident fold its whole text history, one model call at a time, before it answered.
+- A Resident could fail every run after its model's context was made smaller, or after a request that cost far more than estimated. It now folds text and continues.
 
 ## v0.2.47-alpha
 

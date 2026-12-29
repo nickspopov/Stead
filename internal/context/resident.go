@@ -28,8 +28,8 @@ func (m *Manager) BuildStepWithAuthor(ctx context.Context, id, baseSystem, autho
 }
 
 // BuildOverflowStep is BuildStep after the provider rejected a request as too
-// long. rejected is that request's text selection plus its media tokens. The
-// retry must cost less in the same units, even if the rejected layout was never accepted.
+// long. rejected is that request's estimate (Budget.Level). The retry must cost
+// less in the same units, even if the rejected layout was never accepted.
 func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	return m.BuildOverflowStepWithAuthor(ctx, id, baseSystem, baseSystem, settings, rejected)
 }
@@ -160,6 +160,7 @@ type writer struct {
 	head      int64
 	opening   bool
 	emergency bool
+	spread    bool // price with residentChoice.spreadSurplus
 	m         *Manager
 	id        string
 	cfg       Config
@@ -418,10 +419,38 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 		return Assembly{}, err
 	}
 	system := residentHeader(baseSystem, snapshot, notes)
+	spread := false
 	resolve := func(settings store.ResidentSettings) (Assembly, error) {
-		w := writer{m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: authorBase}
+		w := writer{spread: spread, m: m, id: id, cfg: cfg, summarize: summarize, settings: settings, base: authorBase}
 		return m.resolveResident(ctx, id, system, cfg, settings, p, &w, rejected)
 	}
+	a, err := m.fitting(ctx, id, cfg, settings, p, resolve)
+	var failure *SummaryFailure
+	if errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.As(err, &failure) && ctx.Err() == nil {
+		spread = true
+		if again, retryErr := m.fitting(ctx, id, cfg, settings, p, resolve); retryErr == nil || !errors.Is(retryErr, ErrBudget) {
+			a, err = again, retryErr
+		}
+	}
+	if err != nil {
+		return Assembly{}, err
+	}
+	a.Manifest.MemorySHA, a.Manifest.MemoryBase = head, snapshot.Revision
+	a.Notes = notes
+	data, err := json.Marshal(projection{Manifest: a.Manifest, Measure: a.measure})
+	if err != nil {
+		return Assembly{}, err
+	}
+	media, err := json.Marshal(a.media)
+	if err != nil {
+		return Assembly{}, err
+	}
+	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data, mediaKey(id): media}
+	return a, nil
+}
+
+// fitting resolves with settings, and when no layout fits with a bounded tail.
+func (m *Manager) fitting(ctx context.Context, id string, cfg Config, settings store.ResidentSettings, p projection, resolve func(store.ResidentSettings) (Assembly, error)) (Assembly, error) {
 	a, err := resolve(settings)
 	// A failed summarizer call is not repeated with other settings: the next run tries again.
 	var failure *SummaryFailure
@@ -441,21 +470,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 			a.Manifest.BoundedTail = true
 		}
 	}
-	if err != nil {
-		return Assembly{}, err
-	}
-	a.Manifest.MemorySHA, a.Manifest.MemoryBase = head, snapshot.Revision
-	a.Notes = notes
-	data, err := json.Marshal(projection{Manifest: a.Manifest, Measure: a.measure})
-	if err != nil {
-		return Assembly{}, err
-	}
-	media, err := json.Marshal(a.media)
-	if err != nil {
-		return Assembly{}, err
-	}
-	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data, mediaKey(id): media}
-	return a, nil
+	return a, err
 }
 
 // residentWeight counts projected text and arguments in UTF-8 bytes,

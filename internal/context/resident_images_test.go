@@ -257,6 +257,9 @@ func TestResidentScreenshotsNeverFoldText(t *testing.T) {
 			}
 			start := f.build()
 			last, total, moves, resent, peak := wire(start), 0, 0, 0, 0
+			// The run's own calls: blocking ones delay an answer, background
+			// ones prepare folds between runs. The setup above made the rest.
+			setup, blocking, plainBlocking := f.folds.calls(), 0, 0
 			before := blocks(start)
 			entries, rewritten := map[[32]byte]bool{before[len(before)-1]: true}, 0
 			misses := 0
@@ -272,7 +275,10 @@ func TestResidentScreenshotsNeverFoldText(t *testing.T) {
 				}
 				ids := f.add(rows...)
 				twin.add(bare...)
+				was, plainWas := f.folds.calls(), twin.folds.calls()
 				a, plain := f.build(), twin.build()
+				blocking += f.folds.calls() - was
+				plainBlocking += twin.folds.calls() - plainWas
 				b, view := a.Manifest.Budget, ids[len(ids)-1]
 				if shown := f.sameButMedia(a.History); !shown[view] || b.ImageBytes > 4<<20 || b.EstimateBasis != "usage" {
 					t.Fatalf("step %d: latest shown %v, %+v", n, shown[view], b)
@@ -311,10 +317,13 @@ func TestResidentScreenshotsNeverFoldText(t *testing.T) {
 					t.Fatalf("step %d: %d fold calls, %d without images", n, f.folds.calls(), twin.folds.calls())
 				}
 			}
+			if blocking != 0 || plainBlocking != 0 {
+				t.Fatalf("%d fold calls delayed a step, %d without images", blocking, plainBlocking)
+			}
 			if c.scale == 100 && total < 10613000 || c.scale == 180 && total <= MaxImageBytes || misses > 2 {
 				t.Fatalf("%d bytes in all, %d blocks written again, %d cache misses", total, rewritten, misses)
 			}
-			t.Logf("images %d bytes, at most %d sent; the prefix moved in %d of %d steps, %d wire bytes after it in all; %d steps out of the cache's 20-block reach, %d of %d blocks written per step on average; fold calls %d, for text alone %d", total, peak, moves, len(screenshots), resent, misses, rewritten/len(screenshots), len(blocks(f.build())), f.folds.calls(), twin.folds.calls())
+			t.Logf("images %d bytes, at most %d sent; the prefix moved in %d of %d steps, %d wire bytes after it in all; %d steps out of the cache's 20-block reach, %d of %d blocks written per step on average; fold calls in the run: blocking %d, for text alone %d; background %d, for text alone %d; before the images %d", total, peak, moves, len(screenshots), resent, misses, rewritten/len(screenshots), len(blocks(f.build())), blocking, plainBlocking, f.folds.calls()-setup-blocking, twin.folds.calls()-setup-plainBlocking, setup)
 		})
 	}
 }
@@ -741,7 +750,7 @@ func TestResidentOverflowDropsOptionalImagesFirst(t *testing.T) {
 	f.owner("look", nil)
 	f.add(shot(t, 1, screens(t, 1, 10000))...)
 	view := f.add(shot(t, 2, screens(t, 2, 10000))...)[2]
-	cost := func(a Assembly) int { return a.Manifest.Resolution.Tokens + a.Manifest.Budget.MediaTokens }
+	cost := func(a Assembly) int { return a.Manifest.Budget.Level() }
 	first := f.build()
 	retry, err := f.m.BuildOverflowStep(context.Background(), f.id, "base", f.settings, cost(first))
 	if err != nil {

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+
+	"github.com/nickspopov/stead/internal/context/resolution"
 )
 
 // A prompt count includes the system, tool and framing. We can't subtract
@@ -99,6 +101,7 @@ func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 		return
 	}
 	c.prompt = r.PromptTokens
+	c.priceSafely(old)
 	// The cut selects text: take the media out of the report. Keep unexplained
 	// costs (including tools) fixed across cuts. Discount only old raw text,
 	// never new rows or newly exposed sources.
@@ -122,4 +125,128 @@ func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 			in.Leaves[i].Tokens = max(1, int(math.Round(float64(l.Tokens)*scale)))
 		}
 	}
+}
+
+// The estimate has two prices for the same rows. The expected one, on
+// in.Leaves, takes the last report as text plus media as estimated and selects
+// text for the configured budget. The safe one guards the model's limit: never
+// below the last report plus all it did not cover. The report may have charged
+// less for media than estimated, so what leaves is credited only with the part
+// that text does not explain, and text that vanishes from a row that stays (a
+// label) is not credited at all.
+
+// priceSafely sets the safe prices from the accepted request old.
+func (c *residentChoice) priceSafely(old Budget) {
+	in, rows := &c.input, c.index.rows
+	text := textTokens(old.ByteInputTokens - old.MediaTokens)
+	c.charged = old.MediaTokens
+	c.explained = min(c.charged, max(0, c.prompt-text))
+	c.safeFixed = in.Budget.FixedTokens
+	c.safe = make([]int, len(in.Leaves))
+	covered, raw := make([]bool, len(rows)), 0
+	for i, l := range in.Leaves {
+		c.safe[i] = l.Tokens
+		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
+			covered[i] = true
+			size := rows[i].bytes
+			if !c.sent[i] {
+				size += rows[i].label
+			}
+			c.safe[i] = textTokens(size + 2)
+			raw += c.safe[i]
+		}
+	}
+	unexplained := c.prompt - c.explained - text
+	if unexplained >= 0 {
+		c.safeFixed += unexplained
+	}
+	scale := float64(max(1, raw+unexplained)) / float64(max(1, raw))
+	for i, r := range rows {
+		if !covered[i] {
+			continue
+		}
+		if unexplained < 0 {
+			c.safe[i] = max(1, int(math.Ceil(float64(c.safe[i])*scale)))
+		}
+		if c.sent[i] && c.view.optional(i) {
+			c.safe[i] += textTokens(r.label + 2)
+		}
+	}
+}
+
+// spreadSurplus is the way out when no layout fits by either price. What the
+// report charged beyond the estimates is normally kept fixed, because it can be
+// tools and framing. If it is dense text instead, or the window became smaller,
+// no fold could ever lower it and every run would fail. Spread over the text of
+// that request it keeps the request's own price and lets folded text take its
+// part along. It reports whether there was anything to spread.
+func (c *residentChoice) spreadSurplus(old Budget) bool {
+	in := &c.input
+	text := textTokens(old.ByteInputTokens - old.MediaTokens)
+	surplus := c.safeFixed - textTokens(c.priorSystemBytes+2) - c.extra
+	if c.prompt == 0 || surplus <= 0 || text <= 0 {
+		return false
+	}
+	spread := 0
+	for i, l := range in.Leaves {
+		if p, ok := in.Prior.Leaves[l.ID]; ok && p.Level == 0 {
+			part := int(int64(surplus) * int64(textTokens(c.index.rows[i].bytes+2)) / int64(text))
+			part = min(part, surplus-spread)
+			c.safe[i] += part
+			spread += part
+		}
+		in.Leaves[i].Tokens = c.safe[i]
+	}
+	c.safeFixed -= spread
+	in.Budget.FixedTokens = c.safeFixed
+	return spread > 0
+}
+
+// safeText is the safe price of a selection's text, with the label of every
+// optional image. It is never below what render then charges.
+func (c *residentChoice) safeText(result resolution.Result) int {
+	if c.prompt == 0 {
+		return result.Diagnostics.Selected.Tokens
+	}
+	total := c.safeFixed
+	for _, u := range result.Units {
+		if u.Summary {
+			total += c.records[u.ID].RecallTokens
+		} else {
+			total += c.safe[c.index.position(u.ID)]
+		}
+	}
+	return total
+}
+
+// safeMedia is the safe price of the media of v that of selects.
+func (c *residentChoice) safeMedia(v *mediaView, of func(int) bool) int {
+	if c.prompt == 0 {
+		return v.load(of).tokens
+	}
+	added, retained := 0, 0
+	for _, i := range v.live {
+		switch {
+		case !of(i):
+		case c.sent[i]:
+			retained += c.index.rows[i].media
+		default:
+			added += c.index.rows[i].media
+		}
+	}
+	return added + max(0, c.explained-(c.charged-retained))
+}
+
+// selectSafely makes the next selection use the safe prices, up to ceiling for
+// text. It reports whether that can still find another layout.
+func (c *residentChoice) selectSafely(ceiling int) bool {
+	in := &c.input
+	if c.prompt > 0 {
+		in.Budget.FixedTokens = c.safeFixed
+		for i := range in.Leaves {
+			in.Leaves[i].Tokens = c.safe[i]
+		}
+	}
+	in.Budget.MaxTokens = ceiling
+	return ceiling > in.Budget.FixedTokens
 }

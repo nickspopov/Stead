@@ -313,16 +313,16 @@ func (v *mediaView) settle() {
 }
 
 // fit drops optional media beyond what the selected text leaves. raw tells the
-// rows shown as they are, text their tokens with the system text, soft the
-// configured budget and hard the model's limit. A little is kept even when text
-// alone fills the budget: with no allowance the request would change behind its
-// last cached prefix in every step, and all of it would be written again.
-func (v *mediaView) fit(raw func(int) bool, text, soft, hard int) {
+// rows shown as they are. soft is what text and required media leave of the
+// configured budget, share the part that optional media may always use: with no
+// allowance the request would change behind its last cached prefix in every
+// step, and all of it would be written again. hard is what text leaves of the
+// model's limit, by the safe price.
+func (v *mediaView) fit(raw func(int) bool, soft, share, hard int, safe func(func(int) bool) int) {
 	end := v.end()
 	v.hide(end, func(i int) bool { return !raw(i) })
-	left := text + v.load(v.required).tokens
-	room := min(max(soft-left, soft/optionalShare), hard-left)
-	over := func(room int) bool { return v.load(v.optional).tokens > room }
+	room := max(soft, share)
+	over := func(room int) bool { return v.load(v.optional).tokens > room || safe(v.any) > hard }
 	for _, leaves := range []func(int) bool{v.cheap(end), v.tool} {
 		if over(room) {
 			v.hide(end, func(i int) bool { return v.optional(i) && leaves(i) })

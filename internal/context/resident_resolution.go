@@ -59,8 +59,13 @@ type residentChoice struct {
 	view                            *mediaView
 	// limit is the model's input limit less the media that must be sent.
 	limit int
-	// sent are the rows whose media the last accepted request carried.
-	sent map[int]bool
+	// sent are the rows whose media the last accepted request carried, charged
+	// their estimate and explained the part of it that the report supports.
+	sent               map[int]bool
+	charged, explained int
+	// safe and safeFixed are the safe prices (priceSafely), without a report nil.
+	safe      []int
+	safeFixed int
 }
 
 // The recent window counts text only: media have their own window. The head
@@ -320,12 +325,15 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	rows := x.rows
 	limit := x.limit
 	soft := min(settings.BudgetTokens, limit)
+	// A draft that is priced out leaves the choice as it was.
+	view := *c.view
 	if required {
-		c.view.hide(c.view.end(), c.view.optional)
+		view.hide(view.end(), view.optional)
 	}
-	c.view.fit(func(i int) bool { return result.Levels[i] == 0 }, result.Diagnostics.Selected.Tokens, soft, limit)
+	view.fit(func(i int) bool { return result.Levels[i] == 0 }, soft-result.Diagnostics.Selected.Tokens-view.load(view.required).tokens, soft/optionalShare,
+		limit-c.safeText(result), func(of func(int) bool) int { return c.safeMedia(&view, of) })
 	live := map[int]bool{}
-	for _, i := range c.view.live {
+	for _, i := range view.live {
 		live[i] = true
 	}
 	manifest := Manifest{LayoutPolicy: residentLayoutPolicy, PromptVersion: cfg.PromptVersion, Resolution: c.receipt(result), BuiltNS: time.Now().UnixNano()}
@@ -401,41 +409,27 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	b := Budget{ContextTokens: cfg.ContextTokens, ReservedOutputTokens: cfg.ReservedOutputTokens, SafetyTokens: cfg.SafetyTokens, InputLimit: limit, CompactAt: threshold, WarnAt: threshold, EstimateBasis: "bytes", ByteInputTokens: len(system) + size, MediaTokens: media, ImageTokens: cfg.ImageTokens, ImageBytes: decoded, ImageBytesLimit: MaxImageBytes}
 	b.EstimatedInputTokens = b.ByteInputTokens
 	if c.prompt > 0 && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) {
-		// Price the append separately: removing system text must not hide growth.
-		old := last.Budget
-		text := old.ByteInputTokens - old.MediaTokens
-		retained := 0
-		for _, i := range c.view.live {
-			if c.sent[i] {
-				retained += rows[i].media
+		// Price an append exactly: what the report covered, then the growth. A
+		// label that vanished must not hide what was added.
+		history := last.Budget.ByteInputTokens - last.Budget.MediaTokens - c.priorSystemBytes
+		vanished := 0
+		for _, i := range view.live {
+			if !c.sent[i] && rows[i].id <= last.HistoryIDs[len(last.HistoryIDs)-1] {
+				vanished += rows[i].label
 			}
 		}
-		added := size - media - (text - c.priorSystemBytes)
-		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-retained)
-		// Media estimates can exceed what the report charged: credit removed
-		// media only with the part of the report that text does not explain.
-		b.EstimatedInputTokens -= min(max(0, old.MediaTokens-retained), max(0, c.prompt-textTokens(text)))
+		added := size - media - history + vanished
+		b.EstimatedInputTokens = c.prompt - c.explained + c.extra + textTokens(max(0, added)+2) + c.safeMedia(&view, view.any)
 		b.EstimateBasis = "usage"
 	} else if c.prompt > 0 {
-		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens + media
+		b.EstimatedInputTokens = c.safeText(result) + c.safeMedia(&view, view.any)
 		b.EstimateBasis = "calibrated"
 	}
 	if b.Level() > limit || decoded > MaxImageBytes {
 		return Assembly{}, fmt.Errorf("selected history requires %d of %d tokens and %d of %d media bytes: %w", b.Level(), limit, decoded, MaxImageBytes, ErrBudget)
 	}
 	manifest.Budget = b
-	return Assembly{media: c.view.state(), measure: c.system, System: system, History: shown, Manifest: manifest}, nil
-}
-
-// renderFitting renders with the optional media that fit. When the provider
-// counted more than the estimate, or the final price passes the model's limit,
-// they leave before any more text does.
-func (m *Manager) renderFitting(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, rejected bool) (Assembly, error) {
-	a, err := m.render(ctx, id, system, c, result, cfg, settings, last, rejected)
-	if errors.Is(err, ErrBudget) && !rejected && c.view.load(c.view.optional).images+c.view.load(c.view.optional).bytes > 0 {
-		return m.render(ctx, id, system, c, result, cfg, settings, last, true)
-	}
-	return a, err
+	return Assembly{media: view.state(), measure: c.system, System: system, History: shown, Manifest: manifest}, nil
 }
 
 func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, p projection, w *writer, rejected int) (Assembly, error) {
@@ -455,15 +449,30 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 	if err != nil {
 		return Assembly{}, err
 	}
+	if w.spread && !c.spreadSurplus(last.Budget) {
+		return Assembly{}, ErrBudget
+	}
 	in := &c.input
-	// rejected counts text and media. The retry sends no optional media, so
-	// text shrinks only by what their absence does not already save.
-	if rejected != 0 {
-		rejected -= c.view.load(c.view.required).tokens
-		in.Budget.MaxTokens = min(in.Budget.MaxTokens, rejected-1)
-		if in.Budget.MaxTokens <= in.Budget.FixedTokens {
+	// The retry of a rejected request sends no optional media and must cost
+	// less than it by the safe price.
+	tight := rejected != 0
+	if tight {
+		rejected -= c.safeMedia(c.view, c.view.required)
+		if !c.selectSafely(min(in.Budget.MaxTokens, rejected-1)) {
 			return Assembly{}, ErrBudget
 		}
+	}
+	render := func(result resolution.Result) (Assembly, error) {
+		return m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+	}
+	// tighten selects once more by the safe price when a layout chosen by the
+	// expected one is over the model's limit.
+	tighten := func(err error) bool {
+		if tight || c.prompt == 0 || !errors.Is(err, ErrBudget) {
+			return false
+		}
+		tight = true
+		return c.selectSafely(c.index.limit - c.safeMedia(c.view, c.view.required))
 	}
 	var production *layout
 	allow := func() (bool, error) {
@@ -482,10 +491,11 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			return Assembly{}, err
 		}
 		if !result.Exhausted {
-			if rejected > 0 && result.Diagnostics.Selected.Tokens >= rejected {
-				return Assembly{}, fmt.Errorf("no smaller retry fits: %w", ErrBudget)
+			a, err := render(result)
+			if tighten(err) {
+				continue
 			}
-			return m.renderFitting(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+			return a, err
 		}
 		if production == nil {
 			l, err := m.productionLayout(ctx, id, c.headID(), c.index, c.tail)
@@ -496,7 +506,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			w.head = c.headID()
 			w.opening = w.head > 0 && len(c.records) == 0
 		}
-		w.emergency = rejected > 0 || result.Diagnostics.Selected.Tokens > min(c.limit, in.Budget.MaxTokens+in.Budget.MaxTokens*35/100)
+		w.emergency = tight || result.Diagnostics.Selected.Tokens > min(c.limit, in.Budget.MaxTokens+in.Budget.MaxTokens*35/100)
 		changed, err := w.produce(ctx, production, true, allow)
 		if err != nil {
 			var failure *SummaryFailure
@@ -520,7 +530,11 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		if rejected != 0 && score.Tokens >= rejected || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
-		a, renderErr := m.renderFitting(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+		a, renderErr := render(result)
+		// A failed author call is not repeated for a tighter layout.
+		if err == nil && tighten(renderErr) {
+			continue
+		}
 		if renderErr != nil {
 			return Assembly{}, errors.Join(err, renderErr)
 		}
