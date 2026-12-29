@@ -3,6 +3,7 @@ package context
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // Media lives shorter in a Resident's request than text. The newest images
@@ -47,7 +48,8 @@ func attachmentWindow(limit int) mediaLoad { return mediaLoad{20, 8 << 20, limit
 
 func (r sourceMetric) hasMedia() bool { return r.decoded > 0 }
 
-// mediaView returns the media choice before text is selected and the media, in
+// mediaView returns the accepted media choice continued to the end of history,
+// to be completed with recent once the recent window is known, and the media, in
 // tokens, that the last accepted request sent: all of its rows' when a release
 // without a media window made it.
 func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, last Manifest) (*mediaView, int, error) {
@@ -65,10 +67,7 @@ func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, la
 			sent += x.rows[i].media
 		}
 	}
-	v := x.view(s)
-	v.bound(v.end())
-	v.settle()
-	return v, sent, nil
+	return x.view(s), sent, nil
 }
 
 // place counts r's content blocks after the rows before it: one for the row,
@@ -99,7 +98,8 @@ type mediaState struct {
 	Settled int     `json:"settled"`
 }
 
-// mediaView is the choice of media for one build. Media that left stay out.
+// mediaView is the choice of media for one build. Media that left stay out,
+// except the latest tool result's when the recent window grows back over it.
 type mediaView struct {
 	x *residentIndex
 	// live are the rows whose media are sent. request and answered are the
@@ -258,6 +258,38 @@ func (v *mediaView) bound(end int) {
 		v.hide(end, v.oldTool)
 		v.hide(end, func(i int) bool { return v.optional(i) && v.over() })
 	}
+}
+
+// recent completes the choice for the recent window that starts at row tail.
+func (v *mediaView) recent(tail int) {
+	v.tail = tail
+	v.restore()
+	v.bound(v.end())
+	v.settle()
+}
+
+// restore sends the latest tool result again when it left as optional and must
+// be sent now. One that left because the required media did not fit together
+// stays out while they still do not.
+func (v *mediaView) restore() {
+	live := map[int]bool{}
+	for _, i := range v.live {
+		live[i] = true
+	}
+	var missing []int
+	bytes := v.load(v.required).bytes
+	for i, r := range v.x.rows {
+		if r.tool && r.hasMedia() && r.cut == v.newest && v.required(i) && !live[i] {
+			missing = append(missing, i)
+			bytes += r.decoded
+		}
+	}
+	if len(missing) == 0 || bytes > MaxImageBytes {
+		return
+	}
+	v.live = append(v.live, missing...)
+	slices.Sort(v.live)
+	v.settled = v.end()
 }
 
 func (v *mediaView) over() bool { return v.load(v.any).bytes > MaxImageBytes }

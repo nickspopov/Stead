@@ -253,8 +253,7 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 			c.tail = end
 		}
 	}
-	view.tail = c.tail
-	view.bound(view.end())
+	view.recent(c.tail)
 	// Folding text cannot make room for the bytes of media that must be sent.
 	if n := view.load(view.any).bytes; n > MaxImageBytes {
 		return nil, fmt.Errorf("%d bytes, limit %d; nothing was folded, and a new message continues without the older ones: %w", n, MaxImageBytes, ErrMedia)

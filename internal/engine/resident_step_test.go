@@ -359,6 +359,59 @@ func TestResidentOverflowFoldsOnlyWithTheAcceptedRetry(t *testing.T) {
 	}
 }
 
+// A retry that only leaves out an old image may still be too long. The Resident
+// then folds in one more retry of the same run instead of failing every run the
+// same way; a provider that rejects that too ends the run.
+func TestResidentOverflowFoldsAfterDroppingImagesFailed(t *testing.T) {
+	ctx := context.Background()
+	for _, recovers := range []bool{true, false} {
+		folds := 0
+		summarize := func(context.Context, string) (string, error) { folds++; return "I talked about the seeds.", nil }
+		var requests []provider.Request
+		e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), &stepMemory{revision: "rev-1"}, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+			requests = append(requests, r)
+			for _, m := range r.Messages {
+				if recovers && strings.HasPrefix(m.Text, "[host memory] Fold") {
+					return provider.Result{Text: "fine"}, nil
+				}
+			}
+			return provider.Result{}, errOverflow
+		}), summarize)
+		var err error
+		if e.Context, err = contextmanager.New(&stepMemory{revision: "rev-1"}, e.Store, summarize, contextmanager.Config{ContextTokens: 40000, Model: "test/test"}); err != nil {
+			t.Fatal(err)
+		}
+		const id = "resident-1"
+		settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500}
+		if err = e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+			t.Fatal(err)
+		}
+		seedExchanges(t, e, id, 6, 300)
+		if _, err = e.Store.AppendBatch(ctx, id, []store.Message{{Role: "user", Text: "a photo", Images: imageRow(shadePNG(t, 1)), Source: store.Source{Kind: "owner"}}, {Role: "assistant", Text: "seen"}}); err != nil {
+			t.Fatal(err)
+		}
+		seedExchanges(t, e, id, 6, 300)
+		_, err = e.Respond(ctx, id, "first")
+		if (err == nil) != recovers || len(requests) != 3 || folds == 0 {
+			t.Fatalf("recovers %v: %v after %d requests, %d folds", recovers, err, len(requests), folds)
+		}
+		images := func(r provider.Request) (n int) {
+			for _, m := range r.Messages {
+				if len(m.Images) > 0 {
+					n++
+				}
+			}
+			return n
+		}
+		if images(requests[0]) != 1 || images(requests[1]) != 0 || len(requests[1].Messages) != len(requests[0].Messages) || len(requests[2].Messages) >= len(requests[1].Messages) {
+			t.Fatalf("recovers %v: the retries must drop the image, then shorten the text", recovers)
+		}
+		if raw, _ := accepted(t, e, id); (raw != nil) != recovers {
+			t.Fatalf("recovers %v: accepted %s", recovers, raw)
+		}
+	}
+}
+
 // seedExchanges appends n closed owner exchanges "seed-<i> " with a body of
 // size bytes, each answered "noted".
 func seedExchanges(t *testing.T, e *Engine, id string, n, size int) {

@@ -520,7 +520,7 @@ func TestResidentMediaChoiceContinuesARecord(t *testing.T) {
 					t.Fatalf("seed %d row %d: [m%d] must be sent", seed, i, row.id)
 				}
 			}
-			v.settle()
+			v.recent(0)
 			if v.over() && rows[i].Role == "user" {
 				t.Fatalf("seed %d row %d: an input left the excess", seed, i)
 			}
@@ -850,5 +850,50 @@ func TestResidentAnsweredViewReservesRoomOnlyWhileVerbatim(t *testing.T) {
 	original, err := f.db.RecallMedia(context.Background(), f.id, view)
 	if err != nil || !bytes.Equal(original.Images, images) {
 		t.Fatalf("the original is out of reach: %v", err)
+	}
+}
+
+// The recent window can grow back over an answered view that left as optional:
+// it is sent and paid for again, also after a restart. A view that left because
+// the required media did not fit together stays out until they do.
+func TestResidentViewReturnsWithAWiderWindow(t *testing.T) {
+	f := newMediaFixture(t)
+	f.settings.TailTokens = 400
+	f.owner("look", nil)
+	view := f.add(shot(t, 1, screens(t, 1, 10000, 10000))...)[2]
+	f.add(store.Message{Role: "assistant", Text: "seen"})
+	f.backlog(3000)
+	full := f.build().Manifest.Budget
+	f.settings.BudgetTokens = full.Level() - full.MediaTokens + 200
+	a := f.build()
+	if shown := f.sameButMedia(a.History); shown[view] || len(a.Manifest.Folds) != 0 {
+		t.Fatalf("the view did not leave as optional: %v, folds %v", shown, a.Manifest.Folds)
+	}
+	f.accept(a, a.Manifest.Budget.Level())
+	f.settings.BudgetTokens, f.settings.TailTokens = 9000, 7000
+	f.owner("again", nil)
+	before := a.Manifest.Budget
+	for range 2 {
+		a = f.build()
+		b := a.Manifest.Budget
+		if shown := f.sameButMedia(a.History); !shown[view] || b.MediaTokens == 0 || b.EstimateBasis != "usage" || b.Level() < before.Level()+b.MediaTokens {
+			t.Fatalf("shown %v, %+v after %+v", shown, b, before)
+		}
+		f.open()
+	}
+
+	x := &residentIndex{limit: 800000, rows: []sourceMetric{{id: 1, input: true, request: true, decoded: 10 << 20}, {id: 2}, {id: 3, tool: true, decoded: 3 << 20, cut: 1}, {id: 4, input: true}}}
+	v := x.view(mediaState{})
+	for range 3 {
+		v.recent(0)
+		if got := v.state().Live; !reflect.DeepEqual(got, []int64{1}) {
+			t.Fatalf("live %v", got)
+		}
+		v = x.view(v.state())
+	}
+	x.rows = append(x.rows, sourceMetric{id: 5}, sourceMetric{id: 6, input: true, request: true})
+	v = x.view(v.state())
+	if v.recent(0); v.over() || !reflect.DeepEqual(v.state().Live, []int64{3}) {
+		t.Fatalf("after the conflict: live %v", v.state().Live)
 	}
 }

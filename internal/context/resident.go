@@ -346,7 +346,8 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	if err == nil && p.Manifest.BoundedTail {
 		var v *mediaView
 		if v, _, err = m.mediaView(ctx, id, x, p.Manifest); err == nil {
-			_, v.tail, _ = x.windows(settings)
+			_, tail, _ := x.windows(settings)
+			v.recent(tail)
 			settings = fitTail(settings, x.limit-v.load(v.required).tokens)
 		}
 	}
@@ -433,7 +434,8 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 		if viewErr != nil {
 			return Assembly{}, viewErr
 		}
-		_, v.tail, _ = x.windows(settings)
+		_, tail, _ := x.windows(settings)
+		v.recent(tail)
 		if bounded := fitTail(settings, x.limit-v.load(v.required).tokens); bounded.TailTokens < settings.TailTokens {
 			a, err = resolve(bounded)
 			a.Manifest.BoundedTail = true
