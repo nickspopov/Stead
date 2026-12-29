@@ -67,14 +67,13 @@ const certificateLife = 10 * 365 * 24 * time.Hour
 // a backup or a copy of a root carries no phone, so restoring one never
 // brings back a phone that was revoked since.
 func Dir(root string) (string, error) {
-	canonical, err := filepath.EvalSymlinks(root)
+	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	if canonical, err = filepath.Abs(canonical); err != nil {
-		return "", err
-	}
-	return canonical + ".phone", nil
+	// In this order, as service.SocketPath: every name of a root means one record.
+	canonical, err := filepath.EvalSymlinks(absolute)
+	return canonical + ".phone", err
 }
 
 func recordPath(dir string) string { return filepath.Join(dir, "trust.json") }
@@ -94,7 +93,7 @@ func load(dir string) (*trust, error) {
 	if !info.IsDir() || !private(info) {
 		return nil, fmt.Errorf("%s must be a directory of this user that is closed to others", dir)
 	}
-	file, err := os.OpenFile(recordPath(dir), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := os.OpenFile(recordPath(dir), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -130,6 +129,9 @@ func (r record) trust() (*trust, error) {
 	}
 	if err = checkAddress(addr.Addr()); err != nil {
 		return nil, err
+	}
+	if addr.Port() < 1024 {
+		return nil, errors.New("not a port that a pairing uses")
 	}
 	key, err := x509.ParsePKCS8PrivateKey(r.Key)
 	if err != nil {
@@ -193,7 +195,8 @@ func save(dir string, t *trust) error {
 	return syncDirectory(dir)
 }
 
-// remove forgets the phone, also one whose record cannot be read.
+// remove forgets the phone, also one whose record cannot be read. It empties
+// the record first: if the directory does not let it go, it trusts nobody.
 func remove(dir string) error {
 	if info, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -203,6 +206,7 @@ func remove(dir string) error {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
 	for _, path := range []string{recordPath(dir), newPath(dir)} {
+		empty(path)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -212,6 +216,15 @@ func remove(dir string) error {
 	}
 	os.Remove(dir) // stays when the owner keeps something else in it
 	return nil
+}
+
+// empty may fail, for example on a directory; what counts is whether remove can delete path.
+func empty(path string) {
+	if file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+		file.Truncate(0)
+		file.Sync()
+		file.Close()
+	}
 }
 
 func syncDirectory(dir string) error {

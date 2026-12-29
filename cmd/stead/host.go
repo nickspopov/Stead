@@ -337,6 +337,9 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 			return details, nil
 		},
 		API: apiserver.NewHostHandler(api)}
+	// Before control listens, so that no request sees or changes a pairing that is not read yet.
+	h.phone.Start(ctx)
+	defer h.phone.Close()
 	// Lifecycle requests may arrive once control listens; h.ops makes them wait
 	// until every initial launch is registered (not composed).
 	h.ops.Lock()
@@ -344,8 +347,6 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 		h.ops.Unlock()
 		return err
 	}
-	h.phone.Start(ctx)
-	defer h.phone.Close()
 	if web := h.config.Web; web != nil && web.Listen != "" {
 		gateway := apiserver.NewHostGatewayHandler(api)
 		webCtx, closeWeb := context.WithCancel(ctx)

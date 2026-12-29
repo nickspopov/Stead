@@ -19,13 +19,13 @@ func (c *Client) PairPhone(ctx context.Context, listen string) (localapi.PhonePa
 }
 
 // ApprovePhone trusts the waiting iPhone that shows code.
-func (c *Client) ApprovePhone(ctx context.Context, code string) (localapi.Phone, error) {
+func (c *Client) ApprovePhone(ctx context.Context, pairing, code string) (localapi.Phone, error) {
 	var out localapi.Phone
-	return out, c.do(ctx, http.MethodPost, "/v1/phone/approve", nil, localapi.PhoneApproveRequest{Code: code}, &out)
+	return out, c.do(ctx, http.MethodPost, "/v1/phone/approve", nil, localapi.PhoneApproveRequest{Pairing: pairing, Code: code}, &out)
 }
 
-func (c *Client) CancelPhonePairing(ctx context.Context) error {
-	return c.do(ctx, http.MethodPost, "/v1/phone/cancel", nil, nil, nil)
+func (c *Client) CancelPhonePairing(ctx context.Context, pairing string) error {
+	return c.do(ctx, http.MethodPost, "/v1/phone/cancel", nil, localapi.PhoneCancelRequest{Pairing: pairing}, nil)
 }
 
 func (c *Client) RevokePhone(ctx context.Context) (localapi.Phone, error) {

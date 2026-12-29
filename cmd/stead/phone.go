@@ -114,7 +114,7 @@ func pairWith(ctx context.Context, client *localclient.Client, listen string, in
 			// ctx may be over: the owner pressed Ctrl-C.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if client.CancelPhonePairing(ctx) != nil {
+			if client.CancelPhonePairing(ctx, pairing.Pairing) != nil {
 				fmt.Fprintln(out, "The host did not confirm the end of this pairing; it ends by itself within minutes.")
 			}
 		}
@@ -125,7 +125,7 @@ func pairWith(ctx context.Context, client *localclient.Client, listen string, in
 	}
 	fmt.Fprintln(out, qrcode.Terminal(modules))
 	fmt.Fprintf(out, "In Stead on the iPhone, tap Scan code. Both devices must be on the same network.\nThe code works until %s. If it does not fit, make this window larger and run the command again.\n", pairing.ExpiresAt.Local().Format("15:04"))
-	phone, err := waitForScan(ctx, client)
+	phone, err := follow(ctx, client, pairing.Pairing, localapi.PhoneWaiting)
 	if err != nil {
 		return err
 	}
@@ -135,15 +135,24 @@ func pairWith(ctx context.Context, client *localclient.Client, listen string, in
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		answer <- strings.ToLower(strings.TrimSpace(line))
 	}()
+	// The question ends with the invitation, not only with an answer.
+	over := make(chan error, 1)
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		_, err := follow(watch, client, pairing.Pairing, localapi.PhonePending)
+		over <- err
+	}()
 	select {
-	case <-ctx.Done():
-		return errors.New("cancelled; no iPhone was paired")
+	case err := <-over:
+		fmt.Fprintln(out)
+		return err
 	case text := <-answer:
 		if text != "y" && text != "yes" {
 			return errors.New("not approved; no iPhone was paired")
 		}
 	}
-	if phone, err = client.ApprovePhone(ctx, phone.Code); err != nil {
+	if phone, err = client.ApprovePhone(ctx, pairing.Pairing, phone.Code); err != nil {
 		var refused *localclient.Error
 		if !errors.As(err, &refused) {
 			approved = true // unknown: do not withdraw what may be a paired phone
@@ -156,21 +165,20 @@ func pairWith(ctx context.Context, client *localclient.Client, listen string, in
 	return nil
 }
 
-func waitForScan(ctx context.Context, client *localclient.Client) (localapi.Phone, error) {
+// follow waits while the invitation id is in state. It returns the phone once
+// it has scanned the code, and an error when the invitation is over.
+func follow(ctx context.Context, client *localclient.Client, id, state string) (localapi.Phone, error) {
 	for {
 		phone, err := client.Phone(ctx)
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return phone, errors.New("cancelled; no iPhone was paired")
-		}
-		if err != nil {
+		case err != nil:
 			return phone, phoneError(err)
-		}
-		switch phone.State {
-		case localapi.PhonePending:
+		case phone.Pairing != id:
+			return phone, errors.New("the code expired, was withdrawn or was replaced; run the command again")
+		case phone.State != state:
 			return phone, nil
-		case localapi.PhoneWaiting:
-		default:
-			return phone, errors.New("the code expired or was withdrawn; run the command again")
 		}
 		select {
 		case <-ctx.Done():
@@ -230,7 +238,7 @@ func revokePhone(ctx context.Context, root string, out io.Writer) error {
 	} else {
 		owner, err := service.Acquire(root)
 		if errors.Is(err, service.ErrOwned) {
-			return errors.New("the host is starting, stopping or not answering; nothing was changed, try again")
+			return errors.New("the host is starting, stopping or not answering, and nothing was changed; try again, or stop it with stead host stop and revoke then")
 		}
 		if err != nil {
 			return err

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func TestPhoneReachesEveryAgentUntilRevoked(t *testing.T) {
 	if err != nil || pending.State != localapi.PhonePending {
 		t.Fatalf("pending = %+v %v", pending, err)
 	}
-	if _, err = client.ApprovePhone(ctx, pending.Code); err != nil {
+	if _, err = client.ApprovePhone(ctx, pending.Pairing, pending.Code); err != nil {
 		t.Fatal(err)
 	}
 	token := phone.unlock()
@@ -252,62 +253,74 @@ func TestPhoneRevokeWithoutHost(t *testing.T) {
 type stubPhones struct {
 	apiserver.Phones
 	approved, cancelled chan string
+	over                *atomic.Bool // the invitation ended while the owner was asked
 }
 
 func (s stubPhones) Pair(string) (localapi.PhonePairing, error) {
-	return localapi.PhonePairing{QR: "qr", ExpiresAt: time.Now()}, nil
+	return localapi.PhonePairing{Pairing: "this", QR: "qr", ExpiresAt: time.Now()}, nil
 }
 func (s stubPhones) Status() localapi.Phone {
-	return localapi.Phone{State: localapi.PhonePending, Code: "1A2B3C4D"}
+	if s.over.Load() {
+		return localapi.Phone{State: localapi.PhonePending, Pairing: "another", Code: "1A2B3C4D"}
+	}
+	return localapi.Phone{State: localapi.PhonePending, Pairing: "this", Code: "1A2B3C4D"}
 }
-func (s stubPhones) Approve(code string) (localapi.Phone, error) {
-	s.approved <- code
+func (s stubPhones) Approve(id, code string) (localapi.Phone, error) {
+	s.approved <- id + " " + code
 	return localapi.Phone{State: localapi.PhonePaired}, nil
 }
-func (s stubPhones) Cancel() localapi.Phone {
-	s.cancelled <- "cancelled"
+func (s stubPhones) Cancel(id string) localapi.Phone {
+	s.cancelled <- id
 	return localapi.Phone{State: localapi.PhoneOff}
 }
 
 func TestPairAsksBeforeItApproves(t *testing.T) {
 	for answer, approves := range map[string]bool{"y\n": true, "YES\n": true, "\n": false, "n\n": false, "": false, "1A2B3C4D\n": false} {
-		phones := stubPhones{approved: make(chan string, 1), cancelled: make(chan string, 1)}
+		phones := newStubPhones()
 		client := phoneHost(t, phones)
 		var out bytes.Buffer
 		err := pairWith(context.Background(), client, "", strings.NewReader(answer), &out)
 		if approves {
-			if err != nil || <-phones.approved != "1A2B3C4D" || len(phones.cancelled) != 0 {
+			if err != nil || <-phones.approved != "this 1A2B3C4D" || len(phones.cancelled) != 0 {
 				t.Fatalf("%q: %v", answer, err)
 			}
 			continue
 		}
-		if err == nil || len(phones.approved) != 0 || <-phones.cancelled == "" {
+		if err == nil || len(phones.approved) != 0 || <-phones.cancelled != "this" {
 			t.Fatalf("%q: %v", answer, err)
 		}
 	}
 
-	phones := stubPhones{approved: make(chan string, 1), cancelled: make(chan string, 1)}
-	client := phoneHost(t, phones)
-	ctx, cancel := context.WithCancel(context.Background())
-	in, _ := io.Pipe() // the owner does not answer
-	read, write := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- pairWith(ctx, client, "", in, write); write.Close() }()
-	lines := bufio.NewReader(read)
-	for {
-		line, err := lines.ReadString(']')
-		if err != nil {
-			t.Fatal(err)
+	// Without an answer the question ends with the command or with the invitation.
+	for name, end := range map[string]func(context.CancelFunc, stubPhones){
+		"interrupt": func(cancel context.CancelFunc, _ stubPhones) { cancel() },
+		"replaced":  func(_ context.CancelFunc, phones stubPhones) { phones.over.Store(true) },
+	} {
+		phones := newStubPhones()
+		client := phoneHost(t, phones)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		in, _ := io.Pipe()
+		read, write := io.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- pairWith(ctx, client, "", in, write); write.Close() }()
+		lines := bufio.NewReader(read)
+		for asked := ""; !strings.Contains(asked, "Approve? [y/N]"); {
+			var err error
+			if asked, err = lines.ReadString(']'); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if strings.Contains(line, "Approve? [y/N]") {
-			break
+		go io.Copy(io.Discard, lines)
+		end(cancel, phones)
+		if err := <-done; err == nil || <-phones.cancelled != "this" || len(phones.approved) != 0 {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	cancel()
-	go io.Copy(io.Discard, lines)
-	if err := <-done; err == nil || <-phones.cancelled == "" || len(phones.approved) != 0 {
-		t.Fatalf("interrupted: %v", err)
-	}
+}
+
+func newStubPhones() stubPhones {
+	return stubPhones{approved: make(chan string, 1), cancelled: make(chan string, 1), over: new(atomic.Bool)}
 }
 
 func listenPrivate(socket string) (net.Listener, error) {
@@ -344,7 +357,7 @@ func phoneHost(t *testing.T, phones apiserver.Phones) *localclient.Client {
 }
 
 func TestPhoneRoutesStayOnTheOwnerSocket(t *testing.T) {
-	handler := apiserver.NewHostGatewayHandler(apiserver.HostConfig{Phones: stubPhones{}, Primary: func(bool) http.Handler { return nil }})
+	handler := apiserver.NewHostGatewayHandler(apiserver.HostConfig{Phones: newStubPhones(), Primary: func(bool) http.Handler { return nil }})
 	for _, route := range []string{"GET /v1/phone", "POST /v1/phone/pair", "POST /v1/phone/approve", "POST /v1/phone/revoke"} {
 		method, path, _ := strings.Cut(route, " ")
 		response := httptest.NewRecorder()

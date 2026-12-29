@@ -2,7 +2,10 @@
 """Compiled-CLI acceptance journeys; stdlib only, no live credentials."""
 import argparse
 import ast
+import base64
 import contextlib
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -10,6 +13,8 @@ import re
 import shutil
 import signal
 import sqlite3
+import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1160,6 +1165,194 @@ assert first['id'] == again['id'] and again['existing']"""
         self.assertEqual((statuses, untouched), ({"middle": "cancelled", "grand": "cancelled"}, 300))
         after_stop = stead("events", "--name", "deep")
         self.assertEqual((after_stop.returncode, untimed(after_stop.stdout)[-1]), (1, "FAILED: stopped"))
+
+    def test_phone_pairing_survives_restart_and_ends_with_revoke(self):
+        root = self.root / "phone-root"
+        phone_dir = Path(str(root) + ".phone")
+        self.addCleanup(lambda: shutil.rmtree(phone_dir, ignore_errors=True))
+        for profile in ("default", "kira"):
+            result = subprocess.run([self.binary, "init", "--home", str(root / "agents" / profile), "--repo", str(self.fixture_repo), "--python", self.python, "--node", self.python, "--model", "fixture"], text=True, capture_output=True, env=self.env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        (root / "host.json").write_text(json.dumps({"python": self.python, "node": self.python, "repository": str(self.fixture_repo)}))
+
+        def phone_cmd(*args):
+            return subprocess.run([self.binary, "phone", *args, "--root", str(root)], text=True, capture_output=True, env=self.env, timeout=15)
+
+        def phone_status():
+            result = phone_cmd("status", "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def stop_host(process):
+            if process.poll() is not None:
+                return
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            process.wait(timeout=15)
+
+        def make_phone(qr_text):
+            qr = json.loads(qr_text)
+            self.assertEqual((qr["v"], qr["host"]), (1, "127.0.0.1"))
+            pin = base64.b64decode(qr["pin"])
+            key_path = self.root / "phone-key.pem"
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_path)], check=True, capture_output=True, env=self.env, timeout=10)
+            pub_der = subprocess.run(["openssl", "ec", "-in", str(key_path), "-pubout", "-outform", "DER"], check=True, capture_output=True, env=self.env, timeout=10).stdout
+            public = pub_der[-65:]
+            self.assertEqual((len(public), public[0]), (65, 0x04))
+            device_id = hashlib.sha256(public).digest()
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            context.minimum_version = ssl.TLSVersion.TLSv1_3
+            context.maximum_version = ssl.TLSVersion.TLSv1_3
+
+            class PinnedConnection(http.client.HTTPSConnection):
+                def connect(conn):
+                    super().connect()
+                    if hashlib.sha256(conn.sock.getpeercert(binary_form=True)).digest() != pin:
+                        conn.close()
+                        raise ssl.SSLError("certificate pin mismatch")
+
+            def open_conn(timeout=10):
+                return PinnedConnection(qr["host"], qr["port"], context=context, timeout=timeout)
+
+            def request(method, path, body=None, token=None, timeout=10):
+                conn = open_conn(timeout=timeout)
+                try:
+                    headers = {}
+                    data = None
+                    if body is not None:
+                        data = json.dumps(body).encode()
+                        headers["Content-Type"] = "application/json"
+                    if token:
+                        headers["Authorization"] = "Bearer " + token
+                    conn.request(method, path, body=data, headers=headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    return resp.status, json.loads(raw) if raw else None
+                finally:
+                    conn.close()
+
+            def sign(nonce):
+                message = b"Stead LAN probe v1\n" + pin + device_id + nonce
+                return subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key_path)], input=message, check=True, capture_output=True, env=self.env, timeout=10).stdout
+
+            def unlock():
+                id_b64 = base64.b64encode(device_id).decode()
+                deadline = time.monotonic() + 15
+                last = None
+                while time.monotonic() < deadline:
+                    try:
+                        status, answer = request("POST", "/challenge", {"id": id_b64})
+                    except OSError as exc:
+                        last = exc
+                        time.sleep(0.05)
+                        continue
+                    if status == 200:
+                        nonce = base64.b64decode(answer["nonce"])
+                        sig = sign(nonce)
+                        status, verified = request("POST", "/verify", {"id": id_b64, "nonce": answer["nonce"], "signature": base64.b64encode(sig).decode()})
+                        self.assertEqual(status, 200, verified)
+                        return verified["session"]
+                    last = (status, answer)
+                    time.sleep(0.05)
+                self.fail(f"phone unlock failed: {last}")
+
+            return {
+                "invite": qr["invite"],
+                "public_b64": base64.b64encode(public).decode(),
+                "id_b64": base64.b64encode(device_id).decode(),
+                "code": device_id[:4].hex().upper(),
+                "open_conn": open_conn,
+                "request": request,
+                "unlock": unlock,
+            }
+
+        process, socket_path = self.launch_host(root, 2)
+        self.assertEqual(phone_status()["state"], "off")
+        self.assertFalse(phone_dir.exists())
+
+        status, pairing = self.host_request(socket_path, "POST", "/v1/phone/pair", {"listen": "127.0.0.1:0"})
+        self.assertEqual(status, 200, pairing)
+        phone = make_phone(pairing["qr"])
+        status, answer = phone["request"]("POST", "/pair", {"invite": phone["invite"], "key": phone["public_b64"]})
+        self.assertEqual((status, answer), (200, {"status": "pending"}))
+        status, answer = phone["request"]("POST", "/challenge", {"id": phone["id_b64"]})
+        self.assertEqual(status, 409, answer)
+        pending = phone_status()
+        self.assertEqual((pending["state"], pending["code"]), ("pending", phone["code"]))
+
+        status, approved = self.host_request(socket_path, "POST", "/v1/phone/approve", {"pairing": pairing["pairing"], "code": phone["code"]})
+        self.assertEqual((status, approved["state"]), (200, "paired"))
+
+        token = phone["unlock"]()
+        for profile in ("default", "kira"):
+            status, convs = phone["request"]("GET", f"/v1/profiles/{profile}/conversations", token=token)
+            self.assertEqual(status, 200, convs)
+            self.assertIn("conversations", convs)
+
+        self.assertEqual(stat.S_IMODE(phone_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((phone_dir / "trust.json").stat().st_mode), 0o600)
+        self.assertEqual([p for p in root.rglob("*") if "phone" in p.name.lower()], [])
+
+        stop_host(process)
+        process, socket_path = self.launch_host(root, 2)
+        # Wait for the phone listener to open after host restart, then confirm the old token is rejected.
+        deadline = time.monotonic() + 15
+        old_status = None
+        while time.monotonic() < deadline:
+            try:
+                old_status, _ = phone["request"]("GET", "/v1/profiles", token=token)
+                break
+            except OSError:
+                time.sleep(0.05)
+        self.assertEqual(old_status, 401)
+        token = phone["unlock"]()
+
+        stream_conn = phone["open_conn"](timeout=5)
+        self.addCleanup(stream_conn.close)
+        stream_conn.request("GET", "/v1/events", headers={"Authorization": "Bearer " + token, "Accept": "text/event-stream"})
+        stream_resp = stream_conn.getresponse()
+        self.assertEqual(stream_resp.status, 200)
+        self.assertTrue(phone_status().get("connected"))
+
+        revoked = phone_cmd("revoke")
+        self.assertEqual(revoked.returncode, 0, revoked.stderr)
+        # The stream is cut off; a clean end would look complete.
+        with self.assertRaises((http.client.IncompleteRead, OSError)) as cut:
+            while stream_resp.read(1024):
+                pass
+        self.assertNotIsInstance(cut.exception, TimeoutError)
+        stream_conn.close()
+
+        stop_host(process)
+        process, socket_path = self.launch_host(root, 2)
+        with self.assertRaises(ConnectionRefusedError):
+            phone["request"]("GET", "/session", token=token)
+        self.assertEqual(phone_status()["state"], "off")
+        self.assertFalse(phone_dir.exists())
+
+        # Second short part: pair again, stop the host, revoke while stopped, start -> off.
+        status, pairing2 = self.host_request(socket_path, "POST", "/v1/phone/pair", {"listen": "127.0.0.1:0"})
+        self.assertEqual(status, 200, pairing2)
+        phone2 = make_phone(pairing2["qr"])
+        status, answer = phone2["request"]("POST", "/pair", {"invite": phone2["invite"], "key": phone2["public_b64"]})
+        self.assertEqual((status, answer), (200, {"status": "pending"}))
+        status, approved = self.host_request(socket_path, "POST", "/v1/phone/approve", {"pairing": pairing2["pairing"], "code": phone2["code"]})
+        self.assertEqual((status, approved["state"]), (200, "paired"))
+        self.assertTrue((phone_dir / "trust.json").exists())
+
+        stop_host(process)
+        revoked2 = phone_cmd("revoke")
+        self.assertEqual(revoked2.returncode, 0, revoked2.stderr)
+        process, socket_path = self.launch_host(root, 2)
+        self.assertEqual(phone_status()["state"], "off")
+        self.assertFalse(phone_dir.exists())
+        with self.assertRaises(ConnectionRefusedError):
+            phone2["request"]("GET", "/session")
+        stop_host(process)
 
 
 def main():

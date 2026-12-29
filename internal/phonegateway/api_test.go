@@ -109,7 +109,12 @@ func TestEverySessionEndCutsOpenRequests(t *testing.T) {
 						answers <- -1
 						return
 					}
-					response.Body.Close()
+					defer response.Body.Close()
+					var refused localapi.Error
+					if err := json.NewDecoder(response.Body).Decode(&refused); err != nil || refused.Code != "unauthorized" || response.Header.Get("Content-Range") != "" {
+						answers <- -2 // the refusal is mixed with the late answer
+						return
+					}
 					answers <- response.StatusCode
 				}()
 			}

@@ -12,8 +12,8 @@ import (
 type Phones interface {
 	Status() localapi.Phone
 	Pair(listen string) (localapi.PhonePairing, error)
-	Approve(code string) (localapi.Phone, error)
-	Cancel() localapi.Phone
+	Approve(pairing, code string) (localapi.Phone, error)
+	Cancel(pairing string) localapi.Phone
 	Revoke() (localapi.Phone, error)
 }
 
@@ -47,11 +47,15 @@ func phoneRoutes(phones Phones) map[string]handler {
 			if err := decodeStrict(r.Body, &request); err != nil {
 				return err
 			}
-			phone, err := phones.Approve(request.Code)
+			phone, err := phones.Approve(request.Pairing, request.Code)
 			return answer(w, phone, err)
 		},
 		"POST /v1/phone/cancel": func(w http.ResponseWriter, r *http.Request) error {
-			return writeJSON(w, http.StatusOK, phones.Cancel())
+			var request localapi.PhoneCancelRequest
+			if err := decodeStrict(r.Body, &request); err != nil {
+				return err
+			}
+			return writeJSON(w, http.StatusOK, phones.Cancel(request.Pairing))
 		},
 		"POST /v1/phone/revoke": func(w http.ResponseWriter, r *http.Request) error {
 			phone, err := phones.Revoke()

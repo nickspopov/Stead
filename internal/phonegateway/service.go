@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -70,6 +69,7 @@ type Service struct {
 // pairing is an invitation on the owner's screen; it is never stored.
 type pairing struct {
 	identity
+	id      string // for the owner's commands: one must not act on the invitation of another
 	invite  []byte
 	expires time.Time
 	phone   *device // the first phone that scanned it
@@ -108,8 +108,15 @@ func (s *Service) Close() {
 	defer s.mu.Unlock()
 	s.end()
 	s.endSession()
+	s.pairing = nil
 	s.closeLine()
 }
+
+// closed reports that the host stops. The record then belongs to the next
+// owner of the root, so a request that arrives late must not write it.
+func (s *Service) closed() bool { return s.ctx.Err() != nil }
+
+const errClosed = Refusal("the host is stopping; nothing was changed")
 
 func (s *Service) closeLine() {
 	if s.line != nil {
@@ -137,11 +144,11 @@ func (s *Service) status() localapi.Phone {
 	case s.pairing == nil:
 		view = localapi.Phone{State: localapi.PhoneOff}
 	case s.pairing.phone == nil:
-		view = localapi.Phone{State: localapi.PhoneWaiting, Listen: s.pairing.addr.String()}
+		view = localapi.Phone{State: localapi.PhoneWaiting, Pairing: s.pairing.id, Listen: s.pairing.addr.String()}
 	default:
-		view = localapi.Phone{State: localapi.PhonePending, Listen: s.pairing.addr.String(), Code: s.pairing.phone.code()}
+		view = localapi.Phone{State: localapi.PhonePending, Pairing: s.pairing.id, Listen: s.pairing.addr.String(), Code: s.pairing.phone.code()}
 	}
-	if s.line != nil {
+	if view.Listen != "" {
 		view.Error = s.line.problem()
 	}
 	return view
@@ -173,7 +180,10 @@ func Forget(root string) error {
 	if err != nil {
 		return err
 	}
-	return remove(dir)
+	if err = remove(dir); err != nil {
+		return Refusal(unremoved(dir, err))
+	}
+	return nil
 }
 
 // Pair opens the port and returns the text of the QR code. A new invitation replaces an open one.
@@ -183,8 +193,8 @@ func (s *Service) Pair(address string) (localapi.PhonePairing, error) {
 	s.expire()
 	var none localapi.PhonePairing
 	switch {
-	case s.ctx == nil || s.ctx.Err() != nil:
-		return none, Refusal("the host is starting or stopping; try again")
+	case s.closed():
+		return none, errClosed
 	case s.problem != "":
 		return none, Refusal("the stored pairing is not usable; run stead phone revoke first: " + s.problem)
 	case s.trust != nil:
@@ -206,7 +216,7 @@ func (s *Service) Pair(address string) (localapi.PhonePairing, error) {
 		listener.Close()
 		return none, err
 	}
-	p := &pairing{identity: id, invite: random32(), expires: s.now().Add(scanLife)}
+	p := &pairing{identity: id, id: rand.Text(), invite: random32(), expires: s.now().Add(scanLife)}
 	qr, err := json.Marshal(struct {
 		V      int    `json:"v"`
 		Host   string `json:"host"`
@@ -221,36 +231,55 @@ func (s *Service) Pair(address string) (localapi.PhonePairing, error) {
 	s.pairing = p
 	s.line = openLine(s.ctx, id, listener, s, s.retry)
 	go s.expireDuring(s.line.done)
-	return localapi.PhonePairing{QR: string(qr), ExpiresAt: p.expires}, nil
+	return localapi.PhonePairing{Pairing: p.id, QR: string(qr), ExpiresAt: p.expires}, nil
 }
 
-// Approve trusts the phone that shows code. Only then something is stored.
-func (s *Service) Approve(code string) (localapi.Phone, error) {
+// Approve trusts the phone that shows code on the invitation id. Only then something is stored.
+func (s *Service) Approve(id, code string) (localapi.Phone, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expire()
 	p := s.pairing
-	if p == nil || p.phone == nil {
-		return localapi.Phone{}, Refusal("no iPhone waits for approval")
+	if s.closed() {
+		return localapi.Phone{}, errClosed
+	}
+	if p == nil || p.id != id || p.phone == nil {
+		return localapi.Phone{}, Refusal("no iPhone waits for this approval any more")
 	}
 	if code != p.phone.code() {
 		return localapi.Phone{}, Refusal("the code is not the one of the waiting iPhone")
 	}
 	t := &trust{p.identity, *p.phone, s.now().UTC().Truncate(time.Second)}
 	if err := save(s.dir, t); err != nil {
-		// Without this a record that did reach the disk would count after a restart.
-		return localapi.Phone{}, Refusal(fmt.Sprintf("the pairing could not be stored: %v", errors.Join(err, remove(s.dir))))
+		// A record that did reach the disk would count after a restart.
+		if left := remove(s.dir); left != nil {
+			s.stopPairing()
+			return localapi.Phone{}, s.unremoved(left)
+		}
+		return localapi.Phone{}, Refusal(fmt.Sprintf("the pairing could not be stored: %v", err))
 	}
 	s.trust, s.pairing = t, nil
 	return s.status(), nil
 }
 
-// Cancel withdraws an open invitation and leaves a paired phone alone.
-func (s *Service) Cancel() localapi.Phone {
+// Cancel withdraws the invitation id. It leaves a paired phone and any other invitation alone.
+func (s *Service) Cancel(id string) localapi.Phone {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stopPairing()
+	if s.pairing != nil && s.pairing.id == id {
+		s.stopPairing()
+	}
 	return s.status()
+}
+
+// unremoved keeps everybody out until the owner has removed the record.
+func (s *Service) unremoved(err error) Refusal {
+	s.problem = unremoved(s.dir, err)
+	return Refusal(s.problem)
+}
+
+func unremoved(dir string, err error) string {
+	return fmt.Sprintf("the stored pairing could not be removed. Delete %s yourself, or the iPhone may have access after the next start of the host: %v", dir, err)
 }
 
 func (s *Service) stopPairing() {
@@ -265,28 +294,29 @@ func (s *Service) stopPairing() {
 func (s *Service) Revoke() (localapi.Phone, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed() {
+		return localapi.Phone{}, errClosed
+	}
 	connected := s.session != nil
 	s.endSession()
 	s.trust, s.pairing, s.nonce = nil, nil, nil
 	if connected {
-		time.AfterFunc(s.leave, s.closeUnused)
+		last := s.line
+		time.AfterFunc(s.leave, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.line == last {
+				s.closeLine()
+			}
+		})
 	} else {
 		s.closeLine()
 	}
 	if err := remove(s.dir); err != nil {
-		s.problem = fmt.Sprintf("the pairing is off but its record could not be removed, so it would return after a restart: %v", err)
-		return localapi.Phone{}, Refusal(s.problem)
+		return localapi.Phone{}, s.unremoved(err)
 	}
 	s.problem = ""
 	return s.status(), nil
-}
-
-func (s *Service) closeUnused() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.trust == nil && s.pairing == nil {
-		s.closeLine()
-	}
 }
 
 // expire ends what is over. mu must be held.

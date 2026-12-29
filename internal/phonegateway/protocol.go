@@ -120,6 +120,10 @@ func (s *Service) acceptScan(body []byte) (reply, error) {
 	s.expire()
 	p := s.pairing
 	switch {
+	case s.closed():
+		return reply{}, errUnavailable
+	case p == nil && s.trust != nil && s.trust.id == phone.id:
+		return reply{Status: "pending"}, nil // approved before it heard the answer; it checks next
 	case p == nil && s.trust != nil:
 		return reply{}, errExpired
 	case p == nil || !equal(invite, p.invite) || p.phone != nil && p.phone.id != phone.id:
@@ -134,6 +138,9 @@ func (s *Service) acceptScan(body []byte) (reply, error) {
 // admit checks that id is the approved phone. mu must be held.
 func (s *Service) admit(id []byte) error {
 	s.expire()
+	if s.closed() {
+		return errUnavailable
+	}
 	if s.trust != nil && equal(id, s.trust.id[:]) {
 		return nil
 	}

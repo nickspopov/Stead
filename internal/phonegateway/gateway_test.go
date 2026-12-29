@@ -17,9 +17,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,6 +54,7 @@ type rig struct {
 	api     *fakeAPI
 	url     string
 	pin     []byte
+	pairing string
 	invite  string
 	client  *http.Client
 }
@@ -115,7 +118,7 @@ func (r *rig) scan() {
 	if r.pin, err = decode(qr.Pin, 32); err != nil {
 		r.t.Fatal(err)
 	}
-	r.invite, r.url = qr.Invite, fmt.Sprintf("https://%s:%d", qr.Host, qr.Port)
+	r.pairing, r.invite, r.url = pairing.Pairing, qr.Invite, fmt.Sprintf("https://%s:%d", qr.Host, qr.Port)
 }
 
 func (r *rig) wantState(state string) localapi.Phone {
@@ -188,7 +191,7 @@ func (r *rig) pair(p testPhone, code int, status string) {
 
 func (r *rig) approve(p testPhone) {
 	r.t.Helper()
-	if got, err := r.service.Approve(p.code); err != nil || got.State != localapi.PhonePaired || got.Code != p.code {
+	if got, err := r.service.Approve(r.pairing, p.code); err != nil || got.State != localapi.PhonePaired || got.Code != p.code {
 		r.t.Fatalf("approve = %+v, %v", got, err)
 	}
 }
@@ -254,7 +257,7 @@ func TestOffByDefault(t *testing.T) {
 	if _, err := os.Stat(r.service.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an invitation was stored: %v", err)
 	}
-	if got := r.service.Cancel(); got.State != localapi.PhoneOff {
+	if got := r.service.Cancel(r.pairing); got.State != localapi.PhoneOff {
 		t.Fatalf("after cancel: %+v", got)
 	}
 	r.wantClosed()
@@ -270,7 +273,7 @@ func TestPairApproveRestartRevoke(t *testing.T) {
 	}
 	r.post("/challenge", map[string]string{"id": p.id}, 409, pendingBody)
 	for _, wrong := range []string{"", "00000000", strings.ToLower(p.code) + " ", p.code[:7]} {
-		if _, err := r.service.Approve(wrong); err == nil {
+		if _, err := r.service.Approve(r.pairing, wrong); err == nil {
 			t.Fatalf("approved with %q", wrong)
 		}
 	}
@@ -342,11 +345,12 @@ func TestOnePhoneAtATime(t *testing.T) {
 	r.pair(p, 200, "pending")
 	r.pair(newPhone(t), 403, "denied")
 	r.approve(p)
-	r.pair(p, 410, "expired")
+	r.pair(p, 200, "pending") // its first answer was lost
+	r.pair(newPhone(t), 410, "expired")
 	if _, err := r.service.Pair("127.0.0.1:0"); err == nil || !strings.Contains(err.Error(), "already paired") {
 		t.Fatalf("second pairing: %v", err)
 	}
-	r.service.Cancel() // ends invitations only
+	r.service.Cancel(r.pairing) // ends invitations only
 	r.unlock(p)
 }
 
@@ -360,7 +364,7 @@ func TestInvitationExpires(t *testing.T) {
 	r.clock.advance(time.Second)
 	r.wantClosed() // without any request
 	r.wantState(localapi.PhoneOff)
-	if _, err := r.service.Approve(p.code); err == nil {
+	if _, err := r.service.Approve(r.pairing, p.code); err == nil {
 		t.Fatal("approved after the end")
 	}
 
@@ -368,6 +372,24 @@ func TestInvitationExpires(t *testing.T) {
 	old := r.invite
 	r.scan()
 	r.post("/pair", map[string]string{"invite": old, "key": p.pub}, 403, deniedBody)
+}
+
+// Two terminals: what the owner answers in one never concerns the invitation of the other.
+func TestCommandsNameTheirInvitation(t *testing.T) {
+	r, p := newRig(t), newPhone(t)
+	r.scan()
+	first := r.pairing
+	r.scan()
+	r.pair(p, 200, "pending")
+	if got := r.service.Cancel(first); got.State != localapi.PhonePending || got.Pairing != r.pairing {
+		t.Fatalf("after the old cancel: %+v", got)
+	}
+	for _, id := range []string{first, ""} {
+		if _, err := r.service.Approve(id, p.code); err == nil {
+			t.Fatalf("approved for %q", id)
+		}
+	}
+	r.approve(p)
 }
 
 func TestChallengeIsForOneUse(t *testing.T) {
@@ -465,6 +487,10 @@ func TestUnusableRecordGivesNoAccess(t *testing.T) {
 		},
 		"public IP": func() { os.WriteFile(path, bytes.Replace(good, []byte("127.0.0.1"), []byte("8.8.8.8"), 1), 0600) },
 		"readable":  func() { os.WriteFile(path, good, 0600); os.Chmod(path, 0644) },
+		"port": func() {
+			os.WriteFile(path, regexp.MustCompile(`127\.0\.0\.1:\d+`).ReplaceAll(good, []byte("127.0.0.1:0")), 0600)
+		},
+		"pipe": func() { syscall.Mkfifo(path, 0600) },
 		"symlink": func() {
 			os.Rename(path, path+".real")
 			os.Symlink(path+".real", path)
@@ -501,26 +527,107 @@ func TestFailedWritesGiveNoAccess(t *testing.T) {
 	if err := os.WriteFile(r.service.dir, nil, 0600); err != nil { // no directory can be made here
 		t.Fatal(err)
 	}
-	if _, err := r.service.Approve(p.code); err == nil {
+	if _, err := r.service.Approve(r.pairing, p.code); err == nil {
 		t.Fatal("approved without a record")
 	}
-	r.post("/challenge", map[string]string{"id": p.id}, 409, pendingBody)
+	r.wantState(localapi.PhoneUnknown)
+	r.wantClosed()
 	os.Remove(r.service.dir)
+	if _, err := r.service.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	r.scan()
+	r.pair(p, 200, "pending")
 	r.approve(p)
 	token := r.unlock(p)
 
-	// The record cannot be removed: the phone is off all the same, and the owner hears it.
-	os.Remove(recordPath(r.service.dir))
-	os.MkdirAll(filepath.Join(recordPath(r.service.dir), "in the way"), 0700)
+	// The directory does not let the record go: the phone is out all the same,
+	// also after a restart, and the owner hears what to do.
+	os.Chmod(r.service.dir, 0500)
+	t.Cleanup(func() { os.Chmod(r.service.dir, 0700) })
 	if _, err := r.service.Revoke(); err == nil || !strings.Contains(err.Error(), "could not be removed") {
 		t.Fatalf("revoke = %v", err)
 	}
 	r.wantSession(token, 401)
+	if got := r.wantState(localapi.PhoneUnknown); !strings.Contains(got.Error, r.service.dir) {
+		t.Fatalf("status = %+v", got)
+	}
+	r.restart()
 	r.wantState(localapi.PhoneUnknown)
-	os.RemoveAll(recordPath(r.service.dir))
+	r.wantClosed()
+	if err := Forget(r.root); err == nil || !strings.Contains(err.Error(), r.service.dir) {
+		t.Fatalf("offline revoke = %v", err)
+	}
+	os.Chmod(r.service.dir, 0700)
 	if got, err := r.service.Revoke(); err != nil || got.State != localapi.PhoneOff {
 		t.Fatalf("second revoke = %+v, %v", got, err)
 	}
+}
+
+// A request that was on its way when the host stopped must not write the
+// record: by then an offline revoke may have removed it.
+func TestNothingIsStoredAfterClose(t *testing.T) {
+	r, p := newRig(t), newPhone(t)
+	r.scan()
+	r.pair(p, 200, "pending")
+	r.service.Close()
+	if err := Forget(r.root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.service.Approve(r.pairing, p.code); err == nil {
+		t.Fatal("approved after the end")
+	}
+	if got, err := ReadStatus(r.root); err != nil || got.State != localapi.PhoneOff {
+		t.Fatalf("status = %+v, %v", got, err)
+	}
+
+	r.start(r.root)
+	r.scan()
+	r.pair(p, 200, "pending")
+	r.approve(p)
+	r.service.Close()
+	if _, err := r.service.Revoke(); err == nil {
+		t.Fatal("a stopped host removed the record of the next one")
+	}
+	if got, _ := ReadStatus(r.root); got.State != localapi.PhonePaired {
+		t.Fatalf("status = %+v", got)
+	}
+}
+
+func TestEveryNameOfARootMeansOneRecord(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	os.MkdirAll(filepath.Join(dir, "x", "y"), 0700)
+	os.Mkdir(filepath.Join(dir, "x", "root"), 0700)
+	os.Mkdir(filepath.Join(dir, "root"), 0700)
+	os.Symlink(filepath.Join(dir, "x", "y"), filepath.Join(dir, "link"))
+	os.Symlink(filepath.Join(dir, "root"), filepath.Join(dir, "alias"))
+	for _, name := range []string{"/root", "/link/../root", "/alias"} {
+		if got, err := Dir(dir + name); err != nil || got != filepath.Join(dir, "root.phone") {
+			t.Errorf("%s = %s, %v", name, got, err)
+		}
+	}
+}
+
+// The farewell of one phone must not end that of the next.
+func TestFarewellClosesItsOwnPort(t *testing.T) {
+	r, p := pairedRig(t)
+	r.unlock(p)
+	r.service.leave = 50 * time.Millisecond
+	if _, err := r.service.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	r.service.mu.Lock()
+	r.service.leave = time.Hour
+	r.service.mu.Unlock()
+	r.scan()
+	r.pair(p, 200, "pending")
+	r.approve(p)
+	token := r.unlock(p)
+	if _, err := r.service.Revoke(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	r.wantSession(token, 401)
 }
 
 func TestPortTakenAtStartIsRetried(t *testing.T) {
@@ -632,7 +739,9 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/chat"): // no answer, as the local API after a cancelled request
 		<-r.Context().Done()
 	case strings.HasSuffix(r.URL.Path, "/history"): // an answer that comes too late
+		w.Header().Set("Content-Length", "34567")
 		<-r.Context().Done()
+		w.Header().Set("Content-Range", "bytes 0-1/2")
 		io.WriteString(w, `{"late":true}`)
 	default:
 		w.Header().Set("Content-Type", "application/json")

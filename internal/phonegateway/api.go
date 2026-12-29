@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -75,11 +76,18 @@ func (s *Service) serveAPI(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadDeadline(time.Now().Add(bodyReadTimeout))
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	defer context.AfterFunc(active.ctx, func() {
+	cut := make(chan struct{})
+	stop := context.AfterFunc(active.ctx, func() {
+		defer close(cut)
 		cancel()
 		conn.SetReadDeadline(time.Now())
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second)) // room for a 401
-	})()
+	})
+	defer func() {
+		if !stop() {
+			<-cut // conn must not be used after this request
+		}
+	}()
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, matched.limit))
 	if err == nil {
@@ -112,7 +120,7 @@ func (s *Service) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	forwarded.Body, forwarded.ContentLength, forwarded.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
-	answer := &sessionWriter{ResponseWriter: w, session: active}
+	answer := &sessionWriter{ResponseWriter: w, session: active, header: http.Header{}}
 	s.API.ServeHTTP(answer, forwarded)
 	if active.ctx.Err() == nil {
 		return
@@ -129,14 +137,18 @@ func (s *Service) serveAPI(w http.ResponseWriter, r *http.Request) {
 type sessionWriter struct {
 	http.ResponseWriter
 	session *session
+	header  http.Header // apart from the real one until the answer starts, so that a 401 has its own
 	started bool
 }
+
+func (w *sessionWriter) Header() http.Header { return w.header }
 
 func (w *sessionWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *sessionWriter) WriteHeader(status int) {
 	if !w.started && w.session.ctx.Err() == nil {
 		w.started = true
+		maps.Copy(w.ResponseWriter.Header(), w.header)
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
