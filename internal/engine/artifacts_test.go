@@ -39,7 +39,7 @@ b = stead.call("artifacts.publish", path=` + strconvQuote(mp4) + `, caption="dem
 print(a["mime"], b["mime"], b["caption"])`
 	reject := `import stead
 errors = []
-for p in [` + strconvQuote("screen.mp4") + `, ` + strconvQuote(link) + `, ` + strconvQuote(dir) + `, ` + strconvQuote(text) + `, ` + strconvQuote(filepath.Join(dir, "missing.mp4")) + `]:
+for p in [` + strconvQuote(link) + `, ` + strconvQuote(dir) + `, ` + strconvQuote(text) + `, ` + strconvQuote(filepath.Join(dir, "missing.mp4")) + `]:
     try:
         stead.artifacts.publish(path=p)
     except Exception as exc:
@@ -75,7 +75,7 @@ print(len(errors))`
 	if got := results["pub"]; got.Error != "" || strings.TrimSpace(got.Stdout) != "image/png video/mp4 demo" {
 		t.Fatalf("publish cell = %+v", got)
 	}
-	if got := results["bad"]; got.Error != "" || strings.TrimSpace(got.Stdout) != "5" {
+	if got := results["bad"]; got.Error != "" || strings.TrimSpace(got.Stdout) != "4" {
 		t.Fatalf("reject cell = %+v", got)
 	}
 	found, err := e.Store.ArtifactsForCalls(ctx, id, []string{"pub", "bad"})
@@ -190,7 +190,6 @@ print(a["name"], b["name"], c["caption"], d["caption"], len(errs), "must be abso
 	if len(found["rel"]) != 4 {
 		t.Fatalf("artifacts = %+v", found["rel"])
 	}
-	// Go host bridge itself still strictly rejects relative paths.
 	cellCtx := context.WithValue(ctx, artifactCellKey{}, artifactCell{toolCallID: "direct", runID: "run"})
 	if _, err := e.publishArtifact(cellCtx, id, json.RawMessage(`{"path":"screen.mp4"}`)); err == nil || !strings.Contains(err.Error(), "must be absolute") {
 		t.Fatalf("direct relative publish err = %v, want absolute error", err)

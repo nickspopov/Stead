@@ -244,7 +244,17 @@ def only_stdlib_imports():
         sys.path[:], sys.meta_path[:] = path, finders
 
 
-def _media_path(path):
+_LOCAL_PATH_METHODS = frozenset((
+    "artifacts.publish",
+    "files.edit",
+    "files.read",
+    "files.write",
+    "files.list",
+    "files.search",
+))
+
+
+def _local_path(path):
     # The host runs in a different directory. Preserve symlink/.. traversal exactly.
     if isinstance(path, str) and path and not os.path.isabs(path):
         return os.path.join(os.getcwd(), path)
@@ -304,10 +314,10 @@ class HostBridge:
             raise RuntimeError("host protocol failed") from self.failure
         if type(method) is not str or not method or len(method.encode()) > 128:
             raise ValueError("host method must be a nonempty string of at most 128 bytes")
-        if method == "artifacts.publish" and "path" in arguments:
-            arguments["path"] = _media_path(arguments["path"])
+        if method in _LOCAL_PATH_METHODS and "path" in arguments:
+            arguments["path"] = _local_path(arguments["path"])
         elif method == "images.attach" and isinstance(arguments.get("paths"), (list, tuple)):
-            arguments["paths"] = [_media_path(path) for path in arguments["paths"]]
+            arguments["paths"] = [_local_path(path) for path in arguments["paths"]]
         bound = 3072 * 1024 if method.startswith("board.") else 256 * 1024
         if len(json_bytes(arguments)) > bound:
             raise ValueError("host arguments exceed size bound")

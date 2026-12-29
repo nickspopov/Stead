@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -194,6 +195,12 @@ func (e *Engine) fileCapability(ctx context.Context, method string, raw json.Raw
 	var value any
 	var err error
 	switch method {
+	case "files.edit", "files.read", "files.write", "files.list", "files.search":
+		if !filepath.IsAbs(a.Path) {
+			return nil, fmt.Errorf("%s path must be absolute", method)
+		}
+	}
+	switch method {
 	case "files.edit":
 		value, err = hostfiles.Edit(a.Path, a.Old, a.New)
 	case "files.read":
@@ -214,6 +221,11 @@ func (e *Engine) fileCapability(ctx context.Context, method string, raw json.Raw
 		}
 		if len(a.Paths) > maxCellImages {
 			return nil, errors.New("at most 2 images may be attached per Python cell")
+		}
+		for _, p := range a.Paths {
+			if !filepath.IsAbs(p) {
+				return nil, errors.New("images.attach path must be absolute")
+			}
 		}
 		images, loadErr := hostfiles.AttachImages(a.Paths...)
 		if loadErr != nil {
@@ -286,11 +298,11 @@ func fitReadPage(page hostfiles.ReadResult) (json.RawMessage, error) {
 }
 func init() {
 	registerCapabilities(
-		Capability{"files.edit", "Replace exactly one matching old string in a local UTF-8 file, preserving mode.", map[string]string{"path": "string required", "old_str": "string required exact unique match", "new_str": "string required"}},
-		Capability{"files.read", "Read bounded UTF-8 file lines with explicit truncation.", map[string]string{"path": "string required", "offset": "line offset", "limit": "line count"}},
-		Capability{"files.write", "Write new UTF-8 file; replacing requires overwrite=true.", map[string]string{"path": "string required", "content": "string", "overwrite": "bool"}},
+		Capability{"files.edit", "Replace exactly one matching old string in a local UTF-8 file, preserving mode.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "old_str": "string required exact unique match", "new_str": "string required"}},
+		Capability{"files.read", "Read bounded UTF-8 file lines with explicit truncation.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "offset": "line offset", "limit": "line count"}},
+		Capability{"files.write", "Write new UTF-8 file; replacing requires overwrite=true.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "content": "string", "overwrite": "bool"}},
 		Capability{"files.list", "List local directory with bounded entries.", map[string]string{"path": "string", "offset": "integer", "limit": "integer", "recursive": "bool"}},
-		Capability{"files.search", "Search UTF-8 local files; skipped files and truncation are reported.", map[string]string{"path": "string", "query": "string", "regex": "bool", "recursive": "bool", "ignore_case": "bool", "offset": "integer", "limit": "integer"}},
-		Capability{"images.attach", "Attach local PNG/JPEG/GIF/WebP images for model vision, not base64 text.", map[string]string{"paths": "image paths, absolute or relative to the Python working directory"}},
+		Capability{"files.search", "Search UTF-8 local files; skipped files and truncation are reported.", map[string]string{"path": "string required, absolute or relative to the Python working directory", "query": "string", "regex": "bool", "recursive": "bool", "ignore_case": "bool", "offset": "integer", "limit": "integer"}},
+		Capability{"images.attach", "Attach local PNG/JPEG/GIF/WebP images for model vision, not base64 text.", map[string]string{"paths": "array of image path strings, absolute or relative to the Python working directory"}},
 	)
 }

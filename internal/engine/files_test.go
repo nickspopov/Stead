@@ -375,3 +375,138 @@ func TestSingleLineTooLargeReturnsActionableRPCError(t *testing.T) {
 		t.Fatalf("unreadable line error not actionable: %v", err)
 	}
 }
+
+func TestLocalFileCapabilitiesFollowPythonCWDAndStrictHost(t *testing.T) {
+	ctx := context.Background()
+	hostDir := t.TempDir()
+	workDir := t.TempDir()
+	hostNote := filepath.Join(hostDir, "note.txt")
+	workNote := filepath.Join(workDir, "note.txt")
+	if err := os.WriteFile(hostNote, []byte("host-side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workNote, []byte("work-side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(workDir, "sub", "deep")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "sub", "nested.txt"), []byte("nested-target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "nested.txt"), []byte("wrong-lexical\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deep, filepath.Join(workDir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	code := `import os, stead
+before = stead.files.read("note.txt")["content"].strip()
+os.chdir(` + strconvQuote(workDir) + `)
+edit("note.txt", "work-side", "edited-helper")
+after = (await stead.a.files.read(path="note.txt"))["content"].strip()
+stead.files.write(path="created.txt", content="hello\n")
+listed = sorted(e["name"] for e in stead.call("files.list", path=".")["entries"])
+found = await stead.acall("files.search", path=".", query="edited-helper")
+abs_host = stead.files.read(` + strconvQuote(hostNote) + `)["content"].strip()
+sym_parent = stead.files.read("link/../nested.txt")["content"].strip()
+assert len(stead.files.search(path="link/..", query="nested-target")["matches"]) == 1
+errs = []
+for fn in [
+    lambda: stead.files.read(""),
+    lambda: stead.files.read("~/note.txt"),
+    lambda: stead.call("files.read", Path="note.txt"),
+    lambda: stead.call("images.attach", Paths=["shot.png"]),
+]:
+    try:
+        fn()
+    except Exception as exc:
+        errs.append(str(exc))
+print(before, after, "created.txt" in listed, len(found["matches"]), abs_host, sym_parent, len(errs), "must be absolute" in errs[0], "must be absolute" in errs[2], "must be absolute" in errs[3])`
+
+	calls := 0
+	p := reviewProvider(func(_ context.Context, _ provider.Request) (provider.Result, error) {
+		calls++
+		if calls == 1 {
+			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("files-cwd", code)}}, nil
+		}
+		return provider.Result{Text: "done"}, nil
+	})
+	e, id := reviewEngine(t, p)
+	e.Config.WorkingDirectory = hostDir
+	e.Models = toolImageCatalog()
+	if _, err := e.Respond(ctx, id, "relative files"); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := e.Store.Messages(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cell kernel.Result
+	for _, m := range messages {
+		if m.Role == "tool" && m.ToolCallID == "files-cwd" {
+			if err := json.Unmarshal([]byte(m.Text), &cell); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wantOut := "host-side edited-helper True 1 host-side nested-target 4 True True True"
+	if cell.Error != "" || strings.TrimSpace(cell.Stdout) != wantOut {
+		t.Fatalf("cell = %+v, want stdout %q", cell, wantOut)
+	}
+	gotHost, err := os.ReadFile(hostNote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotHost) != "host-side\n" {
+		t.Fatalf("host dir file changed: %q", gotHost)
+	}
+	gotWork, err := os.ReadFile(workNote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotWork) != "edited-helper\n" {
+		t.Fatalf("work dir file = %q", gotWork)
+	}
+	gotCreated, err := os.ReadFile(filepath.Join(workDir, "created.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCreated) != "hello\n" {
+		t.Fatalf("created file = %q", gotCreated)
+	}
+
+	// Go boundary rejects unresolved relative, empty, missing and wrong-case paths,
+	// including when a namesake exists in the Go process cwd ("files.go").
+	for _, tc := range []struct {
+		method string
+		args   string
+	}{
+		{"files.read", `{"path":"files.go"}`},
+		{"files.read", `{"Path":"files.go"}`},
+		{"files.read", `{"path":""}`},
+		{"files.read", `{}`},
+		{"files.edit", `{"path":"files.go","old_str":"a","new_str":"b"}`},
+		{"files.write", `{"path":"rel.txt","content":"x"}`},
+		{"files.list", `{"path":"."}`},
+		{"files.search", `{"path":".","query":"fileCapability"}`},
+	} {
+		if _, err := e.fileCapability(ctx, tc.method, json.RawMessage(tc.args)); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+			t.Fatalf("%s(%s) err = %v, want absolute error", tc.method, tc.args, err)
+		}
+	}
+	imgPath, _ := toolImageFixture(t, 0)
+	imgCtx := toolImageContext(&cellImages{vision: true})
+	for _, raw := range []string{
+		`{"paths":["shot.png"]}`,
+		`{"Paths":["shot.png"]}`,
+		`{"paths":[""]}`,
+		`{"paths":[` + strconvQuote(imgPath) + `,"shot.png"]}`,
+	} {
+		if _, err := e.fileCapability(imgCtx, "images.attach", json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+			t.Fatalf("images.attach(%s) err = %v, want absolute error", raw, err)
+		}
+	}
+}

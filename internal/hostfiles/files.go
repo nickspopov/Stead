@@ -201,7 +201,11 @@ func Read(path string, opts ReadOptions) (ReadResult, error) {
 // replace stages bytes in the target directory, then commits in one filesystem
 // operation. For new files, link is an atomic create-if-absent, never an overwrite.
 func replace(path string, data []byte, mode os.FileMode, existing os.FileInfo) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".stead-file-*")
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := os.CreateTemp(dir, ".stead-file-*")
 	if err != nil {
 		return err
 	}
@@ -324,7 +328,8 @@ func scan(path string, recursive bool) ([]Entry, bool, error) {
 				truncated = true
 				return nil
 			}
-			p := filepath.Join(dir, entry.Name())
+			// Join cleans link/.. lexically, which may name a different directory.
+			p := strings.TrimSuffix(dir, string(os.PathSeparator)) + string(os.PathSeparator) + entry.Name()
 			inf, err := entry.Info()
 			if err != nil {
 				return err
