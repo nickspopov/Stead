@@ -412,6 +412,54 @@ func TestResidentOverflowFoldsAfterDroppingImagesFailed(t *testing.T) {
 	}
 }
 
+// The retry leaves out every optional image, so its text is chosen with their
+// labels: a thumbnail cheaper than its label must not make a retry look smaller
+// than it is and end every run without a fold.
+func TestResidentOverflowFoldsDespiteThumbnails(t *testing.T) {
+	ctx := context.Background()
+	folds, calls := 0, 0
+	summarize := func(context.Context, string) (string, error) { folds++; return "saved", nil }
+	mem := &stepMemory{revision: "rev-1"}
+	e := residentStepEngine(t, filepath.Join(t.TempDir(), "state.sqlite"), mem, reviewProvider(func(_ context.Context, r provider.Request) (provider.Result, error) {
+		calls++
+		size := 0
+		for _, m := range r.Messages {
+			size += len(m.Text)
+		}
+		if size > 20000 {
+			return provider.Result{}, errOverflow
+		}
+		return provider.Result{Text: "fine"}, nil
+	}), summarize)
+	var err error
+	if e.Context, err = contextmanager.New(mem, e.Store, summarize, contextmanager.Config{ContextTokens: 40000, Model: "openai-codex/gpt-6.3-astra"}); err != nil {
+		t.Fatal(err)
+	}
+	const id = "resident-1"
+	settings := store.ResidentSettings{BudgetTokens: 20000, TailTokens: 1800, SegmentTokens: 3000, FoldTokens: 500}
+	if err = e.Store.CreateResidentWithState(ctx, id, "test/resident", json.RawMessage(`{}`), settings); err != nil {
+		t.Fatal(err)
+	}
+	seedExchanges(t, e, id, 10, 2400)
+	rows := []store.Message{{Role: "user", Text: "look", Source: store.Source{Kind: "owner"}}}
+	for _, side := range []int{64, 190, 640} {
+		var png bytes.Buffer
+		if err = imagepng.Encode(&png, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
+			t.Fatal(err)
+		}
+		call := fmt.Sprint("view-", side)
+		rows = append(rows, store.Message{Role: "assistant", Text: "checking"},
+			store.Message{Role: "assistant", ToolName: "python_repl", ToolCallID: call, Arguments: `{"code":"view()"}`},
+			store.Message{Role: "tool", ToolName: "python_repl", ToolCallID: call, Text: "image", Images: imageRow(base64.StdEncoding.EncodeToString(png.Bytes()))})
+	}
+	if _, err = e.Store.AppendBatch(ctx, id, rows); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Respond(ctx, id, "continue"); err != nil || calls != 2 || folds == 0 {
+		t.Fatalf("%v after %d requests and %d folds", err, calls, folds)
+	}
+}
+
 // seedExchanges appends n closed owner exchanges "seed-<i> " with a body of
 // size bytes, each answered "noted".
 func seedExchanges(t *testing.T, e *Engine, id string, n, size int) {

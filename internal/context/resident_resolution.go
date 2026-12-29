@@ -498,6 +498,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 	// less than it by the safe price.
 	tight, before := rejected != 0, rejected
 	if tight {
+		c.view.hide(c.view.end(), c.view.optional)
 		rejected -= c.safeMedia(c.view, c.view.required)
 		if !c.selectSafely(min(in.Budget.MaxTokens, rejected-1)) {
 			return Assembly{}, ErrBudget
