@@ -414,8 +414,12 @@ func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := []store.Message{{Role: "user", Text: strings.Repeat("q", 13000), Source: store.Source{Kind: "owner"}}}
-	page := imagesJSON('a', 4<<20)
 	for i := range 3 {
+		size := 4 << 20
+		if i == 0 {
+			size++ // One byte over the shared request budget across three results.
+		}
+		page := imagesJSON('a', size)
 		call := fmt.Sprintf("v%d", i)
 		rows = append(rows, store.Message{Role: "assistant", Text: "Checking."}, store.Message{Role: "assistant", ToolName: "python_repl", ToolCallID: call, Arguments: `{"code":"check()"}`}, store.Message{Role: "tool", ToolCallID: call, Images: page, Text: "Frames."})
 	}
