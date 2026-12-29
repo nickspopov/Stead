@@ -57,9 +57,10 @@ type residentChoice struct {
 	prefix                          string
 	head, tail, request             int
 	view                            *mediaView
-	// limit is the model's input limit less the media that must be sent. sent
-	// is the media of the last request, in tokens, as its report counted them.
-	limit, sent int
+	// limit is the model's input limit less the media that must be sent.
+	limit int
+	// sent are the rows whose media the last accepted request carried.
+	sent map[int]bool
 }
 
 // The recent window counts text only: media have their own window. The head
@@ -403,17 +404,17 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 		// Price the append separately: removing system text must not hide growth.
 		old := last.Budget
 		text := old.ByteInputTokens - old.MediaTokens
-		removed := c.sent
+		retained := 0
 		for _, i := range c.view.live {
-			if rows[i].id <= last.HistoryIDs[len(last.HistoryIDs)-1] {
-				removed -= rows[i].media
+			if c.sent[i] {
+				retained += rows[i].media
 			}
 		}
 		added := size - media - (text - c.priorSystemBytes)
-		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-(old.MediaTokens-removed))
+		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-retained)
 		// Media estimates can exceed what the report charged: credit removed
 		// media only with the part of the report that text does not explain.
-		b.EstimatedInputTokens -= min(removed, max(0, c.prompt-textTokens(text)))
+		b.EstimatedInputTokens -= min(max(0, old.MediaTokens-retained), max(0, c.prompt-textTokens(text)))
 		b.EstimateBasis = "usage"
 	} else if c.prompt > 0 {
 		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens + media

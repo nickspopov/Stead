@@ -73,7 +73,11 @@ func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 		return
 	}
 	old := last.Budget
-	if old.MediaTokens != c.sent {
+	sent := 0
+	for i := range c.sent {
+		sent += c.index.rows[i].media
+	}
+	if old.MediaTokens != sent {
 		return // priced differently, for another model or by another release
 	}
 	c.priorSystemBytes = len(system)

@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -895,5 +896,46 @@ func TestResidentViewReturnsWithAWiderWindow(t *testing.T) {
 	v = x.view(v.state())
 	if v.recent(0); v.over() || !reflect.DeepEqual(v.state().Live, []int64{3}) {
 		t.Fatalf("after the conflict: live %v", v.state().Live)
+	}
+}
+
+// A view that returns is paid for in full even when another image leaves in the
+// same step: the last report covered the one, not the other. Past the model's
+// limit the step then gives way instead of underestimating.
+func TestResidentReturnedViewIsNotCreditedForARemoval(t *testing.T) {
+	for _, window := range []int{40000, 20488} {
+		f := newMediaFixture(t)
+		f.cfg.ContextTokens, f.cfg.SummaryBytes = window, 1000
+		f.settings.BudgetTokens, f.settings.TailTokens = 8000, 400
+		photo := f.owner("look", screens(t, 0, 10000))
+		view := f.add(shot(t, 1, screens(t, 1, 10000, 10000))...)[2]
+		f.add(store.Message{Role: "assistant", Text: "seen"})
+		f.backlog(5000)
+		f.owner("continue", nil)
+		a := f.build()
+		if !reflect.DeepEqual(a.media.Live, []int64{photo}) || len(a.Manifest.Folds) != 0 {
+			t.Fatalf("window %d: first live %v, folds %v", window, a.media.Live, a.Manifest.Folds)
+		}
+		// The report is below the text estimate, so it explains no image.
+		const prompt = 5000
+		f.accept(a, prompt)
+		f.add(store.Message{Role: "assistant", Text: "fine"})
+		f.owner("continue", nil)
+		f.open()
+		f.settings.TailTokens = 7000
+		b := f.build()
+		budget := b.Manifest.Budget
+		// What the report did not cover is added; the photo it did cover is not.
+		added := budget.MediaTokens
+		if slices.Contains(b.media.Live, photo) {
+			added -= a.Manifest.Budget.MediaTokens
+		}
+		if budget.EstimateBasis != "usage" || budget.Level() < prompt+added || budget.Level() > budget.InputLimit {
+			t.Fatalf("window %d: live %v, %+v", window, b.media.Live, budget)
+		}
+		if window == 40000 && !reflect.DeepEqual(b.media.Live, []int64{view}) {
+			t.Fatalf("the case returns no view: live %v", b.media.Live)
+		}
+		t.Logf("window %d: live %v, folds %v, level %d of %d", window, b.media.Live, b.Manifest.Folds, budget.Level(), budget.InputLimit)
 	}
 }

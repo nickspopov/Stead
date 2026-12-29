@@ -49,22 +49,22 @@ func attachmentWindow(limit int) mediaLoad { return mediaLoad{20, 8 << 20, limit
 func (r sourceMetric) hasMedia() bool { return r.decoded > 0 }
 
 // mediaView returns the accepted media choice continued to the end of history,
-// to be completed with recent once the recent window is known, and the media, in
-// tokens, that the last accepted request sent: all of its rows' when a release
+// to be completed with recent once the recent window is known, and the rows
+// whose media the last accepted request sent: all with media when a release
 // without a media window made it.
-func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, last Manifest) (*mediaView, int, error) {
+func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, last Manifest) (*mediaView, map[int]bool, error) {
 	var s mediaState
 	if err := m.get(ctx, mediaKey(id), &s); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	ids := last.HistoryIDs
 	if len(ids) > 0 && s.Through == ids[len(ids)-1] {
 		ids = s.Live
 	}
-	sent := 0
+	sent := map[int]bool{}
 	for _, row := range ids {
-		if i := x.position(row); i < len(x.rows) && x.rows[i].id == row {
-			sent += x.rows[i].media
+		if i := x.position(row); i < len(x.rows) && x.rows[i].id == row && x.rows[i].hasMedia() {
+			sent[i] = true
 		}
 	}
 	return x.view(s), sent, nil
