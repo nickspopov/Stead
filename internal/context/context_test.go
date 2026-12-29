@@ -789,7 +789,7 @@ func imageBudgetFixture(size int) json.RawMessage {
 }
 
 func TestImageAggregateCompactsWholePrefixBelowTokenBudget(t *testing.T) {
-	images := imageBudgetFixture(4 << 20)
+	images := imageBudgetFixture(5 << 20)
 	state := &fakeState{messages: []store.Message{
 		{ID: 1, Role: "user", Text: "old image", Images: images},
 		{ID: 2, Role: "user", Text: "second image", Images: images},
@@ -808,11 +808,11 @@ func TestImageAggregateCompactsWholePrefixBelowTokenBudget(t *testing.T) {
 	}, cfg)
 	ctx := context.Background()
 	before, err := m.Inspect(ctx, "a", "base")
-	if err != nil || before.Current.Budget.ImageBytes != 12<<20 || before.Current.Budget.ImageBytesLimit != 10<<20 || before.Current.Budget.EstimatedInputTokens > before.Current.Budget.InputLimit {
+	if err != nil || before.Current.Budget.ImageBytes != 15<<20 || before.Current.Budget.ImageBytesLimit != 12<<20 || before.Current.Budget.EstimatedInputTokens > before.Current.Budget.InputLimit {
 		t.Fatalf("independent image budget inspection: %#v %v", before, err)
 	}
 	built, err := m.Build(ctx, "a", "base")
-	if err != nil || calls != 1 || built.Manifest.SummaryThrough != 1 || built.Manifest.Budget.ImageBytes != 8<<20 {
+	if err != nil || calls != 1 || built.Manifest.SummaryThrough != 1 || built.Manifest.Budget.ImageBytes != 10<<20 {
 		t.Fatalf("image budget did not compact minimal prefix: %#v calls=%d err=%v", built.Manifest, calls, err)
 	}
 	if len(built.History) != 4 || built.History[1].ID != 3 || built.History[2].ToolCallID != "latest" || !bytes.Equal(built.History[3].Images, images) || len(state.messages) != 5 {
@@ -821,7 +821,7 @@ func TestImageAggregateCompactsWholePrefixBelowTokenBudget(t *testing.T) {
 }
 
 func TestOversizedLatestImageGroupFailsPreciselyAndRecovers(t *testing.T) {
-	images := imageBudgetFixture(4 << 20)
+	images := imageBudgetFixture(5 << 20)
 	// Legacy source can exceed today's ingress limits. It must fail visibly
 	// while latest, but a later normal message allows whole-group compaction.
 	var batch []map[string]string

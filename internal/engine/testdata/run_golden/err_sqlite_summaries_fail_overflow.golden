@@ -60,7 +60,7 @@ run_event[5] run="<RUN_1>" conv="<CONV_1>" kind="host" status="error" detail="ov
 run_event[6] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="failure: context/compaction"
 === DB_STATE ===
 state[context:compaction:<CONV_1>]=[{"status":"failed","kind":"storage","trigger":"overflow","model":"test/test-model","summaryBytes":26,"attempts":1,"through":4,"error":"Compaction storage operation failed; previous projection preserved.","startedNs":<TS_NS>,"finishedNs":<TS_NS>}]
-state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2,3,4,5],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":3233,"estimateBasis":"bytes","byteInputTokens":3233,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":10485760}}}
+state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2,3,4,5],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":3233,"estimateBasis":"bytes","byteInputTokens":3233,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":12582912}}}
 state[memory_reads.tracking_since]=<TS_SEC>
 === DB_SUMMARIES ===
 === DB_RESIDENT ===

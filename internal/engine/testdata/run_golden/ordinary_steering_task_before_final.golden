@@ -87,7 +87,7 @@ run_event[6] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="compa
 run_event[7] run="<RUN_1>" conv="<CONV_1>" kind="host" status="ok" detail="context-build"
 run_event[8] run="<RUN_1>" conv="<CONV_1>" kind="model" status="ok" detail="test/test-model"
 === DB_STATE ===
-state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":2067,"estimateBasis":"bytes","byteInputTokens":2067,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":10485760}}}
+state[context:projection:<CONV_1>]={"manifest":{"memorySHA":"<SHA_1>","promptVersion":"context-v2","historyIDs":[1,2],"summaryThrough":0,"builtNS":<TS_NS>,"budget":{"contextTokens":12000,"reservedOutputTokens":200,"safetyTokens":100,"inputLimit":11700,"compactAt":9600,"warnAt":9000,"estimatedInputTokens":2067,"estimateBasis":"bytes","byteInputTokens":2067,"imageTokensPerImage":4096,"imageBytes":0,"imageBytesLimit":12582912}}}
 state[memory_reads.tracking_since]=<TS_SEC>
 === DB_SUMMARIES ===
 === DB_RESIDENT ===

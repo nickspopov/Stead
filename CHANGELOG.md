@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.47-alpha
+
+### Changes by default
+
+- Model requests can carry 12 MiB of decoded images and audio across history, up from 10 MiB. Individual attachment and tool limits are unchanged.
+
 ## v0.2.46-alpha
 
 ### Changes by default

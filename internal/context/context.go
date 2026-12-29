@@ -113,7 +113,7 @@ var ErrNoCompaction = errors.New("this conversation's provider keeps and compact
 var ErrCompactionStopped = errors.New("automatic compaction stopped after 3 consecutive failures; compact explicitly (stead.context.compact) or start a new conversation")
 
 // MaxImageBytes is the decoded image and audio aggregate admitted by the provider bridge.
-const MaxImageBytes = 10 << 20
+const MaxImageBytes = 12 << 20
 
 // A conservative estimate for audio, not a billing rate.
 const audioTokensPerSecond = 32

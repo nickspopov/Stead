@@ -18,7 +18,7 @@ function generate() {
   const words = "the agent ran python code and inspected files then reported results with exit codes".split(" ");
   const prose = (bytes) => { let s = ""; while (s.length < bytes) s += words[(s.length * 7) % words.length] + " "; return s; };
   const messages = [{ role: "user", text: prose(2000) }];
-  // 45 screenshots under the bridge's 10 MiB decoded total; random bytes do not compress, like PNG.
+  // 45 screenshots under the bridge's 12 MiB decoded total; random bytes do not compress, like PNG.
   let images = 45;
   for (let i = 0; i < 240; i++) {
     const id = `toolu_${i}`;

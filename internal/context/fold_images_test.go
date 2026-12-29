@@ -108,7 +108,7 @@ func TestFoldImagesByteCaps(t *testing.T) {
 		size  int
 		bytes int
 	}{
-		{"decoded MaxImageBytes over a larger budget", 4 << 20, 1 << 30},
+		{"decoded MaxImageBytes over a larger budget", 4<<20 + 1, 1 << 30},
 		// 9.9 MB decoded fit MaxImageBytes; their 13.2 MB of base64 do not fit 12 MiB.
 		{"encoded 12 MiB under the decoded cap", 3_300_000, MaxImageBytes},
 	} {

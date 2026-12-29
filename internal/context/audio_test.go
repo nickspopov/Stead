@@ -91,7 +91,7 @@ func TestAudioIsEstimatedByDurationAndNeverReachesSummary(t *testing.T) {
 }
 
 func TestAudioCountsTowardMediaBytePressure(t *testing.T) {
-	images := imageBudgetFixture(4 << 20)
+	images := imageBudgetFixture(5 << 20)
 	frames := imageBudgetFixture(2 << 20)
 	audio := audioField(wavFixture(5<<20, 0))
 	state := &fakeState{messages: []store.Message{
