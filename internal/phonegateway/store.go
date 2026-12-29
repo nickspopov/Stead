@@ -195,8 +195,8 @@ func save(dir string, t *trust) error {
 	return syncDirectory(dir)
 }
 
-// remove forgets the phone, also one whose record cannot be read. It empties
-// the record first: if the directory does not let it go, it trusts nobody.
+// remove forgets the phone, also one whose record cannot be read. A record that
+// the directory does not let go is emptied, so that it trusts nobody.
 func remove(dir string) error {
 	if info, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -206,8 +206,8 @@ func remove(dir string) error {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
 	for _, path := range []string{recordPath(dir), newPath(dir)} {
-		empty(path)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			empty(path)
 			return err
 		}
 	}
@@ -218,12 +218,21 @@ func remove(dir string) error {
 	return nil
 }
 
-// empty may fail, for example on a directory; what counts is whether remove can delete path.
+// empty leaves a file with other names alone: a backup may share it. It may
+// fail; remove reports an error in any case.
 func empty(path string) {
-	if file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode().IsRegular() && stat.Nlink == 1 {
 		file.Truncate(0)
 		file.Sync()
-		file.Close()
 	}
 }
 

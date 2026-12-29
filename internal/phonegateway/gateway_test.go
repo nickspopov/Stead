@@ -469,8 +469,15 @@ func TestRecordIsPrivateAndBesideTheRoot(t *testing.T) {
 		t.Fatalf("offline status = %+v, %v", got, err)
 	}
 	r.service.Close()
+	linked := filepath.Join(t.TempDir(), "backup")
+	if err := os.Link(recordPath(dir), linked); err != nil {
+		t.Fatal(err)
+	}
 	if err := Forget(r.root); err != nil {
 		t.Fatal(err)
+	}
+	if kept, err := os.ReadFile(linked); err != nil || !bytes.Equal(kept, data) {
+		t.Fatalf("a hard-linked backup changed: %d bytes, %v", len(kept), err)
 	}
 	r.restart()
 	r.wantState(localapi.PhoneOff)
@@ -586,6 +593,8 @@ func TestNothingIsStoredAfterClose(t *testing.T) {
 	r.pair(p, 200, "pending")
 	r.approve(p)
 	r.service.Close()
+	r.service.Cancel(r.pairing)
+	r.wantState(localapi.PhonePaired) // still answers
 	if _, err := r.service.Revoke(); err == nil {
 		t.Fatal("a stopped host removed the record of the next one")
 	}

@@ -148,7 +148,7 @@ func (s *Service) status() localapi.Phone {
 	default:
 		view = localapi.Phone{State: localapi.PhonePending, Pairing: s.pairing.id, Listen: s.pairing.addr.String(), Code: s.pairing.phone.code()}
 	}
-	if view.Listen != "" {
+	if s.line != nil && view.Listen != "" {
 		view.Error = s.line.problem()
 	}
 	return view
