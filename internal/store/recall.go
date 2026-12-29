@@ -452,6 +452,20 @@ func (s *Store) RecallRead(ctx context.Context, only string, messageID, through 
 	return page, nil
 }
 
+// RecallMedia returns one whole message, media included, for the host to show
+// again; its media never enter a page. With only set, messages of other
+// conversations read as missing, like RecallRead.
+func (s *Store) RecallMedia(ctx context.Context, only string, messageID int64) (Message, error) {
+	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageColumns+` FROM messages WHERE id=?1 AND (?2='' OR conversation_id=?2)`, messageID, only))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, fmt.Errorf("message %d: %w", messageID, ErrNotFound)
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("recall media: %w", err)
+	}
+	return m, nil
+}
+
 // imageInfo describes stored images by MIME type and decoded size, never bytes.
 func imageInfo(raw string) ([]ImageInfo, error) {
 	if raw == "" {

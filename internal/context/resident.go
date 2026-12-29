@@ -342,10 +342,13 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 		unlock()
 		return 0, err
 	}
-	if p.Manifest.BoundedTail {
-		settings = fitTail(settings, cfg)
-	}
 	x, err := m.sourceIndex(ctx, id, cfg)
+	if err == nil && p.Manifest.BoundedTail {
+		var v *mediaView
+		if v, _, err = m.mediaView(ctx, id, x, p.Manifest); err == nil {
+			settings = fitTail(settings, x.limit-v.load(v.required).tokens)
+		}
+	}
 	var head int64
 	var tail int
 	if err == nil {
@@ -420,9 +423,19 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 	a, err := resolve(settings)
 	// A failed summarizer call is not repeated with other settings: the next run tries again.
 	var failure *SummaryFailure
-	if bounded := fitTail(settings, cfg); errors.Is(err, ErrBudget) && !errors.As(err, &failure) && ctx.Err() == nil && bounded.TailTokens < settings.TailTokens {
-		a, err = resolve(bounded)
-		a.Manifest.BoundedTail = true
+	if errors.Is(err, ErrBudget) && !errors.Is(err, ErrMedia) && !errors.As(err, &failure) && ctx.Err() == nil {
+		x, indexErr := m.sourceIndex(ctx, id, cfg)
+		if indexErr != nil {
+			return Assembly{}, indexErr
+		}
+		v, _, viewErr := m.mediaView(ctx, id, x, p.Manifest)
+		if viewErr != nil {
+			return Assembly{}, viewErr
+		}
+		if bounded := fitTail(settings, x.limit-v.load(v.required).tokens); bounded.TailTokens < settings.TailTokens {
+			a, err = resolve(bounded)
+			a.Manifest.BoundedTail = true
+		}
 	}
 	if err != nil {
 		return Assembly{}, err
@@ -433,7 +446,11 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 	if err != nil {
 		return Assembly{}, err
 	}
-	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data}
+	media, err := json.Marshal(a.media)
+	if err != nil {
+		return Assembly{}, err
+	}
+	a.Accept = map[string]json.RawMessage{"context:projection:" + id: data, mediaKey(id): media}
 	return a, nil
 }
 

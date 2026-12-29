@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	contextmanager "github.com/nickspopov/stead/internal/context"
 	"github.com/nickspopov/stead/internal/store"
 )
 
@@ -70,6 +71,15 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		if own && errors.Is(err, store.ErrNotFound) {
 			err = fmt.Errorf("recall.read: message %d is not in this conversation; this subagent runs with memory none and reads only its own: %w", a.MessageID, err)
 		}
+	case "recall.image":
+		only := ""
+		if own {
+			only = id
+		}
+		value, err = e.recallImage(ctx, only, args)
+		if own && errors.Is(err, store.ErrNotFound) {
+			err = fmt.Errorf("recall.image: this subagent runs with memory none and reads only its own conversation: %w", err)
+		}
 	case "recall.summaries":
 		var page struct {
 			From  int64  `json:"from"`
@@ -103,6 +113,64 @@ func (e *Engine) recallCapability(ctx context.Context, id, method string, args j
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+// recalledImage names an image of history that a cell shows again; the cell's
+// result keeps it, so the copy never reads as something new.
+type recalledImage struct {
+	MessageID int64    `json:"message_id"`
+	Index     int      `json:"index"`
+	Of        int      `json:"of"`
+	Role      string   `json:"role"`
+	Kind      string   `json:"kind"`
+	MIME      string   `json:"mime_type"`
+	Seconds   *float64 `json:"frame_seconds,omitempty"`
+}
+
+// recallImage attaches one stored image to the running cell. It reads history
+// only: a video frame is shown as the still it is, and nothing is uploaded or
+// fetched again.
+func (e *Engine) recallImage(ctx context.Context, only string, args json.RawMessage) (recalledImage, error) {
+	var a struct {
+		MessageID int64 `json:"message_id"`
+		Index     *int  `json:"index"`
+	}
+	if err := strictHarnessJSON(args, &a); err != nil {
+		return recalledImage{}, argumentError{err}
+	}
+	m, err := e.Store.RecallMedia(ctx, only, a.MessageID)
+	if err != nil {
+		return recalledImage{}, err
+	}
+	capture, err := imageCapture(ctx)
+	if err != nil {
+		return recalledImage{}, err
+	}
+	var images []map[string]string
+	if len(m.Images) > 0 {
+		if err := json.Unmarshal(m.Images, &images); err != nil {
+			return recalledImage{}, fmt.Errorf("recall.image: message %d: %w", m.ID, err)
+		}
+	}
+	if len(images) == 0 {
+		return recalledImage{}, fmt.Errorf("recall.image: message %d has no images", m.ID)
+	}
+	index := intOr(a.Index, 1)
+	if index < 1 || index > len(images) {
+		return recalledImage{}, fmt.Errorf("recall.image: message %d has images 1 to %d", m.ID, len(images))
+	}
+	image := images[index-1]
+	out := recalledImage{MessageID: m.ID, Index: index, Of: len(images), Role: m.Role, Kind: "image", MIME: image["mimeType"]}
+	if video, times := contextmanager.VideoFrames(m, len(images)); video != "" {
+		out.Kind, out.Seconds = "video_frame", &times[index-1]
+	}
+	if err := captureEncodedImages(ctx, []map[string]string{image}); err != nil {
+		return recalledImage{}, err
+	}
+	capture.mu.Lock()
+	capture.recalled = append(capture.recalled, out)
+	capture.mu.Unlock()
+	return out, nil
 }
 
 // summaryPeriod decodes recall.summaries' optional RFC3339 bounds and level.

@@ -69,16 +69,12 @@ func (m *systemMeasure) changedBytes(text string) int {
 func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 	last := p.Manifest
 	in, r := &c.input, last.Resolution
-	if in.Prior == nil || r == nil || r.Model == "" || r.Model != cfg.Model || r.PromptTokens <= 0 || last.PromptVersion != cfg.PromptVersion {
+	if in.Prior == nil || r == nil || len(last.HistoryIDs) == 0 || r.Model == "" || r.Model != cfg.Model || r.PromptTokens <= 0 || last.PromptVersion != cfg.PromptVersion {
 		return
 	}
 	old := last.Budget
-	media := 0
-	for _, id := range last.HistoryIDs {
-		media += c.index.rows[c.index.position(id)].media
-	}
-	if media != old.MediaTokens {
-		return
+	if old.MediaTokens != c.sent {
+		return // priced differently, for another model or by another release
 	}
 	c.priorSystemBytes = len(system)
 	if m := p.Measure; m != nil {
@@ -99,17 +95,18 @@ func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 		return
 	}
 	c.prompt = r.PromptTokens
-	// Keep unexplained costs (including tools) fixed across cuts. Discount
-	// only old raw text, never media, new rows or newly exposed sources.
+	// The cut selects text: take the media out of the report. Keep unexplained
+	// costs (including tools) fixed across cuts. Discount only old raw text,
+	// never new rows or newly exposed sources.
 	delta := c.prompt - textTokens(old.ByteInputTokens-old.MediaTokens) - old.MediaTokens
 	if delta >= 0 {
 		in.Budget.FixedTokens += delta
 		return
 	}
 	raw := 0
-	for i, l := range in.Leaves[:len(in.Prior.Leaves)] {
+	for _, l := range in.Leaves[:len(in.Prior.Leaves)] {
 		if in.Prior.Leaves[l.ID].Level == 0 {
-			raw += l.Tokens - c.index.rows[i].media
+			raw += l.Tokens
 		}
 	}
 	if raw == 0 {
@@ -118,8 +115,7 @@ func (c *residentChoice) calibrate(p projection, cfg Config, system string) {
 	scale := float64(max(1, raw+delta)) / float64(raw)
 	for i, l := range in.Leaves[:len(in.Prior.Leaves)] {
 		if in.Prior.Leaves[l.ID].Level == 0 {
-			media := c.index.rows[i].media
-			in.Leaves[i].Tokens = media + max(1, int(math.Round(float64(l.Tokens-media)*scale)))
+			in.Leaves[i].Tokens = max(1, int(math.Round(float64(l.Tokens)*scale)))
 		}
 	}
 }

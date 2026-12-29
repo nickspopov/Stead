@@ -158,6 +158,7 @@ const (
 	FailureModelTimeout      = "model/first-output-timeout"
 	FailureContextCompaction = "context/compaction"
 	FailureContextSummary    = "context/summary"
+	FailureContextMedia      = "context/media-size"
 	FailureKernelStart       = "tool/kernel-start"
 	FailureExecute           = "tool/execute"
 	FailureCheckpointSave    = "tool/checkpoint-save"
@@ -171,7 +172,7 @@ const (
 // KnownFailure reports whether label is one of the Failure labels.
 func KnownFailure(label string) bool {
 	switch label {
-	case FailureModelProvider, FailureModelSignIn, FailureModelLimit, FailureModelRefusal, FailureModelTimeout, FailureContextCompaction, FailureContextSummary, FailureKernelStart, FailureExecute,
+	case FailureModelProvider, FailureModelSignIn, FailureModelLimit, FailureModelRefusal, FailureModelTimeout, FailureContextCompaction, FailureContextSummary, FailureContextMedia, FailureKernelStart, FailureExecute,
 		FailureCheckpointSave, FailureCheckpointEncode, FailureCheckpointStore, FailureHostTimeout, FailureHostInstructions, FailureHostInternal:
 		return true
 	}

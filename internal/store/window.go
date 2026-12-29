@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 )
 
 const messageColumns = `id,role,text,tool_call_id,tool_name,arguments,provider_data,images,audio,source`
@@ -32,24 +33,33 @@ func scanMessage(row interface{ Scan(...any) error }, extra ...any) (Message, er
 // MessagesFrom reads the messages of a conversation with ID first or later,
 // in order, through the conversation/ID index.
 func (s *Store) MessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
-	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, false)
+	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, false, nil)
 }
 
 // TimedMessagesFrom is MessagesFrom with each row's CreatedNS, which is 0 for
 // rows stored before it was recorded.
 func (s *Store) TimedMessagesFrom(ctx context.Context, conversationID string, first int64) ([]Message, error) {
-	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, true)
+	return s.messagesFrom(ctx, conversationID, first, math.MaxInt64, true, nil)
 }
 
-func (s *Store) messagesFrom(ctx context.Context, conversationID string, first, last int64, timed bool) ([]Message, error) {
+func (s *Store) messagesFrom(ctx context.Context, conversationID string, first, last int64, timed bool, without []int64) ([]Message, error) {
 	columns := messageColumns
+	args := []any{conversationID, first, last}
+	if len(without) > 0 {
+		ids, err := json.Marshal(without)
+		if err != nil {
+			return nil, err
+		}
+		columns = strings.Replace(columns, "images,audio", "CASE WHEN id IN (SELECT value FROM json_each(?4)) THEN NULL ELSE images END,CASE WHEN id IN (SELECT value FROM json_each(?4)) THEN NULL ELSE audio END", 1)
+		args = append(args, string(ids))
+	}
 	if timed {
 		columns += ",COALESCE(created_ns,0)"
 	}
 	if err := conversationExists(ctx, s.db, conversationID); err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM messages WHERE conversation_id = ? AND id >= ? AND id <= ? ORDER BY id`, conversationID, first, last)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM messages WHERE conversation_id = ?1 AND id >= ?2 AND id <= ?3 ORDER BY id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}

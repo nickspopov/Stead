@@ -56,6 +56,13 @@ func (s *countingStore) WalkResidentHistory(ctx context.Context, conversation st
 		return visit(rows)
 	})
 }
+func (s *countingStore) TimedRangeWithout(ctx context.Context, conversation string, first, last int64, without []int64) ([]store.Message, error) {
+	rows, err := s.Store.TimedRangeWithout(ctx, conversation, first, last, without)
+	for _, msg := range rows {
+		s.ranged = append(s.ranged, msg.ID)
+	}
+	return rows, err
+}
 func (s *countingStore) TimedRange(ctx context.Context, conversation string, first, last int64) ([]store.Message, error) {
 	rows, err := s.Store.TimedRange(ctx, conversation, first, last)
 	for _, msg := range rows {

@@ -44,7 +44,7 @@ func TestSmallerWindowKeepsALayoutThatFits(t *testing.T) {
 			}
 			m := windowManager(t, s, 40000, func(context.Context, string) (string, error) { return "", errors.New("folded a layout that fits") })
 			limit, _, _ := thresholds(m.config)
-			if fitTail(c.settings, m.config).TailTokens == c.settings.TailTokens || wide.Manifest.Budget.Level() > limit || len(wide.Manifest.Folds) > 0 != c.folded {
+			if fitTail(c.settings, limit).TailTokens == c.settings.TailTokens || wide.Manifest.Budget.Level() > limit || len(wide.Manifest.Folds) > 0 != c.folded {
 				t.Fatalf("the case does not test a bounded window with a fitting layout: limit %d, %+v", limit, wide.Manifest)
 			}
 			narrow, err := m.BuildStep(ctx, id, "base", c.settings)
@@ -102,7 +102,7 @@ func TestFitTailOnlyWhenTheWindowIsSmallerThanTheBudget(t *testing.T) {
 	} {
 		settings := residentSettings()
 		settings.BudgetTokens, settings.TailTokens = c.budget, c.tail
-		if got := fitTail(settings, cfg); got.TailTokens != c.want || got.BudgetTokens != c.budget {
+		if got := fitTail(settings, limit); got.TailTokens != c.want || got.BudgetTokens != c.budget {
 			t.Errorf("budget %d, tail %d: %+v, want tail %d", c.budget, c.tail, got, c.want)
 		}
 	}
@@ -119,7 +119,7 @@ func TestSmallerWindowDoesNotRepeatAFailedFold(t *testing.T) {
 	})
 	// The recent window leaves room to fold, so the first attempt reaches the summarizer.
 	settings := store.ResidentSettings{BudgetTokens: 100000, TailTokens: 25000, SegmentTokens: 1400, FoldTokens: 500}
-	if bounded := fitTail(settings, m.config); bounded.TailTokens >= settings.TailTokens {
+	if bounded := fitTail(settings, 38000); bounded.TailTokens >= settings.TailTokens {
 		t.Fatal("the case has no bounded recent window to try")
 	}
 	_, err := m.BuildStep(context.Background(), id, "base", settings)

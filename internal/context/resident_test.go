@@ -359,7 +359,7 @@ func TestPreparedFoldIntoProtectedTailIsNotUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := residentManager(t, s, func(context.Context, string) (string, error) { t.Fatal("start already prepared"); return "", nil })
-	settings := store.ResidentSettings{BudgetTokens: 3000, TailTokens: 1000, SegmentTokens: 2000, FoldTokens: 500}
+	settings := store.ResidentSettings{BudgetTokens: 3200, TailTokens: 1000, SegmentTokens: 2000, FoldTokens: 500}
 	built, err := m.BuildStep(ctx, id, "base", settings)
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,299 @@
+package context
+
+import (
+	"context"
+	"fmt"
+)
+
+// Media lives shorter in a Resident's request than text. The newest images
+// and audio are sent; older ones give way to a label that names the message,
+// whose original stays in history. Folds, the recent window and preparation
+// measure text only: old media never push text out. The configured budget is a
+// soft target for the whole request. Media that must be sent may exceed it; the
+// rest get what the selected text leaves of it, but at least 1/optionalShare of
+// the budget, so near the target a request can end a little above it. Nothing
+// exceeds the model's limit.
+
+// ErrMedia reports that the media a Resident request must carry exceed what one
+// request can: those not yet answered, of the current request and of the latest
+// tool result.
+var ErrMedia = fmt.Errorf("the images and audio of the current request and the latest tool result do not fit one request together: %w", ErrBudget)
+
+// mediaLoad is an amount of media: images, decoded bytes and estimated tokens.
+type mediaLoad struct{ images, bytes, tokens int }
+
+func (a mediaLoad) within(b mediaLoad) bool {
+	return a.images <= b.images && a.bytes <= b.bytes && a.tokens <= b.tokens
+}
+
+// Hiding a row changes the request from there on, and a provider may find the
+// unchanged part cached only a short way back: Anthropic searches 20 content
+// blocks behind its one breakpoint, for an earlier request that ended there and
+// was the same so far. So when a result brings new tool media, those of the
+// results before it leave together, once the oldest is more than nearBlocks
+// back and while it is within reachBlocks. What was sent when others left, or
+// fell further behind, stays until the class exceeds its window; one costly
+// change then removes all but the newest.
+const (
+	nearBlocks  = 12
+	reachBlocks = 18
+)
+
+// toolWindow and attachmentWindow bound the media of each class. Attachments,
+// which people sent, have more room and leave by size alone, down to half, so
+// that this rarely happens. limit is the model's input limit in tokens.
+func toolWindow(limit int) mediaLoad       { return mediaLoad{20, 4 << 20, limit / 8} }
+func attachmentWindow(limit int) mediaLoad { return mediaLoad{20, 8 << 20, limit / 4} }
+
+func (r sourceMetric) hasMedia() bool { return r.decoded > 0 }
+
+// mediaView returns the media choice before text is selected and the media, in
+// tokens, that the last accepted request sent: all of its rows' when a release
+// without a media window made it.
+func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, last Manifest) (*mediaView, int, error) {
+	var s mediaState
+	if err := m.get(ctx, mediaKey(id), &s); err != nil {
+		return nil, 0, err
+	}
+	ids := last.HistoryIDs
+	if len(ids) > 0 && s.Through == ids[len(ids)-1] {
+		ids = s.Live
+	}
+	sent := 0
+	for _, row := range ids {
+		if i := x.position(row); i < len(x.rows) && x.rows[i].id == row {
+			sent += x.rows[i].media
+		}
+	}
+	v := x.view(s)
+	v.settle()
+	return v, sent, nil
+}
+
+// place counts r's content blocks after the rows before it: one for the row,
+// one for each image a person attached, one for a response's reasoning.
+func (x *residentIndex) place(r *sourceMetric) {
+	var last sourceMetric
+	if len(x.rows) > 0 {
+		last = x.rows[len(x.rows)-1]
+	}
+	r.block, r.cut = last.block+1, last.cut
+	switch {
+	case r.input:
+		r.block += r.images
+	case !r.tool && (last.tool || last.input):
+		r.block++
+		r.cut = last.block
+	}
+}
+
+// mediaState records, with an accepted layout, which media its request sent.
+// It has a key of its own: a release without a media window ignores it, and a
+// missing or older record is brought up to date from history.
+type mediaState struct {
+	// Through is the last message of the request, Live the messages whose media
+	// it sent, Settled its content blocks when media last left.
+	Through int64   `json:"through"`
+	Live    []int64 `json:"live"`
+	Settled int     `json:"settled"`
+}
+
+// mediaView is the choice of media for one build. Media that left stay out.
+type mediaView struct {
+	x *residentIndex
+	// live are the rows whose media are sent. request and answered are the
+	// newest request and the newest assistant row, newest the cut of the last
+	// response whose results have media; -1 for none.
+	live                      []int
+	request, answered, newest int
+	// settled counts the content blocks when media last left: a request sent
+	// before then is no longer a prefix of the next.
+	settled int
+}
+
+func mediaKey(id string) string { return "context:media:" + id }
+
+// view continues the accepted choice s over the rows after it.
+func (x *residentIndex) view(s mediaState) *mediaView {
+	v := &mediaView{x: x, request: -1, answered: -1, newest: -1}
+	from := 0
+	if at := x.position(s.Through); at < len(x.rows) && x.rows[at].id == s.Through {
+		from, v.settled = at+1, s.Settled
+		for _, id := range s.Live {
+			if i := x.position(id); i <= at && x.rows[i].id == id && x.rows[i].hasMedia() {
+				v.live = append(v.live, i)
+			}
+		}
+	}
+	for i, r := range x.rows {
+		switch {
+		case r.request:
+			v.request = i
+		case !r.input && !r.tool:
+			v.answered = i
+		}
+		if r.tool && r.hasMedia() {
+			v.newest = r.cut
+		}
+		if i >= from && r.hasMedia() {
+			v.live = append(v.live, i)
+			v.retain(r)
+		}
+	}
+	return v
+}
+
+func (v *mediaView) state() mediaState {
+	s := mediaState{Through: v.x.rows[len(v.x.rows)-1].id, Live: make([]int64, len(v.live)), Settled: v.settled}
+	for n, i := range v.live {
+		s.Live[n] = v.x.rows[i].id
+	}
+	return s
+}
+
+// required reports media that must be sent: those of the newest request, of the
+// latest response whose results have any, and all that no response followed.
+func (v *mediaView) required(i int) bool {
+	r := v.x.rows[i]
+	return i == v.request || i > v.answered || r.tool && r.cut == v.newest
+}
+
+func (v *mediaView) load(of func(int) bool) mediaLoad {
+	var sum mediaLoad
+	for _, i := range v.live {
+		if of(i) {
+			r := v.x.rows[i]
+			sum.images += r.images
+			sum.bytes += r.decoded
+			sum.tokens += r.media
+		}
+	}
+	return sum
+}
+
+func (v *mediaView) any(int) bool        { return true }
+func (v *mediaView) tool(i int) bool     { return v.x.rows[i].tool }
+func (v *mediaView) attached(i int) bool { return !v.x.rows[i].tool }
+func (v *mediaView) optional(i int) bool { return !v.required(i) }
+
+// hide ends sending the media of the rows that leave, oldest first. end is the
+// number of content blocks of the request they leave.
+func (v *mediaView) hide(end int, leaves func(int) bool) {
+	kept := make([]int, 0, len(v.live))
+	all := v.live
+	for n, i := range all {
+		v.live = append(kept[:len(kept):len(kept)], all[n:]...)
+		if leaves(i) {
+			v.settled = end
+		} else {
+			kept = append(kept, i)
+		}
+	}
+	v.live = kept
+}
+
+// cheap selects the older tool media whose removal leaves an earlier request
+// that is still a prefix within the provider's reach.
+func (v *mediaView) cheap(end int) func(int) bool {
+	settled := v.settled
+	return func(i int) bool {
+		r := v.x.rows[i]
+		return r.tool && !v.required(i) && r.cut >= settled && end-r.cut <= reachBlocks
+	}
+}
+
+// retain bounds each class after row r brought media, then the whole to what a
+// request can carry. There the oldest leave first, and media not answered yet
+// only once a later input replaced the conflict: until then it is ErrMedia.
+// Their label then tells the model that it has not seen them.
+func (v *mediaView) retain(r sourceMetric) {
+	oldTools := func(i int) bool { return v.tool(i) && v.optional(i) }
+	if r.tool {
+		cheap := v.cheap(r.block)
+		for _, i := range v.live {
+			if cheap(i) && r.block-v.x.rows[i].cut > nearBlocks {
+				v.hide(r.block, cheap)
+				break
+			}
+		}
+		for _, leaves := range []func(int) bool{cheap, oldTools} {
+			if !v.load(v.tool).within(toolWindow(v.x.limit)) {
+				v.hide(r.block, leaves)
+			}
+		}
+	}
+	if window := attachmentWindow(v.x.limit); !v.load(v.attached).within(window) {
+		half := mediaLoad{window.images / 2, window.bytes / 2, window.tokens / 2}
+		v.hide(r.block, func(i int) bool { return v.attached(i) && v.optional(i) && !v.load(v.attached).within(half) })
+	}
+	if v.over() {
+		v.hide(r.block, oldTools)
+		v.hide(r.block, func(i int) bool { return v.optional(i) && v.over() })
+	}
+}
+
+func (v *mediaView) over() bool { return v.load(v.any).bytes > MaxImageBytes }
+
+// settle resolves an excess of required media that a later input ended: the
+// newest request keeps its own, then the newest others stay.
+func (v *mediaView) settle() {
+	last, shown := v.x.rows[len(v.x.rows)-1], -1
+	for _, i := range v.live {
+		if v.tool(i) {
+			shown = i
+		}
+	}
+	later := false
+	for i := shown + 1; i < len(v.x.rows); i++ {
+		later = later || v.x.rows[i].input
+	}
+	if later {
+		v.hide(last.block, func(i int) bool { return i != v.request && v.over() })
+	}
+}
+
+// fit drops optional media beyond what the selected text leaves. raw tells the
+// rows shown as they are, text their tokens with the system text, soft the
+// configured budget and hard the model's limit. A little is kept even when text
+// alone fills the budget: with no allowance the request would change behind its
+// last cached prefix in every step, and all of it would be written again.
+func (v *mediaView) fit(raw func(int) bool, text, soft, hard int) {
+	end := v.x.rows[len(v.x.rows)-1].block
+	v.hide(end, func(i int) bool { return !raw(i) })
+	left := text + v.load(v.required).tokens
+	room := min(max(soft-left, soft/optionalShare), hard-left)
+	over := func(room int) bool { return v.load(v.optional).tokens > room }
+	for _, leaves := range []func(int) bool{v.cheap(end), v.tool} {
+		if over(room) {
+			v.hide(end, func(i int) bool { return v.optional(i) && leaves(i) })
+		}
+	}
+	if over(room) {
+		v.hide(end, func(i int) bool { return v.optional(i) && over(room/2) })
+	}
+}
+
+// optionalShare is the part of the budget optional media may always use.
+const optionalShare = 32
+
+// mediaLabel stands in for the media of a row that a request leaves out.
+func mediaLabel(r sourceMetric) string {
+	label := ""
+	if r.images > 0 {
+		what := "image(s)"
+		if r.video {
+			what = "video frame(s)"
+		}
+		label = fmt.Sprintf("\n[host media] %d %s of [m%d] are not in this request; the originals are kept. Do not describe any you have not seen: stead.recall.image(%d, index) shows one, index 1 to %d.", r.images, what, r.id, r.id, r.images)
+	}
+	if r.audio {
+		label += fmt.Sprintf("\n[host media] The audio of [m%d] is not in this request; recall cannot play it.", r.id)
+		if !r.video {
+			label += " To hear it again, pass the path from that call to stead.audio.attach; if the file is gone, say so."
+		}
+	}
+	if r.video {
+		label += " stead.video.view with this result's source_ref shows and plays that window again without another upload."
+	}
+	return label
+}

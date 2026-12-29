@@ -5,7 +5,7 @@ from types import SimpleNamespace
 POSITIONAL = {"slack.reply": ("text",), "memory.read": ("path",), "memory.list": ("dir",), "memory.log": ("path",),
               "memory.search": ("query",), "memory.delete": ("path",), "memory.write": ("path", "content"),
               "memory.append": ("path", "text"), "memory.edit": ("path", "old_str", "new_str"),
-              "recall.search": ("query",), "recall.read": ("message_id",), "jobs.cancel": ("job_id",),
+              "recall.search": ("query",), "recall.read": ("message_id",), "recall.image": ("message_id", "index"), "jobs.cancel": ("job_id",),
               "skills.read": ("name",), "files.read": ("path",), "agents.progress": ("text",),
               "resident.reply": ("text",), "resident.react": ("emoji",), "resident.action": ("id",)}
 
@@ -69,7 +69,7 @@ Namespaces are shortcuts with snake_case keyword arguments: stead.memory.read(pa
 stead.call("memory.read", path=...). These also take arguments positionally:
 slack.reply(text), memory.read/delete/log(path), memory.list(dir), memory.search(query),
 memory.write(path, content), memory.append(path, text), memory.edit(path, old_str, new_str), jobs.cancel(job_id),
-recall.search(query), recall.read(message_id), skills.read(name), files.read(path),
+recall.search(query), recall.read(message_id), recall.image(message_id, index), skills.read(name), files.read(path),
 agents.progress(text), resident.reply(text), resident.react(emoji), resident.action(id). Namespaces: agents, memory, recall, reflection, resident, runtime, skills, models,
 sessions, session (stead.session.notes.read/write), goals, harness, context, jobs, artifacts,
 cache, kernel, board, slack, files, mcp, audio, video.
@@ -98,7 +98,7 @@ def install(module):
     for prefix, methods in {
         "agents": ("spawn", "send", "broadcast", "collect", "cancel", "rename", "delete", "list", "family", "observe", "recent_messages", "progress"),
         "memory": ("read", "write", "edit", "append", "search", "delete", "log", "list", "stats"),
-        "recall": ("search", "read", "summaries"),
+        "recall": ("search", "read", "image", "summaries"),
         "reflection": ("settings", "run"),
         "resident": ("settings", "reply", "react", "action", "restore_routing", "turn_off"),
         "runtime": ("info",),

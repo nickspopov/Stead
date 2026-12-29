@@ -88,10 +88,14 @@ func (c *cellImages) commitMedia(ctx context.Context, images []map[string]string
 	return nil
 }
 
-// taken returns the cell's audio and media note; call it after snapshot.
+// taken returns the cell's audio and media note, or the origin of images
+// recalled from history; call it after snapshot.
 func (c *cellImages) taken() (json.RawMessage, any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.note == nil && len(c.recalled) > 0 {
+		return c.audio, map[string]any{"kind": "recalled", "images": c.recalled}
+	}
 	return c.audio, c.note
 }
 

@@ -2,6 +2,7 @@ package context
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 
 	"github.com/nickspopov/stead/internal/context/resolution"
@@ -16,12 +17,19 @@ type sourceMetric struct {
 	bytes, media, decoded, window int
 	salience                      float64
 	groupStart, request, opaque   bool
+	// images, video, audio, tool and input describe the row's media and place
+	// (mediaView), label is the size of the media's label. block counts the content blocks sent through this row, cut
+	// those before the model response it belongs to: the results of one response
+	// share it. (A group is no measure: it can span a run of silent calls.)
+	images, label, block, cut int
+	video, audio, tool, input bool
 }
 
 type residentIndex struct {
 	conversation string
 	model        string
 	imageTokens  int
+	limit        int
 	rows         []sourceMetric
 	pending      map[string]bool
 	clock        carry
@@ -44,12 +52,22 @@ func (x *residentIndex) add(rows []store.Message, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		r := sourceMetric{id: msg.ID, at: msg.CreatedNS, before: x.clock, bytes: weight - media, window: weight - media - len(shown[i].Text) + len(msg.Text), media: media, decoded: decoded, salience: residentSalience(msg), groupStart: len(x.rows) == 0 || boundary}
+		r := sourceMetric{id: msg.ID, at: msg.CreatedNS, before: x.clock, bytes: weight - media, window: weight - media - len(shown[i].Text) + len(msg.Text), media: media, decoded: decoded, salience: residentSalience(msg), groupStart: len(x.rows) == 0 || boundary, tool: msg.Role == "tool", input: msg.Role == "user"}
+		if decoded > 0 {
+			var images []json.RawMessage
+			if err := json.Unmarshal(msg.Images, &images); len(msg.Images) > 0 && err != nil {
+				return err
+			}
+			video, _ := VideoFrames(msg, len(images))
+			r.images, r.video, r.audio = len(images), video != "", len(msg.Audio) > 0
+			r.label = len(mediaLabel(r))
+		}
 		if msg.Role == "user" && requester(msg.Source) != "" {
 			r.request = true
 			_, _, ok := requestBody(msg)
 			r.opaque = !ok
 		}
+		x.place(&r)
 		x.rows = append(x.rows, r)
 		x.clock.see(msg)
 	}
@@ -66,8 +84,9 @@ func (m *Manager) sourceIndex(ctx context.Context, id string, cfg Config) (*resi
 	m.mu.Lock()
 	x := m.indexes[id]
 	m.mu.Unlock()
-	if x == nil || x.imageTokens != cfg.ImageTokens || x.model != cfg.Model {
-		x = &residentIndex{conversation: id, model: cfg.Model, imageTokens: cfg.ImageTokens, pending: map[string]bool{}}
+	limit, _, _ := thresholds(cfg)
+	if x == nil || x.imageTokens != cfg.ImageTokens || x.model != cfg.Model || x.limit != limit {
+		x = &residentIndex{conversation: id, model: cfg.Model, imageTokens: cfg.ImageTokens, limit: limit, pending: map[string]bool{}}
 	}
 	var first int64
 	if len(x.rows) > 0 {

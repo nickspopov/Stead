@@ -15,7 +15,13 @@ const (
 
 // TimedRange is TimedMessagesFrom limited to IDs first..last inclusive.
 func (s *Store) TimedRange(ctx context.Context, conversation string, first, last int64) ([]Message, error) {
-	return s.messagesFrom(ctx, conversation, first, last, true)
+	return s.messagesFrom(ctx, conversation, first, last, true, nil)
+}
+
+// TimedRangeWithout is TimedRange with no images or audio on the messages
+// without, whose bytes are not loaded.
+func (s *Store) TimedRangeWithout(ctx context.Context, conversation string, first, last int64, without []int64) ([]Message, error) {
+	return s.messagesFrom(ctx, conversation, first, last, true, without)
 }
 
 // ResidentFolds returns every fold (level >= 1) of a conversation, by FromID

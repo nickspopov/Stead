@@ -126,6 +126,7 @@ func TestSpawnMemoryNoneHidesMemoryFromPromptAndCapabilities(t *testing.T) {
 		return history[len(history)-1].ID
 	}
 	calls["recall.read"] = fmt.Sprintf(`{"message_id":%d}`, messageIn(parent))
+	calls["recall.image"] = fmt.Sprintf(`{"message_id":%d}`, messageIn(parent))
 	calls["recall.summaries"] = fmt.Sprintf(`{"conversation":%q}`, parent)
 	for method, args := range calls {
 		if _, err = e.capability(ctx, none.ID, method, json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "memory none") {

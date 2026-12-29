@@ -47,6 +47,8 @@ type State interface {
 	// TimedMessagesFrom is MessagesFrom with each row's CreatedNS.
 	TimedMessagesFrom(ctx context.Context, conversation string, first int64) ([]store.Message, error)
 	TimedRange(ctx context.Context, conversation string, first, last int64) ([]store.Message, error)
+	// TimedRangeWithout is TimedRange without the media of the messages without.
+	TimedRangeWithout(ctx context.Context, conversation string, first, last int64, without []int64) ([]store.Message, error)
 	ResidentFoldsAfter(ctx context.Context, conversation string, after int64) ([]store.SummaryRecord, error)
 	WalkResidentHistory(ctx context.Context, conversation string, first int64, visit func([]store.Message) error) error
 	// NextMessageIDs returns the conversation's first message after each ID, 0 for none.
@@ -198,6 +200,7 @@ type Manifest struct {
 
 type Assembly struct {
 	measure *systemMeasure
+	media   mediaState
 	// Notes are the session notes the Resident's system text shows.
 	Notes    string
 	System   string

@@ -56,8 +56,14 @@ type residentChoice struct {
 	input                           resolution.Input
 	prefix                          string
 	head, tail, request             int
+	view                            *mediaView
+	// limit is the model's input limit less the media that must be sent. sent
+	// is the media of the last request, in tokens, as its report counted them.
+	limit, sent int
 }
 
+// The recent window counts text only: media have their own window. The head
+// keeps counting the images it opened with, so that it never moves.
 func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, request int) {
 	// The head never takes a larger allowance than the configured recent window.
 	limit := min(4000, settings.TailTokens)
@@ -72,33 +78,30 @@ func (x *residentIndex) windows(settings store.ResidentSettings) (head, tail, re
 			head = i + 1
 		}
 	}
-	// Even cheap frames consume transport capacity. Reserve the opening
-	// and requester once, then extend the recent window by whole groups.
-	reserved := 0
-	for i := 0; i < head; i++ {
-		reserved += x.rows[i].decoded
-	}
-	if request >= head {
-		reserved += x.rows[request].decoded
-	}
 	tail = len(x.rows)
 	used = 0
 	for i := len(x.rows) - 1; i >= 0; i-- {
 		r := x.rows[i]
-		used += r.window + 3*r.media
-		if i >= head && i != request {
-			reserved += r.decoded
-		}
+		used += r.window
 		if !r.groupStart {
 			continue
 		}
-		if tail < len(x.rows) && (textTokens(used) > settings.TailTokens || reserved > MaxImageBytes) {
+		if tail < len(x.rows) && textTokens(used) > settings.TailTokens {
 			break
 		}
 		tail = i
 	}
 	if request >= 0 && x.rows[request].opaque {
 		tail = min(tail, request)
+	}
+	// Media that no response followed are never folded away unseen.
+	unseen := false
+	for i := len(x.rows) - 1; i >= 0 && (x.rows[i].input || x.rows[i].tool || unseen); i-- {
+		unseen = unseen || x.rows[i].hasMedia()
+		if unseen && x.rows[i].groupStart {
+			tail = min(tail, max(i, head))
+			unseen = false
+		}
 	}
 	return
 }
@@ -210,8 +213,9 @@ func (c *residentChoice) previous(last Manifest, policy int) error {
 // than cfg's. All of it is protected from folding, so one that fills the model
 // window leaves nothing to fold. It is used only when no layout fits with the
 // settings as they are, and then for the preparation after that run.
-func fitTail(settings store.ResidentSettings, cfg Config) store.ResidentSettings {
-	if limit, _, _ := thresholds(cfg); limit < settings.BudgetTokens {
+// limit is what the window leaves for text.
+func fitTail(settings store.ResidentSettings, limit int) store.ResidentSettings {
+	if limit < settings.BudgetTokens {
 		settings.TailTokens = min(settings.TailTokens, limit/2)
 	}
 	return settings
@@ -222,16 +226,27 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	if err != nil {
 		return nil, err
 	}
-	c := &residentChoice{index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system), system: measureSystem(cfg, system)}
+	view, sent, err := m.mediaView(ctx, id, x, p.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	// Folding text cannot make room for the bytes of media that must be sent.
+	if n := view.load(view.any).bytes; n > MaxImageBytes {
+		return nil, fmt.Errorf("%d bytes, limit %d; nothing was folded, and a new message continues without the tool result's media: %w", n, MaxImageBytes, ErrMedia)
+	}
+	c := &residentChoice{view: view, sent: sent, index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system), system: measureSystem(cfg, system)}
 	c.head, c.tail, c.request = x.windows(settings)
-	limit, _, _ := thresholds(cfg)
+	c.limit = x.limit - view.load(view.required).tokens
+	if c.limit <= textTokens(len(system)+2) {
+		return nil, fmt.Errorf("the system text and the images that must be sent leave no room for history in %d tokens: %w", x.limit, ErrBudget)
+	}
 	in := &c.input
 	in.Policy = resolution.DefaultPolicy()
 	in.Search = resolution.DefaultSearch()
 	if strings.HasPrefix(cfg.Model, "openai-codex/") {
 		in.Policy.CacheWritePrice = 1
 	}
-	in.Budget = resolution.Budget{MaxTokens: min(settings.BudgetTokens, limit), FixedTokens: textTokens(len(system) + 2), MaxMediaBytes: MaxImageBytes}
+	in.Budget = resolution.Budget{MaxTokens: min(settings.BudgetTokens, c.limit), FixedTokens: textTokens(len(system) + 2)}
 	// Do not split the newest owned interval when the unowned suffix
 	// alone still fills at least half the requested recent window.
 	var through int64
@@ -241,7 +256,7 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	if end := x.position(through + 1); end > c.tail && end < len(x.rows) {
 		size := 0
 		for _, r := range x.rows[end:] {
-			size += r.window + 3*r.media
+			size += r.window
 		}
 		if 2*textTokens(size) >= settings.TailTokens && (c.request < 0 || !x.rows[c.request].opaque || c.request >= end) {
 			c.tail = end
@@ -255,7 +270,7 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	}
 	in.Leaves = make([]resolution.Leaf, len(x.rows))
 	for i, r := range x.rows {
-		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes+2) + r.media, MediaBytes: int64(r.decoded), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
+		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes + r.label + 2), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
 	}
 	if p.Measure != nil && p.Measure.Mode != c.system.Mode {
 		in.Cache = nil
@@ -290,9 +305,20 @@ func (c *residentChoice) receipt(result resolution.Result) *ResolutionState {
 
 // render reads only the selected raw runs, never replaying provider data from
 // a folded exchange. Event times still refer to the full source timeline.
-func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest) (Assembly, error) {
+func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, rejected bool) (Assembly, error) {
 	x := c.index
 	rows := x.rows
+	limit := x.limit
+	soft := min(settings.BudgetTokens, limit)
+	if rejected {
+		// The provider counted more than the estimate: spend nothing optional.
+		c.view.hide(rows[len(rows)-1].block, c.view.optional)
+	}
+	c.view.fit(func(i int) bool { return result.Levels[i] == 0 }, result.Diagnostics.Selected.Tokens, soft, limit)
+	live := map[int]bool{}
+	for _, i := range c.view.live {
+		live[i] = true
+	}
 	manifest := Manifest{LayoutPolicy: residentLayoutPolicy, PromptVersion: cfg.PromptVersion, Resolution: c.receipt(result), BuiltNS: time.Now().UnixNano()}
 	var shown []store.Message
 	cursor := 0
@@ -331,12 +357,23 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 			i++
 			cursor++
 		}
-		raw, err := m.state.TimedRange(ctx, id, rows[start].id, rows[cursor-1].id)
+		var without []int64
+		for j := start; j < cursor; j++ {
+			if rows[j].hasMedia() && !live[j] {
+				without = append(without, rows[j].id)
+			}
+		}
+		raw, err := m.state.TimedRangeWithout(ctx, id, rows[start].id, rows[cursor-1].id, without)
 		if err != nil {
 			return Assembly{}, err
 		}
 		if len(raw) != cursor-start {
 			return Assembly{}, errors.New("selected raw history missing")
+		}
+		for j := range raw {
+			if r := rows[start+j]; r.hasMedia() && !live[start+j] {
+				raw[j].Text += mediaLabel(r)
+			}
 		}
 		shown = append(shown, withEventTimes(raw, rows[start].before)...)
 	}
@@ -351,25 +388,34 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	if err != nil {
 		return Assembly{}, err
 	}
-	limit, _, _ := thresholds(cfg)
-	threshold := min(settings.BudgetTokens, limit)
+	threshold := soft
 	b := Budget{ContextTokens: cfg.ContextTokens, ReservedOutputTokens: cfg.ReservedOutputTokens, SafetyTokens: cfg.SafetyTokens, InputLimit: limit, CompactAt: threshold, WarnAt: threshold, EstimateBasis: "bytes", ByteInputTokens: len(system) + size, MediaTokens: media, ImageTokens: cfg.ImageTokens, ImageBytes: decoded, ImageBytesLimit: MaxImageBytes}
 	b.EstimatedInputTokens = b.ByteInputTokens
 	if c.prompt > 0 && slices.Equal(last.Folds, manifest.Folds) && len(last.HistoryIDs) <= len(manifest.HistoryIDs) && slices.Equal(last.HistoryIDs, manifest.HistoryIDs[:len(last.HistoryIDs)]) {
 		// Price the append separately: removing system text must not hide growth.
 		old := last.Budget
-		added := size - media - (old.ByteInputTokens - old.MediaTokens - c.priorSystemBytes)
-		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-old.MediaTokens)
+		text := old.ByteInputTokens - old.MediaTokens
+		removed := c.sent
+		for _, i := range c.view.live {
+			if rows[i].id <= last.HistoryIDs[len(last.HistoryIDs)-1] {
+				removed -= rows[i].media
+			}
+		}
+		added := size - media - (text - c.priorSystemBytes)
+		b.EstimatedInputTokens = c.prompt + c.extra + textTokens(max(0, added)+2) + max(0, media-(old.MediaTokens-removed))
+		// Media estimates can exceed what the report charged: credit removed
+		// media only with the part of the report that text does not explain.
+		b.EstimatedInputTokens -= min(removed, max(0, c.prompt-textTokens(text)))
 		b.EstimateBasis = "usage"
 	} else if c.prompt > 0 {
-		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens
+		b.EstimatedInputTokens = result.Diagnostics.Selected.Tokens + media
 		b.EstimateBasis = "calibrated"
 	}
 	if b.Level() > limit || decoded > MaxImageBytes {
 		return Assembly{}, fmt.Errorf("selected history requires %d of %d tokens and %d of %d media bytes: %w", b.Level(), limit, decoded, MaxImageBytes, ErrBudget)
 	}
 	manifest.Budget = b
-	return Assembly{measure: c.system, System: system, History: shown, Manifest: manifest}, nil
+	return Assembly{media: c.view.state(), measure: c.system, System: system, History: shown, Manifest: manifest}, nil
 }
 
 func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, p projection, w *writer, rejected int) (Assembly, error) {
@@ -390,16 +436,6 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		return Assembly{}, err
 	}
 	in := &c.input
-	// No summary can remove attachments in the protected windows.
-	var mandatory int64
-	for _, leaf := range in.Leaves {
-		if leaf.Protected {
-			mandatory += leaf.MediaBytes
-		}
-	}
-	if mandatory > MaxImageBytes {
-		return Assembly{}, fmt.Errorf("protected history needs %d media bytes (limit %d): %w", mandatory, MaxImageBytes, ErrBudget)
-	}
 	if rejected != 0 {
 		in.Budget.MaxTokens = min(in.Budget.MaxTokens, rejected-1)
 		if in.Budget.MaxTokens <= in.Budget.FixedTokens {
@@ -426,7 +462,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			if rejected > 0 && result.Diagnostics.Selected.Tokens >= rejected {
 				return Assembly{}, fmt.Errorf("no smaller retry fits: %w", ErrBudget)
 			}
-			return m.render(ctx, id, system, c, result, cfg, settings, last)
+			return m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
 		}
 		if production == nil {
 			l, err := m.productionLayout(ctx, id, c.headID(), c.index, c.tail)
@@ -437,8 +473,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			w.head = c.headID()
 			w.opening = w.head > 0 && len(c.records) == 0
 		}
-		limit, _, _ := thresholds(cfg)
-		w.emergency = rejected > 0 || result.Diagnostics.Selected.MediaBytes > MaxImageBytes || result.Diagnostics.Selected.Tokens > min(limit, in.Budget.MaxTokens+in.Budget.MaxTokens*35/100)
+		w.emergency = rejected > 0 || result.Diagnostics.Selected.Tokens > min(c.limit, in.Budget.MaxTokens+in.Budget.MaxTokens*35/100)
 		changed, err := w.produce(ctx, production, true, allow)
 		if err != nil {
 			var failure *SummaryFailure
@@ -459,10 +494,10 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		// The configurable target can be exceeded when no prepared cut fits;
 		// neither the provider limit nor a rejected size gets this grace.
 		score := result.Diagnostics.Selected
-		if rejected != 0 || score.MediaBytes > MaxImageBytes || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
+		if rejected != 0 || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
-		a, renderErr := m.render(ctx, id, system, c, result, cfg, settings, last)
+		a, renderErr := m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
 		if renderErr != nil {
 			return Assembly{}, errors.Join(err, renderErr)
 		}

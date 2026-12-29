@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.48-alpha
+
+### Changes by default
+
+- A Resident no longer folds text to make room for images. Images from tools leave its requests after a few newer ones, images people attached after many more, and both sooner when text needs the room; a short line with the message ID takes their place. The current request's images, the latest tool result's and any the model has not answered yet are always sent. If they do not fit one request together, the run stops without folding and says so; the next message continues, and a label names what was left out. History keeps every original.
+- A Resident's context budget still covers the whole request, but text is chosen first and older images get what it leaves, at least a thirty-second of the budget. Only that allowance and the images that must be sent can exceed the budget, never the model's limit. The verbatim tail measures text. The first request after the update can drop many old images at once.
+- When a Resident writes a fold, it sees the images people attached, not screenshots or video frames from tools. Existing folds stay as they are.
+
+### Added
+
+- `recall.image(message_id, index)` shows the model an image stored in history again: an attachment, a tool's image or a video frame. It follows the reading scope of `recall.read`, never returns image bytes to Python and uploads no video.
+
+### Fixed
+
+- Many screenshots in one long run could make a Resident fold its whole text history, one model call at a time, before it answered.
+
 ## v0.2.47-alpha
 
 ### Changes by default

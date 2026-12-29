@@ -402,7 +402,7 @@ func TestPrepareResumesAfterCancel(t *testing.T) {
 	}
 }
 
-func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
+func TestEarlierImagesGiveWayWithoutFolding(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
 	if err != nil {
@@ -436,12 +436,11 @@ func TestProtectedRequestDoesNotPinEarlierVideoResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Manifest.Folds) != 1 || a.Manifest.HistoryIDs[0] != ids[0] || a.Manifest.Budget.ImageBytes != 8<<20 {
+	if len(a.Manifest.Folds) != 0 || !reflect.DeepEqual(a.Manifest.HistoryIDs, ids) || a.Manifest.Budget.ImageBytes != 4<<20 {
 		t.Fatalf("unexpected layout: %+v", a.Manifest)
 	}
-	selected, err := db.Summary(ctx, a.Manifest.Folds[0])
-	if err != nil || selected.FromID != ids[1] || selected.ThroughID != ids[3] {
-		t.Fatalf("incorrect media seam: %+v %v", selected, err)
+	if len(a.History[3].Images) != 0 || !strings.Contains(a.History[3].Text, fmt.Sprintf("stead.recall.image(%d, index)", ids[3])) || len(a.History[9].Images) == 0 {
+		t.Fatal("the older pages must give way to labels, the newest must stay")
 	}
 }
 

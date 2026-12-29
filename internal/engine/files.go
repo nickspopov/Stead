@@ -41,6 +41,8 @@ type cellImages struct {
 	media, mediaBusy bool
 	audio            json.RawMessage
 	note             any
+	// recalled names the images that came from history.
+	recalled []recalledImage
 }
 
 func (c *cellImages) snapshot() (json.RawMessage, error) {

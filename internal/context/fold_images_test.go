@@ -45,7 +45,8 @@ func TestFoldImagesMapsAttachedImagesInTranscriptOrder(t *testing.T) {
 	messages := []store.Message{
 		{ID: 3, Role: "user", Text: "two", Images: imagesJSON('a', 100, 200)},
 		{ID: 4, Role: "assistant", Text: "seen"},
-		{ID: 7, Role: "tool", Text: "frame", Images: imagesJSON('c', 300), Audio: wav},
+		{ID: 7, Role: "user", Text: "one", Images: imagesJSON('c', 300), Audio: wav},
+		{ID: 9, Role: "tool", Text: "screens", Images: imagesJSON('e', 400, 500)},
 	}
 	images, legend, cost, err := foldImages(messages, MaxImageBytes, 100_000, Config{ImageTokens: 1000})
 	if err != nil {
@@ -55,11 +56,13 @@ func TestFoldImagesMapsAttachedImagesInTranscriptOrder(t *testing.T) {
 		t.Fatalf("attached = %s", got)
 	}
 	want := "3 of the 3 images of the transcript are attached to this request as images 1 to 3, in transcript order. Only these are visible to you; do not describe or infer the content of an image marked not shown.\n" +
+		"Images from tools are never attached; do not describe or infer their content beyond what the transcript says.\n" +
 		"Audio is never attached; only its metadata is given. Do not infer its content.\n" +
 		"[m3] image 1 of 2 (image/png): attached image 1\n" +
 		"[m3] image 2 of 2 (image/png): attached image 2\n" +
 		"[m7] audio (audio/wav, 2 s, 64044 bytes): not attached\n" +
-		"[m7] image 1 of 1 (image/png): attached image 3\n"
+		"[m7] image 1 of 1 (image/png): attached image 3\n" +
+		"[m9] 2 image(s) from a tool: not shown\n"
 	if legend != "<<<MEDIA (written by the host)\n"+want+"MEDIA>>>" {
 		t.Fatalf("legend:\n%s", legend)
 	}
@@ -161,32 +164,19 @@ func TestFoldImagesWithoutImagesAndInvalid(t *testing.T) {
 	}
 }
 
-func TestFoldSamplesVideoPagesAlongsidePhotos(t *testing.T) {
+// Pages of a video are tool results: they take no room from what the owner
+// attached, and the legend neither shows nor sources them.
+func TestFoldLeavesVideoPagesToTheTranscript(t *testing.T) {
 	rows := []store.Message{{ID: 1, Role: "user", Images: imagesJSON('p', 25, 26)}}
-	for page := 0; page < 10; page++ {
-		var stamps []float64
-		var sizes []int
-		for frame := 0; frame < 10; frame++ {
-			stamps = append(stamps, float64(page*10+frame)/2)
-			sizes = append(sizes, 100+page*10+frame)
-		}
-		text, _ := json.Marshal(map[string]any{"media": map[string]any{"kind": "video", "source_ref": "sediment://file_fixture", "frame_timestamps": stamps}})
-		rows = append(rows, store.Message{ID: int64(page + 2), Role: "tool", ToolName: "python_repl", ToolCallID: fmt.Sprint(page), Text: string(text), Images: imagesJSON('a', sizes...)})
+	for page := range 10 {
+		text, _ := json.Marshal(map[string]any{"media": map[string]any{"kind": "video", "source_ref": "sediment://file_fixture", "frame_timestamps": []float64{float64(page), float64(page) + 0.5}}})
+		rows = append(rows, store.Message{ID: int64(page + 2), Role: "tool", ToolName: "python_repl", ToolCallID: fmt.Sprint(page), Text: string(text), Images: imagesJSON('a', 100, 101)})
 	}
 	images, legend, _, err := foldImages(rows, MaxImageBytes, 10000, Config{ImageTokens: 100, FoldImages: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	attached := decodedImages(t, images)
-	if len(attached) != 10 || attached[0] != "p25" || attached[1] != "q26" || attached[2] != "a100" || attached[9] != "j199" || strings.Count(legend, "not shown\n") != 92 {
-		t.Fatalf("attachment order %v", attached)
-	}
-	for _, s := range []string{"[m1] image 2 of 2 (image/png): attached image 2", "[m2] frame index 0 of 10 (zero-based), 0s (image/png): attached image 3", "[m6] frame index 9 of 10 (zero-based), 24.5s (image/png): attached image", "[m11] frame index 9 of 10 (zero-based), 49.5s (image/png): attached image 10", "[m2] frame index 1 of 10 (zero-based), 0.5s (image/png): not shown"} {
-		if !strings.Contains(legend, s) {
-			t.Fatalf("missing %s", s)
-		}
-	}
-	if strings.Contains(legend, "sediment://") {
-		t.Fatal("source reference escaped into legend")
+	if got := strings.Join(decodedImages(t, images), " "); got != "p25 q26" || strings.Count(legend, "2 video frame(s) from a tool: not shown\n") != 10 || strings.Contains(legend, "sediment://") {
+		t.Fatalf("attached %s:\n%s", got, legend)
 	}
 }
