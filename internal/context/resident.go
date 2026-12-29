@@ -28,8 +28,8 @@ func (m *Manager) BuildStepWithAuthor(ctx context.Context, id, baseSystem, autho
 }
 
 // BuildOverflowStep is BuildStep after the provider rejected a request as too
-// long. The retry must cost less than the rejected selection in the same
-// units, even if the rejected layout was never accepted.
+// long. rejected is that request's text selection plus its media tokens. The
+// retry must cost less in the same units, even if the rejected layout was never accepted.
 func (m *Manager) BuildOverflowStep(ctx context.Context, id, baseSystem string, settings store.ResidentSettings, rejected int) (Assembly, error) {
 	return m.BuildOverflowStepWithAuthor(ctx, id, baseSystem, baseSystem, settings, rejected)
 }
@@ -346,6 +346,7 @@ func (m *Manager) PrepareWithSystem(ctx context.Context, id string, settings sto
 	if err == nil && p.Manifest.BoundedTail {
 		var v *mediaView
 		if v, _, err = m.mediaView(ctx, id, x, p.Manifest); err == nil {
+			_, v.tail, _ = x.windows(settings)
 			settings = fitTail(settings, x.limit-v.load(v.required).tokens)
 		}
 	}
@@ -432,6 +433,7 @@ func (m *Manager) buildStep(ctx context.Context, id, baseSystem, authorBase stri
 		if viewErr != nil {
 			return Assembly{}, viewErr
 		}
+		_, v.tail, _ = x.windows(settings)
 		if bounded := fitTail(settings, x.limit-v.load(v.required).tokens); bounded.TailTokens < settings.TailTokens {
 			a, err = resolve(bounded)
 			a.Manifest.BoundedTail = true

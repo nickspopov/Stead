@@ -584,7 +584,8 @@ func TestResidentFoldCallIsTheResidentAndInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	const persona, notes = "GARDEN-KEEPER persona", "NOTE-77: water the ferns"
-	settings := store.ResidentSettings{BudgetTokens: 8000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500, Prompt: persona}
+	// The old image does not fit beside this text, so an overflow must fold.
+	settings := store.ResidentSettings{BudgetTokens: 7000, TailTokens: 400, SegmentTokens: 3000, FoldTokens: 500, Prompt: persona}
 	resident, err := e.Sessions.CreateResident(ctx, sessions.CreateOptions{Name: "resident", CWD: dir}, settings)
 	if err != nil {
 		t.Fatal(err)

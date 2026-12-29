@@ -66,6 +66,7 @@ func (m *Manager) mediaView(ctx context.Context, id string, x *residentIndex, la
 		}
 	}
 	v := x.view(s)
+	v.bound(v.end())
 	v.settle()
 	return v, sent, nil
 }
@@ -106,6 +107,8 @@ type mediaView struct {
 	// response whose results have media; -1 for none.
 	live                      []int
 	request, answered, newest int
+	// tail is the first row of the recent window, which is always verbatim.
+	tail int
 	// settled counts the content blocks when media last left: a request sent
 	// before then is no longer a prefix of the next.
 	settled int
@@ -135,27 +138,49 @@ func (x *residentIndex) view(s mediaState) *mediaView {
 		if r.tool && r.hasMedia() {
 			v.newest = r.cut
 		}
-		if i >= from && r.hasMedia() {
+		if i < from {
+			continue
+		}
+		if r.hasMedia() {
 			v.live = append(v.live, i)
-			v.retain(r)
+			if r.tool {
+				v.batch(r.block)
+			}
+		}
+		// An answer or a new request can end what had to be sent.
+		if r.hasMedia() || r.request || i == v.answered {
+			v.bound(r.block)
 		}
 	}
 	return v
 }
 
+// end is the number of content blocks of the whole history.
+func (v *mediaView) end() int {
+	if n := len(v.x.rows); n > 0 {
+		return v.x.rows[n-1].block
+	}
+	return 0
+}
+
 func (v *mediaView) state() mediaState {
-	s := mediaState{Through: v.x.rows[len(v.x.rows)-1].id, Live: make([]int64, len(v.live)), Settled: v.settled}
+	s := mediaState{Live: make([]int64, len(v.live)), Settled: v.settled}
+	if n := len(v.x.rows); n > 0 {
+		s.Through = v.x.rows[n-1].id
+	}
 	for n, i := range v.live {
 		s.Live[n] = v.x.rows[i].id
 	}
 	return s
 }
 
-// required reports media that must be sent: those of the newest request, of the
-// latest response whose results have any, and all that no response followed.
+// required reports media that must be sent: those of the newest request, all
+// that no response followed, and those of the latest response whose results have
+// any while it is in the recent window. Past that window an answered result is
+// optional and folds with its exchange, so it reserves no room.
 func (v *mediaView) required(i int) bool {
 	r := v.x.rows[i]
-	return i == v.request || i > v.answered || r.tool && r.cut == v.newest
+	return i == v.request || i > v.answered || r.tool && r.cut == v.newest && i >= v.tail
 }
 
 func (v *mediaView) load(of func(int) bool) mediaLoad {
@@ -202,33 +227,36 @@ func (v *mediaView) cheap(end int) func(int) bool {
 	}
 }
 
-// retain bounds each class after row r brought media, then the whole to what a
-// request can carry. There the oldest leave first, and media not answered yet
-// only once a later input replaced the conflict: until then it is ErrMedia.
-// Their label then tells the model that it has not seen them.
-func (v *mediaView) retain(r sourceMetric) {
-	oldTools := func(i int) bool { return v.tool(i) && v.optional(i) }
-	if r.tool {
-		cheap := v.cheap(r.block)
-		for _, i := range v.live {
-			if cheap(i) && r.block-v.x.rows[i].cut > nearBlocks {
-				v.hide(r.block, cheap)
-				break
-			}
+func (v *mediaView) oldTool(i int) bool { return v.tool(i) && v.optional(i) }
+
+// batch lets older tool media leave together when a result brought new ones.
+func (v *mediaView) batch(end int) {
+	cheap := v.cheap(end)
+	for _, i := range v.live {
+		if cheap(i) && end-v.x.rows[i].cut > nearBlocks {
+			v.hide(end, cheap)
+			return
 		}
-		for _, leaves := range []func(int) bool{cheap, oldTools} {
-			if !v.load(v.tool).within(toolWindow(v.x.limit)) {
-				v.hide(r.block, leaves)
-			}
+	}
+}
+
+// bound keeps each class within its window and the whole within what a request
+// can carry. There the oldest leave first, and media not answered yet only once
+// a later input replaced the conflict: until then it is ErrMedia. Their label
+// then tells the model that it has not seen them.
+func (v *mediaView) bound(end int) {
+	for _, leaves := range []func(int) bool{v.cheap(end), v.oldTool} {
+		if !v.load(v.tool).within(toolWindow(v.x.limit)) {
+			v.hide(end, leaves)
 		}
 	}
 	if window := attachmentWindow(v.x.limit); !v.load(v.attached).within(window) {
 		half := mediaLoad{window.images / 2, window.bytes / 2, window.tokens / 2}
-		v.hide(r.block, func(i int) bool { return v.attached(i) && v.optional(i) && !v.load(v.attached).within(half) })
+		v.hide(end, func(i int) bool { return v.attached(i) && v.optional(i) && !v.load(v.attached).within(half) })
 	}
 	if v.over() {
-		v.hide(r.block, oldTools)
-		v.hide(r.block, func(i int) bool { return v.optional(i) && v.over() })
+		v.hide(end, v.oldTool)
+		v.hide(end, func(i int) bool { return v.optional(i) && v.over() })
 	}
 }
 
@@ -237,7 +265,7 @@ func (v *mediaView) over() bool { return v.load(v.any).bytes > MaxImageBytes }
 // settle resolves an excess of required media that a later input ended: the
 // newest request keeps its own, then the newest others stay.
 func (v *mediaView) settle() {
-	last, shown := v.x.rows[len(v.x.rows)-1], -1
+	shown := -1
 	for _, i := range v.live {
 		if v.tool(i) {
 			shown = i
@@ -248,7 +276,7 @@ func (v *mediaView) settle() {
 		later = later || v.x.rows[i].input
 	}
 	if later {
-		v.hide(last.block, func(i int) bool { return i != v.request && v.over() })
+		v.hide(v.end(), func(i int) bool { return i != v.request && v.over() })
 	}
 }
 
@@ -258,7 +286,7 @@ func (v *mediaView) settle() {
 // alone fills the budget: with no allowance the request would change behind its
 // last cached prefix in every step, and all of it would be written again.
 func (v *mediaView) fit(raw func(int) bool, text, soft, hard int) {
-	end := v.x.rows[len(v.x.rows)-1].block
+	end := v.end()
 	v.hide(end, func(i int) bool { return !raw(i) })
 	left := text + v.load(v.required).tokens
 	room := min(max(soft-left, soft/optionalShare), hard-left)
@@ -284,7 +312,7 @@ func mediaLabel(r sourceMetric) string {
 		if r.video {
 			what = "video frame(s)"
 		}
-		label = fmt.Sprintf("\n[host media] %d %s of [m%d] are not in this request; the originals are kept. Do not describe any you have not seen: stead.recall.image(%d, index) shows one, index 1 to %d.", r.images, what, r.id, r.id, r.images)
+		label = fmt.Sprintf("\n[host media] %d %s of [m%d] not in this request. Do not describe any you have not seen; stead.recall.image(%d, index) shows one.", r.images, what, r.id, r.id)
 	}
 	if r.audio {
 		label += fmt.Sprintf("\n[host media] The audio of [m%d] is not in this request; recall cannot play it.", r.id)

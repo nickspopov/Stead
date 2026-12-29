@@ -230,23 +230,14 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 	if err != nil {
 		return nil, err
 	}
-	// Folding text cannot make room for the bytes of media that must be sent.
-	if n := view.load(view.any).bytes; n > MaxImageBytes {
-		return nil, fmt.Errorf("%d bytes, limit %d; nothing was folded, and a new message continues without the tool result's media: %w", n, MaxImageBytes, ErrMedia)
-	}
 	c := &residentChoice{view: view, sent: sent, index: x, records: map[int64]resolution.Summary{}, times: map[int64]int64{}, prefix: residentPrefix(cfg, system), system: measureSystem(cfg, system)}
 	c.head, c.tail, c.request = x.windows(settings)
-	c.limit = x.limit - view.load(view.required).tokens
-	if c.limit <= textTokens(len(system)+2) {
-		return nil, fmt.Errorf("the system text and the images that must be sent leave no room for history in %d tokens: %w", x.limit, ErrBudget)
-	}
 	in := &c.input
 	in.Policy = resolution.DefaultPolicy()
 	in.Search = resolution.DefaultSearch()
 	if strings.HasPrefix(cfg.Model, "openai-codex/") {
 		in.Policy.CacheWritePrice = 1
 	}
-	in.Budget = resolution.Budget{MaxTokens: min(settings.BudgetTokens, c.limit), FixedTokens: textTokens(len(system) + 2)}
 	// Do not split the newest owned interval when the unowned suffix
 	// alone still fills at least half the requested recent window.
 	var through int64
@@ -262,14 +253,33 @@ func (m *Manager) choice(ctx context.Context, id, system string, cfg Config, set
 			c.tail = end
 		}
 	}
+	view.tail = c.tail
+	view.bound(view.end())
+	// Folding text cannot make room for the bytes of media that must be sent.
+	if n := view.load(view.any).bytes; n > MaxImageBytes {
+		return nil, fmt.Errorf("%d bytes, limit %d; nothing was folded, and a new message continues without the older ones: %w", n, MaxImageBytes, ErrMedia)
+	}
+	c.limit = x.limit - view.load(view.required).tokens
+	if c.limit <= textTokens(len(system)+2) {
+		return nil, fmt.Errorf("the system text and the images that must be sent leave no room for history in %d tokens: %w", x.limit, ErrBudget)
+	}
+	in.Budget = resolution.Budget{MaxTokens: min(settings.BudgetTokens, c.limit), FixedTokens: textTokens(len(system) + 2)}
 	for _, s := range x.folds {
 		c.include(s)
 	}
 	if err = c.previous(p.Manifest, residentLayoutPolicy); err != nil {
 		return nil, err
 	}
+	// Media that will be sent need no label; optional ones may still leave.
+	sending := map[int]bool{}
+	for _, i := range view.live {
+		sending[i] = view.required(i)
+	}
 	in.Leaves = make([]resolution.Leaf, len(x.rows))
 	for i, r := range x.rows {
+		if sending[i] {
+			r.label = 0
+		}
 		in.Leaves[i] = resolution.Leaf{ID: r.id, Tokens: textTokens(r.bytes + r.label + 2), Salience: r.salience, Protected: i < c.head || i >= c.tail || i == c.request}
 	}
 	if p.Measure != nil && p.Measure.Mode != c.system.Mode {
@@ -305,14 +315,13 @@ func (c *residentChoice) receipt(result resolution.Result) *ResolutionState {
 
 // render reads only the selected raw runs, never replaying provider data from
 // a folded exchange. Event times still refer to the full source timeline.
-func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, rejected bool) (Assembly, error) {
+func (m *Manager) render(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, required bool) (Assembly, error) {
 	x := c.index
 	rows := x.rows
 	limit := x.limit
 	soft := min(settings.BudgetTokens, limit)
-	if rejected {
-		// The provider counted more than the estimate: spend nothing optional.
-		c.view.hide(rows[len(rows)-1].block, c.view.optional)
+	if required {
+		c.view.hide(c.view.end(), c.view.optional)
 	}
 	c.view.fit(func(i int) bool { return result.Levels[i] == 0 }, result.Diagnostics.Selected.Tokens, soft, limit)
 	live := map[int]bool{}
@@ -418,6 +427,17 @@ func (m *Manager) render(ctx context.Context, id, system string, c *residentChoi
 	return Assembly{media: c.view.state(), measure: c.system, System: system, History: shown, Manifest: manifest}, nil
 }
 
+// renderFitting renders with the optional media that fit. When the provider
+// counted more than the estimate, or the final price passes the model's limit,
+// they leave before any more text does.
+func (m *Manager) renderFitting(ctx context.Context, id, system string, c *residentChoice, result resolution.Result, cfg Config, settings store.ResidentSettings, last Manifest, rejected bool) (Assembly, error) {
+	a, err := m.render(ctx, id, system, c, result, cfg, settings, last, rejected)
+	if errors.Is(err, ErrBudget) && !rejected && c.view.load(c.view.optional).images+c.view.load(c.view.optional).bytes > 0 {
+		return m.render(ctx, id, system, c, result, cfg, settings, last, true)
+	}
+	return a, err
+}
+
 func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Config, settings store.ResidentSettings, p projection, w *writer, rejected int) (Assembly, error) {
 	if p.SummaryID != 0 || p.Legacy != nil {
 		return Assembly{}, errors.New("resident projection has a compaction summary")
@@ -436,7 +456,10 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		return Assembly{}, err
 	}
 	in := &c.input
+	// rejected counts text and media. The retry sends no optional media, so
+	// text shrinks only by what their absence does not already save.
 	if rejected != 0 {
+		rejected -= c.view.load(c.view.required).tokens
 		in.Budget.MaxTokens = min(in.Budget.MaxTokens, rejected-1)
 		if in.Budget.MaxTokens <= in.Budget.FixedTokens {
 			return Assembly{}, ErrBudget
@@ -462,7 +485,7 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 			if rejected > 0 && result.Diagnostics.Selected.Tokens >= rejected {
 				return Assembly{}, fmt.Errorf("no smaller retry fits: %w", ErrBudget)
 			}
-			return m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+			return m.renderFitting(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
 		}
 		if production == nil {
 			l, err := m.productionLayout(ctx, id, c.headID(), c.index, c.tail)
@@ -494,10 +517,10 @@ func (m *Manager) resolveResident(ctx context.Context, id, system string, cfg Co
 		// The configurable target can be exceeded when no prepared cut fits;
 		// neither the provider limit nor a rejected size gets this grace.
 		score := result.Diagnostics.Selected
-		if rejected != 0 || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
+		if rejected != 0 && score.Tokens >= rejected || score.Tokens > in.Budget.MaxTokens+in.Budget.MaxTokens*35/100 {
 			return Assembly{}, errors.Join(err, fmt.Errorf("no smaller layout fits the protected windows: %w", ErrBudget))
 		}
-		a, renderErr := m.render(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
+		a, renderErr := m.renderFitting(ctx, id, system, c, result, cfg, settings, last, rejected != 0)
 		if renderErr != nil {
 			return Assembly{}, errors.Join(err, renderErr)
 		}

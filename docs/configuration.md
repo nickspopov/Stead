@@ -62,7 +62,7 @@ Some models have a standard and a larger maximum context, for example 272k and 8
 
 ### Images in a Resident's requests
 
-A Resident's context budget is a soft target for the whole request. Text is chosen first; older images and audio get what it leaves, but at least 1/32 of the budget, so a request can end slightly above the target. The images of your current message, those of the latest tool result and any the model has not answered yet are always sent, even above the budget, within the model's limit. For the rest, a line in the request names the message and how to see it again: `recall.image` for an image, `video.view` with its `source_ref` for a video, `audio.attach` with the file's path for a WAV. History keeps every original.
+A Resident's context budget is a soft target for the whole request. Text is chosen first; older images and audio get what it leaves, but at least 1/32 of the budget, so a request can end slightly above the target. The images of your current message, any the model has not answered yet and, while it is in the recent verbatim window, those of the latest tool result are sent even above the budget, within the model's limit. Past that window an answered tool result folds with its exchange like other text. For the rest, a line in the request names the message and how to see it again: `recall.image` for an image, `video.view` with its `source_ref` for a video, `audio.attach` with the file's path for a WAV. History keeps every original.
 
 ## Environment overrides
 

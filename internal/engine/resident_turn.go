@@ -141,7 +141,7 @@ func (r *residentTurn) buildContext(t *turn, baseSystem, stepSuffix string) (con
 }
 
 func (r *residentTurn) overflow(notice contextmanager.Assembly) {
-	r.rejectedTokens = notice.Manifest.Resolution.Tokens
+	r.rejectedTokens = notice.Manifest.Resolution.Tokens + notice.Manifest.Budget.MediaTokens
 }
 
 func (r *residentTurn) stopping(t *turn) (bool, error) {

@@ -60,6 +60,9 @@ func foldImages(messages []store.Message, maxBytes, maxTokens int, cfg Config) (
 		if err := json.Unmarshal(m.Images, &stored); err != nil {
 			return nil, "", 0, fmt.Errorf("invalid history image metadata: %w", err)
 		}
+		if len(stored) == 0 {
+			continue
+		}
 		if m.Role == "tool" {
 			kind := "image(s)"
 			if video, _ := VideoFrames(m, len(stored)); video != "" {

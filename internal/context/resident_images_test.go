@@ -668,3 +668,187 @@ func TestResidentMediaChoiceDoesNotDependOnTheIndex(t *testing.T) {
 		}
 	}
 }
+
+// Once answered, the latest view folds with its exchange; before that, no
+// amount of later text takes it away.
+func TestResidentLatestViewFoldsOnlyOnceAnswered(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		f := newMediaFixture(t)
+		f.settings.BudgetTokens, f.settings.TailTokens = 18000, 6000
+		f.backlog(5000)
+		f.owner("look", nil)
+		view := f.add(shot(t, 1, screens(t, 1, 10000))...)[2]
+		event := store.Message{Role: "user", Text: strings.Repeat("e", 1470), Source: store.Source{Kind: "host", Event: "e"}}
+		if answered {
+			f.add(store.Message{Role: "assistant", Text: "seen"})
+			f.backlog(30000)
+		} else {
+			for range 25 {
+				f.add(event)
+			}
+		}
+		a := f.build()
+		shown := false
+		for _, m := range a.History {
+			shown = shown || m.ID == view && len(m.Images) > 0
+		}
+		if shown == answered || answered && len(a.Manifest.Folds) == 0 {
+			t.Fatalf("answered %v: shown %v, folds %v", answered, shown, a.Manifest.Folds)
+		}
+	}
+}
+
+// An image that is sent costs no label: at the exact budget of its text it
+// folds nothing.
+func TestResidentSentImageCostsNoLabel(t *testing.T) {
+	f := newMediaFixture(t)
+	f.settings.TailTokens = 6000
+	f.backlog(18000)
+	f.owner("look", nil)
+	f.add(shot(t, 1, screens(t, 1, 10000))...)
+	b := f.build().Manifest.Budget
+	f.settings.BudgetTokens = b.Level() - b.MediaTokens + 60
+	if a := f.build(); len(a.Manifest.Folds) != 0 || f.folds.calls() != 0 {
+		t.Fatalf("folds %v, %d calls", a.Manifest.Folds, f.folds.calls())
+	}
+}
+
+// Near the model's limit optional images leave rather than fail the step.
+func TestResidentOptionalImagesLeaveAtTheHardLimit(t *testing.T) {
+	f := newMediaFixture(t)
+	f.cfg.Model, f.cfg.ContextTokens = "fixture/unpriced", 128000
+	f.settings.TailTokens, f.settings.BudgetTokens = 50000, 115712
+	f.backlog(93000)
+	f.owner("look", nil)
+	f.add(shot(t, 0, screens(t, 0, 10000))...)
+	f.add(shot(t, 1, screens(t, 1, 10000, 10000))...)
+	f.accept(f.build(), 95000)
+	f.backlog(13000)
+	f.owner("new", nil)
+	f.add(shot(t, 2, screens(t, 2, 10000))...)
+	view := f.add(shot(t, 3, screens(t, 3, 10000))...)[2]
+	a := f.build()
+	if shown := f.sameButMedia(a.History); !shown[view] || f.folds.calls() != 0 || a.Manifest.Budget.Level() > a.Manifest.Budget.InputLimit {
+		t.Fatalf("shown %v, %d calls, %+v", shown, f.folds.calls(), a.Manifest.Budget)
+	}
+}
+
+// A request the provider found too long is retried without optional images
+// before any text folds, and fails when nothing is left to drop.
+func TestResidentOverflowDropsOptionalImagesFirst(t *testing.T) {
+	f := newMediaFixture(t)
+	f.owner("look", nil)
+	f.add(shot(t, 1, screens(t, 1, 10000))...)
+	view := f.add(shot(t, 2, screens(t, 2, 10000))...)[2]
+	cost := func(a Assembly) int { return a.Manifest.Resolution.Tokens + a.Manifest.Budget.MediaTokens }
+	first := f.build()
+	retry, err := f.m.BuildOverflowStep(context.Background(), f.id, "base", f.settings, cost(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown := f.sameButMedia(retry.History); len(shown) != 1 || !shown[view] || cost(retry) >= cost(first) || f.folds.calls() != 0 {
+		t.Fatalf("shown %v, cost %d after %d", shown, cost(retry), cost(first))
+	}
+	if _, err = f.m.BuildOverflowStep(context.Background(), f.id, "base", f.settings, cost(retry)); !errors.Is(err, ErrBudget) {
+		t.Fatalf("nothing left to drop: %v", err)
+	}
+}
+
+// The windows apply again when an answer or a new request ends what had to be
+// sent, and when another model prices the same images higher.
+func TestResidentWindowsApplyWhenRequirementsChange(t *testing.T) {
+	f := newMediaFixture(t)
+	f.owner("look", screens(t, 1, 5<<20, 5<<20))
+	f.accept(f.build(), 5000)
+	f.add(store.Message{Role: "assistant", Text: "seen"})
+	f.owner("new", nil)
+	if b := f.build().Manifest.Budget; b.ImageBytes > 8<<20 {
+		t.Fatalf("%d attachment bytes", b.ImageBytes)
+	}
+
+	f = newMediaFixture(t)
+	f.owner("look", nil)
+	for n := range 3 {
+		f.add(shot(t, n, screens(t, n, 20000, 20000))...)
+	}
+	f.accept(f.build(), 5000)
+	f.add(store.Message{Role: "assistant", Text: "seen"})
+	f.owner("new", nil)
+	f.cfg.Model, f.cfg.ContextTokens = "fixture/unpriced", 128000
+	if b := f.build().Manifest.Budget; b.MediaTokens > b.InputLimit/8 {
+		t.Fatalf("%+v", b)
+	}
+}
+
+func TestResidentWithoutMessagesBuilds(t *testing.T) {
+	f := newMediaFixture(t)
+	if a := f.build(); len(a.History) != 0 {
+		t.Fatalf("%d rows", len(a.History))
+	}
+}
+
+// The latest view after its answer. In the recent window it must be sent, even
+// over the budget. Once its exchange is not shown verbatim it is not sent and
+// reserves nothing; the original stays within reach of recall.image.
+func TestResidentAnsweredViewReservesRoomOnlyWhileVerbatim(t *testing.T) {
+	f := newMediaFixture(t)
+	f.settings.TailTokens = 6000
+	f.backlog(5000)
+	f.owner("look", nil)
+	images := screens(t, 1, 10000)
+	view := f.add(shot(t, 1, images)...)[2]
+	f.add(store.Message{Role: "assistant", Text: "seen"})
+	reserved := func() int {
+		t.Helper()
+		ctx := context.Background()
+		cfg, _, err := f.m.request(ctx, f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := f.m.loadProjection(ctx, f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := f.m.choice(ctx, f.id, "base", cfg, f.settings, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := c.view.load(c.view.required).tokens; n != c.index.limit-c.limit {
+			t.Fatalf("%d required tokens, %d reserved", n, c.index.limit-c.limit)
+		}
+		return c.index.limit - c.limit
+	}
+	sent := func(a Assembly) (shown, verbatim bool) {
+		for _, m := range a.History {
+			if m.ID == view {
+				return len(m.Images) > 0, true
+			}
+		}
+		return false, false
+	}
+
+	b := f.build().Manifest.Budget
+	f.settings.BudgetTokens = b.Level() - b.MediaTokens + 100
+	f.settings.TailTokens = f.settings.BudgetTokens - 200
+	a := f.build()
+	if shown, _ := sent(a); !shown || reserved() != b.MediaTokens || a.Manifest.Budget.Level() <= f.settings.BudgetTokens {
+		t.Fatalf("in the window: shown %v, %d reserved of %d", shown, reserved(), b.MediaTokens)
+	}
+	f.accept(a, a.Manifest.Budget.Level())
+
+	f.settings.BudgetTokens, f.settings.TailTokens = 18000, 6000
+	f.backlog(30000)
+	a = f.build()
+	if shown, verbatim := sent(a); shown || verbatim || a.Manifest.Budget.MediaTokens != 0 || reserved() != 0 {
+		t.Fatalf("folded: shown %v, verbatim %v, %d reserved, %+v", shown, verbatim, reserved(), a.Manifest.Budget)
+	}
+	f.accept(a, a.Manifest.Budget.Level())
+	f.open()
+	if n := reserved(); n != 0 {
+		t.Fatalf("a restart reserves %d again", n)
+	}
+	original, err := f.db.RecallMedia(context.Background(), f.id, view)
+	if err != nil || !bytes.Equal(original.Images, images) {
+		t.Fatalf("the original is out of reach: %v", err)
+	}
+}
