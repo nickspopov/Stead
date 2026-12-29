@@ -291,6 +291,6 @@ func init() {
 		Capability{"files.write", "Write new UTF-8 file; replacing requires overwrite=true.", map[string]string{"path": "string required", "content": "string", "overwrite": "bool"}},
 		Capability{"files.list", "List local directory with bounded entries.", map[string]string{"path": "string", "offset": "integer", "limit": "integer", "recursive": "bool"}},
 		Capability{"files.search", "Search UTF-8 local files; skipped files and truncation are reported.", map[string]string{"path": "string", "query": "string", "regex": "bool", "recursive": "bool", "ignore_case": "bool", "offset": "integer", "limit": "integer"}},
-		Capability{"images.attach", "Attach local PNG/JPEG/GIF/WebP images for model vision, not base64 text.", map[string]string{"paths": "array of absolute image paths"}},
+		Capability{"images.attach", "Attach local PNG/JPEG/GIF/WebP images for model vision, not base64 text.", map[string]string{"paths": "image paths, absolute or relative to the Python working directory"}},
 	)
 }

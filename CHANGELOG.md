@@ -5,6 +5,7 @@
 ### Fixed
 
 - When renewing a stored Claude sign-in fails with an HTTP 400 `invalid_grant` response, Stead now reports that the Claude sign-in expired or was revoked and tells you to sign in again instead of suggesting to check the internet connection.
+- `attach_image` (inspect) and `stead.artifacts.publish` (show the owner) now both accept paths relative to the current Python working directory. The tool description explains the difference.
 
 ## v0.2.46-alpha
 
