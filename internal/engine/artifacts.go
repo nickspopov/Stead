@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	registerCapabilities(Capability{"artifacts.publish", "Publish a local image or MP4/WebM/QuickTime video (<=256MiB) for the owner to view in the desktop next to this cell. Playback only: never model input, not a message. Returns metadata. Oldest artifacts are evicted beyond 2GiB.", map[string]string{"path": "absolute path of a regular file required (symlinks are not followed)", "caption": "optional short caption, max 4096 bytes"}})
+	registerCapabilities(Capability{"artifacts.publish", "Publish a local image or MP4/WebM/QuickTime video (<=256MiB) for the owner to view in the desktop next to this cell. Playback only: never model input, not a message. Returns metadata. Oldest artifacts are evicted beyond 2GiB.", map[string]string{"path": "path of a regular file (relative paths resolve from the Python working directory; symlinks are not followed)", "caption": "optional short caption, max 4096 bytes"}})
 }
 
 type artifactCellKey struct{}

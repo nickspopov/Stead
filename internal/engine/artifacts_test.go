@@ -118,3 +118,81 @@ print(len(errors))`
 		}
 	}
 }
+
+func TestArtifactsPublishRelativePathAndStrictHost(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pngSrc, _ := toolImageFixture(t, 0)
+	pngBytes, err := os.ReadFile(pngSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	png := filepath.Join(sub, "shot.png")
+	if err := os.WriteFile(png, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mp4 := filepath.Join(dir, "screen.mp4")
+	if err := os.WriteFile(mp4, mp4Fixture("REL-MARKER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.mp4")
+	if err := os.Symlink(mp4, link); err != nil {
+		t.Fatal(err)
+	}
+	code := `import os, stead
+os.chdir(` + strconvQuote(dir) + `)
+attach_image("./sub/shot.png")
+a = stead.artifacts.publish(path="screen.mp4")
+b = await stead.a.artifacts.publish(path="./sub/shot.png")
+c = stead.call("artifacts.publish", path="screen.mp4", caption="call")
+d = await stead.acall("artifacts.publish", path="sub/shot.png", caption="acall")
+errs = []
+for p in ["link.mp4", "", "~/screen.mp4"]:
+    try:
+        stead.artifacts.publish(path=p)
+    except Exception as exc:
+        errs.append(str(exc))
+print(a["name"], b["name"], c["caption"], d["caption"], len(errs), "must be absolute" in errs[1])`
+	calls := 0
+	p := reviewProvider(func(_ context.Context, _ provider.Request) (provider.Result, error) {
+		calls++
+		if calls == 1 {
+			return provider.Result{ToolCalls: []provider.ToolCall{reviewCell("rel", code)}}, nil
+		}
+		return provider.Result{Text: "done"}, nil
+	})
+	e, id := reviewEngine(t, p)
+	e.Models = toolImageCatalog()
+	if _, err := e.Respond(ctx, id, "relative"); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := e.Store.Messages(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cell kernel.Result
+	for _, m := range messages {
+		if m.Role == "tool" && m.ToolCallID == "rel" {
+			json.Unmarshal([]byte(m.Text), &cell)
+		}
+	}
+	if cell.Error != "" || strings.TrimSpace(cell.Stdout) != "screen.mp4 shot.png call acall 3 True" {
+		t.Fatalf("rel cell = %+v", cell)
+	}
+	found, err := e.Store.ArtifactsForCalls(ctx, id, []string{"rel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found["rel"]) != 4 {
+		t.Fatalf("artifacts = %+v", found["rel"])
+	}
+	// Go host bridge itself still strictly rejects relative paths.
+	cellCtx := context.WithValue(ctx, artifactCellKey{}, artifactCell{toolCallID: "direct", runID: "run"})
+	if _, err := e.publishArtifact(cellCtx, id, json.RawMessage(`{"path":"screen.mp4"}`)); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+		t.Fatalf("direct relative publish err = %v, want absolute error", err)
+	}
+}

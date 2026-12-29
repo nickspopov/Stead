@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `attach_image` (inspect) and `stead.artifacts.publish` (show the owner) now both accept paths relative to the current Python working directory. The tool description explains the difference.
+
 ## v0.2.46-alpha
 
 ### Changes by default
