@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.46-alpha
+
+### Changes by default
+
+- None. No port is open for an iPhone until you pair one.
+
+### Added
+
+- Pair one iPhone that runs the Stead app with a host over the local network: `stead phone pair` shows a QR code in the terminal and asks you to approve the iPhone after comparing a code. It then reaches every agent of the host, asks for Face ID to connect, and stays paired after restarts. `stead phone status` shows it. `stead phone revoke` ends its access at once, also while the host is stopped. See [iPhone on the local network](docs/interfaces.md#iphone-on-the-local-network) for what it can do, the network and backups.
+- The pairing is stored in `~/.stead.phone`, beside `~/.stead`, so that a restored backup never brings back a revoked iPhone.
+- **Rollback:** older releases ignore the pairing and open no port. It works again after you return to this release. To end it while an older release runs, delete `~/.stead.phone`.
+
 ## v0.2.45-alpha
 
 ### Changes by default

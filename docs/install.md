@@ -10,6 +10,7 @@ For the sign-in the command prints a web address: open it in a browser. If Apple
 |---|---|
 | App | `~/Applications/Stead.app` |
 | Agents, memory, history, logins | `~/.stead` |
+| A [paired iPhone](interfaces.md#iphone-on-the-local-network), if there is one | `~/.stead.phone` |
 | Releases, and `current`, a link to the active one | `~/.local/share/stead` |
 | `stead` command | `~/.local/bin/stead` |
 | Service, starts at login | `~/Library/LaunchAgents/dev.stead.<hash>.plist` |
@@ -49,4 +50,4 @@ If the installer said that it left an app or a `stead` command of yours unchange
 rm -rf ~/Applications/Stead.app ~/.local/bin/stead ~/.local/share/stead
 ```
 
-Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
+Your agents with their memory, history and logins stay in `~/.stead`, and a later installation finds them again. A paired iPhone would have access again then: run `stead phone revoke` before you uninstall, or delete `~/.stead.phone`. Slack tokens and the voice key, if you set them, stay in the login Keychain. Delete them yourself if you want them gone.
