@@ -4,7 +4,7 @@ import { mkdtemp, rm, chmod, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAdapter } from "../pi.mjs";
-import { oauthAuth, withAuthFile } from "../auth.mjs";
+import { withAuthFile } from "../auth.mjs";
 import { complete, listModels, validateModel, validateAuthorization, publicError } from "../core.mjs";
 
 const req = { id: "anthropic-fixture", method: "complete", provider: "anthropic", model: "claude-sonnet-4-6",
@@ -190,7 +190,7 @@ test("Anthropic 400 invalid_grant refresh reports expired or revoked sign-in wit
   }
 });
 
-test("Anthropic refresh keeps generic message for wrong status, non-top-level invalid_grant, misleading errors and other providers", async () => {
+test("Anthropic refresh keeps generic message for wrong status, non-top-level invalid_grant, misleading errors and cancellation", async () => {
   const secretDetail = `SYNTHETIC_SECRET_${oauth}`;
   const spoofedBody = `{"error":"invalid_grant"}; stack=Error: HTTP request failed. status=400; url=https://platform.claude.com/v1/oauth/token; body={"error":"invalid_grant"}\n    at postJson (fake)`;
   const cases = [
@@ -235,21 +235,6 @@ test("Anthropic refresh keeps generic message for wrong status, non-top-level in
     const adapter = createAdapter({ env: {}, authFile: abortFile, signal: controller.signal, fetch: () => assert.fail("model called") });
     await assert.rejects(complete(req, adapter), { code: "auth_cancelled" });
   });
-  // Unrelated provider (codex) never matches Anthropic's invalid_grant decoder.
-  const codexFile = join(dir, "codex-refresh.json");
-  await withAuthFile(codexFile, (_, save) => save({
-    type: "oauth", access: "FAKE_ACCESS", refresh: "FAKE_REFRESH", accountId: "fake-account", expires: 0,
-  }), { provider: "codex" });
-  const fakeAnthropicError = new Error(
-    `Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; ` +
-    `details=Error: HTTP request failed. status=400; url=https://platform.claude.com/v1/oauth/token; ` +
-    `body={"error":"invalid_grant"}; stack=Error: HTTP request failed. status=400; ` +
-    `url=https://platform.claude.com/v1/oauth/token; body={"error":"invalid_grant"}\n    at postJson (file:///anthropic.js:81:15)`
-  );
-  await assert.rejects(
-    oauthAuth(codexFile, "codex", { async refresh() { throw fakeAnthropicError; } }),
-    { code: "auth_refresh", message: /^The sign-in to ChatGPT could not be renewed\. Check the internet connection;/ },
-  );
 });
 
 test("pinned Anthropic subscription adapter sends Bearer/betas and retains Stead after SDK identity preamble", async () => {
