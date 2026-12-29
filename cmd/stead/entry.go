@@ -25,6 +25,7 @@ Run:
   desktop            open the desktop app (Stead.app of this release)
   tui                open the terminal UI attached to the running daemon
   web token          create|list|revoke device tokens of the web gateway (config "web")
+  phone              pair|status|revoke the iPhone app on the local network (--root)
   chat               interactive console chat (stopped runtime only)
   ask                send a message to the running agent; --follow streams until done; --stop
   deliver            admit a channel message from another program as non-owner work
@@ -59,7 +60,7 @@ Auth:
 Memory & admin:
   memory, palace, goals, skills, mcp, context, timing
 
-Every command except host and agent takes --home PATH or --agent ID (an agent under the root:
+Every command except host, agent and phone takes --home PATH or --agent ID (an agent under the root:
 $STEAD_ROOT, else ~/.stead; also as stead --agent ID COMMAND). Without them: $STEAD_AGENT, $STEAD_HOME, the agent chosen by
 stead agent switch, else <root>/agents/default. Under a host root, stead status and stead logs
 without a selection cover all agents.`

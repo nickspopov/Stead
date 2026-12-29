@@ -106,7 +106,7 @@ func run() error {
 		return nil
 	}
 	args := os.Args[2:]
-	if command := os.Args[1]; command != "agent" && command != "host" && command != "process-monitor" && command != "agy-mcp" {
+	if command := os.Args[1]; command != "agent" && command != "host" && command != "phone" && command != "process-monitor" && command != "agy-mcp" {
 		var err error
 		if args, err = selectAgent(args); err != nil {
 			return err
@@ -162,6 +162,8 @@ func run() error {
 		return helpOK(voiceCommand(args, os.Stdout))
 	case "web":
 		return webCommand(args)
+	case "phone":
+		return helpOK(phoneCommand(args, os.Stdin, os.Stdout, os.Stderr))
 	case "auth":
 		_, err := operatorCommand(os.Args[1:])
 		return err

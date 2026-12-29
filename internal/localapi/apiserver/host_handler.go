@@ -28,6 +28,8 @@ type HostConfig struct {
 	Changed func() <-chan struct{}
 	// SignIn is the login shared by the profiles; it works while none runs.
 	SignIn SignIn
+	// Phones pairs the host's iPhone.
+	Phones Phones
 }
 
 // Lifecycle is the host's profile management. Errors wrap profiles.Err*.
@@ -136,6 +138,11 @@ func newHostMux(config HostConfig, network bool) *http.ServeMux {
 	})
 	for pattern, h := range signInRoutes(config.SignIn, network) {
 		handle(pattern, h)
+	}
+	if !network && config.Phones != nil {
+		for pattern, h := range phoneRoutes(config.Phones) {
+			handle(pattern, h)
+		}
 	}
 	handle("GET /v1/events", func(w http.ResponseWriter, r *http.Request) error {
 		return hostEvents(config, w, r)

@@ -23,6 +23,7 @@ import (
 	"github.com/nickspopov/stead/internal/host"
 	"github.com/nickspopov/stead/internal/localapi"
 	"github.com/nickspopov/stead/internal/localapi/apiserver"
+	"github.com/nickspopov/stead/internal/phonegateway"
 	"github.com/nickspopov/stead/internal/profiles"
 	"github.com/nickspopov/stead/internal/service"
 	"github.com/nickspopov/stead/internal/slack"
@@ -131,6 +132,7 @@ type steadHost struct {
 	slackRetry  time.Duration // first delay before re-running a failed Slack transport
 	web         hostWeb
 	signIn      *signIn // the login every profile shares
+	phone       *phonegateway.Service
 
 	ctx context.Context // the host's lifetime; each profile runs under a child context
 	// ops serialises lifecycle operations (create, rename, archive, start, stop).
@@ -160,7 +162,10 @@ func newHost(root string) (*steadHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, web: hostWeb{retry: webRetry}, signIn: newSignIn(c.Node, c.Python, c.Repository, authFile), profiles: map[string]*hostProfile{}, changed: make(chan struct{})}, nil
+	h := &steadHost{root: absolute, config: c, authFile: authFile, slackTokens: resolveSlackTokens, slackAPIURL: slackURL, slackRetry: 5 * time.Second, web: hostWeb{retry: webRetry}, signIn: newSignIn(c.Node, c.Python, c.Repository, authFile), profiles: map[string]*hostProfile{}, changed: make(chan struct{})}
+	h.phone, err = phonegateway.New(phonegateway.Config{Root: absolute, API: apiserver.NewHostGatewayHandler(h.apiConfig()),
+		Ready: func() bool { return h.primary(true) != nil }})
+	return h, err
 }
 
 // slackAPIURL is $STEAD_SLACK_API_URL, the Slack Web API base for a fake
@@ -339,6 +344,8 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 		h.ops.Unlock()
 		return err
 	}
+	h.phone.Start(ctx)
+	defer h.phone.Close()
 	if web := h.config.Web; web != nil && web.Listen != "" {
 		gateway := apiserver.NewHostGatewayHandler(api)
 		webCtx, closeWeb := context.WithCancel(ctx)
@@ -376,7 +383,7 @@ func (h *steadHost) run(ctx context.Context, stop func()) error {
 }
 
 func (h *steadHost) apiConfig() apiserver.HostConfig {
-	return apiserver.HostConfig{Profiles: h.list, Handler: h.handler, Primary: h.primary, Lifecycle: h, Sources: h.sources, Changed: h.changes, SignIn: h.signIn}
+	return apiserver.HostConfig{Profiles: h.list, Handler: h.handler, Primary: h.primary, Lifecycle: h, Sources: h.sources, Changed: h.changes, SignIn: h.signIn, Phones: h.phone}
 }
 
 // wait reports whether wg finished before ctx ended or the timeout (0: none) passed.
