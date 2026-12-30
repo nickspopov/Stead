@@ -1,7 +1,7 @@
 // Message bodies (spec §5.1, §5.6): markdown or plain text, the captured
 // preview notice with Load full, and attachments.
 
-import { useMemo } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { OpenURL } from "../bridge/wails";
 import { openTarget, renderMarkdown } from "../markdown/render";
 import { announce } from "../shell/state";
@@ -17,6 +17,8 @@ export interface RowContext {
   agentName: string;
   /** Agent prose offers Reply (a writable ordinary root whose daemon has input.reply_to). */
   replies?: boolean;
+  /** Called after a truncated message body finishes rendering its full text. */
+  onFull?: () => void;
 }
 
 /** Markdown is the single innerHTML sink of a message. Links open only through OpenURL. */
@@ -50,6 +52,13 @@ export function Markdown({ text, breaks = false }: { text: string; breaks?: bool
 export function Body({ row, ctx, markdown, notice = false }: { row: Row; ctx: RowContext; markdown: boolean; notice?: boolean }) {
   const text = row.text ?? { text: "", bytes: 0 };
   const f = useFull(text, { profileId: ctx.profileId, conversationId: ctx.conversationId, messageId: row.id, field: "text" });
+  const wasTruncated = useRef(f.truncated);
+  useLayoutEffect(() => {
+    if (wasTruncated.current && !f.truncated) {
+      ctx.onFull?.();
+    }
+    wasTruncated.current = f.truncated;
+  }, [f.truncated]);
   const shown = notice ? noticeText(f.shown) : f.shown;
   return (
     <>

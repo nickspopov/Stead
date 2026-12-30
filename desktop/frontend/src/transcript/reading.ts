@@ -51,6 +51,8 @@ export interface View {
   loadEarlier: (intent: boolean) => void;
   /** Replaces the way to the latest rows (Latest pill, End): a Chat that shows a quoted original leaves it first. */
   latest?: () => void;
+  /** Called to sample visible answers on scroll (flush=false) and report on settle/follow/reveal/sync/detach (flush=true). */
+  shown?: (flush: boolean) => void;
 }
 
 export const storageKey = "stead.reading.v1";
@@ -163,6 +165,7 @@ export class Reading {
       this.save();
     }
     clearTimeout(this.settle);
+    this.settle = 0;
     this.key = key;
     this.anchors = [];
     this.fresh.value = noneFresh;
@@ -228,6 +231,7 @@ export class Reading {
     document.addEventListener("keydown", keydown);
     this.sync();
     return () => {
+      this.flushShown();
       this.save();
       ro?.disconnect();
       el.removeEventListener("wheel", wheel);
@@ -238,7 +242,6 @@ export class Reading {
       el.removeEventListener("scroll", scroll);
       window.removeEventListener("pointerup", pointerup);
       document.removeEventListener("keydown", keydown);
-      clearTimeout(this.settle);
       this.el = null;
     };
   }
@@ -276,12 +279,64 @@ export class Reading {
     this.mode.value = "reading";
   }
 
+  /** flushShown runs a pending scroll-settle report immediately (used when leaving a conversation). */
+  flushShown(): void {
+    if (this.settle) {
+      clearTimeout(this.settle);
+      this.settle = 0;
+      this.view.shown?.(true);
+    }
+  }
+
+  /**
+   * visibleAnswer returns the highest message id among complete assistant answer
+   * rows whose bottom edge is inside the settled viewport, or 0 if none.
+   */
+  visibleAnswer(): number {
+    const el = this.el;
+    if (!el || this.unseenAfter !== null || this.pending !== null || this.target) {
+      return 0;
+    }
+    const vp = el.getBoundingClientRect();
+    if (vp.width <= 0 || vp.height <= 0) {
+      return 0;
+    }
+    const top = vp.top + this.inset();
+    const bottom = vp.bottom + 1;
+    const rows = el.querySelectorAll<HTMLElement>(".transcript > .item[data-answer][data-id]");
+    let lo = 0;
+    let hi = rows.length - 1;
+    let last = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= bottom) {
+        last = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    for (let i = last; i >= 0; i--) {
+      const r = rows[i].getBoundingClientRect();
+      if (r.bottom <= top) {
+        break;
+      }
+      if (r.height > 0 && r.width > 0 && !rows[i].querySelector(".preview-notice")) {
+        return Number(rows[i].dataset.id ?? 0);
+      }
+    }
+    return 0;
+  }
+
   /** reveal shows a row for a ⌘K jump or ⌘F hit: a READING intent, and the row becomes the anchor. */
   reveal(node: HTMLElement): void {
     this.read();
     node.scrollIntoView({ block: "center" });
     this.own = this.el?.scrollTop ?? -1;
     this.capture();
+    clearTimeout(this.settle);
+    this.settle = 0;
+    this.view.shown?.(true);
   }
 
   /** Selector of the row a jump waits for; sync reveals it once it renders. "" when none. */
@@ -327,6 +382,9 @@ export class Reading {
     this.fresh.value = noneFresh;
     this.pin();
     this.save();
+    clearTimeout(this.settle);
+    this.settle = 0;
+    this.view.shown?.(true);
   }
 
   /** toLatest: the first unseen word row near the top if it is below the view, else the bottom. */
@@ -394,6 +452,9 @@ export class Reading {
     if (!this.target && el.scrollTop < 2 * el.clientHeight) {
       this.view.loadEarlier(false);
     }
+    if (!this.settle) {
+      this.view.shown?.(true);
+    }
   }
 
   private touch(): void {
@@ -418,11 +479,16 @@ export class Reading {
       return;
     }
     this.capture();
+    this.view.shown?.(false);
     if (el.scrollTop < 2 * el.clientHeight) {
       this.view.loadEarlier(true);
     }
     clearTimeout(this.settle);
-    this.settle = window.setTimeout(() => this.save(), settleMs);
+    this.settle = window.setTimeout(() => {
+      this.settle = 0;
+      this.save();
+      this.view.shown?.(true);
+    }, settleMs);
   }
 
   private pin(): void {

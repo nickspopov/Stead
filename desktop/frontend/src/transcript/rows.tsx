@@ -200,7 +200,7 @@ function Event({ row, ctx }: { row: Row; ctx: RowContext }) {
 function Flow({ item, kind, head, time, ctx }: { item: RowItem; kind: FlowKind; head: boolean; time: boolean; ctx: RowContext }) {
   const row = item.row as Row;
   return (
-    <div class="item" data-key={item.key} data-id={row.id}>
+    <div class="item" data-key={item.key} data-id={row.id} data-answer={kind === "assistant" ? "" : undefined}>
       {kind === "assistant" ? (
         <AgentWords row={row} ctx={ctx} head={head} />
       ) : kind === "report" ? (
@@ -226,6 +226,7 @@ export interface TranscriptViewProps {
   /** Due reminders and their card, placed among the rows by the time they were shown. */
   reminders?: readonly Reminder[];
   card?: (r: Reminder) => ComponentChildren;
+  onFull?: () => void;
 }
 
 /** blockTime places a block against a reminder; a run's rows stay together under its first one. */
@@ -252,11 +253,11 @@ function livePreviews(store: TranscriptStore) {
 }
 
 /** TranscriptView renders a loaded transcript store. */
-export function TranscriptView({ store, agentName, summaryThrough, freeze, replies = false, reminders, card = () => null }: TranscriptViewProps) {
+export function TranscriptView({ store, agentName, summaryThrough, freeze, replies = false, reminders, card = () => null, onFull }: TranscriptViewProps) {
   const items = store.items.value;
   const durations = store.durations.value;
   const previews = livePreviews(store);
-  const ctx: RowContext = { profileId: store.profileId, conversationId: store.conversationId, agentName, replies };
+  const ctx: RowContext = { profileId: store.profileId, conversationId: store.conversationId, agentName, replies, onFull };
   const blocks = layout({ items, runs: store.runs.value, previews, summaryThrough, open: runOpen.value, freeze });
   const block = (b: Block) => {
     switch (b.t) {
@@ -286,6 +287,9 @@ export function TranscriptView({ store, agentName, summaryThrough, freeze, repli
 
 const words = new Set<string>(["owner", "steer", "assistant", "report"]);
 
+/** Same modal rule as shell/keys.ts and notifications/route.ts: closing copies (leave.ts) are inert. */
+const modalOpen = () => Array.from(document.querySelectorAll('[aria-modal="true"]')).some((m) => !m.closest("[inert]"));
+
 /** Transcript is the shell's transcript slot: it loads the store of the selected conversation. */
 export function Transcript({ store: profile, conversation }: ConversationProps) {
   const store = transcript(profile.profileId, conversation.id);
@@ -302,12 +306,36 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   }, [store]);
   const newest = store.newest.value;
   const looking = pageVisible.value;
-  useEffect(() => {
+  const modalWatcher = useRef<MutationObserver | null>(null);
+  const pendingSeen = useRef(0);
+  const checkShown = (flush = true) => {
     // The Resident's replies are read in its Chat; these rows are its raw activity.
-    if (looking && newest > 0 && !conversation.resident) {
-      markShown(profile.profileId, conversation.id, { message_id: newest });
+    if (conversation.resident || !pageVisible.peek() || !store.loaded.peek()) {
+      return;
     }
-  }, [looking, newest]);
+    if (flush && modalOpen()) {
+      if (!modalWatcher.current && typeof MutationObserver === "function") {
+        modalWatcher.current = new MutationObserver(() => {
+          if (!modalOpen()) {
+            modalWatcher.current?.disconnect();
+            modalWatcher.current = null;
+            r.view.shown?.(true);
+          }
+        });
+        modalWatcher.current.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-modal", "inert"] });
+      }
+      return;
+    }
+    const id = r.visibleAnswer();
+    if (id > pendingSeen.current && (flush || !modalOpen())) {
+      pendingSeen.current = id;
+    }
+    if (flush && pendingSeen.current > 0) {
+      const send = pendingSeen.current;
+      pendingSeen.current = 0;
+      markShown(profile.profileId, conversation.id, { message_id: send });
+    }
+  };
   const items = store.items.value;
   const runRows = ledgerSizes(items, store.runs.value, livePreviews(store));
   r.view = {
@@ -318,7 +346,24 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
     olderMore: store.olderMore.value,
     // Automatic loading stops at the trim budget, or trimming and loading would refetch the same pages forever.
     loadEarlier: (intent) => store.olderMore.value && !store.error.value && (intent || store.items.value.length < maxMounted) && void loadEarlier(store),
+    shown: checkShown,
   };
+  useLayoutEffect(
+    () => () => {
+      r.flushShown();
+      pendingSeen.current = 0;
+    },
+    [r],
+  );
+  useEffect(() => {
+    if (looking) {
+      checkShown();
+    }
+    return () => {
+      modalWatcher.current?.disconnect();
+      modalWatcher.current = null;
+    };
+  }, [looking, profile.profileId, conversation.id, conversation.resident, store, r]);
   const readingNow = r.mode.value === "reading";
   // While READING the fold boundary of a running run stays put; a run that ends folds at once (anchored).
   const freeze = readingNow ? r.runRows : undefined;
@@ -360,7 +405,7 @@ export function Transcript({ store: profile, conversation }: ConversationProps) 
   return (
     <div class="transcript-host" ref={host}>
       <TranscriptView store={store} agentName={agentName} summaryThrough={context.data?.current_manifest.fold_count ? 0 : context.data?.current_manifest.summary_through ?? 0} freeze={freeze} replies={replies}
-        reminders={conversation.reminders} card={(r) => <ReminderCard key={cardKey(r)} store={profile} conversation={conversation} reminder={r} />} />
+        reminders={conversation.reminders} card={(r) => <ReminderCard key={cardKey(r)} store={profile} conversation={conversation} reminder={r} />} onFull={() => checkShown(true)} />
       <PendingMessages profileId={profile.profileId} conversation={conversation} />
       <CompactionStatus store={profile} conversationId={conversation.id} state={context.data} />
     </div>

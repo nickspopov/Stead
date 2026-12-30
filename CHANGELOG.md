@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Desktop and web ordinary chats now mark an assistant answer as seen only after its complete end has been displayed in the active, uncovered viewport (excluding clipped previews until loaded full and answers covered by modals or overlay panels), coalescing scroll reports without losing answers scrolled past.
+
 ## v0.2.49-alpha
 
 ### Changes by default
