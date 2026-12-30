@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Stead now opens `state.sqlite` in WAL mode so a read transaction left open in Python no longer blocks messages or scheduled runs. Close readers promptly: they can keep the WAL file growing. An open write transaction can still block other writers. For backups, use SQLite backup rather than copying the main file alone.
+
 ## v0.2.49-alpha
 
 ### Changes by default
