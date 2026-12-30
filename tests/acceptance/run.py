@@ -63,7 +63,9 @@ class CLIAcceptance(unittest.TestCase):
         return match[1]
 
     def rows(self, query, args=()):
-        with sqlite3.connect(self.home / "state.sqlite") as db:
+        # A connection context ends a transaction but does not close the file.
+        # Release SQLite locks before the next step can copy the home.
+        with contextlib.closing(sqlite3.connect(self.home / "state.sqlite")) as db:
             return db.execute(query, args).fetchall()
 
     def test_fresh_conversation_and_reopen(self):
