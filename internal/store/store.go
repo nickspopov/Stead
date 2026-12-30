@@ -119,20 +119,17 @@ func OpenWithConnector(path string, connect func(string) (driver.Connector, erro
 	if path == "" {
 		return nil, errors.New("store: empty path")
 	}
+	const pragmas = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	var dsn string
 	if path == ":memory:" {
-		dsn = "file::memory:?mode=memory"
+		dsn = "file::memory:?mode=memory&" + pragmas
 	} else {
 		absolute, err := filepath.Abs(path)
 		if err != nil {
 			return nil, fmt.Errorf("store path: %w", err)
 		}
-		dsn = (&url.URL{Scheme: "file", Path: absolute}).String() + "?"
+		dsn = (&url.URL{Scheme: "file", Path: absolute}).String() + "?" + pragmas + "&_pragma=synchronous(FULL)"
 	}
-	if path == ":memory:" {
-		dsn += "&"
-	}
-	dsn += "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	connector, err := connect(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
@@ -140,6 +137,19 @@ func OpenWithConnector(path string, connect func(string) (driver.Connector, erro
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+	if path != ":memory:" {
+		// A long-lived reader in a Python kernel must not block host commits.
+		// SQLite can return the previous mode without an error on failure.
+		var mode string
+		if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("enable WAL for state store: %w", err)
+		}
+		if !strings.EqualFold(mode, "wal") {
+			_ = db.Close()
+			return nil, fmt.Errorf("enable WAL for state store: SQLite returned %q", mode)
+		}
+	}
 	s := &Store{db: db}
 	tx, err := db.BeginTx(context.Background(), nil)
 	if err == nil {

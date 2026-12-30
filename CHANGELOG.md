@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## v0.2.50-alpha
+
+### Changes by default
+
+- Stead switches `state.sqlite` to SQLite WAL mode on startup. Close external database connections before the first upgrade. Use SQLite backup rather than copying the main file alone: recent changes may still be in `state.sqlite-wal`.
+- In ordinary desktop and web chats, the shared read marker now advances when the end of a reply is visible. Resident Chat is unchanged.
 
 ### Fixed
 
-- Desktop and web ordinary chats now mark an assistant answer as seen only after its complete end has been displayed in the active, uncovered viewport (excluding clipped previews until loaded full and answers covered by modals or overlay panels), coalescing scroll reports without losing answers scrolled past.
+- A read transaction left open in Python no longer blocks messages and scheduled runs. Close readers promptly to avoid a growing WAL file. A write transaction can still block other writers.
+- Reading older messages no longer clears unseen replies on other devices. A clipped preview or a reply behind a modal dialog does not count as a displayed answer.
 
 ## v0.2.49-alpha
 
