@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Reading command output or its tail no longer suppresses `[bash-done]`. A command finishing during `await` can now wake the agent if it still saw `running`. A terminal `await` or `poll` still prevents a duplicate notification.
+
 ## v0.2.48-alpha
 
 ### Changes by default

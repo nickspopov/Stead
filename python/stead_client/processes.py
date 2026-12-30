@@ -45,8 +45,9 @@ class ShellHandle:
 
     When the command finishes unobserved, a [bash-done] host event later starts or joins a
     turn here with status and exit_code but not output: read output with the handle or
-    stead.call("shell.output", id=...). No [bash-done] comes when a cell already saw the
-    command finish (await, poll, output), or after kill or Stop.
+    stead.call("shell.output", id=...)["combined"]. No [bash-done] comes when a cell
+    already saw the command finish (await, poll or running), or after kill or Stop; reading output()
+    or tail() alone does not suppress [bash-done].
     """
     def __init__(self, call, snapshot, yield_seconds=10, acall=None):
         self._call = call

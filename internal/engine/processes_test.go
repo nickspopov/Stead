@@ -143,8 +143,9 @@ print("actual-shell-rpc-ok")`)
 
 type shellCompletionProvider struct {
 	mu          sync.Mutex
-	background  bool
 	observation string
+	gateFile    string
+	expectTool  string
 	completions int
 	answers     int
 	wake        chan struct{}
@@ -154,7 +155,10 @@ type shellCompletionProvider struct {
 func (p *shellCompletionProvider) Complete(ctx context.Context, request provider.Request) (provider.Result, error) {
 	last := request.Messages[len(request.Messages)-1]
 	if last.Role == "tool" {
-		if p.background {
+		if p.expectTool != "" && !strings.Contains(last.Text, p.expectTool) {
+			return provider.Result{}, fmt.Errorf("tool output missing %q: %s", p.expectTool, last.Text)
+		}
+		if p.observation == "background" {
 			// Keep the foreground turn busy until the real notification callback
 			// has deferred completion, regardless of monitor startup/retry timing.
 			select {
@@ -178,42 +182,85 @@ func (p *shellCompletionProvider) Complete(ctx context.Context, request provider
 		}
 		return provider.Result{Text: "background completion received"}, nil
 	}
-	code := `r = await bash("/bin/sleep 0.15; printf observed")
-assert not r.running and r.exit_code == 0
-await __import__('asyncio').sleep(0.3)
-print("observed")`
-	if p.observation == "output" || p.observation == "tail" {
-		operation := "h.output()"
-		if p.observation == "tail" {
-			operation = "h.tail(1)"
-		}
-		// Unlike poll/await, listing a terminal receipt does not acknowledge it;
-		// output/tail must be the operation that consumes the completion.
-		code = `h = bash("/bin/sleep 0.1; printf observed")
+	waitTerminal := `h = bash("printf observed")
 while True:
     receipt = next(r for r in await __import__('stead').acall("shell.list") if r["id"] == h.id)
     if not receipt["running"]:
         break
     await __import__('asyncio').sleep(0.01)
 assert receipt["exit_code"] == 0
-assert ` + operation + ` == "observed"
-print("output consumed")`
-	}
-	if p.background {
+`
+	var code string
+	switch p.observation {
+	case "await":
+		code = `r = await bash("/bin/sleep 0.05; printf observed")
+assert not r.running and r.exit_code == 0
+print("observed")`
+	case "poll":
+		code = waitTerminal + `r = h.poll()
+assert r is not None and not r.running and r.exit_code == 0
+print("polled")`
+	case "output":
+		code = waitTerminal + `assert h.output() == "observed"
+print("output read")`
+	case "tail":
+		code = waitTerminal + `assert h.tail(1) == "observed"
+print("tail read")`
+	case "output-keyerror":
+		code = waitTerminal + `__import__('stead').call("shell.output", id=h.id)["output"]`
+	case "await-race":
+		// Trigger completion between shell.wait (returning running=True) and
+		// ShellHandle.wait()'s follow-up shell.output call.
+		code = fmt.Sprintf(`import asyncio
+gate = %q
+h = bash(f"while [ ! -f '{gate}' ]; do /bin/sleep 0.01; done; printf raced")
+orig_acall = h._acall
+async def race_acall(method, **kwargs):
+    res = await orig_acall(method, **kwargs)
+    if method == "shell.wait":
+        assert res["running"] is True
+        open(gate, "w").close()
+        while True:
+            rec = next(x for x in await orig_acall("shell.list") if x["id"] == h.id)
+            if not rec["running"]:
+                break
+            await asyncio.sleep(0.01)
+    return res
+h._acall = race_acall
+r = await h.wait(yield_after=0.05)
+assert r.running is True and r.exit_code is None and r.output == "raced"
+print("await-race-done")`, p.gateFile)
+	case "background":
 		code = `h = bash("/bin/sleep 0.15; printf background")
 print("background left unobserved")`
+	default:
+		return provider.Result{}, fmt.Errorf("unknown observation %q", p.observation)
 	}
 	raw, _ := json.Marshal(map[string]string{"code": code})
 	return provider.Result{ToolCalls: []provider.ToolCall{{ID: "shell", Name: "python_repl", Arguments: raw}}}, nil
 }
+
 func TestObservedAwaitDoesNotWakeButBackgroundCompletionWakesExactlyOnce(t *testing.T) {
 	python := os.Getenv("STEAD_TEST_PYTHON")
 	if python == "" {
 		t.Skip("set STEAD_TEST_PYTHON")
 	}
-	for _, observation := range []string{"await", "output", "tail", "background"} {
-		background := observation == "background"
-		t.Run(fmt.Sprint("observation=", observation), func(t *testing.T) {
+	cases := []struct {
+		observation string
+		expectWake  bool
+		expectTool  string
+	}{
+		{observation: "await", expectWake: false, expectTool: "observed"},
+		{observation: "poll", expectWake: false, expectTool: "polled"},
+		{observation: "output", expectWake: true, expectTool: "output read"},
+		{observation: "tail", expectWake: true, expectTool: "tail read"},
+		{observation: "output-keyerror", expectWake: true, expectTool: "KeyError"},
+		{observation: "await-race", expectWake: true, expectTool: "await-race-done"},
+		{observation: "background", expectWake: true, expectTool: "background left unobserved"},
+	}
+	for _, tc := range cases {
+		background := tc.observation == "background"
+		t.Run(fmt.Sprint("observation=", tc.observation), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			e := taskEngine(t)
@@ -223,7 +270,13 @@ func TestObservedAwaitDoesNotWakeButBackgroundCompletionWakesExactlyOnce(t *test
 				t.Fatal(err)
 			}
 			e.Config.KernelScript = script
-			p := &shellCompletionProvider{background: background, observation: observation, wake: make(chan struct{}, 4), deferred: make(chan error, 1)}
+			p := &shellCompletionProvider{
+				observation: tc.observation,
+				gateFile:    filepath.Join(t.TempDir(), "release.gate"),
+				expectTool:  tc.expectTool,
+				wake:        make(chan struct{}, 4),
+				deferred:    make(chan error, 1),
+			}
 			e.Provider = p
 			var attempts atomic.Int32
 			shells, err := processes.Open(processes.Config{Root: t.TempDir(), Notify: func(ctx context.Context, event processes.Event) error {
@@ -251,13 +304,13 @@ func TestObservedAwaitDoesNotWakeButBackgroundCompletionWakesExactlyOnce(t *test
 			if err != nil || answer != "shell turn complete" {
 				t.Fatal(answer, err)
 			}
-			if background {
+			if tc.expectWake {
 				select {
 				case <-p.wake:
 				case <-ctx.Done():
-					t.Fatal("background did not wake owner")
+					t.Fatalf("%s did not wake owner", tc.observation)
 				}
-				if attempts.Load() < 2 {
+				if background && attempts.Load() < 2 {
 					t.Fatal("did not exercise busy-turn deferred callback", attempts.Load())
 				}
 			}
@@ -270,7 +323,7 @@ func TestObservedAwaitDoesNotWakeButBackgroundCompletionWakesExactlyOnce(t *test
 			count := p.completions
 			p.mu.Unlock()
 			expected := 0
-			if background {
+			if tc.expectWake {
 				expected = 1
 			}
 			if count != expected {
@@ -281,6 +334,7 @@ func TestObservedAwaitDoesNotWakeButBackgroundCompletionWakesExactlyOnce(t *test
 }
 
 func TestOutputOfRunningReceiptDoesNotAcknowledgeFutureCompletion(t *testing.T) {
+	ctx := context.Background()
 	e := taskEngine(t)
 	shells, err := processes.Open(processes.Config{Root: t.TempDir()})
 	if err != nil {
@@ -288,16 +342,22 @@ func TestOutputOfRunningReceiptDoesNotAcknowledgeFutureCompletion(t *testing.T) 
 	}
 	defer shells.Close()
 	e.Processes = shells
-	h, err := shells.Start(context.Background(), "owner", "printf partial; /bin/sleep 30", processes.Options{})
+	running, err := shells.Start(ctx, "owner", "printf partial; /bin/sleep 30", processes.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, _ := json.Marshal(map[string]any{"id": h.ID})
-	if _, err = e.processCapability(context.Background(), "owner", "shell.output", args); err != nil {
+	args, _ := json.Marshal(map[string]any{"id": running.ID})
+	if _, err = e.processCapability(ctx, "owner", "shell.output", args); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := shells.IsObserved(context.Background(), "owner", h.ID)
-	if err != nil || observed {
-		t.Fatal(observed, err)
+	if observed, err := shells.IsObserved(ctx, "owner", running.ID); err != nil || observed {
+		t.Fatalf("running shell.output observed=%v err=%v", observed, err)
+	}
+	killArgs, _ := json.Marshal(map[string]any{"id": running.ID, "grace_seconds": 0.1})
+	if _, err = e.processCapability(ctx, "owner", "shell.kill", killArgs); err != nil {
+		t.Fatal(err)
+	}
+	if observed, err := shells.IsObserved(ctx, "owner", running.ID); err != nil || !observed {
+		t.Fatalf("shell.kill observed=%v err=%v", observed, err)
 	}
 }

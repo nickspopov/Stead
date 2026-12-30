@@ -64,9 +64,6 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		if outputErr != nil {
 			return nil, outputErr
 		}
-		if err = e.observeTerminalProcess(ctx, owner, a.ID); err != nil {
-			return nil, err
-		}
 		return boundedShellOutput(output)
 	case "shell.tail":
 		lines := 50
@@ -80,9 +77,6 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		captured, captureErr := e.Processes.Output(ctx, owner, a.ID)
 		if captureErr != nil {
 			return nil, captureErr
-		}
-		if err = e.observeTerminalProcess(ctx, owner, a.ID); err != nil {
-			return nil, err
 		}
 		return boundedShellTail(text, captured.Truncated)
 	case "shell.kill":
@@ -113,17 +107,6 @@ func (e *Engine) processCapability(ctx context.Context, owner, method string, ra
 		}
 	}
 	return json.Marshal(value)
-}
-
-func (e *Engine) observeTerminalProcess(ctx context.Context, owner, id string) error {
-	handle, err := e.Processes.Poll(ctx, owner, id)
-	if err != nil {
-		return err
-	}
-	if !handle.Running {
-		return e.Processes.Observe(ctx, owner, id)
-	}
-	return nil
 }
 
 // Host results are measured after JSON escaping, not by raw output bytes.
@@ -175,8 +158,8 @@ func init() {
 		Capability{"shell.start", "Start a managed local bash command; returns immediately. Fresh shell, explicit cwd/env (merged over profile shellEnv); persistent only for jobs that must survive runtime restart.", map[string]string{"command": "string required", "cwd": "absolute path", "env": "string map", "persistent": "bool default false"}},
 		Capability{"shell.wait", "Wait at most yield_seconds; a running result does not cancel the command.", map[string]string{"id": "process handle ID", "yield_seconds": "number default 10, max 15; end the turn for longer work"}},
 		Capability{"shell.poll", "Read current process state without waiting.", map[string]string{"id": "process ID"}},
-		Capability{"shell.output", "Read bounded captured stdout/stderr and truncation flag.", map[string]string{"id": "process ID"}},
-		Capability{"shell.tail", "Read bounded last output lines.", map[string]string{"id": "process ID", "lines": "integer default50"}},
+		Capability{"shell.output", "Read bounded captured output ({combined, stdout, stderr, truncated}); does not acknowledge completion or suppress [bash-done].", map[string]string{"id": "process ID"}},
+		Capability{"shell.tail", "Read bounded last output lines ({output, truncated}); does not acknowledge completion or suppress [bash-done].", map[string]string{"id": "process ID", "lines": "integer default 50"}},
 		Capability{"shell.kill", "Terminate owned process and its descendants, escalate and reap.", map[string]string{"id": "process ID", "grace_seconds": "number default5"}},
 		Capability{"shell.list", "List shell receipts owned by this conversation: every running one and the 100 that ended last, so a list with 100 ended ones may leave older ones out. A command over 300 characters is cut and says so; shell.poll with its id returns it whole, also for one left out.", map[string]string{}},
 	)
